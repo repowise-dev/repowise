@@ -124,11 +124,12 @@ def matching_keys(consumer: Contract, provider_index: dict[str, list[Contract]])
 # only BullMQ reads, and a Temporal task queue is polled only by Temporal
 # workers, never a message topic of the same name. Laravel, NestJS, and Dapr name
 # a queue, pattern, or topic whose transport is configured outside the code
-# (RabbitMQ, SQS, Redis, Kafka, NATS), so either meets any broker but those. Every
+# (RabbitMQ, SQS, Redis, Kafka, NATS), so each can match any other broker.
+# The same applies to AsyncAPI channels without a single protocol. Every
 # other pair must be the same broker: a Kafka topic and a RabbitMQ queue that share
 # a name are two things.
 _OWN_KIND_ONLY = frozenset({"bullmq", "temporal"})
-_ANY_TRANSPORT = frozenset({"laravel", "nestjs", "dapr"})
+_ANY_TRANSPORT = frozenset({"laravel", "nestjs", "dapr", "asyncapi"})
 
 
 def same_transport(provider: Contract, consumer: Contract) -> bool:

@@ -283,6 +283,9 @@ class TestTransports:
             ("temporal", "nestjs", False),
             ("nestjs", "temporal", False),
             ("laravel", "temporal", False),
+            ("asyncapi", "kafka", True),
+            ("rabbitmq", "asyncapi", True),
+            ("asyncapi", "bullmq", False),
         ],
     )
     def test_which_brokers_meet(self, provider: str, consumer: str, linked: bool) -> None:
