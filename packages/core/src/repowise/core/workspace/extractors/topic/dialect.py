@@ -20,6 +20,7 @@ from repowise.core.workspace.contracts import (
     TOPIC_KIND_TOPIC,
     TOPIC_PATTERN,
     TOPIC_PATTERN_GLOB,
+    TOPIC_PATTERN_MQTT,
     TOPIC_PATTERN_NATS,
     TOPIC_PATTERN_REGEX,
     TOPIC_PREFIX,
@@ -43,7 +44,12 @@ if TYPE_CHECKING:
 
 #: Wildcard characters of each subscription-pattern syntax, which a name must
 #: contain to be read as a pattern (``regex`` names are patterns outright).
-_PATTERN_WILDCARDS = {TOPIC_PATTERN_NATS: "*>", TOPIC_PATTERN_GLOB: "*?[", TOPIC_PATTERN_REGEX: ""}
+_PATTERN_WILDCARDS = {
+    TOPIC_PATTERN_NATS: "*>",
+    TOPIC_PATTERN_MQTT: "+#",
+    TOPIC_PATTERN_GLOB: "*?[",
+    TOPIC_PATTERN_REGEX: "",
+}
 
 
 @dataclass(frozen=True)
@@ -155,9 +161,7 @@ def call_contracts(
     A call whose name is refused is recorded by *site*, where its argument list
     opens, which every dialect reading the call shares wherever its head begins.
     """
-    keys, key_refused = (
-        strings.resolve(args, call.routing_key) if call.routing_key else ([], False)
-    )
+    keys, key_refused = strings.resolve(args, call.routing_key) if call.routing_key else ([], False)
     routing_key = keys[0] if keys else ""
     queues: list[str] = []
     if call.queue is not None:

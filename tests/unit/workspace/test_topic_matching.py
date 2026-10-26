@@ -28,7 +28,9 @@ def _publisher(key: str = "order.created") -> Contract:
 
 
 def _binding(repo: str, queue: str, pattern: str, file: str = "setup.ts") -> Contract:
-    return _topic(repo, "consumer", "orders", file, kind="binding", queue=queue, routing_key=pattern)
+    return _topic(
+        repo, "consumer", "orders", file, kind="binding", queue=queue, routing_key=pattern
+    )
 
 
 def _queue_consumer(repo: str, queue: str, file: str = "worker.ts") -> Contract:
@@ -114,12 +116,22 @@ class TestBindingPass:
         ]
 
     def test_one_queue_bound_to_two_exchanges_published_from_one_file(self) -> None:
-        refunds = _topic("orders", "provider", "refunds", "pub.ts", kind="exchange", routing_key="r")
+        refunds = _topic(
+            "orders", "provider", "refunds", "pub.ts", kind="exchange", routing_key="r"
+        )
         contracts = [
             _publisher(),
             refunds,
             _binding("orders", "audit", "order.*"),
-            _topic("orders", "consumer", "refunds", "setup.ts", kind="binding", queue="audit", routing_key="#"),
+            _topic(
+                "orders",
+                "consumer",
+                "refunds",
+                "setup.ts",
+                kind="binding",
+                queue="audit",
+                routing_key="#",
+            ),
             _queue_consumer("audit-worker", "audit"),
         ]
         assert sorted(lk.contract_id for lk in match_contracts(contracts)) == [
@@ -136,7 +148,10 @@ class TestBindingPass:
         assert match_contracts(contracts) == []
 
     def test_a_binding_alone_honours_the_routing_key_too(self) -> None:
-        contracts = [_publisher(key="payment.captured"), _binding("audit-worker", "audit", "order.*")]
+        contracts = [
+            _publisher(key="payment.captured"),
+            _binding("audit-worker", "audit", "order.*"),
+        ]
         assert match_contracts(contracts) == []
 
     def test_a_queue_named_directly_still_links_exactly(self) -> None:
@@ -149,7 +164,11 @@ class TestBindingPass:
         assert links[0].consumer_contract_id is None
 
     def test_same_service_is_not_bridged(self) -> None:
-        contracts = [_publisher(), _binding("orders", "audit", "order.*"), _queue_consumer("orders", "audit")]
+        contracts = [
+            _publisher(),
+            _binding("orders", "audit", "order.*"),
+            _queue_consumer("orders", "audit"),
+        ]
         assert match_contracts(contracts) == []
 
 
@@ -229,7 +248,10 @@ class TestPatternSubscriptions:
         ]
         assert len(match_contracts(contracts)) == 2
 
-    @pytest.mark.parametrize(("pattern", "syntax"), [(">", "nats"), ("*", "glob"), (".*", "regex")])
+    @pytest.mark.parametrize(
+        ("pattern", "syntax"),
+        [(">", "nats"), ("*", "glob"), (".*", "regex"), ("#", "mqtt"), ("+", "mqtt")],
+    )
     def test_a_pattern_of_wildcards_alone_links_nothing(self, pattern: str, syntax: str) -> None:
         contracts = [
             _topic("orders", "provider", "orders.created", "a.go", kind="subject"),
@@ -237,13 +259,35 @@ class TestPatternSubscriptions:
         ]
         assert match_contracts(contracts) == []
 
+    @pytest.mark.parametrize(
+        ("pattern", "name", "expected"),
+        [
+            ("home/#", "home/kitchen/temp", True),
+            ("home/+/temp", "home/kitchen/temp", True),
+            ("home/+", "home/kitchen/temp", False),
+            ("home/+", "home/kitchen", True),
+            ("home/#", "home", True),
+            ("+/+/temp", "home/kitchen/temp", True),
+            ("+/temp", "home/kitchen/temp", False),
+        ],
+    )
+    def test_mqtt_wildcards(self, pattern: str, name: str, expected: bool) -> None:
+        assert pattern_matches("mqtt", pattern, name) is expected
+
+    def test_mqtt_pattern_subscription_links_publisher(self) -> None:
+        pub = _topic("device", "provider", "home/kitchen/temp", "pub.js", broker="mqtt")
+        sub = _topic("dashboard", "consumer", "home/#", "sub.js", broker="mqtt", pattern="mqtt")
+        links = match_contracts([pub, sub])
+        assert len(links) == 1
+        assert links[0].provider_file == "pub.js"
+        assert links[0].consumer_file == "sub.js"
+
     def test_a_pattern_reaches_only_its_own_broker(self) -> None:
         kafka = _topic("orders", "provider", "orders.created", "a.ts", kind="topic")
         kafka.meta["broker"] = "kafka"
         nats = self._subscriber("orders.*")
         nats.meta["broker"] = "nats"
         assert match_contracts([kafka, nats]) == []
-
 
     def test_a_pattern_in_its_own_service_is_not_linked(self) -> None:
         contracts = [
