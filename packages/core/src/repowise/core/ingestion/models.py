@@ -46,6 +46,7 @@ LanguageTag = Literal[
     "tcl",
     "cobol",
     "gdscript",
+    "lpc",
     "vbnet",
     "apex",
     # Passthrough code languages (no AST parser yet — empty ParsedFile,
