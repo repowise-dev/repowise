@@ -1282,6 +1282,7 @@ def never_flag_path(path: str, repo_root: os.PathLike[str] | None = None) -> boo
         or is_vendored_or_generated_path(path, repo_root=repo_root)
         or is_build_file(path)
         or is_migration_path(path)
+        or _LANG_REGISTRY.is_package_manifest(path)
     )
 
 
