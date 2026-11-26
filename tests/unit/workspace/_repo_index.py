@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.health.coverage.model import TestCoverage
 from repowise.core.persistence.crud.analysis.coverage_map import save_test_coverage
+from repowise.core.persistence.crud.build_units import replace_build_units
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.workspace.registry import open_repo_db
 from repowise.core.workspace.repo_index import RepoIndex, open_repo_index
@@ -20,6 +21,8 @@ from repowise.core.workspace.repo_index import RepoIndex, open_repo_index
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
+
+    from repowise.core.build_units import BuildUnitIndex
 
 _REPO_ID = "testrepo"
 
@@ -33,6 +36,7 @@ async def make_repo_index(
     graph_nodes: Sequence[tuple[str, bool]] = (),
     graph_edges: Sequence[tuple[str, str, str]] = (),
     coverage: Sequence[tuple[str, str, str]] = (),
+    build_units: BuildUnitIndex | None = None,
 ) -> RepoIndex:
     """Persist *symbols_by_file* to ``repo``'s wiki.db and open it.
 
@@ -46,6 +50,8 @@ async def make_repo_index(
     ``(source, target, edge_type)`` rows, and *coverage* are
     ``(test_id, test_file, source_file)`` triples written through
     :func:`save_test_coverage` so a measured row exists.
+
+    *build_units* are the repo's units as ingestion stores them.
     """
     (repo / ".repowise").mkdir(parents=True, exist_ok=True)
     engine, session_factory = await open_repo_db(repo)
@@ -116,6 +122,8 @@ async def make_repo_index(
                 ],
                 source_format="lcov",
             )
+        if build_units is not None:
+            await replace_build_units(session, _REPO_ID, build_units)
         await session.commit()
     await engine.dispose()
 

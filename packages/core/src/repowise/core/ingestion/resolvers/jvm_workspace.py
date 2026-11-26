@@ -283,6 +283,15 @@ class JvmWorkspaceIndex:
         return bool(len(parts) == 1 and parts[0] in _JAVA_LANG_TYPES)
 
 
+def kotlin_file_class(path: str) -> str:
+    """The class name Kotlin gives the top-level functions of *path*.
+
+    ``utils.kt`` gives ``UtilsKt``. A ``@file:JvmName`` annotation is not read.
+    """
+    stem = PurePosixPath(path).stem
+    return f"{stem[:1].upper()}{stem[1:]}Kt"
+
+
 def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     """Return (package_fqn, top_level_names) from already-read text.
 
