@@ -102,7 +102,8 @@ CONTRACTS_FILENAME = "contracts.json"
 # factory's call sites pass before the requests it builds (#6415), follows a Go
 # group taken from ``Use``, and drops the routes of a Go register function only
 # another copy's callers name. Version 19 reads a name a SQL literal binds with
-# ``WITH`` as no table consumer, in a literal that does not parse as well.
+# ``WITH`` as no table consumer, in a literal that does not parse as well, and
+# binds a name only where its ``WITH`` clause is in scope.
 # ``routes_fingerprint`` includes this version, so stored HTTP routes and
 # ``contracts.json`` refresh with it.
 CONTRACTS_VERSION = 19
