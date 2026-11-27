@@ -219,6 +219,27 @@ def test_a_war_module_publishes_nothing_although_its_parent_deploys(tmp_path: Pa
     assert jvm_published(BuildFacts(repo_root=tmp_path)) == {"": None, "app": None, "lib": "lib"}
 
 
+def test_a_maven_module_another_repository_depends_on_publishes_unless_it_is_an_app(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "lib/pom.xml": "<project><artifactId>lib</artifactId></project>",
+            "web/pom.xml": "<project><artifactId>web</artifactId>"
+            "<packaging>war</packaging></project>",
+            "plain/pom.xml": "<project><artifactId>plain</artifactId></project>",
+        },
+    )
+    facts = BuildFacts(repo_root=tmp_path)
+    assert jvm_published(facts) == {"lib": None, "web": None, "plain": None}
+    assert jvm_published(facts, depended={"lib", "web"}) == {
+        "lib": "lib",
+        "web": None,
+        "plain": None,
+    }
+
+
 def test_a_gradle_module_publishes_through_its_root_build(tmp_path: Path) -> None:
     _write(
         tmp_path,

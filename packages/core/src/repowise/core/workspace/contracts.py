@@ -101,13 +101,10 @@ CONTRACTS_FILENAME = "contracts.json"
 # function under that router's mount (#6362), puts the base a JS client
 # factory's call sites pass before the requests it builds (#6415), follows a Go
 # group taken from ``Use``, and drops the routes of a Go register function only
-# another copy's callers name. Version 19 gives each Maven and Gradle module
-# that deploys code contracts for its public Java and Kotlin types, with a
-# consumer for each import of one, and adds a code consumer for each call into
-# a package, linked once for each calling symbol, which consumes the export of
-# the supertype that declares an inherited method and names the overload its
-# number of arguments selects. ``routes_fingerprint`` includes this version, so
-# stored HTTP routes and ``contracts.json`` refresh with it.
+# another copy's callers name. Version 19 adds code contracts for the Java and
+# Kotlin types of each Maven and Gradle module that deploys, and a code consumer
+# for each call into a package. ``routes_fingerprint`` includes this version,
+# so stored HTTP routes and ``contracts.json`` refresh with it.
 CONTRACTS_VERSION = 19
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
