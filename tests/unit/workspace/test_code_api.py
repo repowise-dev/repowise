@@ -15,6 +15,7 @@ three field rules do the work unchanged.
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -31,6 +32,7 @@ from repowise.core.workspace.code_api import (
     _consumed_exports,
     build_code_surface,
     find_published_packages,
+    find_workspace_packages,
 )
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
@@ -562,12 +564,39 @@ def _heritage(repo: Path) -> list[tuple[str, str, str]]:
     ]
 
 
-async def _extract_jvm(root: Path, monkeypatch, *, billing_edit: tuple[str, str] | None = None):
+CLIENT_DEPENDENCY = (
+    "<dependencies><dependency><groupId>com.acme.billing</groupId>"
+    "<artifactId>billing-client</artifactId><version>1.0.0</version></dependency></dependencies>"
+)
+DEPLOYMENT = re.compile(r"<distributionManagement>.*</distributionManagement>", re.DOTALL)
+
+
+def _copy_jvm(root: Path, *, deploys: bool = True, depends: bool = False) -> None:
+    """Copy the ``jvm_workspace`` fixture to *root*; *deploys* and *depends* edit its poms."""
+    shutil.copytree(JVM_WORKSPACE, root)
+    billing, orders = root / "billing" / "pom.xml", root / "orders" / "pom.xml"
+    if not deploys:
+        text = DEPLOYMENT.sub("", billing.read_text(encoding="utf-8"))
+        billing.write_text(text, encoding="utf-8")
+    if depends:
+        text = orders.read_text(encoding="utf-8")
+        text = text.replace("</project>", f"{CLIENT_DEPENDENCY}</project>")
+        orders.write_text(text, encoding="utf-8")
+
+
+async def _extract_jvm(
+    root: Path,
+    monkeypatch,
+    *,
+    billing_edit: tuple[str, str] | None = None,
+    deploys: bool = True,
+    depends: bool = False,
+):
     """The contracts of the ``jvm_workspace`` fixture, copied to *root*."""
     from repowise.core.workspace import contracts as contracts_mod
 
     monkeypatch.setattr(contracts_mod, "save_contract_store", lambda store, path: path)
-    shutil.copytree(JVM_WORKSPACE, root)
+    _copy_jvm(root, deploys=deploys, depends=depends)
     if billing_edit is not None:
         source = root / "billing" / CLIENT_SOURCE
         source.write_text(
@@ -683,6 +712,77 @@ class TestMavenCodeContracts:
         assert {(i.repo, Path(i.file).name) for i in removed[0].impacted_consumers} == {
             ("orders", "OrderApi.java")
         }
+
+
+@pytest.fixture(scope="module")
+def depended_workspace(tmp_path_factory: pytest.TempPathFactory):
+    """The fixture workspace where `orders` depends on a client module no pom deploys."""
+    root = tmp_path_factory.mktemp("jvm-depended") / "ws"
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        return root, asyncio.run(_extract_jvm(root, monkeypatch, deploys=False, depends=True))
+
+
+class TestMavenModuleDependedOn:
+    """A module no pom deploys is published when a pom of another repository depends on it."""
+
+    def test_the_module_provides_what_a_deploying_one_does_and_the_import_links_to_it(
+        self, billing_stores, depended_workspace
+    ):
+        def contracts_and_links(store):
+            return (
+                {(c.role, c.contract_id) for c in store.contracts if c.contract_type == "code"},
+                {
+                    (link.consumer_repo, link.provider_repo, link.contract_id)
+                    for link in store.contract_links
+                    if link.contract_type == "code"
+                },
+            )
+
+        depended = contracts_and_links(depended_workspace[1])
+        assert depended == contracts_and_links(billing_stores[0])
+        assert depended[1]
+
+    def test_a_module_no_pom_deploys_and_no_repository_depends_on_provides_nothing(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "ws"
+        _copy_jvm(root, deploys=False)
+
+        packages, _ = find_workspace_packages(
+            {"billing": root / "billing", "orders": root / "orders"}
+        )
+
+        assert packages == []
+
+    def test_a_pom_deeper_than_the_manifest_walk_still_depends(self, tmp_path: Path):
+        needs = (
+            "<dependencies><dependency><groupId>com.acme</groupId><artifactId>lib</artifactId>"
+            "<version>1</version></dependency></dependencies>"
+        )
+        repos = {name: tmp_path / name for name in ("lib", "app")}
+        _source(repos["lib"], "pom.xml", _pom("lib"))
+        _source(repos["lib"], "src/main/java/com/acme/lib/Api.java", "package com.acme.lib;\n")
+        _source(repos["app"], "a/b/c/d/pom.xml", _pom("app", needs))
+
+        packages, _ = find_workspace_packages(repos)
+
+        assert [p.name for p in packages] == ["com.acme:lib"]
+
+    def test_a_workspace_with_no_maven_or_gradle_build_file_reads_no_dependencies(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from repowise.core.workspace import code_api
+
+        def fail(*args):
+            raise AssertionError("poms read for a workspace with no Maven or Gradle build file")
+
+        monkeypatch.setattr(code_api, "find_poms", fail)
+        for name in ("a", "b"):
+            _source(tmp_path / name, "package.json", '{"name": "' + name + '", "private": true}')
+
+        packages, _ = find_workspace_packages({n: tmp_path / n for n in ("a", "b")})
+
+        assert packages == []
 
 
 def _pom(artifact: str, extra: str = "", group: str = "<groupId>com.acme</groupId>") -> str:
@@ -1212,8 +1312,8 @@ class TestMavenPublishability:
     """Which modules deploy, and the name each one is published by."""
 
     def _packages(self, repo: Path):
-        packages, counts = find_published_packages("r", repo)
-        return {p.name: p for p in packages}, counts
+        packages, stats = find_workspace_packages({"r": repo})
+        return {p.name: p for p in packages}, stats.get("r", {})
 
     def _module(
         self, repo: Path, rel: str, package: str = "com.acme.lib", name: str = "Api"

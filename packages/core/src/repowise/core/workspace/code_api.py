@@ -38,16 +38,20 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.fsutils import repo_relative
 from repowise.core.ingestion.call_overload_selection import first_phase
 from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.resolvers.dotnet.msbuild import find_csproj_files, parse_csproj
 from repowise.core.ingestion.return_types import signature_parameter_range
 from repowise.core.ingestion.symbol_identity import CALLABLE_KINDS, base_symbol_id
 from repowise.core.pyparse import dunder_all
 from repowise.core.workspace import code_api_jvm
-from repowise.core.workspace.code_surface import CodeSurface, PublishedPackage
+from repowise.core.workspace.code_surface import CodeSurface, PublishedPackage, count
 from repowise.core.workspace.contracts import Contract
+from repowise.core.workspace.manifests import find_poms
+from repowise.core.workspace.maven_dependencies import depended_dirs
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
     LAYER_INDEX,
@@ -274,16 +278,20 @@ def _cargo(text: str, root: str, crate_dir: Path) -> tuple[str, frozenset[str]] 
 
 
 def find_published_packages(
-    alias: str, repo_path: Path, *, jvm: bool = True
+    alias: str, repo_path: Path
 ) -> tuple[list[PublishedPackage], dict[str, int]]:
     """Every package *repo_path* declares it publishes, plus skip counters.
 
-    *jvm* False leaves out the Maven and Gradle modules, which need the build
-    units and the JVM workspace index of the repo.
+    Not its Maven and Gradle modules (:func:`find_workspace_packages`).
     """
-    from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
-    from repowise.core.ingestion.resolvers.dotnet.msbuild import find_csproj_files, parse_csproj
+    packages, counts, _ = _find_manifest_packages(alias, repo_path)
+    return packages, counts
 
+
+def _find_manifest_packages(
+    alias: str, repo_path: Path
+) -> tuple[list[PublishedPackage], dict[str, int], bool]:
+    """The manifest packages of *repo_path*, the skip counters, and whether it has a JVM build."""
     packages: list[PublishedPackage] = []
     counts: dict[str, int] = {}
     prune = PRUNED_DIRS | {"target", "dist", "build"}
@@ -299,44 +307,55 @@ def find_published_packages(
         root = "" if rel_dir == "." else rel_dir
         has_jvm_build = has_jvm_build or any(n in jvm_files for n in filenames)
         for fname in filenames:
-            if fname in _UNSUPPORTED_MANIFESTS:
-                counts["code_unsupported_ecosystem"] = (
-                    counts.get("code_unsupported_ecosystem", 0) + 1
-                )
-                continue
-            ecosystem = _MANIFESTS.get(fname)
-            if ecosystem is None:
-                continue
-            manifest = dirpath / fname
-            rel_manifest = repo_relative(manifest, repo_path)
-            if rel_manifest is None:
-                continue
-            try:
-                text = manifest.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            parsed = _read_manifest(ecosystem, text, root, dirpath)
-            if parsed is None:
-                counts["code_unpublished_manifest"] = (
-                    counts.get("code_unpublished_manifest", 0) + 1
-                )
-                continue
-            name, entries, reexported = parsed
-            if ecosystem == "pypi":
-                reexported = _dunder_all(repo_path, entries)
-            packages.append(
-                PublishedPackage(
-                    name=name,
-                    ecosystem=ecosystem,
-                    repo=alias,
-                    manifest=rel_manifest,
-                    root=root,
-                    entry_files=entries,
-                    reexported=reexported,
-                    import_names=_import_names(ecosystem, name, entries),
-                )
-            )
+            package = _manifest_package(alias, repo_path, dirpath, root, fname, counts)
+            if package is not None:
+                packages.append(package)
 
+    packages.extend(_csproj_packages(alias, repo_path, counts))
+    return packages, counts, has_jvm_build
+
+
+def _manifest_package(
+    alias: str, repo_path: Path, dirpath: Path, root: str, fname: str, counts: dict[str, int]
+) -> PublishedPackage | None:
+    """The package that the manifest *fname* in *dirpath* publishes, or None."""
+    if fname in _UNSUPPORTED_MANIFESTS:
+        count(counts, "code_unsupported_ecosystem")
+        return None
+    ecosystem = _MANIFESTS.get(fname)
+    if ecosystem is None:
+        return None
+    manifest = dirpath / fname
+    rel_manifest = repo_relative(manifest, repo_path)
+    if rel_manifest is None:
+        return None
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    parsed = _read_manifest(ecosystem, text, root, dirpath)
+    if parsed is None:
+        count(counts, "code_unpublished_manifest")
+        return None
+    name, entries, reexported = parsed
+    if ecosystem == "pypi":
+        reexported = _dunder_all(repo_path, entries)
+    return PublishedPackage(
+        name=name,
+        ecosystem=ecosystem,
+        repo=alias,
+        manifest=rel_manifest,
+        root=root,
+        entry_files=entries,
+        reexported=reexported,
+        import_names=_import_names(ecosystem, name, entries),
+    )
+
+
+def _csproj_packages(
+    alias: str, repo_path: Path, counts: dict[str, int]
+) -> list[PublishedPackage]:
+    packages: list[PublishedPackage] = []
     for csproj in find_csproj_files(repo_path):
         project = parse_csproj(csproj)
         rel_manifest = repo_relative(csproj, repo_path) if project is not None else None
@@ -345,7 +364,7 @@ def find_published_packages(
         root = rel_manifest.rsplit("/", 1)[0] if "/" in rel_manifest else ""
         package_id = project.published_id
         if package_id is None:
-            counts["code_unpublished_manifest"] = counts.get("code_unpublished_manifest", 0) + 1
+            count(counts, "code_unpublished_manifest")
             continue
         packages.append(
             PublishedPackage(
@@ -358,9 +377,7 @@ def find_published_packages(
                 import_names=frozenset({package_id}),
             )
         )
-    if jvm and has_jvm_build:
-        packages.extend(code_api_jvm.find_packages(alias, repo_path, counts))
-    return packages, counts
+    return packages
 
 
 def _read_manifest(
@@ -465,14 +482,23 @@ def find_workspace_packages(
 ) -> tuple[list[PublishedPackage], dict[str, dict[str, int]]]:
     """Every package the workspace repos publish, plus per-repo skip counters.
 
-    Read from the manifests, and for a Maven or Gradle module that deploys from
-    the package declarations of its Java and Kotlin files, so it needs no
-    repo's index open.
+    Read from files, so it needs no repo's index. A Maven module that a pom of another
+    repo depends on counts as deploying (:func:`.maven_dependencies.depended_dirs`).
     """
+    scans = {alias: _find_manifest_packages(alias, path) for alias, path in repo_paths.items()}
+    depended: dict[str, frozenset[str]] = {}
+    if len(repo_paths) > 1 and any(scan[2] for scan in scans.values()):
+        poms = {alias: find_poms(path) for alias, path in repo_paths.items()}
+        depended = depended_dirs(repo_paths, poms)
     published: list[PublishedPackage] = []
     stats: dict[str, dict[str, int]] = {}
-    for alias, repo_path in repo_paths.items():
-        packages, counts = find_published_packages(alias, repo_path)
+    for alias, (packages, counts, has_jvm_build) in scans.items():
+        if has_jvm_build:
+            packages.extend(
+                code_api_jvm.find_packages(
+                    alias, repo_paths[alias], counts, depended.get(alias, frozenset())
+                )
+            )
         published.extend(packages)
         if counts:
             stats.setdefault(alias, {}).update(counts)

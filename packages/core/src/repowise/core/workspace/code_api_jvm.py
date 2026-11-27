@@ -100,27 +100,20 @@ def _owned_files(
     return owned
 
 
-def find_packages(alias: str, repo_path: Path, counts: dict[str, int]) -> list[PublishedPackage]:
-    """The Maven and Gradle modules that deploy, owned and named by the readers the index uses.
+def find_packages(
+    alias: str,
+    repo_path: Path,
+    counts: dict[str, int],
+    depended: Collection[str] = frozenset(),
+) -> list[PublishedPackage]:
+    """The Maven and Gradle modules that deploy, or that a pom of another repo needs (*depended*).
 
-    ``jvm_published`` (the dead-code reader) says which module dirs deploy.
-    The build units say which files each module owns, its build file and its
-    name, and the JVM workspace index gives the Java package of each of those
-    files, which is what an import names. Test files are no part of the
-    surface, nor is a file under a directory with a build file of its own that
-    the build of the module does not list, nor, where a ``module-info.java``
-    exports packages, a file of a package it does not export. A Gradle name
-    (``shop:client``) is not a Maven coordinate, but both tools publish to a
-    Maven repository and an importer names a Java package either way, so both
-    are ecosystem ``maven``.
-
-    Counted: ``code_unpublished_manifest``, a module that does not deploy;
-    ``code_unnamed_module``, one that deploys but whose build declares no
-    name, or that no build lists; ``code_module_without_sources``, one that
-    deploys but owns no Java or Kotlin file that is none of the above.
+    Both ecosystems are ``maven``. Counted: ``code_unpublished_manifest``, a module that does
+    not deploy; ``code_unnamed_module``, one whose build declares no name or that no build
+    lists; ``code_module_without_sources``, one that owns no Java or Kotlin file.
     """
     facts = BuildFacts(repo_path)
-    modules = jvm_published(facts)
+    modules = jvm_published(facts, depended)
     publishing = sorted(root for root, name in modules.items() if name is not None)
     for _ in range(len(modules) - len(publishing)):
         count(counts, "code_unpublished_manifest")

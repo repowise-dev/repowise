@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from repowise.core.analysis.published_packages import maven_stands_alone
 from repowise.core.ingestion.external_systems.maven_model import (
     MavenDependency,
     MavenModelDiagnostic,
@@ -238,12 +239,8 @@ def module_dependencies(
 ) -> dict[str, dict[str, frozenset[str]]]:
     """``{repo: {manifest of a module: the coordinates of the modules it depends on}}``.
 
-    For each repo of *repos*, what the code of each of its modules is built
-    against, among the modules of the workspace: each module its pom declares
-    a dependency on, of any scope but ``system``, and what Maven hands on from
-    it (:func:`_received`). Limit: an artifact of a type that no handler gives
-    (:func:`_hands_on`) hands nothing on here, so a module may lack one it
-    depends on.
+    Limit: an artifact of a type that no handler gives (:func:`_hands_on`) hands nothing
+    on here, so a module may lack one it depends on.
     """
     workspace = _load(repo_paths, poms_by_repo)
     return {
@@ -251,7 +248,7 @@ def module_dependencies(
             project.manifest: frozenset(
                 module.coordinate
                 for module in _received(
-                    workspace, ((alias, d) for d in project.dependencies if d.scope != "system")
+                    workspace, ((alias, d) for d in project.dependencies if _first_hop(d))
                 ).values()
             )
             for project in workspace.projects.get(alias, ())
@@ -260,18 +257,17 @@ def module_dependencies(
     }
 
 
-def _received(
-    workspace: _Workspace, edges: Iterable[tuple[str, MavenDependency]]
-) -> dict[tuple[str, str], MavenProject]:
-    """The modules that *edges* name, and what Maven hands on from them, by repo and manifest.
+def _first_hop(dependency: MavenDependency) -> bool:
+    """Whether *dependency* names a module its declaring module is built against."""
+    return dependency.scope != "system"
 
-    An edge is a dependency and the repo whose pom declares it. It names its
-    module as Maven finds it (:func:`_resolve_producer`); one that names no
-    single module gives none. Where the type of the edge hands on the
-    dependencies of its artifact (:func:`_hands_on`), the module hands on its
-    compile and runtime dependencies that are not optional, in any repo, and
-    theirs in turn. A module is walked once, so a cycle ends.
-    """
+
+def _received(
+    workspace: _Workspace,
+    edges: Iterable[tuple[str, MavenDependency]],
+    stops: Callable[[str, MavenProject], bool] = lambda alias, module: False,
+) -> dict[tuple[str, str], MavenProject]:
+    """The modules named by *edges* (repo of the pom, dependency) and those handed on from them."""
     reached: dict[tuple[str, str], MavenProject] = {}
     walked: set[tuple[str, str]] = set()
     queue = list(edges)
@@ -286,5 +282,54 @@ def _received(
         if key in walked or not _hands_on(dependency):
             continue
         walked.add(key)
-        queue.extend((alias, d) for d in module.dependencies if _inherited_by_dependents(d))
+        if not stops(alias, module):
+            queue.extend((alias, d) for d in module.dependencies if _inherited_by_dependents(d))
     return reached
+
+
+def _stands_alone(repo_root: Path, project: MavenProject) -> bool:
+    """Whether *project* stands alone (:func:`.maven_stands_alone`)."""
+    try:
+        text = (repo_root / project.manifest).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    return maven_stands_alone(project.packaging, text)
+
+
+def depended_dirs(
+    repo_paths: dict[str, Path], poms_by_repo: dict[str, list[Path]]
+) -> dict[str, frozenset[str]]:
+    """The dirs of the modules a pom of another repo depends on, and what they need.
+
+    Limits. Missed, never wrong: the needs of a module that stands alone (:func:`_stands_alone`),
+    also where the edge names an artifact of it that hands them on (a ``test-jar``, a ``classes``
+    jar, the plain jar of a Boot module); a module that names the Boot plugin only in
+    ``pluginManagement``, a profile or a property. A war whose packaging a property holds, and a
+    jar whose pom names a war in a plugin first, differ from :func:`jvm_published`.
+    """
+    if len(repo_paths) < 2:
+        return {}
+    workspace = _load(repo_paths, poms_by_repo)
+    first_hops = (
+        (source, dependency)
+        for source, dependency, (target, _) in _resolved_dependencies(workspace)
+        if target != source and _first_hop(dependency)
+    )
+    reached: dict[str, set[str]] = defaultdict(set)
+    for alias, manifest in _received(
+        workspace, first_hops, lambda alias, module: _stands_alone(repo_paths[alias], module)
+    ):
+        parent = PurePosixPath(manifest).parent.as_posix()
+        reached[alias].add("" if parent == "." else parent)
+    return {alias: frozenset(dirs) for alias, dirs in reached.items()}
+
+
+def _resolved_dependencies(
+    workspace: _Workspace,
+) -> Iterator[tuple[str, MavenDependency, tuple[str, MavenProject]]]:
+    """Each dependency that names one module (:func:`_resolve_producer`), with the module."""
+    for source_alias, projects in workspace.projects.items():
+        for dependency in (d for project in projects for d in project.dependencies):
+            target = _resolve_producer(workspace, source_alias, dependency)
+            if target is not None:
+                yield source_alias, dependency, target

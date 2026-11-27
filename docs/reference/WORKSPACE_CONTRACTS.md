@@ -242,29 +242,30 @@ non-matches. When a repository has a root `pom.xml`, only that declared reactor 
 eligible; unrelated nested example or fixture POMs are not treated as producers.
 
 This does **not** execute Maven, read user settings, download artifacts, resolve
-plugins/transitive dependencies/imported BOMs, or infer generated sources. A Maven
-package edge is also not a runnable Maven target recommendation, which remains
-unsupported.
+plugins, transitive dependencies (except in the walk below) or imported BOMs, or infer
+generated sources. A Maven package edge is also not a runnable Maven target
+recommendation, which remains unsupported.
 
 ### Code contracts of JVM modules
 
-A Maven or Gradle module that deploys publishes its public Java and Kotlin types
-as `code` contracts. A Maven module deploys when its pom, or a pom above it,
-declares `distributionManagement`, a release plugin or a release parent (read by
-the parent's `artifactId` only). A Gradle module deploys when its build script,
-or one above it, names `maven-publish`; a convention plugin is not read. An
-application (a war, Spring Boot or `application` module) and a test file give no
-contract.
+A Maven or Gradle module that deploys publishes its public Java and Kotlin types as
+`code` contracts. A Maven module deploys when its pom or a pom above it declares
+`distributionManagement`, a release plugin or a release parent (known by the parent's
+`artifactId` only). A Gradle module deploys when its build script or one above it
+names `maven-publish`; a convention plugin is not read. An application module (war,
+Spring Boot, `application`) and a test file give no contract.
 
-The files of a module are those its build unit owns: a parent's directory holds
-its modules, a directory with a build file the build does not list belongs to no
-module, and where `module-info.java` exports packages only those count. Only a
-repository with a JVM build file within three directories of its root is read. A
-Maven module is named by its `groupId:artifactId`, a Gradle module by its project
-path after `rootProject.name` (`shop:client`). A module no build lists gets no
-name and is counted in `code_unnamed_module`, one that deploys with no Java or
-Kotlin source in `code_module_without_sources`, and one that does not deploy in
-`code_unpublished_manifest`.
+A Maven module also deploys when a pom of another repository depends on it, and so
+does each module it needs (compile and runtime, not optional), up to a `war`, `ear`,
+`rar` or `fatjar` dependency or a module that stands alone. This may miss a deployed
+module, and never adds one that is not deployed.
+
+Where `module-info.java` exports packages, only those are published. Only a repository
+with a JVM build file within three directories of its root is read. A Maven module is
+named `groupId:artifactId`, a Gradle module by its project path (`shop:client`).
+Counted: `code_unnamed_module` (no build lists it), `code_module_without_sources`
+(deploys, with no Java or Kotlin source), `code_unpublished_manifest` (does not
+deploy).
 
 A symbol is exported by its full name (`com.acme.lib.Order.Builder.build`) when it and
 every type around it are public; a member of an anonymous or local class is not.
