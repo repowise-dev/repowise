@@ -137,6 +137,10 @@
         "argument_count": null,
         "receiver_call": null,
         "start_byte": 558,
+        "name_at": [
+          19,
+          46
+        ],
         "scope_name": null,
         "namespace": null,
         "edge_type": "calls",
@@ -156,6 +160,10 @@
         "argument_count": null,
         "receiver_call": null,
         "start_byte": 669,
+        "name_at": [
+          22,
+          32
+        ],
         "scope_name": null,
         "namespace": null,
         "edge_type": "calls",
@@ -175,6 +183,10 @@
         "argument_count": null,
         "receiver_call": null,
         "start_byte": 933,
+        "name_at": [
+          34,
+          8
+        ],
         "scope_name": "::sample",
         "namespace": null,
         "edge_type": "calls",

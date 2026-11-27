@@ -8,6 +8,9 @@ its name only inside that function, a name a parameter or local rebinds is not
 the import's, and a binding the import maps only guess at is refused. Nothing is
 inferred through barrels, star imports or dynamic loads.
 
+In Java and Kotlin a call is bound by the import of the declared type of its receiver. A
+Kotlin call whose name an import binds may be an extension or a member: it is not recorded.
+
 A module a test runner swaps for a mock is not the package either: in a file
 that calls ``jest.mock("m")`` (or ``vi.mock``, ``doMock``,
 ``unstable_mockModule``), and in a test file when the repo holds a manual mock
@@ -21,11 +24,16 @@ from collections.abc import Iterable
 
 from ..code_origin import path_origin
 from .call_inheritance import _EXTERNAL_PREFIX
+from .call_receiver_typing.java import java_on_demand_package
 from .external_calls import EXTERNAL_CALL_ECOSYSTEMS, ExternalCallSite, package_root
+from .languages.receiver_types import external_type_name
 from .models import CallSite, NamedBinding
+from .resolvers.jvm_workspace import JAVA_LANG_TYPES
 from .source_text import source_bytes
 
 _CONTAINER_KINDS = frozenset({"function", "method"})
+#: Languages whose declared type proves the package.
+_DECLARED_TYPE_LANGUAGES = frozenset({"java", "kotlin"})
 #: Specifier prefixes that are path aliases, never an npm package name.
 _ALIAS_PREFIXES = ("~", "#", "$", "/")
 #: ``<runner>.<method>(spec, ...)`` calls that replace *spec* for the whole file
@@ -78,27 +86,40 @@ class ExternalCallsMixin:
         caller_id = call.caller_symbol_id
         if ecosystem is None or caller_id is None or call.edge_type != "calls":
             return None
-        # A chained call's receiver is a value, typed by nothing here.
-        if call.receiver_call is not None or call.on_unnamed_object:
+        if call.on_unnamed_object:
             return None
         found = self._call_binding(file_path, call, language)
         if found is None:
             return None
-        binding, attributes = found
-        if self._binding_refused(file_path, binding, caller_id, language, call.line):
+        binding, attributes, bound_in = found
+        if self._binding_refused(bound_in, binding, caller_id, language, call.line):
             return None
-        return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
+        return _site(file_path, call, caller_id, ecosystem, binding, attributes)
 
     def _call_binding(
         self, file_path: str, call: CallSite, language: str
-    ) -> tuple[NamedBinding, list[str]] | None:
-        """The package import binding *call* goes through, and the attributes it
-        reads past it (``linalg``, ``norm`` in ``np.linalg.norm()``)."""
-        if call.receiver_name:
+    ) -> tuple[NamedBinding, list[str], str] | None:
+        """The package import binding of *call*, the attributes read past it
+        (``linalg``, ``norm`` in ``np.linalg.norm()``), and the file of the import."""
+        bound_in = file_path
+        if call.receiver_call is not None:
+            if self._may_be_extension(file_path, call, language):
+                return None
+            typed = self._returned_type_binding(file_path, call, language)
+            if typed is None:
+                return None
+            (width, binding), bound_in, segments = typed
+            attributes = [*segments[width:], call.target_name]
+        elif call.receiver_name:
             segments = call.receiver_name.split(".")
             found = self._longest_bound_prefix(file_path, segments, call.line)
             if found is None:
-                return None
+                if self._may_be_extension(file_path, call, language):
+                    return None
+                typed = self._declared_type_binding(file_path, call, language)
+                if typed is None:
+                    return None
+                found, bound_in, segments = typed
             width, binding = found
             attributes = [*segments[width:], call.target_name]
         else:
@@ -108,9 +129,86 @@ class ExternalCallsMixin:
                 return None
             attributes = []
         source = binding.source_file or ""
-        if not source.startswith(_EXTERNAL_PREFIX) or binding.member_of:
+        if not source.startswith(_EXTERNAL_PREFIX):
             return None
-        return binding, attributes
+        return binding, attributes, bound_in
+
+    def _may_be_extension(self, file_path: str, call: CallSite, language: str) -> bool:
+        return language == "kotlin" and (
+            self._proven_binding(file_path, call.target_name, call.line) is not None
+        )
+
+    def _declared_type_binding(
+        self, file_path: str, call: CallSite, language: str
+    ) -> tuple[tuple[int, NamedBinding], str, list[str]] | None:
+        """The import binding of the receiver's declared type, its file, and its segments."""
+        if language not in _DECLARED_TYPE_LANGUAGES:
+            return None
+        type_name, _, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
+            file_path, call.caller_symbol_id or "", language, call.receiver_name or "", call.line
+        )
+        if not type_name:
+            return None
+        segments = type_name.split(".")
+        found = self._longest_bound_prefix(declared_in, segments, call.line)
+        if found is None and language == "java":
+            found = self._on_demand_binding(declared_in, type_name)
+        return None if found is None else (found, declared_in, segments)
+
+    def _returned_type_binding(
+        self, file_path: str, call: CallSite, language: str
+    ) -> tuple[tuple[int, NamedBinding], str, list[str]] | None:
+        """The import binding of the declared return type of the inner call of a chain.
+
+        A chain whose inner call is a call into a package names no type.
+        """
+        if language not in _DECLARED_TYPE_LANGUAGES or call.receiver_call is None:
+            return None
+        inner = call.receiver_call
+        callee = self._chain_inner_callee(  # type: ignore[attr-defined]
+            file_path, call, inner, call.caller_symbol_id or "", language
+        )
+        if callee is None:
+            return None
+        returned = self._callee_return_type  # type: ignore[attr-defined]
+        type_name = returned(callee, inner.argument_count, language)
+        declared_in = self._symbol_paths_by_id.get(callee)  # type: ignore[attr-defined]
+        if not type_name or "::" in type_name or declared_in is None:
+            return None
+        segments = type_name.split(".")
+        line = self._symbols_by_id[callee].start_line  # type: ignore[attr-defined]
+        found = self._longest_bound_prefix(declared_in, segments, line)
+        if found is None and language == "java":
+            found = self._on_demand_binding(declared_in, type_name)
+        return None if found is None else (found, declared_in, segments)
+
+    def _on_demand_binding(
+        self, file_path: str, type_name: str
+    ) -> tuple[int, NamedBinding] | None:
+        """The binding of the first name of *type_name* through the one on-demand import
+        of a Java file.
+
+        Ceiling: a member type that a supertype of the calling class declares hides the
+        import, and is not looked up; nor is a class of the file's own package that a
+        library holds.
+        """
+        name = type_name.split(".", 1)[0]
+        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
+        if parsed is None or external_type_name(type_name) is not None or name in JAVA_LANG_TYPES:
+            return None
+        on_demand = [i for i in parsed.imports if java_on_demand_package(i) is not None]
+        if len(on_demand) != 1 or self._repo_type_hides(file_path, name):
+            return None
+        return 1, NamedBinding(
+            local_name=name, exported_name=name, source_file=on_demand[0].resolved_file
+        )
+
+    def _repo_type_hides(self, file_path: str, name: str) -> bool:
+        declared = self._declared_types_named(name)  # type: ignore[attr-defined]
+        seen = self._top_level_types_seen  # type: ignore[attr-defined]
+        return any(path == file_path for path, _, _ in declared) or bool(
+            seen(file_path, name, wildcard=False)
+        )
 
     def _binding_refused(
         self, file_path: str, binding: NamedBinding, caller_id: str, language: str, line: int
@@ -118,7 +216,7 @@ class ExternalCallsMixin:
         """Whether the binding may not be the package at this call, cheapest test first."""
         ecosystem = EXTERNAL_CALL_ECOSYSTEMS[language]
         module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
-        if self._names_repo_code(ecosystem, module):
+        if self._names_repo_code(ecosystem, module, static=binding.member_of is not None):
             return True
         if ecosystem == "npm" and self._mocked_away(file_path, module):
             return True
@@ -207,7 +305,7 @@ class ExternalCallsMixin:
         }
         return len(sources) > 1
 
-    def _names_repo_code(self, ecosystem: str, module: str) -> bool:
+    def _names_repo_code(self, ecosystem: str, module: str, *, static: bool = False) -> bool:
         """Whether an unresolved specifier may still name the repo's own code.
 
         A path alias (``@/lib``, ``~/x``, ``#internal``, ``$lib``) or a module
@@ -218,7 +316,19 @@ class ExternalCallsMixin:
         """
         if ecosystem == "npm" and (module.startswith(_ALIAS_PREFIXES) or module.startswith("@/")):
             return True
+        if ecosystem == "maven":
+            return self._in_repo_package(module, static=static)
         return module_root(ecosystem, module) in self._repo_roots()
+
+    def _in_repo_package(self, module: str, *, static: bool) -> bool:
+        """Whether a Java or Kotlin import names a class the repo's package index does not hold.
+
+        Ceiling: the import of a nested class names its outer class as the package, so a
+        generated nested class is not caught.
+        """
+        index = self._get_jvm_index()  # type: ignore[attr-defined]
+        owner = module.rsplit(".", 2)[0] if static else module.rpartition(".")[0]
+        return index is not None and owner in index.packages
 
     def _repo_roots(self) -> frozenset[str]:
         """Top-level directory and module names of the repo and of its ``src/``."""
@@ -286,7 +396,7 @@ def _call_end(data: bytes, pos: int) -> int:
 
 def _site(
     file_path: str,
-    line: int,
+    call: CallSite,
     caller_id: str,
     ecosystem: str,
     binding: NamedBinding,
@@ -298,12 +408,13 @@ def _site(
     elif binding.exported_name == "default":
         kind, path = "default", ["default", *attributes]
     else:
-        kind, path = "named", [binding.exported_name or binding.local_name, *attributes]
+        owner = [binding.member_of] if binding.member_of else []
+        kind, path = "named", [*owner, binding.exported_name or binding.local_name, *attributes]
     source = binding.source_file or ""
     module = source[len(_EXTERNAL_PREFIX) :]
     return ExternalCallSite(
         file_path=file_path,
-        line=line,
+        line=call.line,
         caller_symbol_id=caller_id,
         ecosystem=ecosystem,
         module=module,
@@ -312,4 +423,7 @@ def _site(
         local_name=binding.local_name,
         symbol_path=".".join(path),
         binding=kind,  # type: ignore[arg-type]
+        argument_count=call.argument_count,
+        name_line=call.name_at[0] if call.name_at else None,
+        name_column=call.name_at[1] if call.name_at else None,
     )
