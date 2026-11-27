@@ -47,7 +47,6 @@ from repowise.core.ids import SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
 from ...ingestion.cohesion import records_no_use
-from ...ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from ...ingestion.models import NON_CODE_EDGE_TYPES
 from .constants import never_flag_path
 from .cpp_reachability import build_cpp_package_files, is_cpp_file_reachable, is_cpp_path
@@ -294,7 +293,7 @@ def is_file_reachable(
     # routes, migration scripts. Reached from outside the import graph the same
     # way an entry point is, so this belongs to the question, not to the
     # analyzer that used to own the matcher.
-    if never_flag_path(path, rescues.repo_root) or _LANG_REGISTRY.is_package_manifest(path):
+    if never_flag_path(path, rescues.repo_root):
         return True
     if path in rescues.whitelist:
         return True
