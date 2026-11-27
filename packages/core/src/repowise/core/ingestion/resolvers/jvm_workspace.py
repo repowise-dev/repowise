@@ -406,8 +406,8 @@ def _scan_jpms_exports(
             continue
         if "/src/test/" in rel or rel.startswith("src/test/") or "/test/" in rel:
             continue
-        if "/src/" in rel:
-            mod_dir = rel.split("/src/", 1)[0]
+        if "/src/" in f"/{rel}":
+            mod_dir = f"/{rel}".split("/src/", 1)[0].lstrip("/")
         else:
             mod_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
         try:
