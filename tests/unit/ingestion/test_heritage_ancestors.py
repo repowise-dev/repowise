@@ -11,7 +11,7 @@ from __future__ import annotations
 from repowise.core.ingestion.heritage_resolver import heritage_ancestors
 
 
-def _walk(edges: dict, root, depth: int = 6) -> set:
+def _walk(edges: dict, root, depth: int | None = 6) -> set:
     return heritage_ancestors(root, lambda a: edges.get(a, ()), max_expand_depth=depth)
 
 
@@ -47,6 +47,10 @@ class TestDepthCap:
     def test_a_deep_chain_stops_at_the_cap(self) -> None:
         edges = {f"a::N{i}": [f"a::N{i + 1}"] for i in range(20)}
         assert _walk(edges, "a::N0", depth=6) == {f"a::N{i}" for i in range(8)}
+
+    def test_no_cap_follows_every_anchor(self) -> None:
+        edges = {f"a::N{i}": [f"a::N{i + 1}"] for i in range(20)}
+        assert _walk(edges, "a::N0", depth=None) == {f"a::N{i}" for i in range(21)}
 
 
 class TestAnchorIdentity:

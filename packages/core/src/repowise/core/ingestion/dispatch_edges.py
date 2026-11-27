@@ -28,7 +28,7 @@ from collections import defaultdict
 
 import structlog
 
-from .heritage_resolver import heritage_ancestors
+from .heritage_resolver import heritage_ancestors, heritage_parents
 from .symbol_identity import id_segment_name, symbol_id_arity
 
 log = structlog.get_logger(__name__)
@@ -42,8 +42,6 @@ log = structlog.get_logger(__name__)
 DISPATCH_LANGUAGES: frozenset[str] = frozenset(
     {"java", "csharp", "kotlin", "swift", "python", "pascal"}
 )
-
-_HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
 
 # Ancestors within four hops: ``heritage_ancestors`` bounds expansion, not
 # reach, so 3 reaches 4. Same depth the resolver's inherited tier uses.
@@ -121,15 +119,7 @@ def resolve_override_dispatch(
     max_implementations: int = _MAX_IMPLEMENTATIONS,
 ) -> int:
     """Emit ``dispatches_to`` edges. Returns the number added."""
-    parents: dict[str, set[str]] = defaultdict(set)
-    for child, parent, data in graph.edges(data=True):
-        if data.get("edge_type") not in _HERITAGE_EDGE_TYPES:
-            continue
-        if (
-            graph.nodes[child].get("node_type") == "symbol"
-            and graph.nodes[parent].get("node_type") == "symbol"
-        ):
-            parents[child].add(parent)
+    parents = heritage_parents(graph)
 
     methods: dict[str, dict[str, list[str]]] = {}
 

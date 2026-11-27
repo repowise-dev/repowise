@@ -4,11 +4,17 @@ A module that deploys provides its public Java and Kotlin types, named by their 
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published, project_of
 from repowise.core.build_units.collect import collect_build_units
+from repowise.core.ingestion.heritage_resolver import (
+    heritage_ancestors,
+    inherited_declaration,
+    superclass_chain,
+)
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.resolvers import ResolverContext
 from repowise.core.ingestion.resolvers.jvm_gradle import get_or_build_jvm_gradle_index
@@ -16,7 +22,13 @@ from repowise.core.ingestion.resolvers.jvm_workspace import (
     get_or_build_jvm_index,
     kotlin_file_class,
 )
-from repowise.core.ingestion.symbol_identity import scope_names
+from repowise.core.ingestion.symbol_identity import (
+    CALLABLE_KINDS,
+    base_symbol_id,
+    file_of_symbol,
+    outer_scope,
+    scope_names,
+)
 from repowise.core.symbol_spans import enclosing_chains
 from repowise.core.test_paths import is_test_path
 from repowise.core.workspace.code_surface import CodeSurface, PublishedPackage, count
@@ -30,8 +42,9 @@ if TYPE_CHECKING:
     from repowise.core.ingestion.resolvers.jvm_workspace import JvmWorkspaceIndex
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
 
-    #: A module an import reaches, the exports it consumes there, and whether its target is one.
-    _Reached = tuple[PublishedPackage, list[str], bool]
+    #: A module, the exports an import consumes there, its target path, and whether it is an export.
+    _Reached = tuple[PublishedPackage, list[str], str, bool]
+    _Joined = TypeVar("_Joined", _Reached, tuple[PublishedPackage, str])
 
 _TYPE_KINDS = frozenset({"class", "interface", "struct", "enum"})
 
@@ -174,6 +187,87 @@ def exports(
     return out
 
 
+def inherited(
+    index: RepoIndex, exported: Mapping[str, tuple[PublishedPackage, str]]
+) -> dict[str, dict[str, tuple[PublishedPackage, str]]]:
+    """By module, each inherited member's path to the module and path of its declaring export.
+
+    Known limits: only supertypes the repo declares are walked, and a declaring type that is not
+    exported gives none: a missed consumer, never a wrong one.
+    """
+    walk = _Heritage(index)
+    out: dict[str, dict[str, tuple[PublishedPackage, str]]] = {}
+    for type_id, (package, path) in exported.items():
+        for name, declaring in walk.inherited(type_id).items():
+            owner = exported.get(declaring)
+            if owner is not None:
+                joined = (owner[0], f"{owner[1]}.{name}")
+                out.setdefault(package.name, {})[f"{path}.{name}"] = joined
+    return out
+
+
+class _Heritage:
+    """The supertypes and the declared methods of the types of one repo."""
+
+    def __init__(self, index: RepoIndex) -> None:
+        self._index = index
+        self._kinds: dict[str, str] = {}
+        self._methods: dict[str, set[str]] = {}
+        self._read: set[str] = set()
+        self._ancestors: dict[str, frozenset[str]] = {}
+
+    def _file(self, symbol_id: str) -> None:
+        path = file_of_symbol(symbol_id)
+        if path in self._read:
+            return
+        self._read.add(path)
+        for symbol in self._index.symbols_for_file(path):
+            self._kinds[symbol.symbol_id] = symbol.kind
+            if symbol.kind in CALLABLE_KINDS:
+                owner = outer_scope(base_symbol_id(symbol.symbol_id))
+                self._methods.setdefault(owner, set()).add(symbol.name)
+
+    def kind(self, type_id: str) -> str | None:
+        self._file(type_id)
+        return self._kinds.get(type_id)
+
+    def methods(self, type_id: str) -> set[str]:
+        """The names of the methods *type_id* declares itself."""
+        self._file(type_id)
+        return self._methods.get(type_id, set())
+
+    def ancestors(self, type_id: str) -> frozenset[str]:
+        """Every supertype of *type_id*, at any distance."""
+        found = self._ancestors.get(type_id)
+        if found is None:
+            reached = heritage_ancestors(type_id, self._index.supertypes, max_expand_depth=None)
+            reached.discard(type_id)
+            found = self._ancestors[type_id] = frozenset(reached)
+        return found
+
+    def _declaring(self, name: str, type_id: str) -> str | None:
+        """*type_id* where it declares a method *name* itself, else None."""
+        return type_id if name in self.methods(type_id) else None
+
+    def inherited(self, type_id: str) -> dict[str, str]:
+        """``{method name: declaring supertype}`` of each inherited method
+        (:func:`.inherited_declaration`)."""
+        if not self._index.supertypes(type_id):
+            return {}
+        chain = list(
+            superclass_chain(type_id, self._index.supertypes, lambda p: self.kind(p) == "class")
+        )
+        ancestors = self.ancestors(type_id)
+        names = set().union(*map(self.methods, ancestors)) - self.methods(type_id)
+        out: dict[str, str] = {}
+        for name in sorted(names):
+            declaring = partial(self._declaring, name)
+            found = inherited_declaration(chain, ancestors, declaring)
+            if found is not None:
+                out[name] = found
+        return out
+
+
 def file_class(package: PublishedPackage, symbol: IndexedSymbol) -> str | None:
     """The Java class of a Kotlin file's top-level functions, or None.
 
@@ -187,24 +281,21 @@ def file_class(package: PublishedPackage, symbol: IndexedSymbol) -> str | None:
 
 def _reached(
     parts: list[str], first: int, exported: set[str], file_classes: Mapping[str, set[str]]
-) -> tuple[list[str], bool] | None:
-    """The exports the import *parts* consume in one module, and whether its target is an export.
-
-    None where the module declares neither a type nor a Kotlin file class of
-    the first name.
-    """
+) -> tuple[list[str], str, bool] | None:
+    """The exports import *parts* consume in a module, its target path, and whether that is an
+    export. None where the module declares nothing of the first name."""
     head = ".".join(parts[:first])
     if head in exported:
         target = ".".join(parts)
         passed = [p for i in range(first, len(parts) + 1) if (p := ".".join(parts[:i])) in exported]
         below = sorted(e for e in exported if e.startswith(f"{target}."))
-        return passed + below, target in exported
+        return passed + below, target, target in exported
     if head in file_classes:
         if len(parts) == first:
-            return sorted(file_classes[head]), True
+            return sorted(file_classes[head]), head, True
         function = ".".join([*parts[: first - 1], *parts[first:]])
         named = len(parts) == first + 1 and function in file_classes[head]
-        return ([function] if named else []), named
+        return ([function] if named else []), function, named
     return None
 
 
@@ -261,9 +352,40 @@ def consumed(
     if not packages or rest in ("", "*"):
         return []
     reached = _depended_only(_reached_in(java_package, rest, packages, surface), depended)
-    if not any(named for _, _, named in reached):
+    if not any(named for *_, named in reached):
         count(stats, "code_unresolved_imports")
-    return [(package, names) for package, names, _ in reached]
+    return [(package, names) for package, names, *_ in reached]
+
+
+def call_target(module: str, symbol_path: str) -> str:
+    """The full Java name a call reaches, from the import *module* and the *symbol_path*."""
+    names = module.removesuffix(".*").split(".")
+    path = symbol_path.split(".") if symbol_path else []
+    width = next((w for w in range(min(len(names), len(path)), 0, -1) if names[-w:] == path[:w]), 0)
+    return ".".join([*names, *path[width:]])
+
+
+def called(
+    java_package: str,
+    rest: str,
+    packages: list[PublishedPackage],
+    surface: CodeSurface,
+    repo: str,
+    depended: Callable[[], Collection[str]],
+) -> list[tuple[PublishedPackage, str]]:
+    """The export a Java or Kotlin call in *repo* reaches, in each module that declares it.
+
+    An inherited method is the export of the supertype that declares it (:func:`inherited`).
+    A member no module exports gives none: a missed consumer, never a wrong one.
+    """
+    others = [package for package in packages if package.repo != repo]
+    out: list[tuple[PublishedPackage, str]] = []
+    for package, _, target, named in _reached_in(java_package, rest, others, surface):
+        if named:
+            out.append((package, target))
+        elif (declared := surface.inherited.get(package.name, {}).get(target)) is not None:
+            out.append(declared)
+    return _depended_only(out, depended)
 
 
 def _reached_in(
@@ -283,8 +405,8 @@ def _reached_in(
 
 
 def _depended_only(
-    reached: list[_Reached], depended: Callable[[], Collection[str]]
-) -> list[_Reached]:
+    reached: list[_Joined], depended: Callable[[], Collection[str]]
+) -> list[_Joined]:
     """Of *reached*, the modules in *depended*; all of them where it names none."""
     if len(reached) < 2:
         return reached

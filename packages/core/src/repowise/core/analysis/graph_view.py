@@ -14,8 +14,9 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 
+from ..ingestion import heritage_resolver
 from ..ingestion.languages import REGISTRY
-from ..ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
+from ..ingestion.models import FILE_DEPENDENCY_EDGE_TYPES, HERITAGE_EDGE_TYPES
 from .dead_code.file_reachability import BARREL_FILENAMES
 
 __all__ = [
@@ -36,27 +37,19 @@ BARREL_DEPENDENCY = "barrel"
 #: package extend each other with no import, so no file edge records it.
 INHERITANCE_DEPENDENCY = "inherits"
 
-_HERITAGE_EDGE_TYPES = ("extends", "implements")
-
 
 def heritage_ancestors(graph: Any, class_id: str) -> set[str]:
     """Every type symbol *class_id* inherits from, transitively."""
-    seen: set[str] = set()
-    stack = [class_id]
-    while stack:
-        for _u, base, data in graph.out_edges(stack.pop(), data=True):
-            if data.get("edge_type") in _HERITAGE_EDGE_TYPES and base not in seen:
-                seen.add(base)
-                stack.append(base)
-    return seen
 
+    def bases(node: str) -> list[str]:
+        return [
+            base
+            for _u, base, data in graph.out_edges(node, data=True)
+            if data.get("edge_type") in HERITAGE_EDGE_TYPES
+        ]
 
-def _language_of(path: str) -> str:
-    """The registry's language tag for *path*, or ``"unknown"``."""
-    name = PurePosixPath(path.replace("\\", "/")).name
-    return REGISTRY.from_filename(name) or REGISTRY.from_extension(
-        PurePosixPath(name).suffix.lower()
-    )
+    reached = heritage_resolver.heritage_ancestors(class_id, bases, max_expand_depth=None)
+    return reached - {class_id}
 
 
 def can_carry_dependency(path: str, language: str | None = None) -> bool:
@@ -73,7 +66,7 @@ def can_carry_dependency(path: str, language: str | None = None) -> bool:
     null columns on rehydrate. The path answers the same question.
     """
     if not isinstance(language, str) or not language:
-        language = _language_of(path)
+        language = REGISTRY.from_path(path)
     return REGISTRY.import_support_for(language) != "none"
 
 
