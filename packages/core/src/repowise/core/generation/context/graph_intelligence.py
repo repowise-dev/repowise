@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from repowise.core.ingestion.models import HERITAGE_EDGE_TYPES
+
 #: How many entries each extractor returns. Both were bare literals at the
 #: ``return``; naming them lets a caller and a test say which cut it means.
 MAX_CALL_ENTRIES = 15
@@ -133,7 +135,7 @@ def extract_heritage(
         for node, data in file_nodes:
             for _, target, edata in graph.out_edges(node, data=True):
                 etype = edata.get("edge_type", "")
-                if etype in ("extends", "implements"):
+                if etype in HERITAGE_EDGE_TYPES:
                     tdata = graph.nodes.get(target, {})
                     entries.append(
                         {
@@ -146,7 +148,7 @@ def extract_heritage(
                     scores.append(float(edata.get("confidence") or 0.0))
             for source, _, edata in graph.in_edges(node, data=True):
                 etype = edata.get("edge_type", "")
-                if etype in ("extends", "implements") and source not in in_file:
+                if etype in HERITAGE_EDGE_TYPES and source not in in_file:
                     sdata = graph.nodes.get(source, {})
                     entries.append(
                         {

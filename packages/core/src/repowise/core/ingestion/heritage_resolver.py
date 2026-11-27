@@ -21,32 +21,35 @@ Resolution tiers (checked in order, first match wins):
 Each resolved relation produces a (child_id, parent_id, edge_type, confidence)
 tuple that the GraphBuilder converts into graph edges.
 
-Chain-walking a resolved relation is :func:`heritage_ancestors`.
+Chain-walking a resolved relation is :func:`heritage_ancestors`, the superclass
+chain is :func:`superclass_chain`, and the member a type inherits is
+:func:`inherited_declaration`.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
 import structlog
 
-from .models import HeritageRelation, ParsedFile, symbol_id_language
+from .models import HERITAGE_EDGE_TYPES, HeritageRelation, ParsedFile, symbol_id_language
 from .symbol_identity import make_symbol_id
 
 log = structlog.get_logger(__name__)
 
 _Anchor = TypeVar("_Anchor")
+_Declaration = TypeVar("_Declaration")
 
 
 def heritage_ancestors(
     root: _Anchor,
     parents_of: Callable[[_Anchor], Iterable[_Anchor]],
     *,
-    max_expand_depth: int,
+    max_expand_depth: int | None,
 ) -> set[_Anchor]:
     """Every anchor reachable from *root* by following *parents_of*, plus *root*.
 
@@ -58,7 +61,7 @@ def heritage_ancestors(
 
     *max_expand_depth* bounds expansion, not reach: an anchor found deeper is
     returned but not followed. So reach is ``max_expand_depth + 1`` — for
-    ancestors within distance N, pass ``N - 1``.
+    ancestors within distance N, pass ``N - 1``. None follows every anchor.
 
     An anchor is expanded at most once, which ends cycles but also means a long
     path reaching it first can truncate what a later short path would have
@@ -69,7 +72,7 @@ def heritage_ancestors(
 
     def visit(anchor: _Anchor, depth: int) -> None:
         reached.add(anchor)
-        if anchor in expanded or depth > max_expand_depth:
+        if anchor in expanded or (max_expand_depth is not None and depth > max_expand_depth):
             return
         expanded.add(anchor)
         for parent in parents_of(anchor):
@@ -77,6 +80,59 @@ def heritage_ancestors(
 
     visit(root, 0)
     return reached
+
+
+def superclass_chain(
+    type_id: _Anchor,
+    parents_of: Callable[[_Anchor], Iterable[_Anchor]],
+    is_class: Callable[[_Anchor], bool],
+) -> Iterator[_Anchor]:
+    """*type_id*'s superclasses, nearest first.
+
+    Stops at a type with no class parent, more than one, or one already seen.
+    """
+    node, seen = type_id, {type_id}
+    while True:
+        parents = [p for p in parents_of(node) if is_class(p)]
+        if len(parents) != 1 or parents[0] in seen:
+            return
+        seen.add(parents[0])
+        node = parents[0]
+        yield node
+
+
+def heritage_parents(graph: Any) -> dict[str, set[str]]:
+    """``{type symbol id: the ids of its supertypes}`` from the heritage edges of *graph*."""
+    parents: dict[str, set[str]] = defaultdict(set)
+    for child, parent, data in graph.edges(data=True):
+        if data.get("edge_type") not in HERITAGE_EDGE_TYPES:
+            continue
+        if (
+            graph.nodes[child].get("node_type") == "symbol"
+            and graph.nodes[parent].get("node_type") == "symbol"
+        ):
+            parents[child].add(parent)
+    return parents
+
+
+def inherited_declaration(
+    chain: Iterable[_Anchor],
+    ancestors: Iterable[_Anchor],
+    declaration: Callable[[_Anchor], _Declaration | None],
+    *,
+    caller: _Declaration | None = None,
+) -> _Declaration | None:
+    """The declaration of a member a type inherits, as Java looks a method up.
+
+    None where the nearest declaration in *chain* is *caller*, or where two of *ancestors*
+    declare it.
+    """
+    for node in chain:
+        found = declaration(node)
+        if found is not None:
+            return None if found == caller else found
+    hits = {found for node in ancestors if (found := declaration(node)) not in (None, caller)}
+    return next(iter(hits)) if len(hits) == 1 else None
 
 
 # Symbol kinds that can be parents in heritage relationships

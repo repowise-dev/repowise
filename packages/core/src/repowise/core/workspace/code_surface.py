@@ -5,7 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.repo_index import IndexedSymbol
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,11 @@ class CodeSurface:
     members: dict[str, set[str]] = field(default_factory=dict)
     #: package name -> the Java class of a Kotlin file -> the paths of its functions.
     file_classes: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    #: package name -> an inherited method -> its supertype's module and path
+    #: (:func:`.code_api_jvm.inherited`).
+    inherited: dict[str, dict[str, tuple[PublishedPackage, str]]] = field(default_factory=dict)
+    #: package name -> an exported path -> the overloads that share it.
+    overloads: dict[str, dict[str, list[IndexedSymbol]]] = field(default_factory=dict)
 
     def for_repo(self, alias: str) -> list[Any]:
         return self.by_repo.get(alias, [])

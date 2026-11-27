@@ -11,8 +11,8 @@ emission, so it carries a ``symbol_id`` and
 :func:`..signature_schema.attach_signature_schemas` turns the parameter list
 into its schema — which is what makes the field rules fire on a method. A
 consumer comes from the ``imports`` edges to an ``external:`` target, which
-already name the symbols they bring in. A Java or Kotlin import is read by its
-target path, since the names its edge carries do not tell a member from a type.
+already name the symbols they bring in. A call into the package
+(``external_call_sites``) is a consumer too.
 
 **Published, not merely public.** The surface is what the *manifest* exposes,
 never every public symbol under the package: the two differ by an order of
@@ -39,10 +39,15 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.fsutils import repo_relative
+from repowise.core.ingestion.call_overload_selection import first_phase
+from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.return_types import signature_parameter_range
 from repowise.core.ingestion.symbol_identity import CALLABLE_KINDS, base_symbol_id
 from repowise.core.pyparse import dunder_all
 from repowise.core.workspace import code_api_jvm
 from repowise.core.workspace.code_surface import CodeSurface, PublishedPackage
+from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
     LAYER_INDEX,
@@ -54,6 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
     from pathlib import Path
 
+    from repowise.core.ingestion.external_calls import ExternalCallSite
     from repowise.core.workspace.repo_index import (
         ExternalImport,
         IndexedSymbol,
@@ -491,7 +497,6 @@ def build_code_surface(
     limits the consumer rows to those repos (every repo by default): a caller
     reusing a repo's stored rows needs none built for it.
     """
-    from repowise.core.workspace.contracts import Contract
 
     surface = CodeSurface()
     if workspace_index is None:
@@ -505,6 +510,7 @@ def build_code_surface(
     by_name: dict[str, PublishedPackage] = {}
     # A Java package may span modules.
     by_import: dict[str, list[PublishedPackage]] = {}
+    jvm_exports: dict[str, dict[str, tuple[PublishedPackage, str]]] = {}
     for package in published:
         index = workspace_index.get(package.repo)
         if index is None:
@@ -530,12 +536,17 @@ def build_code_surface(
                 if not _overloads(first, symbol):
                     stats = surface.stats.setdefault(package.repo, {})
                     stats["code_ambiguous_export"] = stats.get("code_ambiguous_export", 0) + 1
+                else:
+                    shared = surface.overloads.setdefault(package.name, {})
+                    shared.setdefault(exported, [first]).append(symbol)
                 continue
             seen[exported] = symbol
             exported_here.add(exported)
             if package.ecosystem == "maven" and (kt := code_api_jvm.file_class(package, symbol)):
                 by_class = surface.file_classes.setdefault(package.name, {})
                 by_class.setdefault(kt, set()).add(exported)
+            if package.ecosystem == "maven":
+                jvm_exports.setdefault(package.repo, {})[symbol.symbol_id] = (package, exported)
             rows.append(
                 Contract(
                     repo=package.repo,
@@ -560,6 +571,10 @@ def build_code_surface(
         stats = surface.stats.setdefault(package.repo, {})
         stats["code_published_packages"] = stats.get("code_published_packages", 0) + 1
         stats["code_provider_symbols"] = stats.get("code_provider_symbols", 0) + len(seen)
+    for alias, exports in jvm_exports.items():
+        index = workspace_index.get(alias)
+        if index is not None:
+            surface.inherited.update(code_api_jvm.inherited(index, exports))
 
     # -- consumers ---------------------------------------------------------
     consuming = [a for a in repo_paths if consumers is None or a in consumers]
@@ -571,6 +586,7 @@ def build_code_surface(
         rows = surface.by_repo.setdefault(alias, [])
         stats = surface.stats.setdefault(alias, {})
         seen_pairs: set[tuple[str, str, str]] = set()
+        importing: set[str] = set()
         for edge in index.external_import_edges():
             match = _match_import(edge.external_name, by_import)
             if match is None or exclude(edge.source_file):
@@ -580,31 +596,15 @@ def build_code_surface(
             for package, consumed in found:
                 if package.repo == alias:
                     continue
+                importing.add(edge.source_file)
                 for exported in consumed:
                     key = (package.name, exported, edge.source_file)
                     if key in seen_pairs:
                         continue
                     seen_pairs.add(key)
-                    rows.append(
-                        Contract(
-                            repo=alias,
-                            contract_id=contract_id_for(package.name, exported),
-                            contract_type=CODE_CONTRACT_TYPE,
-                            role="consumer",
-                            file_path=edge.source_file,
-                            # Display only. A Maven or Gradle name holds colons
-                            # and a Java name none, so the last colon splits it.
-                            symbol_name=f"{package.name}:{exported}",
-                            confidence=origin_confidence(_ORIGIN),
-                            origin=_ORIGIN,
-                            meta={
-                        "package": package.name,
-                        "ecosystem": package.ecosystem,
-                        EXTRACTION_LAYER_KEY: LAYER_INDEX,
-                    },
-                        )
-                    )
+                    rows.append(_consumer(alias, package, exported, edge.source_file))
         stats["code_consumer_imports"] = len(seen_pairs)
+        rows.extend(_call_consumers(alias, index, by_import, surface, exclude, importing, needs))
 
     _log.debug(
         "Code-API surface: %d package(s), %d contract(s)",
@@ -612,6 +612,169 @@ def build_code_surface(
         sum(len(rows) for rows in surface.by_repo.values()),
     )
     return surface
+
+
+def _consumer(
+    repo: str,
+    package: PublishedPackage,
+    exported: str,
+    file_path: str,
+    *,
+    line: int | None = None,
+    symbol_id: str | None = None,
+    overloads: list[str] | None = None,
+) -> Any:
+    """The consumer contract of *exported* in *file_path*, for a call at *line* in *symbol_id*."""
+    return Contract(
+        repo=repo,
+        contract_id=contract_id_for(package.name, exported),
+        contract_type=CODE_CONTRACT_TYPE,
+        role="consumer",
+        file_path=file_path,
+        # Display only. The last colon splits it.
+        symbol_name=f"{package.name}:{exported}",
+        confidence=origin_confidence(_ORIGIN),
+        origin=_ORIGIN,
+        line=line,
+        symbol_id=symbol_id,
+        meta={
+            "package": package.name,
+            "ecosystem": package.ecosystem,
+            EXTRACTION_LAYER_KEY: LAYER_INDEX,
+            **({"overloads": overloads} if overloads else {}),
+        },
+    )
+
+
+def _reached_overloads(
+    surface: CodeSurface, package: PublishedPackage, exported: str, argument_count: int | None
+) -> list[str]:
+    """The sorted symbol ids of the overloads of *exported* a call of *argument_count* may reach.
+
+    Limit: a fixed-arity overload the types do not fit, where Java takes the varargs one,
+    is named in its place.
+    """
+    candidates = surface.overloads.get(package.name, {}).get(exported, ())
+    _, found = first_phase(
+        ((s.symbol_id, signature_parameter_range(s.signature, s.language)) for s in candidates),
+        argument_count,
+    )
+    return sorted(found)
+
+
+def _call_consumers(
+    repo: str,
+    index: RepoIndex,
+    by_import: Mapping[str, list[PublishedPackage]],
+    surface: CodeSurface,
+    exclude: Callable[[str], bool],
+    importing: Collection[str],
+    needs: code_api_jvm.ModuleNeeds,
+) -> list[Any]:
+    """One consumer for each call from *repo* into a published package.
+
+    A repo whose calls are not all recorded is counted in ``code_call_sites_unknown``.
+    A call that reaches a package and no export of it is counted in
+    ``code_unresolved_calls``.
+    """
+    stats = surface.stats.setdefault(repo, {})
+    sites = index.external_call_sites()
+    if _calls_unknown(sites, importing):
+        stats["code_call_sites_unknown"] = 1
+    # Two calls on one line of one function may reach one export (through an alias).
+    rows: dict[tuple[str, str, str, int, str], Any] = {}
+    for site in sites or ():
+        if exclude(site.file_path):
+            continue
+        depended = partial(needs.of, repo, site.file_path)
+        for package, exported in _counted(_called(site, by_import, surface, repo, depended), stats):
+            key = (package.name, exported, site.file_path, site.line, site.caller_symbol_id)
+            rows[key] = _consumer(
+                repo, package, exported, site.file_path,
+                line=site.line, symbol_id=site.caller_symbol_id,
+                overloads=_reached_overloads(surface, package, exported, site.argument_count),
+            )  # fmt: skip
+    stats["code_consumer_calls"] = len(rows)
+    return list(rows.values())
+
+
+def _counted(
+    found: list[tuple[PublishedPackage, str]] | None, stats: dict[str, int]
+) -> list[tuple[PublishedPackage, str]]:
+    """*found*, with a call that reaches a package and no export of it counted."""
+    if found == []:
+        stats["code_unresolved_calls"] = stats.get("code_unresolved_calls", 0) + 1
+    return found or []
+
+
+def _calls_unknown(sites: list[ExternalCallSite] | None, importing: Collection[str]) -> bool:
+    """Whether a repo's calls are not all recorded: *sites* is None, or a file of *importing*
+    is of a language that records no calls.
+
+    The language is read from the path, so a script that only its first line names counts
+    as unknown.
+    """
+    if sites is None:
+        return True
+    return any(REGISTRY.from_path(path) not in EXTERNAL_CALL_ECOSYSTEMS for path in importing)
+
+
+def _called(
+    site: ExternalCallSite,
+    by_import: Mapping[str, list[PublishedPackage]],
+    surface: CodeSurface,
+    repo: str,
+    depended: Callable[[], Collection[str]],
+) -> list[tuple[PublishedPackage, str]] | None:
+    """The exports *site* calls, by package of another repo, or None when it reaches none."""
+    if site.ecosystem == "maven":
+        return _called_jvm(site, by_import, surface, repo, depended)
+    return _called_by_path(site, by_import, surface, repo)
+
+
+def _called_jvm(
+    site: ExternalCallSite,
+    by_import: Mapping[str, list[PublishedPackage]],
+    surface: CodeSurface,
+    repo: str,
+    depended: Callable[[], Collection[str]],
+) -> list[tuple[PublishedPackage, str]] | None:
+    match = _match_import(code_api_jvm.call_target(site.module, site.symbol_path), by_import)
+    packages = [p for p in by_import[match[0]] if p.repo != repo] if match else []
+    if not match or not packages:
+        return None
+    return code_api_jvm.called(*match, packages, surface, repo, depended)
+
+
+def _called_by_path(
+    site: ExternalCallSite,
+    by_import: Mapping[str, list[PublishedPackage]],
+    surface: CodeSurface,
+    repo: str,
+) -> list[tuple[PublishedPackage, str]] | None:
+    """The export a call of another ecosystem names: a name or ``Owner.member``.
+
+    A call into a submodule or a subpath, or on a default export, names no export.
+    """
+    found = _package_of(site, by_import, repo)
+    if found is None:
+        return None
+    package, rest = found
+    exported = surface.members[package.name]
+    return [(package, site.symbol_path)] if not rest and site.symbol_path in exported else []
+
+
+def _package_of(
+    site: ExternalCallSite, by_import: Mapping[str, list[PublishedPackage]], repo: str
+) -> tuple[PublishedPackage, str] | None:
+    """The package of another repo that the module of *site* names, and the rest of the name."""
+    match = _match_import(site.module, by_import)
+    if match is None:
+        return None
+    package = by_import[match[0]][0]
+    if package.repo == repo or package.ecosystem != site.ecosystem:
+        return None
+    return package, match[1]
 
 
 def _import_names(ecosystem: str, name: str, entry_files: frozenset[str] | None) -> frozenset[str]:

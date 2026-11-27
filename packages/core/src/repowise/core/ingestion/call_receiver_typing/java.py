@@ -5,6 +5,7 @@ from __future__ import annotations
 import posixpath
 import re
 
+from ..heritage_resolver import inherited_declaration
 from ..models import CallSite, Import, Symbol
 from ..return_types import declared_return_type
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
@@ -258,16 +259,14 @@ class JavaTypeVisibility:
         own = f"{type_id}::{name}"
         if self._accessible_type(own, from_file):
             return own
-        for owner in self._superclass_chain(type_id):
+
+        def declared(owner: str) -> str | None:
             member = f"{owner}::{name}"
-            if self._inherited_member_type(member, from_file):
-                return member
-        hits = {
-            f"{ancestor}::{name}"
-            for ancestor in self._ancestors_of(type_id)
-            if self._inherited_member_type(f"{ancestor}::{name}", from_file)
-        }
-        return next(iter(hits)) if len(hits) == 1 else None
+            return member if self._inherited_member_type(member, from_file) else None
+
+        return inherited_declaration(
+            self._superclass_chain(type_id), self._ancestors_of(type_id), declared
+        )
 
     def _inherited_member_type(self, member_id: str, from_file: str) -> bool:
         """Whether *member_id* is a type a subclass written in *from_file* inherits.

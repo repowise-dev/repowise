@@ -12,8 +12,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import cache
 from types import MappingProxyType
+from typing import TypeVar
 
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
+from .heritage_resolver import inherited_declaration
 from .language_data import get_builtin_types
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CSHARP_INTEGER_CONSTANT, CallSite, ParsedFile, Symbol
@@ -51,6 +53,34 @@ def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> in
     if argument_count > most:
         return None
     return 0 if fewest == most else 1
+
+
+_Member = TypeVar("_Member")
+
+
+def first_phase(
+    members: Iterable[tuple[_Member, tuple[int, int | None] | None]],
+    argument_count: int | None,
+    refuses: Callable[[_Member, int], bool] | None = None,
+) -> tuple[int | None, list[_Member]]:
+    """The first phase (:func:`_overload_phase`) with a member that takes a call of
+    *argument_count* arguments, and the members that take it there.
+
+    A member whose range is unread may take any count, so none is chosen.
+    """
+    members = list(members)
+    ranged = [(member, admitted) for member, admitted in members if admitted is not None]
+    if argument_count is None or len(ranged) < len(members):
+        return None, []
+    phases: dict[int, list[_Member]] = defaultdict(list)
+    for member, admitted in ranged:
+        if refuses is not None and refuses(member, argument_count):
+            continue
+        phase = _overload_phase(admitted, argument_count)
+        if phase is not None:
+            phases[phase].append(member)
+    phase = min(phases, default=None)
+    return phase, phases[phase] if phase is not None else []
 
 
 _ArgumentTypes = tuple[str | None, ...] | None
@@ -1168,17 +1198,11 @@ class OverloadSelectionMixin:
         """
         class_id = self._caller_class_id(resolved.callee_id)
         name = self._symbols_by_id[resolved.callee_id].name
-        chain = tuple(self._superclass_chain(class_id))
-        for ancestor in chain:
-            target = self._taker_in(ancestor, name, call)
-            if target is not None:
-                return target
-        takers = {
-            self._taker_in(ancestor, name, call)
-            for ancestor in self._ancestors_of(class_id)
-            if ancestor not in chain
-        } - {None}
-        return takers.pop() if len(takers) == 1 else None
+        return inherited_declaration(
+            self._superclass_chain(class_id),
+            self._ancestors_of(class_id),
+            lambda ancestor: self._taker_in(ancestor, name, call),
+        )
 
     def _taker_in(self, type_id: str, name: str, call: CallSite) -> str | None:
         """The member of *type_id*'s own *name* overloads that takes *call*, or None."""
@@ -1253,23 +1277,13 @@ class OverloadSelectionMixin:
 
         A member whose range is unread may take any count, so none is chosen.
         """
-        members = list(members)
-        if argument_count is None or any(admitted is None for _, admitted in members):
-            return []
-        members = [
-            (member, admitted)
-            for member, admitted in members
-            if not _refuses_without_va_list(
-                self._symbols_by_id[member], argument_count, argument_types
-            )
-        ]
-        phases: dict[int, list[str]] = defaultdict(list)
-        for member, admitted in members:
-            phase = _overload_phase(admitted, argument_count)
-            if phase is not None:
-                phases[phase].append(member)
-        phase = min(phases, default=None)
-        found = phases[phase] if phases else []
+        phase, found = first_phase(
+            members,
+            argument_count,
+            lambda member, count: _refuses_without_va_list(
+                self._symbols_by_id[member], count, argument_types
+            ),
+        )
         return self._typed_tie_break(found, argument_types, expanded=phase == 2)
 
     def _typed_tie_break(

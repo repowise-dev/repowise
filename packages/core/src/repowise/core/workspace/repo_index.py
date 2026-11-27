@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.build_units import BuildUnitIndex
+from repowise.core.ingestion.models import HERITAGE_EDGE_TYPES
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from repowise.core.ingestion.external_calls import ExternalCallSite
 
 _log = logging.getLogger("repowise.workspace.repo_index")
 
@@ -108,6 +110,8 @@ class RepoIndex:
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
         self._build_units: BuildUnitIndex | None = None
+        self._call_sites: list[ExternalCallSite] | None = None
+        self._supertypes: dict[str, list[str]] = {}
         self._origins: Mapping[str, str] | None = None
 
     @classmethod
@@ -218,6 +222,24 @@ class RepoIndex:
                 )
             )
         self._build_units = await load_build_units(self._session, repo_id)
+        heritage = await self._session.execute(
+            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repo_id,
+                GraphEdge.edge_type.in_(HERITAGE_EDGE_TYPES),
+            )
+        )
+        for child, parent in heritage:
+            self._supertypes.setdefault(child, []).append(parent)
+        await self._load_call_sites(repo_id)
+
+    async def _load_call_sites(self, repo_id: str) -> None:
+        from repowise.core.persistence.crud.external_call_sites import (
+            external_call_sites_complete,
+            list_external_call_sites,
+        )
+
+        if await external_call_sites_complete(self._session, repo_id):
+            self._call_sites = await list_external_call_sites(self._session, repo_id)
 
     # -- Public API --------------------------------------------------------
 
@@ -309,6 +331,14 @@ class RepoIndex:
     def external_import_edges(self) -> list[ExternalImport]:
         """Every ``imports`` edge leaving the repo, with the names it consumes."""
         return self._externals
+
+    def external_call_sites(self) -> list[ExternalCallSite] | None:
+        """Every proven call from the repo into a package, or None when stored rows are partial."""
+        return self._call_sites
+
+    def supertypes(self, symbol_id: str) -> Sequence[str]:
+        """The types in the repo that the type *symbol_id* extends or implements."""
+        return self._supertypes.get(symbol_id, ())
 
     def public_symbols(self) -> list[IndexedSymbol]:
         """Symbols ingestion marked public, across the whole repo."""

@@ -270,16 +270,20 @@ A symbol is exported by its full name (`com.acme.lib.Order.Builder.build`) when 
 every type around it are public; a member of an anonymous or local class is not.
 Providers are functions, methods and types. Overloads share one contract.
 
-An import names a package, not an artifact. It joins a module that has the package
-and declares the first name after it. Where several modules declare that name, it
-joins those the importing module depends on, read from the poms of the workspace
-without Maven, or all of them where it depends on none or is built by Gradle. An
-import consumes the exports its target passes through and those under it: `import
-a.b.Order.Builder;` consumes `Order`, `Order.Builder` and its members. Static
-imports, Kotlin member imports, companion objects and the `UtilsKt` class of a
-Kotlin file are read the same way. A wildcard import consumes nothing and is
-counted in `code_wildcard_imports`; an import whose target is no export, such as a
-constant, is counted in `code_unresolved_imports`.
+An import consumes the exports on its path and under it, in the module that has its
+package and declares the first name after it. Where several modules declare that name,
+it joins those the importing module depends on in the workspace poms, or all of them
+where it depends on none or is built by Gradle. Counted: `code_wildcard_imports`
+(consumes nothing), `code_unresolved_imports` (no export, such as a constant).
+
+A Java or Kotlin call into a published package consumes the member it calls. An
+inherited method is the export of the supertype that declares it, and nothing where
+that type is not exported. In other ecosystems a call consumes the export its path
+names; a call into a submodule, a subpath or a default export names none. Counted:
+`code_unresolved_calls` (no export reached), `code_call_sites_unknown` (a repository
+whose calls are not all recorded, such as one with a Vue or C# file that imports the
+package: unknown, never "not called"). `meta.overloads` names the overloads the number
+of arguments selects; argument types are not read.
 
 The dead-code `public_api` flag has its own publish rule. Only the removal of a Java
 or Kotlin symbol is reported, not a changed parameter.
