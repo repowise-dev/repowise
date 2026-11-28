@@ -177,10 +177,12 @@ def _enclosing_paren(content: str, before: int) -> int:
     """Index of the `(` that opens the call *before* is inside, or -1.
 
     Walks backwards from *before* over balanced ``)``/``(`` pairs, so the first
-    unmatched ``(`` met is the immediately-enclosing call's own.
+    unmatched ``(`` met is the immediately-enclosing call's own. The scan stops
+    after ``_CALLEE_WINDOW`` characters: a truly enclosing call is nearby, and
+    a boundless walk is quadratic on long call chains.
     """
     depth = 0
-    for i in range(before - 1, -1, -1):
+    for i in range(before - 1, max(-1, before - 1 - _CALLEE_WINDOW), -1):
         c = content[i]
         if c == ")":
             depth += 1
@@ -259,6 +261,17 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
             if _callee(content, head2.start(1), head2.end(1)) in clients:
                 continue
             if clients and _receiver(content, head2.start(1)) in clients:
+                continue
+            # The outer call's options carry the verb when there are any:
+            # `request(withQuery('/x'), { method: 'POST' })` is a POST.
+            method = _options_method(content, outer)
+            # The factory skip applies to the adopted callee too:
+            # `createUsersApi(withPrefix('/api/v1'))` still only builds.
+            if (
+                _FACTORY_NAME_RE.search(callee2)
+                and not method
+                and _bare_prefix(m.group(1))
+            ):
                 continue
             head, callee = head2, callee2
         elif _FACTORY_NAME_RE.search(callee) and not method and _bare_prefix(m.group(1)):

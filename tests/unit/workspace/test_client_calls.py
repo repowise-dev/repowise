@@ -594,6 +594,19 @@ class TestWrapperDetectionGates:
         (row,) = wrapper_calls(content, frozenset())
         assert row.method == "POST"
 
+    def test_outer_call_options_set_the_method(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "request(withQuery('/x', { a: 1 }), { method: 'POST' });"
+        (row,) = wrapper_calls(content, frozenset())
+        assert row.callee == "request"
+        assert row.method == "POST"
+
+    def test_an_http_sounding_factory_adopted_outward_is_not_a_call(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        assert list(wrapper_calls("createUsersApi(withPrefix('/api/v1'))", frozenset())) == []
+
     def test_a_make_call_with_a_path_parameter_and_query_still_reads(self):
         from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
 
