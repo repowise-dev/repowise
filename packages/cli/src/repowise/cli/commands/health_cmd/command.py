@@ -776,24 +776,14 @@ def _render_findings_table(findings: list[Any]) -> None:
         console.print(f"[dim]{line}[/dim]")
 
 
-def _recompute_report(
-    repo_path: Path, *, persist: bool, status: Any = None
-) -> tuple[Any, set[str], dict[str, str]]:
-    """Analyze the working tree in-process: ``(report, hotspot paths, language by path)``.
+def _recompute_index(repo_path: Path, status: Any = None) -> tuple[bool, Path | None]:
+    """``(own_index, index_root)`` for a recompute: whether *repo_path* has an
+    index of its own, and the index its stored inputs are read from.
 
-    ``persist`` writes the result to the index, as ``init`` would, so the
-    dashboard, MCP tools and ``repowise status`` see the same numbers.
-
-    Only a checkout with its own index is written to: the result and the
-    analysis caches go under its ``.repowise/``. A linked worktree without one
-    reads its stored inputs (coverage) from the main checkout's index, as the
-    hooks and MCP do, and writes nothing; any other checkout without an index
-    is analyzed without stored inputs. Neither gets a ``.repowise/``, which
-    would read as an index of its own from then on.
+    A linked worktree without one reads its main checkout's index; any other
+    checkout without one has none. Says which on *status*, when given.
     """
     from repowise.cli._helpers.paths import borrowed_index_base
-    from repowise.core.analysis.communities import file_community_labels
-    from repowise.core.analysis.health import HealthAnalyzer
     from repowise.core.persistence.database import has_db_store
 
     own_index = has_db_store(repo_path)
@@ -809,7 +799,28 @@ def _recompute_report(
                 "[dim]No index here, so the analysis has no stored coverage and is "
                 "not saved. Run `repowise init` to keep it.[/dim]"
             )
+    return own_index, index_root
 
+
+def _recompute_report(
+    repo_path: Path, *, persist: bool, status: Any = None
+) -> tuple[Any, set[str], dict[str, str]]:
+    """Analyze the working tree in-process: ``(report, hotspot paths, language by path)``.
+
+    ``persist`` writes the result to the index, as ``init`` would, so the
+    dashboard, MCP tools and ``repowise status`` see the same numbers.
+
+    Only a checkout with its own index is written to: the result and the
+    analysis caches go under its ``.repowise/``. A linked worktree without one
+    reads its stored inputs (coverage) from the main checkout's index, as the
+    hooks and MCP do, and writes nothing; any other checkout without an index
+    is analyzed without stored inputs. Neither gets a ``.repowise/``, which
+    would read as an index of its own from then on.
+    """
+    from repowise.core.analysis.communities import file_community_labels
+    from repowise.core.analysis.health import HealthAnalyzer
+
+    own_index, index_root = _recompute_index(repo_path, status)
     graph_builder, parsed_files = _parse_tree(repo_path)
     git_meta_map: dict = {}
     try:
