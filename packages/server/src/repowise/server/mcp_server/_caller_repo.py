@@ -3,8 +3,9 @@
 One shared HTTP daemon serves clients from many member repos. A call without
 ``repo`` answers about, in order: the member the streamable-HTTP server URL's
 ``?repo=`` names, the member the client's MCP roots name, else the configured
-default, and then ``_meta.default_repo_note`` says so. A stdio server needs
-none of this: each client launches its own, and its default is its member.
+default, and then ``_meta.default_repo_note`` says so on a shared HTTP daemon.
+A stdio server is launched per client, so its default is already the client's
+member; roots still win there, with no note.
 """
 
 from __future__ import annotations
@@ -84,8 +85,12 @@ async def caller_binding(request_context: Any, registry: Any) -> Binding:
     if value:
         try:
             alias = registry.resolve_repo_param(value)
-        except ValueError as exc:
-            raise ToolError(f"Fix the server URL's ?repo=: {exc}") from None
+        except ValueError:
+            # No alias list: before the auth check it would show a scoped token every repo.
+            raise ToolError(
+                f"Fix the server URL's ?repo=: '{value}' is not a repo in the server's "
+                ".repowise-workspace.yaml."
+            ) from None
         if not isinstance(alias, str):
             raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
         return Binding(alias, _other_checkout(registry, value, alias))

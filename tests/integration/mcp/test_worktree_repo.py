@@ -286,10 +286,15 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
         (in_other,) = asyncio.run(
             _call(repo, [("get_context", {"targets": ["x.py"]})], workspace=True, roots=[other])
         )
-        by_root, routed, repos = asyncio.run(
+        by_root, routed, repos, risk = asyncio.run(
             _call(
                 repo,
-                [calc, ("get_context", {"targets": ["other:x.py"]}), ("list_repos", {})],
+                [
+                    calc,
+                    ("get_context", {"targets": ["other:x.py"]}),
+                    ("list_repos", {}),
+                    ("get_risk", {"targets": ["repo:pkg/calc.py"]}),
+                ],
                 workspace=True,
                 roots=[wt],
             )
@@ -308,3 +313,5 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
     # a response about another repo, or about none.
     assert "served_checkout" not in routed["_meta"], routed
     assert "served_checkout" not in repos.get("_meta", {}), repos
+    # A routed alias:path for the caller's own member reaches its worktree in every tool.
+    assert _same(risk["_meta"]["served_checkout"], repo), risk

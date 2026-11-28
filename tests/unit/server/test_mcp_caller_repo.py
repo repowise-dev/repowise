@@ -115,8 +115,9 @@ async def test_the_url_repo_beats_roots_and_an_unknown_one_is_refused(registry, 
     binding = await _caller_repo.caller_binding(_context(session, {"repo": "backend"}), registry)
     assert binding == _caller_repo.Binding("backend")
     assert session.calls == 0
-    with pytest.raises(ToolError, match=r"server URL's \?repo=.*backend.*frontend"):
+    with pytest.raises(ToolError, match=r"server URL's \?repo=: 'nope'") as refused:
         await _caller_repo.caller_binding(_context(session, {"repo": "nope"}), registry)
+    assert "backend" not in str(refused.value)  # a scoped token must not learn the aliases
     with pytest.raises(ToolError, match="not 'all'"):
         await _caller_repo.caller_binding(_context(session, {"repo": "all"}), registry)
 

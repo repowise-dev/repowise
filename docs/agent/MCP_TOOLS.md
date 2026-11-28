@@ -574,7 +574,7 @@ A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo 
 2. the repo the client's MCP roots name; a root in a git worktree is served like `repo=<that path>`;
 3. the default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why (no roots, no root in the workspace, roots unanswered, or roots spanning several repos, where the first wins).
 
-A stdio server needs none of this: each client launches its own, and its default is the repo it was started in.
+A stdio server is launched per client, so its default is the repo it was started in; the client's roots still take precedence there, without a note.
 
 | Tool | `repo="all"` |
 |------|--------------|

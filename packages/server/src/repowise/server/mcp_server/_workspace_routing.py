@@ -108,6 +108,17 @@ def needs_routing(routes: list[Route] | None) -> bool:
     return routes is not None and any(r.routed or r.missed or r.repo is None for r in routes)
 
 
+def repo_arg(alias: str) -> str:
+    """The ``repo=`` value that serves routed *alias*: the caller's worktree for its own member.
+
+    The bare alias would serve the member's main checkout, not the worktree.
+    """
+    binding = _caller_repo.current()
+    if binding is not None and binding.checkout is not None and alias == binding.alias:
+        return str(binding.checkout)
+    return alias
+
+
 def single_repo(routes: list[Route]) -> str | None:
     """The one repo every route resolved to, or None."""
     repos = {r.repo for r in routes}
@@ -240,14 +251,6 @@ async def run_grouped(
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()
     }
     federation = Federation(aliases=list(groups), check_freshness=False)
-    binding = _caller_repo.current()
-
-    def repo_arg(alias: str) -> str:
-        # The bare alias would serve the member's main checkout, not the caller's worktree.
-        if binding is not None and binding.checkout is not None and alias == binding.alias:
-            return str(binding.checkout)
-        return alias
-
     outcomes = await federation.run(lambda ctx: call(repo_arg(ctx.alias), local_targets[ctx.alias]))
     results: dict[str, dict[str, Any]] = {ctx.alias: result for ctx, result in outcomes}
 

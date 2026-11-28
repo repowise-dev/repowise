@@ -24,6 +24,7 @@ from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
     other_repo_roots,
+    repo_arg,
     route_targets,
 )
 
@@ -77,7 +78,11 @@ async def _routed_read(
     if route.repo is None:
         return {"symbol_id": symbol_id, **route.card(), "_meta": _build_meta()}
     routed = await get_symbol(
-        route.local, context_lines=context_lines, repo=route.repo, query=query, depth=depth
+        route.local,
+        context_lines=context_lines,
+        repo=repo_arg(route.repo),
+        query=query,
+        depth=depth,
     )
     if route.routed:
         routed = {"repo": route.repo, **routed}
