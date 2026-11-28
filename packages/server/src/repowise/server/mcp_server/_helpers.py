@@ -279,10 +279,7 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
 
     # Workspace mode — resolve via registry
     if repo is None:
-        _checkout.note_default()
-        binding = _caller_repo.current()
-        if binding is not None and binding.checkout is not None:
-            repo = str(binding.checkout)  # the caller's worktree, served like repo=<that path>
+        repo = _caller_repo.repo_less_repo()
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(

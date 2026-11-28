@@ -160,6 +160,19 @@ def _other_checkout(registry: Any, path: str, alias: str) -> Path | None:
     return matched[1].checkout
 
 
+def repo_less_repo() -> str | None:
+    """The ``repo`` a repo-less call resolves: the caller's worktree, else None (the default).
+
+    Records that the call used its default, for :func:`note_meta`.
+    """
+    from repowise.server.mcp_server import _checkout
+
+    _checkout.note_default()
+    binding = _binding.get()
+    # The worktree path is served like an explicit repo=<that path>.
+    return str(binding.checkout) if binding is not None and binding.checkout is not None else None
+
+
 def note_meta() -> dict[str, str]:
     """``default_repo_note`` when this call answered a repo-less call by fallback."""
     from repowise.server.mcp_server import _checkout, _state
