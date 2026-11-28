@@ -153,6 +153,11 @@ def resolve_jvm_same_package_refs(
         # Files sharing a build unit always link.
         if ref_units & dec_units:
             return True
+        # A referencing unit that reaches one of the declaring file's
+        # units can see the declaring file (e.g. the file is also owned
+        # by a downstream unit), so the edge stays.
+        if any(transitive_deps(ref) & dec_units for ref in ref_units):
+            return True
         for unit in dec_units:
             for ref in transitive_deps(unit) & ref_units:
                 if unit not in transitive_deps(ref):

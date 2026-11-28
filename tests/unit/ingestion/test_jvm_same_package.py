@@ -375,6 +375,37 @@ class TestSamePackageBuildUnits:
         assert graph.has_edge(self.APP, self.COMMON)
         assert graph.has_edge(self.COMMON, self.APP)
 
+    def test_referencing_unit_reaches_declaring_owner_keeps_edge(self, tmp_path: Path) -> None:
+        # F is owned by a and b, G sits in x, x depends on a and b
+        # depends on x: b can see x, so the edge from F to G stays even
+        # though b (a declaring owner) is downstream of x.
+        a = BuildUnit(
+            id="gradle::a", ecosystem="gradle", name="a",
+            root="a", manifest="settings.gradle.kts", source="gradle",
+        )
+        b = BuildUnit(
+            id="gradle::b", ecosystem="gradle", name="b",
+            root="b", manifest="settings.gradle.kts", source="gradle",
+            deps=("gradle::x",),
+        )
+        x = BuildUnit(
+            id="gradle::x", ecosystem="gradle", name="x",
+            root="x", manifest="settings.gradle.kts", source="gradle",
+            deps=("gradle::a",),
+        )
+        units = BuildUnitIndex(
+            units={u.id: u for u in (a, b, x)},
+            file_owners={
+                self.APP: ("gradle::a", "gradle::b"),
+                self.COMMON: ("gradle::x",),
+            },
+        )
+        graph, index, texts = _setup(tmp_path, self.FILES)
+        added = resolve_jvm_same_package_refs(graph, index, texts, build_units=units)
+        assert added == 2
+        assert graph.has_edge(self.COMMON, self.APP)
+        assert graph.has_edge(self.APP, self.COMMON)
+
     def test_file_without_unit_keeps_edges(self, tmp_path: Path) -> None:
         # No file_owners rows: every candidate edge is kept, as before.
         units = BuildUnitIndex(
