@@ -107,7 +107,9 @@ def note_match(match: CheckoutMatch | None, indexed: Path) -> bool:
 
 # Worktree indexes opened on request. Each is a one-repo registry, so loading,
 # vector-store readiness and disposal are the workspace code paths.
-_OWN_MAX = 2
+# Sized for the worktrees one shared daemon serves at once: repo-less calls from
+# clients rooted in indexed worktrees land here, and a smaller cap thrashes.
+_OWN_MAX = 8
 _own: OrderedDict[str, Any] = OrderedDict()
 
 
