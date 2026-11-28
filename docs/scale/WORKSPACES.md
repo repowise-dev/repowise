@@ -578,7 +578,7 @@ Conformance and the cycle finder answer *per-relationship* questions (is this ed
 
 Workspace init registers the MCP server with your editors (skip with `--no-editor-setup`). The MCP server is workspace-aware:
 
-- **Default repo context**, a query without `repo` goes to the repo the client works in (read from its MCP roots), else the primary repo
+- **Default repo context**, a query without `repo` goes to the repo the client works in, else the primary repo. With stdio each client launches its own server, started in its project, so this just works. One shared HTTP daemon serving several projects learns each client's repo from its server URL: register `http://host:7338/mcp?repo=<alias>` per project (streamable HTTP only; SSE cannot carry it). Without `?repo=`, the daemon reads the client's MCP roots, best effort: not every client sends them, and the MCP spec deprecates them. When it falls back to the primary repo, the response says so in `_meta.default_repo_note`
 - **Target routing**, `get_context`, `get_symbol`, `get_risk` and `get_health` send a path that only another repo has to that repo, and accept `<alias>:<path>` targets ([details](../agent/MCP_TOOLS.md#workspace-mode))
 - **Cross-repo context**, single-repo tools add co-change and contract evidence from the other repos
 - **Repo parameter**, most tools accept an optional `repo` parameter to target a specific repo. Four also accept `"all"` to query across the workspace: `get_overview` (the cross-repo topology), `search_codebase` (results from every repo), `get_dead_code` (findings from every repo) and `get_why` with a query (decisions from every repo). The other tools answer about one repo at a time; see [MCP_TOOLS.md](../agent/MCP_TOOLS.md#workspace-mode)

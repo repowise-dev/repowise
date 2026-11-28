@@ -41,7 +41,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _caller_repo, _state
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._query_shape import _LINE_SUFFIX_RE, _is_path
 
@@ -240,7 +240,15 @@ async def run_grouped(
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()
     }
     federation = Federation(aliases=list(groups), check_freshness=False)
-    outcomes = await federation.run(lambda ctx: call(ctx.alias, local_targets[ctx.alias]))
+    binding = _caller_repo.current()
+
+    def repo_arg(alias: str) -> str:
+        # The bare alias would serve the member's main checkout, not the caller's worktree.
+        if binding is not None and binding.checkout is not None and alias == binding.alias:
+            return str(binding.checkout)
+        return alias
+
+    outcomes = await federation.run(lambda ctx: call(repo_arg(ctx.alias), local_targets[ctx.alias]))
     results: dict[str, dict[str, Any]] = {ctx.alias: result for ctx, result in outcomes}
 
     default = _state._registry.get_default_alias() if _state._registry is not None else None
@@ -289,7 +297,13 @@ def _repo_roots() -> dict[str, Path]:
     if registry is None:
         return {}
     base = Path(registry.workspace_root)
-    return {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    roots = {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    binding = _caller_repo.current()
+    # The caller's worktree stands in for its member's checkout, so paths are
+    # checked where the caller works; one into the member's main checkout no longer routes.
+    if binding is not None and binding.checkout is not None and binding.alias in roots:
+        roots[binding.alias] = binding.checkout
+    return roots
 
 
 def _route_one(target: str, roots: dict[str, Path], default: str, paths_only: bool) -> Route:

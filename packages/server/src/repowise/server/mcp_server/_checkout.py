@@ -36,6 +36,7 @@ class CallerCheckout:
 
 class _Slot:
     value: CallerCheckout | None = None
+    default_used: bool = False  # a repo-less call resolved to the default repo
 
 
 # One slot per tool call, opened by the middleware. A mutable slot, so a
@@ -67,6 +68,17 @@ def close_call(token: Any) -> None:
 def current() -> CallerCheckout | None:
     slot = _SLOT.get()
     return slot.value if slot is not None else None
+
+
+def note_default() -> None:
+    slot = _SLOT.get()
+    if slot is not None:
+        slot.default_used = True
+
+
+def default_used() -> bool:
+    slot = _SLOT.get()
+    return slot is not None and slot.default_used
 
 
 def _note(value: CallerCheckout | None) -> None:

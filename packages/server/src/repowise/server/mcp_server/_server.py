@@ -40,7 +40,7 @@ from repowise.core.providers.embedding.caching import CachingEmbedder
 from repowise.core.providers.embedding.registry import install_spec
 from repowise.core.registry.instructions import server_instructions
 from repowise.server import __version__
-from repowise.server.mcp_server import _code_drift, _state
+from repowise.server.mcp_server import _caller_repo, _code_drift, _state
 from repowise.server.mcp_server._checkout import close_own_index_contexts
 from repowise.server.mcp_server._transport import (
     CLIENT_CLOSED,
@@ -873,18 +873,19 @@ class _RepowiseMCP(FastMCP):
         from repowise.server.mcp_server import _warmup
 
         _warmup.call_started()
-        alias = None
+        binding = None
         if _state._registry is not None:
-            from repowise.server.mcp_server._caller_repo import session_alias
-
             with contextlib.suppress(LookupError):  # no request in flight
-                request = self._mcp_server.request_context
-                alias = await session_alias(request.session, request.request_id, _state._registry)
+                binding = await _caller_repo.caller_binding(
+                    self._mcp_server.request_context, _state._registry
+                )
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
-        reset_alias = caller_alias.set(alias)
+        reset_alias = caller_alias.set(binding.alias if binding is not None else None)
+        reset_binding = _caller_repo.bind(binding)
         try:
             return await self._authorized_call(name, arguments)
         finally:
+            _caller_repo.unbind(reset_binding)
             caller_alias.reset(reset_alias)
 
     async def _authorized_call(self, name: str, arguments: dict[str, Any]):
@@ -918,6 +919,9 @@ mcp = _RepowiseMCP(
     "repowise",
     instructions=server_instructions(None),
     lifespan=_lifespan,
+)
+mcp._mcp_server.notification_handlers[mcp_types.RootsListChangedNotification] = (
+    _caller_repo.roots_changed
 )
 
 #: The instructions one session's client reads, by its agent slug. Set with

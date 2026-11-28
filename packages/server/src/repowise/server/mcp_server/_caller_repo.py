@@ -1,7 +1,10 @@
-"""The workspace member an MCP session works in, read from its client roots (#6468).
+"""The workspace member a repo-less MCP call answers about (#6468).
 
-One workspace daemon serves clients from many member repos. A tool call that
-omits ``repo`` should answer about the caller's repo, not the configured default.
+One shared HTTP daemon serves clients from many member repos. A call without
+``repo`` answers about, in order: the member the streamable-HTTP server URL's
+``?repo=`` names, the member the client's MCP roots name, else the configured
+default, and then ``_meta.default_repo_note`` says so. A stdio server needs
+none of this: each client launches its own, and its default is its member.
 """
 
 from __future__ import annotations
@@ -9,54 +12,124 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
-
-from mcp.shared.message import ServerMessageMetadata
-from mcp.types import (
-    ClientCapabilities,
-    ListRootsRequest,
-    ListRootsResult,
-    RootsCapability,
-    ServerRequest,
-)
 
 _log = logging.getLogger("repowise.mcp")
 
 _ROOTS_TIMEOUT_S = 2.0
 
-# shortcut: ignores notifications/roots/list_changed; upgrade if clients re-root mid-session
-_session_aliases: weakref.WeakKeyDictionary[Any, str | None] = weakref.WeakKeyDictionary()
+
+@dataclass(frozen=True)
+class Binding:
+    """Who a repo-less call answers about.
+
+    ``alias`` None is the configured default. ``checkout`` is the caller's other
+    git worktree of the member, None for the member's own checkout. ``reason``
+    says why the answer may not be the caller's repo; it is set only where a
+    note helps (a shared daemon serving several members).
+    """
+
+    alias: str | None
+    checkout: Path | None = None
+    reason: str | None = None
 
 
-async def session_alias(session: Any, request_id: Any, registry: Any) -> str | None:
-    """The member alias the session's first mappable ``file://`` root names, else None."""
-    try:
-        return _session_aliases[session]
-    except KeyError:
-        pass
-    alias = None
-    # A stateless HTTP session has no client params, so this is False there.
-    if session.check_client_capability(ClientCapabilities(roots=RootsCapability())):
+_binding: ContextVar[Binding | None] = ContextVar("_repowise_caller_binding", default=None)
+
+
+def current() -> Binding | None:
+    return _binding.get()
+
+
+def bind(binding: Binding | None) -> Any:
+    """Bind the call's binding; returns the token for :func:`unbind`."""
+    return _binding.set(binding)
+
+
+def unbind(token: Any) -> None:
+    _binding.reset(token)
+
+
+# The list_changed handler gets no session, so a change re-asks every session:
+# an entry cached under an older generation is a miss.
+_generation = 0
+_session_bindings: weakref.WeakKeyDictionary[Any, tuple[int, Binding]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def roots_changed(_notification: Any) -> None:
+    global _generation
+    _generation += 1
+
+
+async def caller_binding(request_context: Any, registry: Any) -> Binding:
+    """The binding for the tool call in *request_context*.
+
+    Raises ``ToolError`` for a ``?repo=`` that names no member: a server URL
+    mistake must not quietly answer about another repo.
+    """
+    from mcp.server.fastmcp.exceptions import ToolError  # lazy: _meta imports this module
+
+    request = request_context.request
+    # stdio has no request, and its default is already the member it was launched for.
+    shared = request is not None and len(registry.get_all_aliases()) > 1
+    query = getattr(request, "query_params", None)
+    value = query.get("repo") if query is not None else None
+    if value:
         try:
-            # Tied to the tool call, so streamable HTTP sends it on that call's
-            # stream; session.list_roots() would need the client's optional GET stream.
-            ask = session.send_request(
-                ServerRequest(ListRootsRequest()),
-                ListRootsResult,
-                metadata=ServerMessageMetadata(related_request_id=request_id),
-            )
-            result = await asyncio.wait_for(ask, _ROOTS_TIMEOUT_S)
-            alias = _first_member(result.roots, registry)
-        except Exception:  # a client that can't answer keeps the configured default
-            _log.debug("repowise MCP: could not read client roots", exc_info=True)
-    _session_aliases[session] = alias
-    return alias
+            alias = registry.resolve_repo_param(value)
+        except ValueError as exc:
+            raise ToolError(f"Fix the server URL's ?repo=: {exc}") from None
+        if not isinstance(alias, str):
+            raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
+        return Binding(alias, _other_checkout(registry, value, alias))
+    session = request_context.session
+    generation = _generation
+    cached = _session_bindings.get(session)
+    if cached is not None and cached[0] == generation:
+        return cached[1]
+    binding = await _roots_binding(session, request_context.request_id, registry, shared)
+    # Stored under the generation it started in, so a change during the ask still misses.
+    _session_bindings[session] = (generation, binding)
+    return binding
 
 
-def _first_member(roots: Any, registry: Any) -> str | None:
-    for root in roots:
+async def _roots_binding(session: Any, request_id: Any, registry: Any, shared: bool) -> Binding:
+    from mcp.shared.message import ServerMessageMetadata
+    from mcp.types import (
+        ClientCapabilities,
+        ListRootsRequest,
+        ListRootsResult,
+        RootsCapability,
+        ServerRequest,
+    )
+
+    def fallback(reason: str) -> Binding:
+        return Binding(None, reason=reason if shared else None)
+
+    # A stateless HTTP session (and protocol 2026-07-28) has no client params, so this is False.
+    if not session.check_client_capability(ClientCapabilities(roots=RootsCapability())):
+        return fallback("the client declares no MCP roots")
+    try:
+        # Tied to the tool call, so streamable HTTP sends it on that call's
+        # stream; session.list_roots() would need the client's optional GET stream.
+        ask = session.send_request(
+            ServerRequest(ListRootsRequest()),
+            ListRootsResult,
+            metadata=ServerMessageMetadata(related_request_id=request_id),
+        )
+        result = await asyncio.wait_for(ask, _ROOTS_TIMEOUT_S)
+    except Exception:
+        _log.debug("repowise MCP: could not read client roots", exc_info=True)
+        return fallback("the client did not answer roots/list")
+    members: dict[str, str] = {}
+    for root in result.roots:
         # The MCP schema makes every root a file:// URI.
         path = url2pathname(urlparse(str(root.uri)).path)
         try:
@@ -64,5 +137,38 @@ def _first_member(roots: Any, registry: Any) -> str | None:
         except ValueError:
             continue
         if isinstance(alias, str):
-            return alias
-    return None
+            members.setdefault(alias, path)
+    if not members:
+        return fallback("no client root is inside a workspace repo")
+    alias, path = next(iter(members.items()))
+    reason = None
+    if shared and len(members) > 1:
+        reason = f"the client roots span {', '.join(members)} and the first was used"
+    return Binding(alias, _other_checkout(registry, path, alias), reason)
+
+
+def _other_checkout(registry: Any, path: str, alias: str) -> Path | None:
+    """*path*'s worktree of *alias* when it is not the indexed checkout, else None."""
+    matched = registry.match_checkout(path)
+    if matched is None or matched[0] != alias or matched[1].same_checkout:
+        return None
+    return matched[1].checkout
+
+
+def note_meta() -> dict[str, str]:
+    """``default_repo_note`` when this call answered a repo-less call by fallback."""
+    from repowise.server.mcp_server import _checkout, _state
+
+    binding = _binding.get()
+    registry = _state._registry
+    if binding is None or binding.reason is None or registry is None:
+        return {}
+    if not _checkout.default_used():
+        return {}
+    return {
+        "default_repo_note": (
+            f"Answered about '{registry.get_default_alias()}' because {binding.reason}. "
+            "For another repo pass repo=<alias>, or add ?repo=<alias> to the "
+            "streamable-HTTP server URL."
+        )
+    }
