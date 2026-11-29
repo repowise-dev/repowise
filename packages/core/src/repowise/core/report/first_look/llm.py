@@ -107,7 +107,7 @@ _SPACE_BEFORE_MARK = re.compile(r"\s+([,.;:!?])(?=\s|$)")
 # An intro that describes its section ("The hygiene section has 2 items")
 # instead of saying what it found.
 _SELF_DESCRIBING = re.compile(
-    r"\bsection (?:has|holds|contains|lists|includes|covers|shows)\b", re.IGNORECASE
+    r"\bsection (?:has|holds|contains|lists|includes)\b", re.IGNORECASE
 )
 
 

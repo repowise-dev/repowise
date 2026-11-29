@@ -10,14 +10,8 @@ import { renderActionTitle as inline } from "../../overview/next-actions";
 import { BUTTON } from "./controls";
 import { FIRST_LOOK_COPY_EN, type FirstLookCopy } from "./copy";
 import { ItemPlace } from "./first-look-report";
-import { progress } from "./living";
+import { progress, startHereItems } from "./living";
 import type { LinkLike } from "./sections";
-
-/** The report's "Start here" items, in its order: `report.top`, which core picks from open items. */
-export function startHereItems(report: FirstLookLivingReport): FirstLookLivingItem[] {
-  const byId = new Map(report.sections.flatMap((s) => s.items).map((i) => [i.id, i]));
-  return report.top.map((id) => byId.get(id)).filter((i): i is FirstLookLivingItem => i != null);
-}
 
 export interface StartHereBlockProps {
   report: FirstLookLivingReport;

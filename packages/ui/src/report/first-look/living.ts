@@ -35,7 +35,7 @@ export function progress(report: FirstLookLivingReport): Progress {
 /** The strip's number for a section: what the section counts, with its unit where it is a share. */
 export function stripValue(
   section: LivingSection,
-  countOf: (n: string, total: string) => string = (n, total) => `${n} of ${total}`,
+  countOf: (n: string, total: string) => string,
 ): string {
   const facts = section.facts;
   if (section.key === "tests" && typeof facts.line_pct === "number") return `${Math.round(facts.line_pct)}%`;
@@ -105,4 +105,10 @@ export function resolvedBySection(report: FirstLookLivingReport): Map<string, Fi
     out.set(item.section, list);
   }
   return out;
+}
+
+/** The report's "Start here" items, in its order: `report.top`, which core picks from open items. */
+export function startHereItems(report: FirstLookLivingReport): FirstLookLivingItem[] {
+  const byId = new Map(report.sections.flatMap((s) => s.items).map((i) => [i.id, i]));
+  return report.top.map((id) => byId.get(id)).filter((i): i is FirstLookLivingItem => i != null);
 }

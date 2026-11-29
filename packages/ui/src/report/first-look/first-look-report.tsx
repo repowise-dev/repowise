@@ -15,7 +15,7 @@ import { renderActionTitle as inline } from "../../overview/next-actions";
 import { ContourPattern } from "./contour-pattern";
 import { BUTTON, CONTROL, ShareMenu, copyLater, type ShareAction } from "./controls";
 import { FIRST_LOOK_COPY_EN, type FirstLookCopy } from "./copy";
-import { PAIRED, isClosed, progress, resolvedBySection, stripValue, type Progress } from "./living";
+import { PAIRED, isClosed, progress, resolvedBySection, startHereItems, stripValue, type Progress } from "./living";
 import {
   ReportSection,
   sectionHref,
@@ -575,8 +575,7 @@ export function ItemPlace({ item }: { item: FirstLookLivingItem }) {
 }
 
 function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy: FirstLookCopy; text: Text }) {
-  const byId = new Map(report.sections.flatMap((s) => s.items).map((i) => [i.id, i]));
-  const top = report.top.map((id) => byId.get(id)).filter((i): i is FirstLookLivingItem => i != null);
+  const top = startHereItems(report);
   if (!top.length) return null;
   return (
     <section aria-labelledby="fl-start" className="mt-[34px]">

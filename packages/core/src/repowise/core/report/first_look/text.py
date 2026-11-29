@@ -351,8 +351,12 @@ def _tests_intro(block: SectionBlock) -> str:
         parts.append(f"{_pct(f['line_pct'])} of lines")
     if f.get("branch_pct") is not None:
         parts.append(f"{_pct(f['branch_pct'])} of branches")
-    covered = " and ".join(parts) or "Coverage"
-    text = f"{covered} covered across {plural(int(f['files_measured']), 'measured file')}."
+    measured = plural(int(f["files_measured"]), "measured file")
+    text = (
+        f"{' and '.join(parts)} covered across {measured}."
+        if parts
+        else f"Coverage from {measured}."
+    )
     if f.get("partial"):
         text += " Some report paths did not map to files in the index."
     if block.items:
@@ -392,11 +396,12 @@ def _docs_intro(block: SectionBlock) -> str:
 def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
-    if accepted >= n:
-        head = f"{_num(n)} of the {_num(accepted)} accepted decisions govern"
-    else:
-        head = f"{plural(n, 'accepted decision')} {'governs' if n == 1 else 'govern'}"
-    text = f"{head} files that changed after they were accepted: {_num(n)} to review."
+    head = (
+        f"{_num(n)} of the {_num(accepted)} accepted decisions"
+        if accepted >= n
+        else plural(n, "accepted decision")
+    )
+    text = f"{head} to review: the files they govern changed after they were accepted."
     cap = section_cap(block.key)
     if n > cap:
         text += f" Check that each still holds, these {_num(cap)} first."
