@@ -447,6 +447,24 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
     return lowered_name.endswith(_MINIFIED_SUFFIXES) or _in_static_release_dir(dirs)
 
 
+# C and C++ trees shelve hand-copied libraries in a capitalised ``External/``,
+# ``Externals/`` or ``Contrib/`` at any depth, a library directory below it or
+# a single file in it (``TestFramework/External/stb_truetype.h``,
+# ``Demo/Contrib/fastlz/``), with or without a license file. The lower-case
+# names stay with the license rule below: a monorepo keeps its own libraries
+# and feature modules in ``libs/external/`` and ``src/contrib/``. Other
+# languages keep first-party wrappers in an ``External/`` too, so only C and C++
+# count. Ceiling: a C or C++ project that capitalises its own ``External/``
+# module reads as vendored.
+_PASCAL_LIBRARY_SHELVES = frozenset({"External", "Externals", "Contrib"})
+
+
+def _on_native_library_shelf(normalized: str, lowered_name: str) -> bool:
+    if not lowered_name.endswith(_deps_suffixes()):
+        return False
+    return not _PASCAL_LIBRARY_SHELVES.isdisjoint(normalized.split("/")[:-1])
+
+
 # A library unpacked under its release name in a static resource
 # (``staticresources/arbor-v0.92/``). Elsewhere a versioned folder is as often an
 # API version or the repository's own release. Ceiling: a team's own resource
@@ -1052,8 +1070,12 @@ def is_vendored_or_generated_path(path: str) -> bool:
     split = _split(path)
     if split is None:
         return False
-    _, name, dirs = split
-    return _is_generated_path(name, dirs) or _is_vendored_path(name.lower(), dirs)
+    normalized, name, dirs = split
+    return (
+        _is_generated_path(name, dirs)
+        or _is_vendored_path(name.lower(), dirs)
+        or _on_native_library_shelf(normalized, name.lower())
+    )
 
 
 def _is_migration(name: str, dirs: list[str]) -> bool:
@@ -1232,6 +1254,7 @@ def code_origin(
         return "generated"
     if (
         _is_vendored_path(name.lower(), dirs)
+        or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
     ):
