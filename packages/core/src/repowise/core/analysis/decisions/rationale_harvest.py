@@ -117,13 +117,27 @@ def _code_paths(root: Path, blobs: list[tuple[str, str]]) -> list[tuple[str, str
     ]
 
 
+#: Origins whose comments explain someone else's code or a tool's output, not a
+#: choice made in this repository: no row is served from them in either mode.
+_NOT_ITS_OWN = frozenset({"vendored", "generated"})
+
+
+def _origin(root: Path, path: str, text: str) -> str:
+    # *repo_root* lets a library copied under an ``external/`` or ``contrib/``
+    # shelf with its own license file read as vendored, as the index stores it.
+    return code_origin(path, text, repo_root=root)
+
+
 def _harvest_file(root: Path, path: str, blob: str) -> Entry | None:
     """The stored entry for one file under the resolved *root*, serving both modes."""
     text = _read_under(root, path)
     if text is None:
         return None
+    origin = _origin(root, path, text)
+    if origin in _NOT_ITS_OWN:
+        return blob, False, []
     ext = path.rsplit(".", 1)[-1].lower()
-    production = code_origin(path, text) == "production"
+    production = origin == "production"
     harvested = harvest_file_rationale(
         text, ext, max_per_file=_MAX_FILE_LINES, require_marker=False
     )
@@ -142,9 +156,12 @@ def _live_rows(root: Path, path: str, plain: bool) -> list[dict]:
     if text is None:
         return []
     ext = path.rsplit(".", 1)[-1].lower()
+    origin = _origin(root, path, text)
+    if origin in _NOT_ITS_OWN:
+        return []
     if not plain:
         harvested = harvest_file_rationale(text, ext)
-    elif code_origin(path, text) == "production":
+    elif origin == "production":
         harvested = harvest_file_rationale(
             text, ext, max_per_file=_MAX_FILE_LINES, require_marker=False
         )
@@ -241,7 +258,8 @@ def harvest_repo_rationale(repo_root: Path, plain: bool = False) -> list[dict]:
     Marker mode keeps a file's strongest three comments that carry a causal
     marker, docstrings skipped: the bar a comment must clear to be served for a
     question naming no file. *plain* keeps every production comment, marked or
-    not, for a store with no ruling. Stored entries serve unchanged blobs.
+    not, for a store with no ruling. A vendored or generated file serves
+    neither mode. Stored entries serve unchanged blobs.
     """
     repo_root = repo_root.resolve()
     blobs = _tracked_blobs(repo_root)
