@@ -26,9 +26,11 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ..resolvers.jvm_gradle import _PACKAGE_RE
+from ..type_names import bare_type_name
 from .base import DetectionContext, FrameworkHandler, _add_edge_if_new, add_symbol_edge, source_text
 
 if TYPE_CHECKING:
@@ -272,10 +274,6 @@ def _split_params(params: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _simple_name(written: str) -> str:
-    return re.sub(r"<.*>", "", written).strip().rsplit(".", 1)[-1]
-
-
 def _kotlin_token(written: str, boxed: bool = False) -> str:
     written = written.strip()
     nullable = written.endswith("?")
@@ -285,7 +283,7 @@ def _kotlin_token(written: str, boxed: bool = False) -> str:
         return "[" + _kotlin_token(element, boxed=True)
     if written in _KOTLIN_PRIMITIVE_ARRAYS:
         return _KOTLIN_PRIMITIVE_ARRAYS[written]
-    base = _simple_name(written)
+    base = bare_type_name(written)
     if base in _KOTLIN_PRIMITIVES and not (boxed or nullable):
         return _KOTLIN_PRIMITIVES[base]
     return _KOTLIN_BOXED.get(base, base)
@@ -300,7 +298,7 @@ def _param_token(param: str, kotlin: bool) -> str:
     written = re.sub(r"@\w+(\([^)]*\))?|\bfinal\b", "", param).strip()
     dims = written.count("[]") + written.count("...")
     written = re.sub(r"\[\]|\.\.\.", " ", written).strip()
-    base = _simple_name(written.rsplit(None, 1)[0] if " " in written else written)
+    base = bare_type_name(written.rsplit(None, 1)[0] if " " in written else written)
     return "[" * dims + _JAVA_PRIMITIVES.get(base, base)
 
 
@@ -324,7 +322,7 @@ def _jni_import_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
         if not kotlin:
             return ()
         # A top-level Kotlin function compiles onto the file's ``<Stem>Kt`` class.
-        stem = file.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        stem = PurePosixPath(file.path).stem
         chain = [stem[:1].upper() + stem[1:] + "Kt"]
     package = file.jvm_package
     owner = (package + "." if package else "") + "$".join(chain)
