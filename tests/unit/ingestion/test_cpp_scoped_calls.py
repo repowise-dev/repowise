@@ -382,6 +382,25 @@ class TestQualifierBeatsASameFileTwin:
         )
         assert _callees_of(_build(tmp_path), "math.cc::Use") == set()
 
+    def test_a_template_parameter_base_is_no_class_of_that_name(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "struct T {\n  static void f() {}\n};\n"
+            "template <class T> struct Wrap : T {};\n"
+            "struct Point {\n  static void f() {}\n};\n"
+            "void Use() { Wrap<Point>::f(); }\n"
+        )
+        assert "math.cc::T::f" not in _callees_of(_build(tmp_path), "math.cc::Use")
+
+    def test_a_hidden_base_on_another_path_still_refuses_the_twin(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "struct Base {\n  static void f() {}\n};\n"
+            "struct Mid : Base {\n  static void f() {}\n};\n"
+            "struct Empty {};\nstruct Both : Mid, Empty {};\n"
+            "struct Twin {\n  static void f() {}\n};\n"
+            "void Use() { Both::f(); }\n"
+        )
+        assert "math.cc::Twin::f" not in _callees_of(_build(tmp_path), "math.cc::Use")
+
     def test_a_namespace_sharing_a_class_name_keeps_its_function(self, tmp_path: Path) -> None:
         """A class of the qualifier's name the caller never reaches does not take the call."""
         (tmp_path / "a.cc").write_text(
