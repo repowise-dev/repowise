@@ -54,6 +54,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       docsLabel: t("reads.docsLabel"),
       docsUnit: t("reads.docsUnit"),
       docsSplit: (prose, withoutProse) => t("reads.docsSplit", { prose, withoutProse }),
+      docsIndexOnly: t("reads.docsIndexOnly"),
       docsModules: (modules) => t("reads.docsModules", { modules }),
       docsProseBar: t("reads.docsProseBar"),
       docsIndexBar: t("reads.docsIndexBar"),
@@ -66,12 +67,11 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       healthScored: t("cards.healthScored"),
       healthHotspots: (hotspots, files) => t("cards.healthHotspots", { hotspots, files }),
       ownershipEmpty: t("cards.ownershipEmpty"),
-      ownershipSole: (files) => t("cards.ownershipSole", { files }),
+      ownershipSole: (files, total) => t("cards.ownershipSole", { files, total }),
       architectureModules: (modules, entryPoints) =>
         t("cards.architectureModules", { modules, entryPoints }),
       decisionsEmpty: t("cards.decisionsEmpty"),
-      decisionsRecorded: (accepted, candidates) =>
-        t("cards.decisionsRecorded", { accepted, candidates }),
+      decisionsInForce: (toReview) => t("cards.decisionsInForce", { toReview }),
       refactoringEmpty: t("cards.refactoringEmpty"),
       refactoringOpen: (count) => t("cards.refactoringOpen", { count }),
       testsCoverage: t("cards.testsCoverage"),
@@ -103,6 +103,12 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       exploreContributors: t("explore.contributors"),
       exploreStats: t("explore.stats"),
       exploreCosts: t("explore.costs"),
+    },
+    verdict: {
+      proofLabel: t("verdict.proofLabel"),
+      proofBaseline: (pct) => t("verdict.proofBaseline", { pct }),
+      proofSentence: (hits, k, months) =>
+        t("verdict.proofSentence", { hits, k, months, all: String(hits === k) }),
     },
     attention: {
       title: t("attention.title"),

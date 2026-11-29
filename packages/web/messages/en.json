@@ -1220,7 +1220,7 @@
         "stripTitle": {
           "security": "Security",
           "performance": "Performance",
-          "health": "Health",
+          "health": "Refactor first",
           "tests": "Tests",
           "dead_code": "Dead code",
           "docs": "Docs",
@@ -1231,13 +1231,13 @@
         "stripUnit": {
           "security": "live secrets",
           "performance": "worth fixing now",
-          "health": "refactor first",
+          "health": "to do first",
           "tests": "lines covered",
           "dead_code": "safe to remove",
           "docs": "broken refs",
           "decisions": "to review",
           "hygiene": "items",
-          "ownership": "single-owner areas"
+          "ownership": "components, one owner"
         },
         "measured": "measured",
         "startHere": "Start here",
@@ -1293,10 +1293,19 @@
         "openReport": "Open report",
         "countOf": "{n} of {total}",
         "wordingByModel": "Wording by your model, {date}",
-        "wordingTemplate": "Template wording",
-        "rewrite": "Rewrite",
-        "rewriteWithModel": "Rewrite with your model",
-        "approxCost": "~{cost}"
+        "wordingTemplate": "Wording built from the index",
+        "rewrite": "Write it again",
+        "rewriteWithModel": "Write it with your model",
+        "approxCost": "about {cost}",
+        "costUnder": "under {cost}",
+        "healthTile": "Health",
+        "showingOf": "Showing {shown} of {total}",
+        "generatedOn": "generated {date}",
+        "startHereLede": "Work you can finish today. Mark one done and the next moves up.",
+        "resolvedSince": "{n} resolved since {date}",
+        "shareReport": "Share report",
+        "copyPrompt": "Copy prompt",
+        "linkCopied": "Link copied"
       },
       "markFailed": "Couldn't save the mark"
     }
@@ -2485,7 +2494,7 @@
   },
   "overview": {
     "ask": {
-      "placeholder": "How does the incremental pipeline decide what to re-index?",
+      "placeholder": "Ask how something works, where it lives, or what a change would break",
       "suggestion1": "How does authentication work?",
       "suggestion2": "Where is the retry logic?",
       "suggestion3": "Why is this module structured this way?",
@@ -2498,7 +2507,8 @@
     },
     "identity": {
       "lines": "{lines} lines",
-      "synced": "synced {when}"
+      "synced": "synced {when}",
+      "localOnly": "local only"
     },
     "ago": {
       "now": "just now",
@@ -2541,7 +2551,8 @@
       "docsSplit": "{prose, number} with model-written prose, {withoutProse, number} built from the index",
       "docsModules": "Across {modules, number} modules",
       "docsProseBar": "Pages with model-written prose",
-      "docsIndexBar": "Pages built from the index alone"
+      "docsIndexBar": "Pages built from the index alone",
+      "docsIndexOnly": "All built from the index; no page has model-written prose yet"
     },
     "cards": {
       "health": "Code health map",
@@ -2551,17 +2562,17 @@
       "refactoring": "Refactoring",
       "tests": "Tests",
       "healthScored": "files scored",
-      "healthHotspots": "{hotspots, plural, one {hotspot} other {hotspots}} across {files, number} files",
+      "healthHotspots": "of {files, number} files {hotspots, plural, one {is a hotspot} other {are hotspots}}",
       "ownershipEmpty": "Who knows each file, and what depends on them",
-      "ownershipSole": "sole-owned {files, plural, one {file} other {files}}: one author, no second reader",
+      "ownershipSole": "of {total, number} files {files, plural, one {has} other {have}} a single author",
       "architectureModules": "{modules, plural, one {module} other {modules}}, {entryPoints, number} entry points",
       "decisionsEmpty": "No decisions recorded yet",
-      "decisionsRecorded": "recorded, of which {accepted, number} in force and {candidates, number} background",
       "refactoringEmpty": "No refactoring analysis yet",
       "refactoringOpen": "open {count, plural, one {opportunity} other {opportunities}}, one per file",
-      "testsCoverage": "line coverage from the latest report",
+      "testsCoverage": "of lines covered, from the latest report",
       "testsUnknown": "Coverage and the tests that reach each file",
-      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:"
+      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:",
+      "decisionsInForce": "in force, {toReview, number} to review"
     },
     "explore": {
       "labels": {
@@ -2615,16 +2626,16 @@
         "low": "Low"
       },
       "healthUnit": "open findings",
-      "securityUnit": "in shipped source",
+      "securityUnit": "findings in shipped source",
       "securityElsewhere": "{count, number} more in tests and docs",
       "refactoringUnit": "open opportunities",
-      "decisionsUnit": "drifting from the code",
+      "decisionsUnit": "to review",
       "ownershipUnit": "sole-owned files",
       "ownershipDetail": "One author, no second reader"
     },
     "next": {
       "title": "Do next",
-      "titleCount": "Do next · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
+      "titleCount": "Do next: the full list · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
       "timeFrame": "Time frame",
       "week": "This week",
       "weekHint": "What the last 7 days of commits changed",
@@ -2662,6 +2673,26 @@
       "inferred": "(inferred)",
       "openRow": "Open {title}",
       "moreFor": "More for {title}"
+    },
+    "verdict": {
+      "proofLabel": "The score predicts bugs",
+      "proofBaseline": "the {pct}% baseline",
+      "proofSentence": "{all, select, true {All } other {}}{hits, number} of the {k, number} lowest-scoring files needed a bug fix in the last {months, plural, one {month} other {# months}}.",
+      "ownershipLabel": "Ownership",
+      "ownershipSentence": "{single, number} of {components, number} {components, plural, one {component rests} other {components rest}} on one person.",
+      "ownershipLink": "Who owns what"
+    },
+    "nextStep": {
+      "next": "Next",
+      "stepOf": "Step {step} of {total}",
+      "agentConnected": "Agent connected",
+      "agentTitle": "Connect your agent",
+      "agentBody": "Your coding agent reads this index over MCP: who calls a function, what a change risks, which decisions govern a file, before it edits.",
+      "agentAction": "Connect agent",
+      "agentThen": "Then: write the docs with a model",
+      "docsTitle": "Write the documentation with your model",
+      "docsBody": "{pages, plural, one {# page is} other {# pages are}} built from the index. Your model writes the prose for the pages people and agents read most. You see the cost before anything runs.",
+      "docsAction": "Write with a model"
     }
   },
   "risk": {

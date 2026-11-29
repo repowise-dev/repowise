@@ -78,8 +78,16 @@ export function useFirstLookCopy(): FirstLookCopy {
       rewriteWithModel: s("rewriteWithModel"),
       writing: s("writing"),
       approxCost: (cost) => t("approxCost", { cost }),
+      costUnder: (cost) => t("costUnder", { cost }),
       repoReport: s("repoReport"),
       openReport: s("openReport"),
+      healthTile: s("healthTile"),
+      showingOf: (shown, total) => t("showingOf", { shown, total }),
+      generatedOn: (date) => t("generatedOn", { date }),
+      startHereLede: s("startHereLede"),
+      resolvedSince: (n, date) => t("resolvedSince", { n, date }),
+      shareReport: s("shareReport"),
+      copyPrompt: s("copyPrompt"),
     };
   }, [t]);
 }

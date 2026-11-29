@@ -93,10 +93,26 @@ export interface FirstLookCopy {
   rewrite: string;
   rewriteWithModel: string;
   writing: string;
-  /** "~{cost}", what a rewrite costs. */
+  /** "about {cost}", what a rewrite costs. */
   approxCost: (cost: string) => string;
+  /** "under {cost}", for a rewrite cheaper than a cent. */
+  costUnder: (cost: string) => string;
   repoReport: string;
   openReport: string;
+  /** The ribbon's first tile: the repository's health score. */
+  healthTile: string;
+  /** Print only: "Showing {shown} of {total}" where the app link is dropped. */
+  showingOf: (shown: string, total: string) => string;
+  /** Print only: "generated {date}" in the provenance footer. */
+  generatedOn: (date: string) => string;
+  /** Overview's Start here: the line under the heading. */
+  startHereLede: string;
+  /** Overview's Start here: "{n} resolved since {date}". */
+  resolvedSince: (n: string, date: string) => string;
+  /** Overview's Start here: the button that copies the report's link. */
+  shareReport: string;
+  /** Overview's Start here: the hand-off button on each row. */
+  copyPrompt: string;
 }
 
 export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
@@ -130,7 +146,7 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   stripTitle: {
     security: "Security",
     performance: "Performance",
-    health: "Health",
+    health: "Refactor first",
     tests: "Tests",
     dead_code: "Dead code",
     docs: "Docs",
@@ -141,13 +157,13 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   stripUnit: {
     security: "live secrets",
     performance: "worth fixing now",
-    health: "refactor first",
+    health: "to do first",
     tests: "lines covered",
     dead_code: "safe to remove",
     docs: "broken refs",
     decisions: "to review",
     hygiene: "items",
-    ownership: "single-owner areas",
+    ownership: "components, one owner",
   },
   measured: "measured",
   startHere: "Start here",
@@ -196,11 +212,19 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   reportAt: (sha) => `Report at ${sha}`,
   sinceThen: "Since then:",
   wordingByModel: (date) => `Wording by your model, ${date}`,
-  wordingTemplate: "Template wording",
-  rewrite: "Rewrite",
-  rewriteWithModel: "Rewrite with your model",
+  wordingTemplate: "Wording built from the index",
+  rewrite: "Write it again",
+  rewriteWithModel: "Write it with your model",
   writing: "Writing...",
-  approxCost: (cost) => `~${cost}`,
+  approxCost: (cost) => `about ${cost}`,
+  costUnder: (cost) => `under ${cost}`,
   repoReport: "Repo report",
   openReport: "Open report",
+  healthTile: "Health",
+  showingOf: (shown, total) => `Showing ${shown} of ${total}`,
+  generatedOn: (date) => `generated ${date}`,
+  startHereLede: "Work you can finish today. Mark one done and the next moves up.",
+  resolvedSince: (n, date) => `${n} resolved since ${date}`,
+  shareReport: "Share report",
+  copyPrompt: "Copy prompt",
 };

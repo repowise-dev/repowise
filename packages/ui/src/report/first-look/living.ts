@@ -33,7 +33,10 @@ export function progress(report: FirstLookLivingReport): Progress {
 }
 
 /** The strip's number for a section: what the section counts, with its unit where it is a share. */
-export function stripValue(section: LivingSection): string {
+export function stripValue(
+  section: LivingSection,
+  countOf: (n: string, total: string) => string = (n, total) => `${n} of ${total}`,
+): string {
   const facts = section.facts;
   if (section.key === "tests" && typeof facts.line_pct === "number") return `${Math.round(facts.line_pct)}%`;
   if (section.key === "dead_code") {
@@ -45,7 +48,19 @@ export function stripValue(section: LivingSection): string {
     const open = section.items.filter((i) => !isClosed(i));
     return formatNumber(open.reduce((n, i) => n + Math.max(i.locations_total, 1), 0));
   }
+  if (section.key === "ownership") {
+    const posture = ownershipPosture(section);
+    if (posture) return countOf(formatNumber(posture.single), formatNumber(posture.components));
+  }
   return formatNumber(section.items.length);
+}
+
+/** Components resting on one person, of all counted: a standing condition, not a task. */
+export function ownershipPosture(section: LivingSection | undefined): { single: number; components: number } | null {
+  const facts = section?.items[0]?.title_facts;
+  const single = typeof facts?.bus_factor_1 === "number" ? facts.bus_factor_1 : null;
+  const components = typeof facts?.components === "number" ? facts.components : null;
+  return single != null && components ? { single, components } : null;
 }
 
 /** How a section lays out: most are a list; a few read better as a compact table. */

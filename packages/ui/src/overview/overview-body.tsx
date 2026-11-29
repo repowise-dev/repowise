@@ -21,6 +21,7 @@ import {
 } from "./overview-model";
 import { ReadsColumn } from "./reads-column";
 import { OverviewSection, SectionLink } from "./section";
+import { ScoreProof, type VerdictCopy } from "./verdict-band";
 
 /** Hotspot rows shown before deferring to Code Health. */
 const HOTSPOT_ROWS = 5;
@@ -32,16 +33,24 @@ export interface OverviewBodySlots {
   header?: React.ReactNode;
   /** Under the reads column. Hosted puts its MCP connect card here. */
   afterReads?: React.ReactNode;
+  /** Standing conditions beside the health figure, between the score's proof
+   *  and the documentation read (OSS: the ownership posture from the report). */
+  posture?: React.ReactNode;
+  /** What to do first: the report's top items, right under the verdict. */
+  startHere?: React.ReactNode;
+  /** The one next setup step (connect an agent, write docs with a model),
+   *  under the work lists. */
+  nextStep?: React.ReactNode;
   /** A section after Do next and recent wins. Hosted's index-coverage
    *  panel, OSS's publish panel. */
   beforeExplore?: React.ReactNode;
   /** The ask box, full width under the health lede. Omitted where the host
    *  routes to a chat page from Explore instead. */
   ask?: React.ReactNode;
-  /** The "Do next" list, bound to the host's routes and write path. When
-   *  present it leads the page and the per-detector areas fold into an
-   *  inventory lower down; when absent (a host not yet serving actions) the
-   *  areas keep their old place. */
+  /** The "Do next" list, bound to the host's routes and write path, folded
+   *  under Start here as the full list. When present the per-detector areas
+   *  fold into an inventory lower down; when absent (a host not yet serving
+   *  actions) the areas take its place. */
   actions?: React.ReactNode;
   /** What got better recently, directly under "Do next". Omitted, nothing
    *  renders in its place. */
@@ -70,6 +79,7 @@ export interface OverviewBodyCopy {
   /** Rows the model builds: reads, explore cards and further doors. */
   model?: Partial<OverviewModelCopy> | undefined;
   attention?: Partial<AttentionSectionCopy> | undefined;
+  verdict?: Partial<VerdictCopy> | undefined;
 }
 
 export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
@@ -88,13 +98,11 @@ export const OVERVIEW_BODY_COPY: OverviewBodyCopy = {
  * token), so anything that fetches cannot be shared, and anything that does
  * not fetch can.
  *
- * Short and action-first: the health reading, the ask box, doors into the
- * pages that own each subject, then what to do now and what got better. Anything
- * a deeper page already shows in full (commit lists, decisions, size and
- * language figures) is a link from Explore rather than a copy here.
- *
- * When the host supplies actions, "Do next" leads and the per-detector areas
- * fold into an inventory below it.
+ * In reading order: the verdict (health, the score's proof, standing
+ * conditions, documentation, what moved), what to do first and the full list
+ * behind it, the next setup step, doors into the pages that own each subject,
+ * the ask box, and the inventory folded at the bottom. Anything a deeper page
+ * already shows in full is a link from Explore rather than a copy here.
  */
 export function OverviewBody({
   summary,
@@ -114,38 +122,43 @@ export function OverviewBody({
   const moreDoors = buildExplore(summary, routes, c.model).filter((e) => !carded.has(e.key));
   const changeStats = buildChangeStats(summary, c.model);
 
+  // The proof sits in the verdict at its own weight; the reads column keeps documentation.
+  const docsReads = reads.filter((r) => r.key !== "accuracy");
+
   return (
     <PageFrame>
       {slots.header}
 
-      <ChangeLine since={previousSnapshotAt(summary)} stats={changeStats} copy={c.changeLine} />
-
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-12">
-        <HealthLede
-          score={health.average_health}
-          hotspotHealth={health.hotspot_health}
-          hotspotCount={stats.hotspot_count}
-          fileCount={stats.file_count}
-          href={`${base}/code-health`}
-          LinkComponent={LinkComponent}
-          copy={c.healthLede}
-        />
-        <div className="flex flex-col gap-6">
-          <ReadsColumn items={reads} LinkComponent={LinkComponent} />
+      <section
+        aria-label={c.healthLede?.label ?? "Code health"}
+        className="grid grid-cols-1 items-start gap-8 border-y border-[var(--color-border-default)] py-7 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:gap-14"
+      >
+        <div className="flex flex-col gap-4">
+          <HealthLede
+            score={health.average_health}
+            hotspotHealth={health.hotspot_health}
+            hotspotCount={stats.hotspot_count}
+            fileCount={stats.file_count}
+            href={`${base}/code-health`}
+            LinkComponent={LinkComponent}
+            copy={c.healthLede}
+          />
+          <ChangeLine since={previousSnapshotAt(summary)} stats={changeStats} copy={c.changeLine} bare />
+        </div>
+        <div className="flex flex-col gap-5">
+          <ScoreProof
+            accuracy={health.defect_accuracy}
+            href={`${base}/code-health`}
+            LinkComponent={LinkComponent}
+            copy={c.verdict}
+          />
+          {slots.posture}
+          <ReadsColumn items={docsReads} LinkComponent={LinkComponent} />
           {slots.afterReads}
         </div>
-      </div>
+      </section>
 
-      {slots.ask}
-
-      <OverviewSection title={c.exploreTitle}>
-        <ExploreCards
-          cards={cards}
-          more={moreDoors}
-          moreLabel={c.exploreMore}
-          LinkComponent={LinkComponent}
-        />
-      </OverviewSection>
+      {slots.startHere}
 
       {slots.actions ?? (
         <AttentionSection
@@ -157,6 +170,19 @@ export function OverviewBody({
       )}
 
       {slots.wins}
+
+      {slots.nextStep}
+
+      <OverviewSection title={c.exploreTitle}>
+        <ExploreCards
+          cards={cards}
+          more={moreDoors}
+          moreLabel={c.exploreMore}
+          LinkComponent={LinkComponent}
+        />
+      </OverviewSection>
+
+      {slots.ask}
 
       {/* A host without actions keeps the hotspot table: with "Do next", its
           files arrive as fragile-file and bug-fix concentration actions with
@@ -183,7 +209,7 @@ export function OverviewBody({
       {slots.beforeExplore}
 
       {/* The areas as the inventory behind "Do next", folded at the bottom
-          because the list above already says what to do. */}
+          because the lists above already say what to do. */}
       {slots.actions && (
         <AttentionSection
           summary={summary}

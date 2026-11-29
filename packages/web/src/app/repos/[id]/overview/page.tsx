@@ -8,7 +8,8 @@ import { ApiClientError } from "@/lib/api/client";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { getActions } from "@/lib/api/actions";
 import { getProviders } from "@/lib/api/providers";
-import { RepoReportCardHost } from "@/components/reports/repo-report-card-host";
+import { OwnershipPostureHost, StartHereHost } from "@/components/reports/start-here-host";
+import { NextStepHost } from "@/components/overview/next-step-host";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
@@ -22,6 +23,8 @@ import {
   OverviewBody,
   OverviewSection,
   RepoIdentityHeader,
+  docPageCount,
+  remoteWebUrl,
   type OverviewRoutes,
   type RepoIdentityMeta,
 } from "@repowise-dev/ui/overview";
@@ -42,7 +45,11 @@ async function safeFetch<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
-/** The header's chips: language, branch, head commit, size and last sync. */
+/**
+ * The header's chips: where the repository lives (its remote; the checkout's
+ * path only as a tooltip, so a screen share never shows a home directory),
+ * language, branch, head commit, size and last sync.
+ */
 function identityMeta(
   summary: OverviewSummaryResponse,
   totalNloc: number | null,
@@ -51,6 +58,12 @@ function identityMeta(
   relativeTime: (iso: string) => string,
 ): RepoIdentityMeta[] {
   const meta: RepoIdentityMeta[] = [];
+  const remote = remoteWebUrl(summary.repo.remote_url);
+  meta.push(
+    remote
+      ? { label: remote.label, href: remote.href, title: summary.repo.local_path, mono: true }
+      : { label: t("identity.localOnly"), title: summary.repo.local_path },
+  );
   const primaryLanguage = summary.languages[0]?.language;
   if (primaryLanguage) meta.push({ label: primaryLanguage, dot: true });
   meta.push({ label: summary.repo.default_branch, mono: true });
@@ -122,7 +135,6 @@ export default async function OverviewPage({ params }: Props) {
     <RepoIdentityHeader
       name={repo.name}
       owner={repo.owner}
-      description={repo.local_path}
       remoteUrl={repo.remote_url}
       meta={isFresh ? [] : meta}
       actions={
@@ -166,7 +178,6 @@ export default async function OverviewPage({ params }: Props) {
         header: (
           <>
             {header}
-            <RepoReportCardHost repoId={id} />
             {/* A dialog: renders in a portal, so its slot here is only a mount point. */}
             <WelcomeMoment
               repoId={id}
@@ -179,12 +190,17 @@ export default async function OverviewPage({ params }: Props) {
             />
           </>
         ),
-        // The "Your change" line follows the ask box, just above Explore.
+        // The ask box sits under Explore, with the "Your change" line after it.
         ask: (
           <>
             <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />
             <ReviewNudgeHost repoId={id} />
           </>
+        ),
+        posture: <OwnershipPostureHost repoId={id} />,
+        startHere: <StartHereHost repoId={id} />,
+        nextStep: (
+          <NextStepHost repoId={id} pages={docPageCount(summary)} prosePages={stats.doc_prose_page_count} />
         ),
         beforeExplore: <PublishOverviewSection repoId={id} />,
         // A server that predates actions returns 404; the page then keeps the

@@ -132,7 +132,7 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /Decisions/ })).toHaveAttribute("href", "/r/decisions");
   });
 
-  it("orders ask, explore cards, Do next, wins, publish, then the folded inventory", () => {
+  it("orders Start here, Do next, wins, the next step, explore, ask, publish, then the folded inventory", () => {
     const { container } = render(
       <OverviewBody
         summary={{
@@ -142,15 +142,26 @@ describe("OverviewBody", () => {
         } as unknown as OverviewSummaryResponse}
         routes={{ base: "/r" }}
         slots={{
+          startHere: <p>START HERE</p>,
           ask: <p>ASK</p>,
           actions: <p>DO NEXT</p>,
           wins: <p>WINS</p>,
+          nextStep: <p>NEXT STEP</p>,
           beforeExplore: <p>PUBLISH</p>,
         }}
       />,
     );
     const text = container.textContent ?? "";
-    const order = ["ASK", "Explore this codebase", "DO NEXT", "WINS", "PUBLISH", "Everything we found"].map(
+    const order = [
+      "START HERE",
+      "DO NEXT",
+      "WINS",
+      "NEXT STEP",
+      "Explore this codebase",
+      "ASK",
+      "PUBLISH",
+      "Everything we found",
+    ].map(
       (s) => text.indexOf(s),
     );
     expect(order.every((i) => i >= 0)).toBe(true);
@@ -172,12 +183,14 @@ describe("OverviewBody", () => {
     const map = screen.getByRole("link", { name: /Code health map/ });
     expect(map).toHaveAttribute("href", "/r/code-health");
     expect(map).toHaveTextContent("1,059");
-    expect(screen.getByRole("link", { name: /^Ownership/ })).toHaveTextContent("41sole-owned files");
-    expect(screen.getByRole("link", { name: /^Decisions/ })).toHaveTextContent(
-      "12recorded, of which 7 in force and 4 background",
+    // Each figure reads as a verdict with its denominator.
+    expect(map).toHaveTextContent(/1,059 of [\d,]+ files are hotspots/);
+    expect(screen.getByRole("link", { name: /^Ownership/ })).toHaveTextContent(
+      /41 of [\d,]+ files have a single author/,
     );
-    expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9open opportunities");
-    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveTextContent("81.3%line coverage");
+    expect(screen.getByRole("link", { name: /^Decisions/ })).toHaveTextContent("7 in force, 1 to review");
+    expect(screen.getByRole("link", { name: /^Refactoring/ })).toHaveTextContent("9 open opportunities");
+    expect(screen.getByRole("link", { name: /^Tests/ })).toHaveTextContent("81.3% of lines covered");
     // Docs and Commits are further doors now, once each.
     expect(screen.getAllByRole("link", { name: /^Docs/ })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Commits" })).toHaveAttribute("href", "/r/commits");
@@ -248,9 +261,9 @@ describe("inventoryRows", () => {
     } as unknown as OverviewSummaryResponse);
     expect(rows.map((r) => [r.key, r.total, r.unit ?? null, r.detail])).toEqual([
       ["health", 321, "open findings", "server detail"],
-      ["security", 1, "in shipped source", "9 more in tests and docs"],
+      ["security", 1, "findings in shipped source", "9 more in tests and docs"],
       ["refactoring", 9, "open opportunities", "server detail"],
-      ["decisions", 1, "drifting from the code", ""],
+      ["decisions", 1, "to review", ""],
       ["ownership", 41, "sole-owned files", "One author, no second reader"],
       ["doc_drift", 5, null, "server detail"],
     ]);

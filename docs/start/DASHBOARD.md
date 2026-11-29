@@ -41,11 +41,16 @@ builds it. Every upgrade works in place, with no re-index from scratch.
 
 **Answers:** what is this repo, and what should I look at first?
 
-The landing view. Repo KPIs (files, symbols, entry points, dead exports, health
-averages), an attention panel that promotes whatever currently deserves it
-(declining health, a stale doc set, an at-risk file), a decisions timeline,
-quick actions, and a live banner while an index or generation job is running.
-If a job is in flight, the progress and log stream here.
+The landing view. It opens on a verdict: the health score and band, the
+measured proof beside it (how many of the lowest-scoring files went on to need
+a bug fix, against the baseline), how many components rest on one person, the
+documentation split and what moved since the previous index. **Start here**
+follows with the repo report's top three open items, each with a "Copy prompt"
+button, plus Open report and Share report; mark one done and the next moves up.
+The full **Do next** list stays folded under it, then one next setup step
+(connect your agent, then write the docs with a model, cost shown first),
+Explore rows with a figure and its denominator, the ask box, and everything
+found, folded. A live banner shows while an index or generation job runs.
 
 ## Docs
 

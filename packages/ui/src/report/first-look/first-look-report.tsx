@@ -10,6 +10,7 @@ import type {
 } from "@repowise-dev/types/first-look";
 import { cn } from "../../lib/cn";
 import { formatCost, formatDate, formatNumber } from "../../lib/format";
+import { healthMark } from "../../health/tokens";
 import { renderActionTitle as inline } from "../../overview/next-actions";
 import { ContourPattern } from "./contour-pattern";
 import { BUTTON, CONTROL, ShareMenu, copyLater, type ShareAction } from "./controls";
@@ -190,15 +191,28 @@ function Footer({
   copy: FirstLookCopy;
   sinceCommand: string | null | undefined;
 }) {
-  const { stamp } = report;
+  const { stamp, repo } = report;
+  const sha = (stamp.commit ?? "").slice(0, 7);
+  // Read after mount: the server render has no location, and the page's own
+  // address is the link a printed copy points back to.
+  const [href, setHref] = useState<string | null>(null);
+  useEffect(() => setHref(window.location.href.split("#")[0] ?? null), []);
+  const provenance = [
+    repo.name,
+    sha ? (repo.branch ? `${repo.branch} @ ${sha}` : sha) : null,
+    copy.generatedOn(formatDate(stamp.created_at)),
+    href,
+  ].filter(Boolean);
   return (
     <footer className="mt-[52px] flex flex-wrap gap-x-[18px] gap-y-1.5 border-t border-[var(--color-border-default)] pt-4 text-xs text-[var(--color-text-secondary)]">
-      <span className="font-mono">{copy.reportAt((stamp.commit ?? "").slice(0, 7))}</span>
+      <span className="font-mono print:hidden">{copy.reportAt(sha)}</span>
       {sinceCommand ? (
-        <span>
+        <span className="print:hidden">
           {copy.sinceThen} <code className="font-mono">{sinceCommand}</code>
         </span>
       ) : null}
+      {/* Print only: where this copy came from, since paper has no page head to scroll back to. */}
+      <span className="hidden font-mono [overflow-wrap:anywhere] print:block">{provenance.join(" · ")}</span>
     </footer>
   );
 }
@@ -257,6 +271,11 @@ function Unavailable({
 
 type Rewrite = { onRewrite: () => void; cost: number | null; running: boolean } | null;
 
+/** "about $0.03", or "under $0.01" for a rewrite cheaper than a cent. */
+function costText(cost: number, copy: FirstLookCopy): string {
+  return cost < 0.01 ? copy.costUnder(formatCost(0.01)) : copy.approxCost(formatCost(cost));
+}
+
 /** Who wrote the wording, and the way to have the model write it again. */
 function ProseSource({ report, copy, rewrite }: { report: FirstLookLivingReport; copy: FirstLookCopy; rewrite: Rewrite }) {
   const source = report.prose_source;
@@ -280,7 +299,7 @@ function ProseSource({ report, copy, rewrite }: { report: FirstLookLivingReport;
             className={cn(CONTROL, "text-[var(--color-model)] hover:text-[var(--color-model-hover)] hover:underline disabled:opacity-60")}
           >
             {rewrite.running ? copy.writing : label}
-            {rewrite.cost != null && !rewrite.running ? ` (${copy.approxCost(formatCost(rewrite.cost))})` : null}
+            {rewrite.cost != null && !rewrite.running ? ` (${costText(rewrite.cost, copy)})` : null}
           </button>
         </>
       ) : null}
@@ -472,14 +491,36 @@ function Header({ report, copy, rewrite }: { report: FirstLookLivingReport; copy
   );
 }
 
+const TILE = "grid gap-[3px] border-b border-r border-[var(--color-border-default)] px-3 pb-[11px] pt-3 md:border-b-0 md:last:border-r-0";
+
+/** The ribbon's first tile: the repository's health score and band, as Overview shows it. */
+function HealthTile({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
+  const score = report.repo.health?.score;
+  if (score == null) return null;
+  const mark = healthMark(score);
+  return (
+    <div className={TILE}>
+      <span className="text-xs text-[var(--color-text-secondary)]">{copy.healthTile}</span>
+      <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]" style={{ color: mark.color }}>
+        {mark.value}
+      </span>
+      <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">
+        {report.repo.health?.band_label || mark.label}
+      </span>
+    </div>
+  );
+}
+
 function Strip({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
   if (!report.sections.length) return null;
+  const tiles = report.sections.length + (report.repo.health?.score != null ? 1 : 0);
   return (
     <nav
       aria-label={copy.eyebrow}
       className="mt-[22px] grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] min-[441px]:grid-cols-4 md:[grid-template-columns:repeat(var(--n),minmax(0,1fr))]"
-      style={{ ["--n" as string]: report.sections.length }}
+      style={{ ["--n" as string]: tiles }}
     >
+      <HealthTile report={report} copy={copy} />
       {report.sections.map((s) => {
         const Icon = sectionIcon(s.key);
         const hot = s.key === "security" && s.items.some((i) => !isClosed(i));
@@ -487,13 +528,13 @@ function Strip({ report, copy }: { report: FirstLookLivingReport; copy: FirstLoo
           <a
             key={s.key}
             href={`#${s.key}`}
-            className="grid gap-[3px] border-b border-r border-[var(--color-border-default)] px-3 pb-[11px] pt-3 hover:bg-[var(--color-bg-inset)] md:border-b-0 md:last:border-r-0"
+            className={cn(TILE, "hover:bg-[var(--color-bg-inset)]")}
           >
             <span className={cn("flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]", hot && "text-[var(--color-error)]")}>
               <Icon aria-hidden className="size-4" />
               {copy.stripTitle[s.key] ?? s.key}
             </span>
-            <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]">{stripValue(s)}</span>
+            <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]">{stripValue(s, copy.countOf)}</span>
             <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">{copy.stripUnit[s.key] ?? ""}</span>
           </a>
         );
@@ -518,6 +559,18 @@ function Insight({ report, copy }: { report: FirstLookLivingReport; copy: FirstL
         </span>
       </p>
     </div>
+  );
+}
+
+/** An item's first place, `path:line`, on its own quiet line. */
+export function ItemPlace({ item }: { item: FirstLookLivingItem }) {
+  const loc = item.locations[0];
+  if (!loc) return null;
+  return (
+    <span className="mt-0.5 block font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+      {loc.path}
+      {loc.line ? `:${loc.line}` : ""}
+    </span>
   );
 }
 
@@ -546,7 +599,10 @@ function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy
                 <Icon aria-hidden className="size-4" />
                 {copy.stripTitle[item.section] ?? item.section}
               </a>
-              <span className="col-start-2 md:col-start-auto">{inline(text(item))}</span>
+              <span className="col-start-2 md:col-start-auto">
+                {inline(text(item))}
+                <ItemPlace item={item} />
+              </span>
             </li>
           );
         })}
