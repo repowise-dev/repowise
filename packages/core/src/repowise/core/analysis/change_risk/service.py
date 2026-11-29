@@ -94,8 +94,27 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
     score, commits and ranges included, so a tracked, hand-edited Kiro steering
     file or workspace config is not scored either. Only those present are
     listed, so a repo that never ran repowise reports no exclusions it did not
-    ask for.
+    ask for. The indexed commit rows read the same list, so a stored score and
+    ``repowise risk <sha>`` count the same files.
     """
+    root = _git_root(repo_path)
+    if root is None:
+        return ()
+    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return _riskignore_lines(root) + owned
+
+
+def user_riskignore_patterns(repo_path: str) -> tuple[str, ...]:
+    """The repository's own ``.riskignore`` patterns, without repowise's paths.
+
+    What the index fingerprints: a change to these re-scores the stored commit
+    rows, while repowise's own paths are a fixed rule, not the user's setting.
+    """
+    root = _git_root(repo_path)
+    return _riskignore_lines(root) if root is not None else ()
+
+
+def _git_root(repo_path: str) -> Path | None:
     proc = subprocess.run(
         ["git", "-C", repo_path, "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -104,20 +123,17 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
         stdin=subprocess.DEVNULL,
         timeout=GIT_TIMEOUT_SECONDS,
     )
-    if proc.returncode != 0:
-        return ()
-    root = Path(proc.stdout.strip())
-    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return Path(proc.stdout.strip()) if proc.returncode == 0 else None
+
+
+def _riskignore_lines(root: Path) -> tuple[str, ...]:
     ignore_file = root / ".riskignore"
     if not ignore_file.is_file():
-        return owned
-    return (
-        tuple(
-            line
-            for line in ignore_file.read_text(encoding="utf-8").splitlines()
-            if line and not line.startswith("#")
-        )
-        + owned
+        return ()
+    return tuple(
+        line
+        for line in ignore_file.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
     )
 
 

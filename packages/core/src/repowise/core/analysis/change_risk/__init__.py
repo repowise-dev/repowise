@@ -48,6 +48,7 @@ from .service import (
     riskignore_patterns,
     score_live_change,
     score_range_commits,
+    user_riskignore_patterns,
 )
 
 __all__ = [
@@ -89,5 +90,6 @@ __all__ = [
     "score_live_change",
     "score_range_commits",
     "scores_excluding",
+    "user_riskignore_patterns",
     "working_tree_is_dirty",
 ]

@@ -361,6 +361,13 @@ def config_dependency_fingerprints(
     }
     grouped["other"] = {key: config[key] for key in sorted(config) if key not in known}
 
+    # The stored commit rows are scored without the ``.riskignore`` paths, so an
+    # edit to it re-walks the commit window. Added only when it has patterns, so
+    # a repository without one keeps the bucket hash it had.
+    riskignore = _riskignore_for_fingerprint(repo_path)
+    if riskignore:
+        grouped["git_history"] = {**grouped["git_history"], ".riskignore": list(riskignore)}
+
     rules_path = get_repowise_dir(repo_path) / "health-rules.json"
     grouped["health"] = {
         "config": grouped["health"],
@@ -375,6 +382,18 @@ def config_dependency_fingerprints(
         ).hexdigest()
         for name, value in grouped.items()
     }
+
+
+def _riskignore_for_fingerprint(repo_path: Path | str) -> tuple[str, ...]:
+    """The repository's ``.riskignore`` patterns; none when git cannot say where the root is."""
+    import subprocess
+
+    from repowise.core.analysis.change_risk.service import user_riskignore_patterns
+
+    try:
+        return user_riskignore_patterns(str(repo_path))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ()
 
 
 def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[str] | None:

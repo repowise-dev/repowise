@@ -69,13 +69,21 @@ def author_experience_by_sha(commits: Iterable[Mapping[str, Any]]) -> dict[str, 
     return exp_by_sha
 
 
-def build_commit_rows(parsed_commits: list[dict]) -> list[dict]:
+def build_commit_rows(
+    parsed_commits: list[dict], exclude_patterns: tuple[str, ...] = ()
+) -> list[dict]:
     """Build ``git_commits`` row dicts from sunk commit records.
 
     *parsed_commits* is the list populated by ``load_commit_index``'s
     ``commit_sink`` (newest-first), each item a dict with ``sha``,
     ``author_name``, ``author_email``, ``ts``, ``subject`` and ``changes``
     (a ``[(path, added, deleted)]`` list over every file in the commit).
+
+    *exclude_patterns* (gitignore-style, git-root relative) leave files out of
+    the features and so the score: the caller passes ``riskignore_patterns``,
+    the list ``repowise risk`` applies, so a stored row and a live score of the
+    same commit count the same files. A commit touching only excluded files
+    scores as size zero. Author experience still counts every commit.
 
     Returns one row per commit, preserving the input (newest-first) order.
     """
@@ -85,6 +93,8 @@ def build_commit_rows(parsed_commits: list[dict]) -> list[dict]:
     # Lazy import keeps the module-load graph acyclic (change_risk imports
     # git_indexer._constants) and matches the codebase's hot-path import style.
     from ...analysis.change_risk import features_from_file_changes, score_change
+
+    scored_changes = _risk_counted(exclude_patterns)
 
     # Author experience: cumulative prior-commit count over THIS batch only.
     # On the full index that batch is the whole window, so the count lands
@@ -97,7 +107,7 @@ def build_commit_rows(parsed_commits: list[dict]) -> list[dict]:
     for c in parsed_commits:
         sha = c["sha"]
         subject = (c.get("subject") or "")[:_MAX_SUBJECT_LEN]
-        changes = c.get("changes") or []
+        changes = scored_changes(c.get("changes") or [])
         exp = exp_by_sha.get(sha, 0)
         feats = features_from_file_changes(
             changes,
@@ -166,6 +176,16 @@ def _file_rows_for(sha: str, changes: list) -> list[dict]:
             }
         )
     return rows
+
+
+def _risk_counted(exclude_patterns: tuple[str, ...]) -> Any:
+    """``changes -> the changes a score counts``, through the live score's path rule."""
+    if not exclude_patterns:
+        return lambda changes: changes
+    from ...analysis.git_cli import path_filter
+
+    counts = path_filter(exclude_patterns=exclude_patterns)
+    return lambda changes: [ch for ch in changes if counts(ch[0] or "")]
 
 
 def build_commit_file_rows(parsed_commits: list[dict], path_prefix: str = "") -> list[dict]:
