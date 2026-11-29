@@ -586,6 +586,7 @@ class CallResolver(
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
         self._cpp_source_bytes: dict[str, bytes] = {}
+        self._cpp_handles: dict[str, bool] = {}
         self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
@@ -1743,6 +1744,10 @@ class CallResolver(
         caller_id: str,
         language: str,
     ) -> str | None:
+        if language == "cpp":
+            held = self._cpp_chain_held(file_path, call, inner, callee_id, caller_id)
+            if held is not None:
+                return held
         if callee_id is None:
             return self._cpp_chain_head_class(file_path, inner) if language == "cpp" else None
         if language == "java" and self._returns_java_self_type(callee_id):
