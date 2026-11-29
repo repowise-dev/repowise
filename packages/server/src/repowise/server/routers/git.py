@@ -29,6 +29,7 @@ from repowise.core.attribution import (
     commit_label,
 )
 from repowise.core.co_change import MIN_CO_CHANGE_SUPPORT, parse_partners
+from repowise.core.git_refs import branch_change_range
 from repowise.core.ingestion.git_indexer._constants import (
     EVOLUTION_CATEGORIES,
     classify_commit_category,
@@ -892,6 +893,9 @@ def get_risk_range(
     if not all(revision_exists(local_path, rev) for rev in revs):
         raise HTTPException(status_code=400, detail=f"Unknown revision in {revspec!r}")
 
+    if base is not None:
+        # A base that moved past the fork point would diff the two tips; read the branch's change.
+        revspec, _ = branch_change_range(local_path, revspec)
     try:
         result = score_live_change(
             local_path, revspec, exclude_patterns=tuple(exclude), baseline=baseline

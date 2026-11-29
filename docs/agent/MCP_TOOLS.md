@@ -292,7 +292,7 @@ Reviews a commit, a range, or uncommitted work by comparing the two revisions di
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `revspec` | string | uncommitted work | A commit, `base..head`, or `base...head` (from the merge-base). Pass `HEAD` when the tree is clean |
+| `revspec` | string | uncommitted work | A commit, `base..head`, or `base...head` (from the merge-base). A `base..head` whose base has moved past the fork is read as `base...head`, and `scored_repo.range_note` says so. Pass `HEAD` when the tree is clean |
 | `extensions` | list[string] | all | File suffixes to count, e.g. `[".py", ".ts"]` |
 | `exclude_patterns` | list[string] | none | Gitignore-style paths to omit, plus a root `.riskignore` |
 | `include_paths` | list[string] or string | all | Gitignore-style paths to keep, as a list or comma-separated string |

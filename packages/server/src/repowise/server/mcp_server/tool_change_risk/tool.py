@@ -366,22 +366,35 @@ _CARRIED_META = frozenset({"omitted", "recovery_unavailable", "replaced_tokens"}
 
 async def _named_revspec(
     ctx: Any, revspec: str | None
-) -> tuple[str | None, dict[str, Any] | None]:
-    """*revspec* as the caller means it, a Perforce changelist read as its commit, or a refusal."""
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """``(revspec, refusal, range note)``: *revspec* as the caller means it.
+
+    A Perforce changelist reads as its commit, and ``base..head`` whose base has
+    moved past the fork reads as ``base...head`` with a note saying so
+    (``git_refs.branch_change_range``), once, before the revspec fans out to the
+    score, the changed lines, the health delta and the evidence.
+    """
+    from repowise.core import git_refs
     from repowise.core.changelist import RevisionError, resolve_revspec
 
     revspec, refused = caller_revspec(revspec)
     if refused is not None or not revspec:
-        return revspec, refused
+        return revspec, refused, None
     try:
-        return await asyncio.to_thread(resolve_revspec, str(ctx.path), revspec), None
+        resolved = await asyncio.to_thread(resolve_revspec, str(ctx.path), revspec)
     except RevisionError as exc:
         from repowise.server.mcp_server._savings.interaction import error_reply
 
-        return None, error_reply(
-            "invalid_args",
-            {"error": str(exc), "remedy": "Pass a commit sha, a ref, or a base..head range."},
+        return (
+            None,
+            error_reply(
+                "invalid_args",
+                {"error": str(exc), "remedy": "Pass a commit sha, a ref, or a base..head range."},
+            ),
+            None,
         )
+    resolved, note = await asyncio.to_thread(git_refs.branch_change_range, str(ctx.path), resolved)
+    return resolved, None, note
 
 
 @mcp.tool(
@@ -430,7 +443,7 @@ async def get_change_risk(
         from repowise.server.mcp_server._savings.interaction import error_reply
 
         return error_reply("git_unavailable", {"error": NO_GIT_REASON})
-    revspec, refused = await _named_revspec(ctx, revspec)
+    revspec, refused, range_note = await _named_revspec(ctx, revspec)
     if refused is not None:
         return refused
     started = time.perf_counter()
@@ -450,7 +463,7 @@ async def get_change_risk(
     key = await _cache.cache_key(ctx, revspec, extensions, exclude_patterns, includes, baseline)
     cached, rescan = await _from_cache(ctx, key, include, finding_id, revspec, started)
     if cached is not None:
-        return cached
+        return _noted(cached, range_note)
     # Per-block wall times, served only under the debug meta switch.
     timings: dict[str, int] = {}
     early = await _early_delta(ctx, revspec, extensions, exclude_patterns, includes, timings)
@@ -467,7 +480,7 @@ async def get_change_risk(
     payload, diagnostics = _shape_payload(result, include_set, revspec)
     scored = await asyncio.to_thread(_scored_repo, str(ctx.path), revspec, result.working_tree)
     if result.features.nf == 0:
-        return await _nothing_to_score(ctx, payload["ref"], scored, started)
+        return _noted(await _nothing_to_score(ctx, payload["ref"], scored, started), range_note)
     payload = {"ref": payload.pop("ref"), "scored_repo": scored, **payload}
     # The change the score read, named once: with no revspec a clean tree is
     # HEAD, so the health comparison, changed lines and evidence read HEAD too
@@ -566,7 +579,18 @@ async def get_change_risk(
     collector.attach(payload)
     await _store_payload(scored_entry, include, payload, changed, branches, scan)
     await attach_why_pointer(payload, ctx, sorted(changed))
-    return payload
+    return _noted(payload, range_note)
+
+
+def _noted(reply: dict, range_note: str | None) -> dict:
+    """*reply* with ``scored_repo.range_note`` when the caller's range was rewritten.
+
+    Added after the payload is stored, never cached: a caller asking for
+    ``main...feat`` outright shares the cache key and was not rewritten.
+    """
+    if range_note and isinstance(reply.get("scored_repo"), dict):
+        reply["scored_repo"]["range_note"] = range_note
+    return reply
 
 
 async def _branch_scan(

@@ -999,3 +999,33 @@ async def test_index_dependents_are_read_once_per_index_state(setup_mcp, factory
     monkeypatch.setattr(_index_state, "index_state_key", lambda repository: "after-update")
     assert await health._index_dependents(ctx) == first
     assert len(reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_two_dot_range_is_reviewed_as_the_branch_once_main_moved(branch_repo, monkeypatch):
+    """``main..feat`` reads the branch's own change, and says so, once main has moved on."""
+
+    async def _context(_repo):
+        return SimpleNamespace(path=str(branch_repo), session_factory=None, alias="")
+
+    monkeypatch.setattr(tool, "_resolve_repo_context", _context)
+
+    before = await tool.get_change_risk("main..feat", baseline=0)
+    assert before["ref"] == "main..feat"
+    assert "range_note" not in before["scored_repo"]
+
+    _git(branch_repo, "switch", "-q", "main")
+    (branch_repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+    _git(branch_repo, "add", "-A")
+    _git(branch_repo, "commit", "-qm", "main moves on")
+    _git(branch_repo, "switch", "-q", "feat")
+
+    after = await tool.get_change_risk("main..feat", baseline=0)
+    assert after["ref"] == "main...feat"
+    assert "main...feat" in after["scored_repo"]["range_note"]
+    assert [f["path"] for f in after["health_delta"]["files"]] == ["a.py"]
+
+    # Asked as three dots outright, the same change carries no note.
+    direct = await tool.get_change_risk("main...feat", baseline=0)
+    assert direct["ref"] == "main...feat"
+    assert "range_note" not in direct["scored_repo"]
