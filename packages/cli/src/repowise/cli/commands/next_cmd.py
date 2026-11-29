@@ -162,7 +162,6 @@ def render(
     from rich.markup import escape
 
     from repowise.core.analysis.actions import TIER_LABELS
-    from repowise.core.analysis.actions.rules._text import plural
 
     h = view["horizons"][horizon]
     if lead is not None:
@@ -183,16 +182,36 @@ def render(
             _render_action(action)
 
     console.print()
+    _render_footer(view, h, shown, limit, lead)
+
+
+def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
+    """A setup row is on screen and the person has neither dismissed nor finished the pass."""
+    setup = view.get("setup") or {}
+    if setup.get("dismissed") or setup.get("completed"):
+        return False
+    return any(a.get("tier") == "improve_signal" for a in listed)
+
+
+def _render_footer(
+    view: dict[str, Any],
+    h: dict[str, Any],
+    shown: list[dict[str, Any]],
+    limit: int,
+    lead: dict[str, Any] | None,
+) -> None:
+    """The dim lines under the list: how many are left, the setup prompt, missing stores."""
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.rules._text import plural
+
     total = h.get("total", len(h["actions"])) - (lead in h["actions"])
     if total > len(shown):
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."
         console.print(f"[dim]Showing {len(shown)} of {total}.{more}[/dim]")
     if h.get("hidden"):
         console.print(f"[dim]{plural(h['hidden'], 'action')} dismissed, snoozed or done.[/dim]")
-    setup = view.get("setup") or {}
-    quiet = setup.get("dismissed") or setup.get("completed")
-    listed = [lead, *shown] if lead is not None else shown
-    if any(a.get("tier") == "improve_signal" for a in listed) and not quiet:
+    if _offers_setup_prompt(view, [lead, *shown] if lead is not None else shown):
         console.print(
             f"[dim]Or hand all of it to your agent: [bold]{PROMPT_LINE}[/bold] prints one prompt.[/dim]"
         )
