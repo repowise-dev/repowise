@@ -219,42 +219,33 @@ def test_a_small_function_needs_a_tenth_of_its_ccn() -> None:
     assert _queue([_finding()], plans=[_extraction(22, 34, 2)]).lead.action.steps
 
 
-def _nesting(**details) -> dict:
-    return {**_finding(**details), "biomarker_type": "nested_complexity"}
-
-
-def test_a_nesting_finding_needs_a_plan_that_touches_its_deepest_block() -> None:
-    item = _queue([_nesting()], plans=[_extraction(40, 48, 6)]).lead
-    assert item.action.steps == () and item.source.plan_ids == ()
+def test_a_weak_plan_does_not_lead_the_item() -> None:
+    item = _queue([_finding(ccn=60, nloc=200)], plans=[_extraction(22, 34, 4)]).lead
+    assert item.source.plan_ids == ()
     assert item.next_call.arguments == {"targets": ["src/core.py"], "include": ["biomarkers"]}
-    assert _queue([_nesting()], plans=[_extraction(28, 36, 6)]).lead.action.steps[0].line == 28
 
 
-def test_a_complexity_finding_takes_a_plan_anywhere_in_its_own_lines() -> None:
-    # complex_method names the whole function (lines 10-60), not its deepest block.
+def test_a_plan_away_from_the_deepest_block_can_be_the_step() -> None:
     assert _queue([_finding()], plans=[_extraction(40, 48, 6)]).lead.action.steps[0].line == 40
-    # A same-named function elsewhere in the file is not this one.
-    assert _queue([_finding()], plans=[_extraction(70, 80, 6)]).lead.action.steps == ()
 
 
 def test_the_step_is_the_best_plan_that_passes() -> None:
-    plans = [_extraction(40, 48, 8), _extraction(22, 34, 3)]
-    step = _queue([_nesting()], plans=plans).lead.action.steps[0]
+    plans = [_extraction(40, 48, 1), _extraction(22, 34, 3)]
+    step = _queue([_finding()], plans=plans).lead.action.steps[0]
     assert (step.line, step.text) == (22, "Extract lines 22-34 of run into total_rows(rows)")
 
 
-def test_a_staged_plan_touches_the_block_through_any_stage() -> None:
-    staged = _extraction(40, 48, 6)
+def test_a_staged_plan_is_judged_on_the_whole_split() -> None:
+    # ccn_removed of a staged plan is every stage's; CCN 60 needs 5.
+    staged = _extraction(40, 48, 5)
     staged["plan"]["stages"] = [{"span": {"start": 40, "end": 48}},
                                 {"span": {"start": 18, "end": 25}}]
-    assert _queue([_nesting()], plans=[staged]).lead.action.steps[0].line == 40
+    assert _queue([_finding(ccn=60, nloc=200)], plans=[staged]).lead.action.steps
 
 
-def test_with_no_deepest_block_a_nesting_plan_needs_only_its_share() -> None:
-    bare = _nesting()
+def test_a_weak_plan_still_makes_a_finding_a_candidate() -> None:
+    bare = _finding()
     bare["details"] = {k: v for k, v in bare["details"].items() if k != "deepest_block"}
-    assert _queue([bare], plans=[_extraction(40, 48, 3)]).lead.action.steps[0].line == 40
-    # A weak plan still makes the finding a candidate; it is just not shown.
     weak = _queue([bare], plans=[_extraction(40, 48, 1)])
     assert weak.lead.action.steps == () and weak.totals.excluded["no_concrete_step"] == 0
 

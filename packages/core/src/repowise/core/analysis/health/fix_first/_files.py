@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from repowise.core.analysis.health.biomarkers.function_hotspot import FunctionHotspotDetector
-from repowise.core.analysis.health.biomarkers.nested_complexity import NestedComplexityDetector
 from repowise.core.analysis.health.biomarkers.prior_defect import PriorDefectDetector
 from repowise.core.analysis.health.gain import removal_gain
 from repowise.core.analysis.health.queue.eligibility import DeadSpan, dead_target
@@ -250,18 +249,13 @@ class _Files:
 
     def extraction(self, finding: Any) -> Any | None:
         """The best stored Extract Method plan inside a function-size finding's
-        function that is worth naming (``plan_steps._meaningful_step``): a
-        nesting finding names its deepest block, any other its own lines.
-        :meth:`first_step` lifts it first."""
-        marker = field(finding, "biomarker_type")
-        if marker not in SIZE_MARKERS:
+        function that is worth naming (``plan_steps._meaningful_step``), which
+        :meth:`first_step` lifts first."""
+        if field(finding, "biomarker_type") not in SIZE_MARKERS:
             return None
         shape = self.shape(field(finding, "file_path"), field(finding, "function_name"))
-        named = (field(finding, "line_start"), field(finding, "line_end"))
-        if marker == NestedComplexityDetector.name and shape.get("deep_start"):
-            named = (shape["deep_start"], shape.get("deep_end"))
         ccn = shape.get("ccn", 0)
-        plans = [p for p in self._plans(finding) if _meaningful_step(p, ccn, named)]
+        plans = [p for p in self._plans(finding) if _meaningful_step(p, ccn)]
         return max(plans, key=_extraction_worth, default=None)
 
     def unreachable(self, path: str, symbol: str | None, line: int | None) -> bool:
