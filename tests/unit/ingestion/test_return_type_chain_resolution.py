@@ -1836,6 +1836,7 @@ def test_cpp_chain_never_takes_a_method_of_a_class_the_value_is_not(tmp_path: Pa
 
     assert _cpp_files_edges(tmp_path, files, imports, "Seal") == []
 
+
 # A repository handle whose ``operator->`` yields its parameter, and two
 # classes declaring ``Center`` so that no bare-name tier binds it.
 _CPP_HANDLES = (
@@ -1896,3 +1897,13 @@ def test_cpp_template_without_a_forwarding_arrow_is_no_handle(tmp_path: Path) ->
     body = "float use(Box<Shape>* box)\n{\n  return box->Center();\n}\n"
 
     assert _cpp_handle_edges(tmp_path, body, "Center") == []
+
+
+def test_cpp_arrow_on_a_pointer_to_a_handle_reaches_the_handle(tmp_path: Path) -> None:
+    body = (
+        "class Settings {\npublic:\n  Ref<Shape>* Create() const { return nullptr; }\n};\n"
+        "void use(Ref<Shape>* shape, const Settings& settings)\n{\n"
+        "  shape->Release();\n  settings.Create()->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}

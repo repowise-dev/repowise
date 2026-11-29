@@ -601,7 +601,7 @@ class CppFieldOwners:
         header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
         written = re.search(
             rf"\b(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*(?:,[^;{{}}()]*)?>"
-            rf"\s*(?:const\b\s*)?[*&]*\s*(?:\w+\s*::\s*)*{re.escape(symbol.name)}\s*\(",
+            rf"\s*(?:const\b\s*)?&?\s*(?:\w+\s*::\s*)*{re.escape(symbol.name)}\s*\(",
             header,
         )
         if written is None:
@@ -654,10 +654,15 @@ class CppFieldOwners:
         return data[max(call.start_byte - 64, 0) : call.start_byte].rstrip().endswith(b"->")
 
     def _cpp_written_argument(self, path: str, receiver: str, head: str) -> str | None:
-        """The one first template argument *path* writes in ``head<Arg..> receiver``."""
+        """The one first template argument *path* writes in ``head<Arg..> receiver``.
+
+        Only a handle or a reference to one: ``head<Arg>* p`` is a pointer, whose
+        arrow reaches the handle's own members.
+        """
         declared = re.compile(
-            rf"\b{re.escape(head)}\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*[,>]"
-            rf"[^;{{}}()]*?[&*\s]+(?:const\s+)?\b{re.escape(receiver)}\b"
+            rf"\b{re.escape(head)}\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
+            rf"(?:,[^;{{}}()<>*]*)?>\s*(?:const\b\s*)?&?\s*"
+            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
         )
         found = {bare_type_name(m.group(1)) for m in declared.finditer(self._text_of(path))}
         return found.pop() if len(found) == 1 else None
