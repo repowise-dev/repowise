@@ -460,7 +460,7 @@ class CppOverloadTypesMixin:
         names = call.argument_names or ()
         count = max(len(marks), len(names), call.argument_count or 0)
         caller_id = call.caller_symbol_id or ""
-        texts: list[str] | None = None
+        texts: list[str] = []
         types = []
         for index in range(count):
             name = names[index] if index < len(names) else None
@@ -470,10 +470,9 @@ class CppOverloadTypesMixin:
             elif mark and mark.startswith(CPP_EXPRESSION):
                 mark = self._cpp_expression_type(file_path, caller_id, mark[len(CPP_EXPRESSION) :])
             elif mark in (None, CPP_NOT_VA_LIST):
-                if texts is None:
-                    texts = self._cpp_argument_texts(file_path, call) or []
-                if index < len(texts):
-                    mark = self._cpp_text_argument(file_path, caller_id, texts[index]) or mark
+                if not texts:
+                    texts = self._cpp_argument_texts(file_path, call) or [""] * count
+                mark = self._cpp_text_argument(file_path, caller_id, texts[index]) or mark
             types.append(self._cpp_unaliased_argument(mark) if mark else mark)
         return tuple(types) if any(types) else None
 
@@ -485,13 +484,24 @@ class CppOverloadTypesMixin:
         template arguments; a name a type also takes is left alone.
         """
         found = getattr(self, "_cpp_aliases_read", None)
-        if found is not None:
-            return found
+        if found is None:
+            written = self._cpp_alias_spellings()
+            known = self._cpp_repo_type_names() | _CPP_ARITHMETIC
+            found = {
+                name: target
+                for name in written
+                if _canonical(erased_type(target := _followed(name, written)).rstrip("*&")) in known
+            }
+            self._cpp_aliases_read = found
+        return found
+
+    def _cpp_alias_spellings(self) -> dict[str, str]:
+        """``{alias name: target}`` for the C++ aliases every declaration of which writes one plain target."""
         targets: dict[str, set[str]] = {}
         for symbol in self._symbols_by_id.values():
             if symbol.language == "cpp" and symbol.kind == "type_alias":
                 targets.setdefault(symbol.name, set()).add(self._cpp_alias_written(symbol) or "")
-        written = {
+        return {
             name: target
             for name, spelled in targets.items()
             if len(spelled) == 1
@@ -499,19 +509,6 @@ class CppOverloadTypesMixin:
             and "<" not in target
             and not self._declared_types_named(name)
         }
-        known = self._cpp_repo_type_names()
-        found = {}
-        for name, target in written.items():
-            for _ in range(_ALIAS_HOPS):
-                base = _canonical(erased_type(target).rstrip("*&"))
-                if base not in written or base == name:
-                    break
-                target = _WORD.sub(lambda m: written.get(m[0], m[0]), target, count=1)
-            base = _canonical(erased_type(target).rstrip("*&"))
-            if base in known or base in _CPP_ARITHMETIC:
-                found[name] = target
-        self._cpp_aliases_read = found
-        return found
 
     def _cpp_alias_written(self, alias: Symbol) -> str | None:
         """The type *alias* stands for, as its ``using`` or ``typedef`` writes it."""
@@ -751,6 +748,17 @@ class CppOverloadTypesMixin:
             self._symbol_paths_by_id[class_id], class_id, field, body=False
         )
         return _named(spellings.pop()) if len(spellings) == 1 else None
+
+
+def _followed(name: str, written: dict[str, str]) -> str:
+    """The target of alias *name*, read through the aliases it names in turn."""
+    target = written[name]
+    for _ in range(_ALIAS_HOPS):
+        held = _canonical(erased_type(target).rstrip("*&"))
+        if held not in written or held == name:
+            break
+        target = _WORD.sub(lambda m: written.get(m[0], m[0]), target, count=1)
+    return target
 
 
 def _closing(text: str, opened: int) -> int:

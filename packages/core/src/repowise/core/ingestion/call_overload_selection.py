@@ -1451,10 +1451,9 @@ class OverloadSelectionMixin:
         to a name an overload set carries.
         """
         cpp = self._language_of(file_path) == "cpp"
-        if call.target_name not in self._overloaded_names and not (
-            # One constructor or none: an implicit copy may still be what runs.
-            cpp and call.target_name in self._cpp_repo_type_names()
-        ):
+        # A class with one constructor or none: an implicit copy may still be what runs.
+        constructs = cpp and call.target_name in self._cpp_repo_type_names()
+        if call.target_name not in self._overloaded_names and not constructs:
             return call
         if self._language_of(file_path) == "csharp":
             return replace(call, argument_types=self._csharp_arguments(file_path, call))

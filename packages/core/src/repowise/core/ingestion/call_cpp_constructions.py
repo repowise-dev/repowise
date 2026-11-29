@@ -106,13 +106,9 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
-        class_id = (
-            (self._redirect_to_definition(resolved) or resolved).callee_id
-            if callee.kind in _CONSTRUCTIBLE_KINDS
-            else self._cpp_constructed_class(callee)
-        )
-        if self._cpp_implicitly_copied(class_id, members, call):
-            return replace(resolved, callee_id=class_id)
+        copied = self._cpp_implicitly_copied(resolved, callee, members, call)
+        if copied is not None:
+            return replace(resolved, callee_id=copied)
         found = self._deciding_members(
             self._cpp_runnable_constructors(members, resolved.caller_id),
             call.argument_count,
@@ -121,28 +117,36 @@ class CppConstructionMixin:
         return replace(resolved, callee_id=found[0]) if len(found) == 1 else None
 
     def _cpp_implicitly_copied(
-        self, class_id: str | None, members: _Members, call: CallSite
-    ) -> bool:
-        """Does *call* copy or move a value of class *class_id* through an implicit constructor?
+        self, resolved: ResolvedCall, callee: Symbol, members: _Members, call: CallSite
+    ) -> str | None:
+        """The class *call* copies or moves a value of through its implicit constructor, if any.
 
         One argument read as the class itself takes the copy or move
         constructor over any conversion. A class that declares neither has
-        them implicitly, and the class names that construction. A constructor
-        template, which could take the argument as closely, leaves it unread.
+        them implicitly, and the class names that construction.
         """
-        if class_id is None or call.argument_count != 1 or not call.argument_types:
-            return False
-        argument = call.argument_types[0] or ""
+        if call.argument_count != 1 or not call.argument_types:
+            return None
+        class_id = (
+            (self._redirect_to_definition(resolved) or resolved).callee_id
+            if callee.kind in _CONSTRUCTIBLE_KINDS
+            else self._cpp_constructed_class(callee)
+        )
+        if class_id is None:
+            return None
         name = self._symbols_by_id[class_id].name
+        argument = call.argument_types[0] or ""
         if argument.removeprefix("const ").rstrip("&~") != name:
-            return False
-        for member, _ in members:
-            symbol = self._symbols_by_id[member]
-            first = (signature_parameters(symbol.signature or "") or [""])[0]
-            held = erased_type(self._cpp_unaliased(first)).rstrip("&")
-            if symbol.template_parameters or held == name:
-                return False
-        return True
+            return None
+        return None if any(self._cpp_may_copy(m, name) for m, _ in members) else class_id
+
+    def _cpp_may_copy(self, constructor: str, name: str) -> bool:
+        """Can user *constructor* of class *name* take a value of it: a copy, a move, a template?"""
+        symbol = self._symbols_by_id[constructor]
+        first = (signature_parameters(symbol.signature or "") or [""])[0]
+        return bool(symbol.template_parameters) or (
+            erased_type(self._cpp_unaliased(first)).rstrip("&") == name
+        )
 
     def _cpp_runnable_constructors(self, members: _Members, caller_id: str) -> _Members:
         """*members* less those a construction in *caller_id* can never run.
