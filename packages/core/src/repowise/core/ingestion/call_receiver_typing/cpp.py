@@ -480,17 +480,27 @@ class CppFieldOwners:
         A qualifier naming no repository type or namespace (``std::``, a
         library's) makes it a type the repository does not declare.
         """
-        raw = declared_return_type(symbol.signature or "")
-        written = normalize_return_type(raw, "cpp") if raw else ""
-        if written is None or (raw and self._cpp_foreign_qualifier(raw)):
+        written = self._cpp_signature_return(symbol, path)
+        if written is None:
             return None
-        written = self._cpp_written_return(symbol, path, written) if written else ""
         # A head macro is kept as the return type, or drops it (``static JPH_INLINE T f()``).
-        if not written or (
-            _HEAD_MACRO.fullmatch(written) and not self._declared_types_named(written)
-        ):
+        if not written or self._cpp_is_head_macro(written):
             written = self._cpp_head_return(symbol, path) or ""
         return written if written.isidentifier() else None
+
+    def _cpp_signature_return(self, symbol: Symbol, path: str) -> str | None:
+        """The return name *symbol*'s signature writes, ``""`` for none, None for a foreign type."""
+        raw = declared_return_type(symbol.signature or "") or ""
+        if not raw:
+            return ""
+        written = normalize_return_type(raw, "cpp")
+        if written is None or self._cpp_foreign_qualifier(raw):
+            return None
+        return self._cpp_written_return(symbol, path, written)
+
+    def _cpp_is_head_macro(self, written: str) -> bool:
+        """Is *written* macro-shaped (``JPH_INLINE``) and no repository type's name?"""
+        return bool(_HEAD_MACRO.fullmatch(written)) and not self._declared_types_named(written)
 
     def _cpp_closes_onto(self, file_path: str, site: CallSite, call: CallSite) -> bool:
         """Is *site* the call whose ``)`` the ``.``/``->`` of *call* follows?
