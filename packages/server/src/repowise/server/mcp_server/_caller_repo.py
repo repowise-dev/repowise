@@ -101,7 +101,8 @@ async def caller_binding(
             alias, match = matched
             checkout = None if match.same_checkout else match.checkout
         else:
-            with contextlib.suppress(ValueError):
+            # RuntimeError: a symlink loop before 3.13; its text must not reach the client.
+            with contextlib.suppress(ValueError, OSError, RuntimeError):
                 alias = registry.resolve_repo_param(value)
         if isinstance(alias, list):
             raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
@@ -161,7 +162,11 @@ async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_
         # The MCP schema makes every root a file:// URI. VS Code sends a drive as
         # c%3A, which Windows' url2pathname only reads as a drive undecoded.
         uri_path = urlparse(str(root.uri)).path.replace("%3A", ":").replace("%3a", ":")
-        matched = registry.match_checkout(url2pathname(uri_path))
+        try:
+            path = url2pathname(uri_path)
+        except OSError:  # Windows' "Bad URL", e.g. file:///a:b:c
+            continue
+        matched = registry.match_checkout(path)
         if matched is not None:
             members.setdefault(matched[0], matched[1])
     return members, True

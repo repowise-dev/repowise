@@ -7,6 +7,7 @@ member; the configured default stays the fallback when neither does.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -86,6 +87,16 @@ async def test_a_windows_drive_root_is_read(uri, monkeypatch):
     assert asked == ["C:\\Users\\me\\proj"]
 
 
+async def test_a_malformed_windows_root_is_skipped(monkeypatch):
+    import nturl2path
+
+    monkeypatch.setattr(_caller_repo, "url2pathname", nturl2path.url2pathname)
+    asked: list[str] = []
+    session = _Session(["file:///a:b:c", "file:///C:/proj"])
+    roots, _ = await _caller_repo._client_roots(session, "req-1", _recorder(asked))
+    assert asked == ["C:\\proj"] and list(roots) == ["x"]
+
+
 async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
     binding = await _caller_repo.caller_binding(_context(_Session([tmp_path])), registry)
     assert binding == _caller_repo.Binding(None, reason=_NO_ROOT)
@@ -125,6 +136,11 @@ async def test_the_url_repo_beats_roots_and_an_unknown_one_is_refused(registry, 
     assert "backend" not in str(refused.value)  # a scoped token must not learn the aliases
     with pytest.raises(ToolError, match="not 'all'"):
         await _caller_repo.caller_binding(_context(session, {"repo": "all"}), registry)
+    loop = tmp_path / "loop"
+    with contextlib.suppress(OSError):  # no symlinks: the unknown path is still refused
+        loop.symlink_to(loop)
+    with pytest.raises(ToolError, match=r"server URL's \?repo=: '.*loop'"):
+        await _caller_repo.caller_binding(_context(session, {"repo": str(loop)}), registry)
 
 
 async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
