@@ -396,38 +396,29 @@ def is_ancestor(repo_path: str, older: str, newer: str) -> bool | None:
 def branch_change_range(repo_path: str, revspec: str) -> tuple[str, str | None]:
     """``(revspec to read, note)``: a two-dot range read as the branch's own change.
 
-    Rewrite ``A..B`` to ``A...B`` only when Git can establish that the
-    repository has complete history and ``A`` is not an ancestor of ``B``.
-    Preserve the original range for shallow clones or when Git cannot answer.
+    ``A..B`` diffs the two tips, so once ``A`` has moved past the point ``B``
+    forked from, every commit ``A`` gained since reads as reverted by ``B``.
+    Such a range becomes ``A...B`` (the diff from the merge-base), with a note
+    saying so. Anything else comes back unchanged with no note: ``A...B``, a
+    single revision, an ancestor ``A``, and every case git cannot settle (an
+    unknown ref, unrelated histories, a shallow clone whose merge-base may be
+    the clone's cut instead of the fork point), so the readers' own errors
+    still fire.
     """
     parts = split_revspec(revspec)
     if parts is None or parts[1] != "..":
         return revspec, None
-
     base, _, head = parts
-
-    try:
-        shallow = _read(repo_path, ["rev-parse", "--is-shallow-repository"])
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+    if _read(repo_path, ["rev-parse", "--is-shallow-repository"]) != "false":
         return revspec, None
-
-    if shallow.strip() != "false":
-        return revspec, None
-
     if is_ancestor(repo_path, base, head) is not False:
         return revspec, None
-
-    try:
-        fork = _read(repo_path, ["merge-base", base, head])
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        return revspec, None
-
+    fork = _read(repo_path, ["merge-base", "--end-of-options", base, head])
     if not fork:
         return revspec, None
-
     note = (
-        f"{base!r} has moved past the point {head!r} forked from ({fork[:12]}), so "
-        f"{revspec!r} was read as {base}...{head}: the branch's own change, not a "
+        f"{base} has moved past the point {head} forked from ({fork[:12]}), so "
+        f"{revspec} was read as {base}...{head}: the branch's own change, not a "
         "comparison of the two tips."
     )
     return f"{base}...{head}", note

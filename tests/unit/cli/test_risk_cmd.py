@@ -386,4 +386,7 @@ def test_risk_two_dot_range_scores_the_branch_once_main_moved(tmp_path: Path) ->
     )
 
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["features"]["nf"] == 1
+    # The note goes to stderr, which this click's runner mixes into the output.
+    note, _, body = result.output.partition("{")
+    assert "main..feat was read as main...feat" in " ".join(note.split())
+    assert json.loads("{" + body)["features"]["nf"] == 1
