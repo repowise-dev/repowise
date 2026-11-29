@@ -1,4 +1,4 @@
-"""The workspace member a repo-less MCP call answers about (#6468).
+"""The workspace member a repo-less MCP call answers about.
 
 One shared HTTP daemon serves clients from many member repos. A call without
 ``repo`` answers about, in order: the member the streamable-HTTP server URL's
@@ -20,8 +20,13 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from repowise.core.git_head import CheckoutMatch
+from repowise.core.workspace.registry import caller_alias
+from repowise.server.mcp_server import _checkout, _state
+
 _log = logging.getLogger("repowise.mcp")
 
+# The first repo-less call of a session waits this long for a client that never answers.
 _ROOTS_TIMEOUT_S = 2.0
 
 
@@ -47,13 +52,14 @@ def current() -> Binding | None:
     return _binding.get()
 
 
-def bind(binding: Binding | None) -> Any:
-    """Bind the call's binding; returns the token for :func:`unbind`."""
-    return _binding.set(binding)
+def bind(binding: Binding | None) -> tuple[Any, Any]:
+    """Bind the call's binding and the registry's caller alias; returns the tokens to unbind."""
+    return _binding.set(binding), caller_alias.set(binding.alias if binding is not None else None)
 
 
-def unbind(token: Any) -> None:
-    _binding.reset(token)
+def unbind(tokens: tuple[Any, Any]) -> None:
+    _binding.reset(tokens[0])
+    caller_alias.reset(tokens[1])
 
 
 # The list_changed handler gets no session, so a change re-asks every session:
@@ -99,13 +105,18 @@ async def caller_binding(request_context: Any, registry: Any) -> Binding:
     cached = _session_bindings.get(session)
     if cached is not None and cached[0] == generation:
         return cached[1]
-    binding = await _roots_binding(session, request_context.request_id, registry, shared)
+    binding, settled = await _roots_binding(session, request_context.request_id, registry, shared)
     # Stored under the generation it started in, so a change during the ask still misses.
-    _session_bindings[session] = (generation, binding)
+    # A failed ask is not stored: the next call asks again.
+    if settled:
+        _session_bindings[session] = (generation, binding)
     return binding
 
 
-async def _roots_binding(session: Any, request_id: Any, registry: Any, shared: bool) -> Binding:
+async def _roots_binding(
+    session: Any, request_id: Any, registry: Any, shared: bool
+) -> tuple[Binding, bool]:
+    """The binding the client's roots name, and False when the client did not answer."""
     from mcp.shared.message import ServerMessageMetadata
     from mcp.types import (
         ClientCapabilities,
@@ -120,7 +131,7 @@ async def _roots_binding(session: Any, request_id: Any, registry: Any, shared: b
 
     # A stateless HTTP session (and protocol 2026-07-28) has no client params, so this is False.
     if not session.check_client_capability(ClientCapabilities(roots=RootsCapability())):
-        return fallback("the client declares no MCP roots")
+        return fallback("the client declares no MCP roots"), True
     try:
         # Tied to the tool call, so streamable HTTP sends it on that call's
         # stream; session.list_roots() would need the client's optional GET stream.
@@ -132,24 +143,22 @@ async def _roots_binding(session: Any, request_id: Any, registry: Any, shared: b
         result = await asyncio.wait_for(ask, _ROOTS_TIMEOUT_S)
     except Exception:
         _log.debug("repowise MCP: could not read client roots", exc_info=True)
-        return fallback("the client did not answer roots/list")
-    members: dict[str, str] = {}
+        return fallback("the client did not answer roots/list"), False
+    members: dict[str, CheckoutMatch] = {}
     for root in result.roots:
-        # The MCP schema makes every root a file:// URI.
-        path = url2pathname(urlparse(str(root.uri)).path)
-        try:
-            alias = registry.resolve_repo_param(path)
-        except ValueError:
-            continue
-        if isinstance(alias, str):
-            members.setdefault(alias, path)
+        # The MCP schema makes every root a file:// URI. VS Code sends a drive as
+        # c%3A, which Windows' url2pathname only reads as a drive undecoded.
+        uri_path = urlparse(str(root.uri)).path.replace("%3A", ":").replace("%3a", ":")
+        matched = registry.match_checkout(url2pathname(uri_path))
+        if matched is not None:
+            members.setdefault(matched[0], matched[1])
     if not members:
-        return fallback("no client root is inside a workspace repo")
-    alias, path = next(iter(members.items()))
+        return fallback("no client root is inside a workspace repo"), True
+    alias, match = next(iter(members.items()))
     reason = None
     if shared and len(members) > 1:
         reason = f"the client roots span {', '.join(members)} and the first was used"
-    return Binding(alias, _other_checkout(registry, path, alias), reason)
+    return Binding(alias, None if match.same_checkout else match.checkout, reason), True
 
 
 def _other_checkout(registry: Any, path: str, alias: str) -> Path | None:
@@ -161,22 +170,14 @@ def _other_checkout(registry: Any, path: str, alias: str) -> Path | None:
 
 
 def repo_less_repo() -> str | None:
-    """The ``repo`` a repo-less call resolves: the caller's worktree, else None (the default).
-
-    Records that the call used its default, for :func:`note_meta`.
-    """
-    from repowise.server.mcp_server import _checkout
-
-    _checkout.note_default()
+    """The ``repo`` a repo-less call resolves: the caller's worktree, else None (the default)."""
     binding = _binding.get()
     # The worktree path is served like an explicit repo=<that path>.
     return str(binding.checkout) if binding is not None and binding.checkout is not None else None
 
 
-def note_meta() -> dict[str, str]:
+def default_repo_note_meta() -> dict[str, str]:
     """``default_repo_note`` when this call answered a repo-less call by fallback."""
-    from repowise.server.mcp_server import _checkout, _state
-
     binding = _binding.get()
     registry = _state._registry
     if binding is None or binding.reason is None or registry is None:

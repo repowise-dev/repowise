@@ -286,8 +286,9 @@ async def publishable(db_path: str | Path) -> Publishability:
 # ---------------------------------------------------------------------------
 
 
-#: The member the calling MCP session works in, read from its roots; None
-#: falls back to the configured default. Set per tool call by the MCP server.
+#: The member the calling MCP session works in, from its server URL's ``?repo=``
+#: or its roots; None falls back to the configured default. Set per tool call
+#: by the MCP server.
 caller_alias: ContextVar[str | None] = ContextVar("caller_alias", default=None)
 
 

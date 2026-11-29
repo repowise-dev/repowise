@@ -869,24 +869,22 @@ class _RepowiseMCP(FastMCP):
         return [t for t in tools if tool_allowed(principal, t.name, authorizer)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.core.workspace.registry import caller_alias
         from repowise.server.mcp_server import _warmup
 
         _warmup.call_started()
         binding = None
-        if _state._registry is not None:
+        # Only a repo-less call reads the binding; an explicit repo is auth-checked itself.
+        if _state._registry is not None and not arguments.get("repo"):
             with contextlib.suppress(LookupError):  # no request in flight
                 binding = await _caller_repo.caller_binding(
                     self._mcp_server.request_context, _state._registry
                 )
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
-        reset_alias = caller_alias.set(binding.alias if binding is not None else None)
-        reset_binding = _caller_repo.bind(binding)
+        tokens = _caller_repo.bind(binding)
         try:
             return await self._authorized_call(name, arguments)
         finally:
-            _caller_repo.unbind(reset_binding)
-            caller_alias.reset(reset_alias)
+            _caller_repo.unbind(tokens)
 
     async def _authorized_call(self, name: str, arguments: dict[str, Any]):
         principal = self._request_principal()

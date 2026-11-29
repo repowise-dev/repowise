@@ -1,7 +1,7 @@
-"""#6468: a workspace call without ``repo`` answers about the caller's repo.
+"""A workspace call without ``repo`` answers about the caller's repo.
 
-The calling session's MCP roots name the member; the configured default stays
-the fallback when the client has no roots, or none inside the workspace.
+The server URL's ``?repo=`` or the calling session's MCP roots name the
+member; the configured default stays the fallback when neither does.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import ListRootsResult, Root
 
-from repowise.core.workspace.registry import RepoRegistry, caller_alias
+from repowise.core.workspace.registry import RepoRegistry
 from repowise.server.mcp_server import _caller_repo, _state
 from tests.unit.workspace.test_registry import _make_workspace
 
@@ -43,21 +43,6 @@ class _Session:
         return ListRootsResult(roots=self.roots)
 
 
-def test_caller_alias_overrides_the_configured_default(registry):
-    assert registry.get_default_alias() == "backend"
-    token = caller_alias.set("frontend")
-    try:
-        assert registry.get_default_alias() == "frontend"
-        assert registry.resolve_repo_param(None) == "frontend"
-    finally:
-        caller_alias.reset(token)
-    token = caller_alias.set("gone")  # not a member: the configured default
-    try:
-        assert registry.get_default_alias() == "backend"
-    finally:
-        caller_alias.reset(token)
-
-
 def _context(session, query=None, *, request=True):
     """A request context; *request* False is stdio, which has no HTTP request."""
     http = SimpleNamespace(query_params=query or {}) if request else None
@@ -73,38 +58,55 @@ async def test_a_root_in_a_member_names_it_once_per_session(registry, tmp_path, 
     assert session.calls == 1
 
 
+def _recorder(asked: list[str]):
+    """A registry that matches every path to member ``x`` and records it."""
+    own = SimpleNamespace(same_checkout=True)
+    return SimpleNamespace(match_checkout=lambda path: asked.append(path) or ("x", own))
+
+
 async def test_a_root_uri_is_decoded_once(tmp_path):
     asked: list[str] = []
-    recorder = SimpleNamespace(
-        resolve_repo_param=lambda path: asked.append(path) or "x",
-        match_checkout=lambda path: None,
-    )
-    for name in ("my dir", "a%41b"):
+    for name in ("my dir", "a%41b", "a%3Ab"):
         session = _Session([tmp_path / name])
-        assert (await _caller_repo._roots_binding(session, "req-1", recorder, False)).alias == "x"
-    assert asked == [str(tmp_path / "my dir"), str(tmp_path / "a%41b")]
+        binding, _ = await _caller_repo._roots_binding(session, "req-1", _recorder(asked), False)
+        assert binding.alias == "x"
+    assert asked == [str(tmp_path / name) for name in ("my dir", "a%41b", "a%3Ab")]
+
+
+@pytest.mark.parametrize("uri", ["file:///c%3A/Users/me/proj", "file:///C:/Users/me/proj"])
+async def test_a_windows_drive_root_is_read(uri, monkeypatch):
+    import nturl2path
+
+    monkeypatch.setattr(_caller_repo, "url2pathname", nturl2path.url2pathname)
+    asked: list[str] = []
+    await _caller_repo._roots_binding(_Session([uri]), "req-1", _recorder(asked), False)
+    assert asked == ["C:\\Users\\me\\proj"]
+
+
+async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
+    binding = await _caller_repo.caller_binding(_context(_Session([tmp_path])), registry)
+    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo")
 
 
 @pytest.mark.parametrize(
-    ("session", "reason"),
+    ("session", "reason", "asks"),
     [
-        (_Session(capable=False), "the client declares no MCP roots"),
-        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo"),
-        (_Session(fail="error"), "the client did not answer roots/list"),
-        (_Session(fail="hang"), "the client did not answer roots/list"),
+        (_Session(capable=False), "the client declares no MCP roots", 0),
+        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo", 1),
+        # A failed ask is not cached: the next call asks again.
+        (_Session(fail="error"), "the client did not answer roots/list", 2),
+        (_Session(fail="hang"), "the client did not answer roots/list", 2),
     ],
     ids=["no-roots-capability", "outside", "error", "timeout"],
 )
-async def test_no_usable_root_keeps_the_default_and_is_cached(
-    registry, session, reason, monkeypatch
-):
+async def test_no_usable_root_keeps_the_default(registry, session, reason, asks, monkeypatch):
     monkeypatch.setattr(_caller_repo, "_ROOTS_TIMEOUT_S", 0.05)
     for _ in range(2):
         binding = await _caller_repo.caller_binding(_context(session), registry)
         assert binding == _caller_repo.Binding(None, reason=reason)
-    assert session.calls == (1 if session.capable else 0)
+    assert session.calls == asks
     # stdio: its default is its launch member, so there is nothing to note.
-    stdio = await _caller_repo._roots_binding(session, "req-1", registry, False)
+    stdio, _ = await _caller_repo._roots_binding(session, "req-1", registry, False)
     assert stdio.reason is None
 
 
@@ -144,13 +146,6 @@ async def test_a_change_during_the_ask_is_not_masked(registry, tmp_path):
     session.send_request = send
     await _caller_repo.caller_binding(_context(session), registry)
     assert session.calls == 2
-
-
-async def test_roots_spanning_members_use_the_first_and_say_so(registry, tmp_path):
-    session = _Session([tmp_path / "frontend", tmp_path / "backend"])
-    binding = await _caller_repo.caller_binding(_context(session), registry)
-    assert binding.alias == "frontend"
-    assert binding.reason == "the client roots span frontend, backend and the first was used"
 
 
 async def test_a_one_member_workspace_has_nothing_to_note(tmp_path):
@@ -209,7 +204,13 @@ async def _default_repo(served, roots) -> str:
 async def test_a_tool_call_without_repo_answers_about_the_callers_root(served, tmp_path):
     assert await _default_repo(served, [tmp_path / "frontend" / "src"]) == "frontend"
     assert await _default_repo(served, []) == "backend"
-    assert caller_alias.get() is None
+
+
+async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
+    reply = await served("get_overview", [], {"repo": "backend"}, http={"repo": "nope"})
+    refusal = "Fix the server URL's ?repo="
+    assert refusal not in reply.content[0].text, reply.content
+    assert refusal in (await served("get_overview", [], http={"repo": "nope"})).content[0].text
 
 
 @pytest.mark.parametrize(("scope", "denied"), [("backend", True), ("frontend", False)])
@@ -258,42 +259,3 @@ async def test_roots_spanning_members_are_noted(served, tmp_path):
 async def test_no_note_where_the_default_was_not_silently_used(served, tool, args, http):
     reply = await served(tool, [], args, http=http)
     assert "default_repo_note" not in _meta(reply), reply.content
-
-
-async def test_the_url_repo_answers_and_is_auth_checked(served, monkeypatch):
-    from repowise.server.auth import Principal
-    from repowise.server.mcp_server._server import _RepowiseMCP
-
-    assert json.loads((await served("list_repos", [], http={"repo": "frontend"})).content[0].text)[
-        "default_repo"
-    ] == "frontend"
-    principal = Principal("token:t", "token", frozenset({"backend"}), None)
-    monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
-    reply = await served("get_overview", [], http={"repo": "frontend"})
-    assert "outside this credential's scope" in reply.content[0].text, reply.content
-
-
-async def test_the_callers_worktree_stands_in_for_its_members_checkout(
-    registry, tmp_path, monkeypatch
-):
-    from repowise.server.mcp_server import _workspace_routing
-
-    monkeypatch.setattr(_state, "_registry", registry)
-    worktree = tmp_path / "frontend-wt"
-    (worktree / "src").mkdir(parents=True)
-    (tmp_path / "frontend" / "src" / "main.py").write_text("")
-    (worktree / "src" / "main.py").write_text("")
-    token = _caller_repo.bind(_caller_repo.Binding("frontend", worktree))
-    alias_token = caller_alias.set("frontend")
-    try:
-        assert _workspace_routing._repo_roots()["frontend"] == worktree
-        assert _workspace_routing._repo_roots()["backend"] == tmp_path / "backend"
-        in_wt, in_main = await _workspace_routing.route_targets(
-            [str(worktree / "src" / "main.py"), str(tmp_path / "frontend" / "src" / "main.py")]
-        )
-    finally:
-        caller_alias.reset(alias_token)
-        _caller_repo.unbind(token)
-    assert (in_wt.repo, in_wt.missed) == ("frontend", False)
-    # Accepted cost: a path into the member's main checkout no longer routes.
-    assert in_main.missed

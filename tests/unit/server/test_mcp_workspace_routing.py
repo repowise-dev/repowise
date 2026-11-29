@@ -386,3 +386,29 @@ async def test_a_routed_batch_survives_a_repo_timing_out(routed_ws, monkeypatch)
     assert result["targets"]["src/only_fe.py"]["repo"] == "frontend"
     assert "did not answer" in result["targets"]["src/only_fe.py"]["error"]
     assert result["repos_failed"] == [{"repo": "frontend", "reason": "timed out after 3s"}]
+
+
+async def test_the_callers_worktree_stands_in_for_its_members_checkout(tmp_path, monkeypatch):
+    from repowise.core.workspace.registry import RepoRegistry
+    from repowise.server.mcp_server import _caller_repo, _workspace_routing
+    from tests.unit.workspace.test_registry import _make_workspace
+
+    (tmp_path / "frontend" / "src").mkdir(parents=True)
+    registry = RepoRegistry(tmp_path, _make_workspace(tmp_path, ["backend", "frontend"], "backend"))
+    monkeypatch.setattr(_state, "_registry", registry)
+    worktree = tmp_path / "frontend-wt"
+    (worktree / "src").mkdir(parents=True)
+    (tmp_path / "frontend" / "src" / "main.py").write_text("")
+    (worktree / "src" / "main.py").write_text("")
+    tokens = _caller_repo.bind(_caller_repo.Binding("frontend", worktree))
+    try:
+        assert _workspace_routing._repo_roots()["frontend"] == worktree
+        assert _workspace_routing._repo_roots()["backend"] == tmp_path / "backend"
+        in_wt, in_main = await route_targets(
+            [str(worktree / "src" / "main.py"), str(tmp_path / "frontend" / "src" / "main.py")]
+        )
+    finally:
+        _caller_repo.unbind(tokens)
+    assert (in_wt.repo, in_wt.missed) == ("frontend", False)
+    # Accepted cost: a path into the member's main checkout no longer routes.
+    assert in_main.missed

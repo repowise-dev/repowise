@@ -279,6 +279,7 @@ async def _resolve_repo_context(repo: str | None = None) -> Any:
 
     # Workspace mode — resolve via registry
     if repo is None:
+        _checkout.note_default()
         repo = _caller_repo.repo_less_repo()
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):

@@ -381,21 +381,23 @@ async def test_an_undone_dismissal_offers_again_on_a_full_read(indexed, monkeypa
 
 async def test_the_refresh_reads_the_served_root_not_the_callers_repo(indexed, monkeypatch) -> None:
     from repowise.core.workspace.registry import caller_alias
+    from repowise.server.mcp_server import _caller_repo
 
     root, factory = indexed
     _serve(monkeypatch, root, factory)
     _as_agent_call(monkeypatch)
-    seen: list[str | None] = []
+    seen: list[tuple] = []
 
     async def record(_key: str) -> bool:
-        seen.append(caller_alias.get())
+        seen.append((caller_alias.get(), _caller_repo.current()))
         return True
 
     monkeypatch.setattr(_setup_refresh, "_read_and_record", record)
-    token = caller_alias.set("frontend")  # a session working in another member
+    # A session working in another member's worktree.
+    tokens = _caller_repo.bind(_caller_repo.Binding("frontend", root / "wt"))
     try:
         _setup_refresh.schedule_setup_refresh({"answer": "ok"})
     finally:
-        caller_alias.reset(token)
+        _caller_repo.unbind(tokens)
     await _settle()
-    assert seen == [None]
+    assert seen == [(None, None)]

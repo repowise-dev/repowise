@@ -812,7 +812,7 @@ def finalize_trust_envelope(result: Any, *, evidence_kind: str | None = None) ->
         meta.setdefault("existing_verified_code", False)
     # Here, not in build_meta, so every tool and every shielded error carries it.
     meta.update(_checkout.checkout_meta())
-    meta.update(_caller_repo.note_meta())
+    meta.update(_caller_repo.default_repo_note_meta())
     server_stale = _code_drift.stale_line()
     if server_stale:
         meta["server_stale"] = server_stale

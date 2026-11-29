@@ -1,4 +1,4 @@
-"""#6468 over real streamable HTTP: one shared daemon, a repo per client.
+"""Over real streamable HTTP: one shared daemon, a repo per client.
 
 A client names its repo with the server URL's ``?repo=`` or its MCP roots
 (answered on the tool call's POST stream); one with neither is told, in
