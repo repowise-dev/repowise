@@ -23,6 +23,7 @@ _TRAILING_RETURN = re.compile(
     r"(?:\s*(?:const|volatile|noexcept|override|final|&{1,2}))*\s*->\s*(?:const\s+)?"
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
+_CV_PREFIX = re.compile(r"^\s*(?:(?:const|volatile|typename|class|struct)\s+)+")
 # A function-head macro the signature took for the return type (``JPH_INLINE``).
 _HEAD_MACRO = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
 # How far above a declaration its ``template <..>`` list is looked for.
@@ -467,10 +468,14 @@ class CppFieldOwners:
         return self._cpp_alias_class(path, callee_id, written, 0)
 
     def _cpp_return_written(self, symbol: Symbol, path: str) -> str | None:
-        """*symbol*'s return type as one plain name, read off its signature or declaration."""
+        """*symbol*'s return type as one plain name, read off its signature or declaration.
+
+        A qualifier naming no repository type or namespace (``std::``, a
+        library's) makes it a type the repository does not declare.
+        """
         raw = declared_return_type(symbol.signature or "")
         written = normalize_return_type(raw, "cpp") if raw else ""
-        if written is None:
+        if written is None or (raw and self._cpp_foreign_qualifier(raw)):
             return None
         written = self._cpp_written_return(symbol, path, written) if written else ""
         # A head macro is kept as the return type, or drops it (``static JPH_INLINE T f()``).
@@ -479,6 +484,27 @@ class CppFieldOwners:
         ):
             written = self._cpp_head_return(symbol, path) or ""
         return written if written.isidentifier() else None
+
+    def _cpp_foreign_qualifier(self, written: str) -> bool:
+        """Does *written* (``ns::T<..>``) carry a qualifier no repository type or namespace has?"""
+        plain = _CV_PREFIX.sub("", strip_type_arguments(written)).rstrip(" *&")
+        *qualifiers, _ = scoped_type_segments(plain)
+        if not qualifiers:
+            return False
+        host = bare_type_name(qualifiers[-1])
+        return not (self._cpp_names_type(host) or self._cpp_namespaces_named(host))
+
+    def _cpp_scope_misses(self, call: CallSite, callee_id: str) -> bool:
+        """Is *callee_id* a member of a class other than the one *call*'s qualifier names?
+
+        ``Vec3::make()`` may reach the flat tiers before the qualifier is read,
+        and a same-file ``Quat::make`` must not type the chain built on it.
+        """
+        callee = self._symbols_by_id.get(callee_id)
+        scope = bare_type_name(call.scope_name or "")
+        if not scope or callee is None or callee.language != "cpp" or not callee.parent_name:
+            return False
+        return self._cpp_names_type(scope) and bare_type_name(callee.parent_name) != scope
 
     def _cpp_head_return(self, symbol: Symbol, path: str) -> str | None:
         """The type written right before *symbol*'s name where it is declared.

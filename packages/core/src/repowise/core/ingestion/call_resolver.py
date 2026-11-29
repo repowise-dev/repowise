@@ -1718,6 +1718,8 @@ class CallResolver(
             resolved = self._resolve_one(file_path, inner_call)
         finally:
             self._chain_links_in_flight.discard(link)
+        if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):
+            resolved = None
         if self._chain_cycle_hits == cycles:
             self._chain_inner_resolved[(*link, inner.argument_count, caller_id)] = resolved
         return resolved

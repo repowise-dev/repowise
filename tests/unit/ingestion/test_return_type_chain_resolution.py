@@ -1715,3 +1715,30 @@ def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path
     imports = {"vec.h": set(), "quat.h": set(), "use.cpp": {"vec.h", "quat.h"}}
 
     assert _cpp_files_edges(tmp_path, files, imports, "LengthSq") == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_on_a_static_call_bound_to_another_class_binds_nothing(tmp_path: Path) -> None:
+    body = (
+        "class Maker {\npublic:\n  static Vec3 Make() { return Vec3(0); }\n};\n"
+        "class Other {\npublic:\n  static Quat Make() { return Quat(); }\n};\n"
+        "void use()\n{\n  Maker::Make().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == []
+
+
+def test_cpp_chain_on_a_library_qualified_return_type_binds_nothing(tmp_path: Path) -> None:
+    body = (
+        "class Box {\npublic:\n  const physics::Vec3& Get() { return v; }\n};\n"
+        "void use(Box& box)\n{\n  box.Get().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == []
