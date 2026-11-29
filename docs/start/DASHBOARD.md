@@ -251,8 +251,8 @@ anywhere.
 
 **Answers:** what has been happening in this repo, and which changes deserve review?
 
-The commit table led by repo-relative review priority, a supporting diff-shape
-score distribution, a
+The commit table led by each commit's health delta, with repo-relative size and
+spread as a supporting column, a diff-shape score distribution, a
 code-evolution chart, commit-category breakdowns, and AI-agent provenance
 badges plus their trend over time, shown as agent, human-attested and unknown
 commits with the agent share of covered commits beside its coverage (see
