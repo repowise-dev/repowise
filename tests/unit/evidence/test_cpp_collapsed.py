@@ -267,3 +267,45 @@ def test_a_frame_with_a_bare_file_name_keeps_it() -> None:
 
 def test_a_dotnet_frame_with_a_global_qualifier_stays_csharp() -> None:
     assert frame_language("", "App.dll!Acme.Worker.Run(global::Acme.Arg)") == "csharp"
+
+
+def _place(names, extra: dict[str, str]):
+    symbols = _symbols()
+    lines = {k: v.decode().splitlines() for k, v in SOURCES.items()}
+    for rel, src in extra.items():
+        parsed = ASTParser().parse_file(_make_file_info(rel, "cpp"), src.encode())
+        symbols[rel] = [
+            IndexedSymbol(
+                s.id, s.name, s.qualified_name, s.kind, "", rel, s.start_line, s.end_line, ""
+            )
+            for s in parsed.symbols
+        ]
+        lines[rel] = src.splitlines()
+    frames = (
+        profile_formats.get("collapsed").read("".join(f"{n} 1\n" for n in names).encode()).frames
+    )
+    placed = place_cpp_frames(frames, root=ROOT, symbols_by_file=symbols, read_lines=lines.get)
+    return {f.function: f.path.removeprefix(ROOT + "/") for f in placed}
+
+
+def test_global_classes_vouch_for_no_named_namespace() -> None:
+    globals_ = "struct Scene { void Load() {} };\nstruct Layers { void Init() {} };\n"
+    out = _place(["Scene::Load", "Layers::Init", "std::sort"], {"src/scene.cpp": globals_})
+    assert out["Scene::Load"] == "src/scene.cpp"
+    assert out["std::sort"] == ""
+
+
+def test_a_vendored_class_method_is_not_taken_for_a_free_function() -> None:
+    foreign = (
+        "namespace eng { class Foreign { public: static int sHelper(int x) { return x; } }; }\n"
+    )
+    out = _place([*CONTEXT, "eng::Foreign::sHelper"], {"third_party/foreign/foreign.h": foreign})
+    assert out["eng::Foreign::sHelper"] == ""
+
+
+def test_a_one_line_class_declaration_is_no_definition() -> None:
+    out = _place(
+        [*CONTEXT, "eng::Hot::Tick"],
+        {"src/hot.h": "namespace eng { struct Hot { void Tick(); }; }\n"},
+    )
+    assert out["eng::Hot::Tick"] == ""

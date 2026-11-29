@@ -1586,7 +1586,8 @@ def place_cpp_frames(
     ``sort`` share a name. A frame is placed only under a namespace the run
     shows is the repo's: one at least two indexed classes' frames sit in
     (``eng::Tree::find`` and ``eng::Grid::find`` make ``eng`` the repo's; the
-    global namespace the same way), or one nested in such a namespace. A
+    global namespace the same way, though it vouches for no named namespace),
+    or one nested in such a named namespace. A
     vendored or generated copy of a definition counts toward the choice but
     is never picked, so it cannot leave the repo's copy looking unique. With no such definition or several (overloads, one
     name in two files), the frame keeps its empty path and stays outside the
@@ -1608,7 +1609,7 @@ def place_cpp_frames(
     base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
     out = list(frames)
     for i, (space, symbol) in picks.items():
-        if any(space[:k] in spaces for k in range(len(space) + 1)):
+        if space in spaces or any(space[:k] in spaces for k in range(1, len(space))):
             out[i] = replace(
                 frames[i], path=f"{base}/{symbol.file_path}", function=named[i][0], start_line=symbol.start_line
             )
@@ -1640,7 +1641,7 @@ def _cpp_pick(
 def _cpp_inside(inner: IndexedSymbol, outer: IndexedSymbol) -> bool:
     return (
         inner.file_path == outer.file_path
-        and outer.start_line <= inner.start_line
+        and outer.start_line < inner.start_line
         and inner.end_line <= outer.end_line
     )
 
@@ -1659,22 +1660,20 @@ def _cpp_definitions(
     read_lines: Callable[[str], Sequence[str] | None],
     wanted: Collection[str],
 ) -> tuple[dict[str, list[IndexedSymbol]], set[str]]:
-    """The *wanted* names' definitions (operators without spaces), and the maintained type names."""
+    """The *wanted* names' definitions (operators without spaces), and every type name."""
     defs: dict[str, list[IndexedSymbol]] = {}
     classes: set[str] = set()
     for rel, symbols in symbols_by_file.items():
-        foreign = path_origin(rel) in ("vendored", "generated")
         text: Sequence[str] | None = None
         for sym in symbols:
             if sym.kind in _CLR_TYPE_KINDS:
-                if not foreign:
-                    classes.add(sym.name)
+                classes.add(sym.name)
                 continue
             key = sym.name.replace(" ", "")
             if sym.kind not in _CALLABLE_KINDS or key not in wanted:
                 continue
             text = read_lines(rel) if text is None else text
-            if text and _cpp_has_body(text[sym.start_line - 1 : sym.end_line]):
+            if text and _cpp_has_body(text[sym.start_line - 1 : sym.end_line], key):
                 defs.setdefault(key, []).append(sym)
     return defs, classes
 
@@ -1682,9 +1681,17 @@ def _cpp_definitions(
 _CPP_PARENS_RE = re.compile(r"\([^()]*\)")
 
 
-def _cpp_has_body(lines: Sequence[str]) -> bool:
-    """Whether a callable's lines hold a body: a ``{`` outside its parameter list."""
-    text = " ".join(lines)
+def _cpp_has_body(lines: Sequence[str], name: str) -> bool:
+    """Whether a callable's lines hold a body: a ``{`` after its own parameter list.
+
+    Read from the name's first call-shaped spelling on, so a class's brace on
+    the same line as a declaration (``struct A { void f(); };``) is not a body.
+    """
+    text = re.sub(r"\s+", "", " ".join(lines))
+    at = re.search(re.escape(name) + r"\(", text)
+    if at is None:
+        return False
+    text = text[at.end() - 1 :]
     while (cut := _CPP_PARENS_RE.sub("", text)) != text:
         text = cut  # a default ``= {}`` argument sits inside the parentheses
     return "{" in text
