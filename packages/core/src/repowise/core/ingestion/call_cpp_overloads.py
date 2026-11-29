@@ -516,7 +516,7 @@ class CppOverloadTypesMixin:
             for name, spelled in targets.items()
             if len(spelled) == 1
             and (target := next(iter(spelled)))
-            and "<" not in target
+            and not any(mark in target for mark in "<*")
             and not self._declared_types_named(name)
         }
 
@@ -535,7 +535,7 @@ class CppOverloadTypesMixin:
         aliases = self._cpp_alias_types()
         if not aliases:
             return written
-        return _WORD.sub(lambda m: aliases.get(m[0], m[0]), written, count=1)
+        return _unalias_head(written, aliases)
 
     def _cpp_unaliased_argument(self, argument: str) -> str:
         """An argument type (``_cpp_arguments``) whose type is an alias read as its target."""
@@ -586,9 +586,26 @@ class CppOverloadTypesMixin:
             else:
                 candidates = self._cpp_bare_callees(caller_id, name)
         returned = {self._cpp_chain_return_class(sym, count) for sym in candidates}
-        if len(returned) != 1 or None in returned:
+        if (
+            len(returned) != 1
+            or None in returned
+            or any(map(self._cpp_returns_pointer, candidates))
+        ):
             return None
         return f"{returned.pop()}{_EITHER}"
+
+    def _cpp_returns_pointer(self, sym_id: str) -> bool:
+        """Does *sym_id*'s head, as written before its name, return a pointer?
+
+        The returned class is read with ``*`` dropped; a pointer is not that class.
+        Ceiling: a head split over lines is read on the name's line only.
+        """
+        symbol = self._symbols_by_id[sym_id]
+        path = self._symbol_paths_by_id.get(sym_id)
+        lines = self._lines_of(path) if path else []
+        line = lines[symbol.start_line - 1] if 0 < symbol.start_line <= len(lines) else ""
+        head = line.partition(f"{symbol.name}(")[0] if f"{symbol.name}(" in line else line
+        return "*" in head
 
     def _cpp_methods_named(self, owner: str | None, name: str) -> list[str]:
         return [sym for _, sym in self._global_methods.get((owner, name), ())] if owner else []
@@ -760,6 +777,24 @@ class CppOverloadTypesMixin:
         return _named(spellings.pop()) if len(spellings) == 1 else None
 
 
+# Words a declaration's type may open with that are no type name.
+_QUALIFIERS = frozenset({"const", "volatile", "struct", "class", "union", "enum", "typename"})
+
+
+def _unalias_head(written: str, aliases: dict[str, str]) -> str:
+    """*written* with its type name, the first word past the qualifiers, read through *aliases*."""
+    for match in _WORD.finditer(written):
+        if match[0] in _QUALIFIERS:
+            continue
+        target = aliases.get(match[0])
+        return (
+            written
+            if target is None
+            else written[: match.start()] + target + written[match.end() :]
+        )
+    return written
+
+
 def _followed(name: str, written: dict[str, str]) -> str:
     """The target of alias *name*, read through the aliases it names in turn."""
     target = written[name]
@@ -767,7 +802,7 @@ def _followed(name: str, written: dict[str, str]) -> str:
         held = _canonical(erased_type(target).rstrip("*&"))
         if held not in written or held == name:
             break
-        target = _WORD.sub(lambda m: written.get(m[0], m[0]), target, count=1)
+        target = _unalias_head(target, written)
     return target
 
 

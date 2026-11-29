@@ -105,3 +105,27 @@ def test_a_declared_copy_constructor_is_chosen_over_the_class(tmp_path: Path) ->
 def test_an_unread_argument_draws_no_constructor_edge(tmp_path: Path) -> None:
     callees = _callees(tmp_path, "Vec3 Run(int i) { return Vec3(Lookup(i)); }")
     assert not {c for c in callees if c.startswith("Vec3")}
+
+
+def test_a_returned_pointer_is_no_copy_of_the_class(tmp_path: Path) -> None:
+    files = {
+        "node.h": (
+            "#pragma once\nstruct Node {\n    Node(Node* parent);\n"
+            "    Node* Parent() { return this; }\n};\n"
+        ),
+        "run.cc": '#include "node.h"\nvoid Run(Node* p) { Node n(p->Parent()); }\n',
+    }
+    edges = _edges(tmp_path, files)
+    assert "node.h::Node" not in {t for s, t in edges if s == "run.cc::Run"}
+
+
+def test_an_alias_written_after_const_is_read(tmp_path: Path) -> None:
+    files = {
+        "v.h": (
+            "#pragma once\nclass V {};\nclass W {};\nusing VArg = V;\n"
+            "void Take(const W &w);\nvoid Take(const VArg &v);\n"
+        ),
+        "run.cc": '#include "v.h"\nvoid Run(V v) { Take(v); }\n',
+    }
+    edges = _edges(tmp_path, files)
+    assert {t.split("::", 1)[1] for s, t in edges if s == "run.cc::Run"} == {"Take#1(VArg&)"}
