@@ -41,7 +41,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from repowise.server.mcp_server import _caller_repo, _state
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._query_shape import _LINE_SUFFIX_RE, _is_path
 
@@ -251,7 +251,19 @@ async def run_grouped(
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()
     }
     federation = Federation(aliases=list(groups), check_freshness=False)
-    outcomes = await federation.run(lambda ctx: call(repo_arg(ctx.alias), local_targets[ctx.alias]))
+
+    async def one(alias: str) -> dict[str, Any]:
+        repo = repo_arg(alias)
+        if repo != alias:  # the caller's worktree: its served_checkout is the response's
+            return await call(repo, local_targets[alias])
+        # Its own call slot, so it cannot clear the worktree call's running beside it.
+        token = _checkout.open_call()
+        try:
+            return await call(repo, local_targets[alias])
+        finally:
+            _checkout.close_call(token)
+
+    outcomes = await federation.run(lambda ctx: one(ctx.alias))
     results: dict[str, dict[str, Any]] = {ctx.alias: result for ctx, result in outcomes}
 
     default = _state._registry.get_default_alias() if _state._registry is not None else None

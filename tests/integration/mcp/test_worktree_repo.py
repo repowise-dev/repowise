@@ -286,7 +286,7 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
         (in_other,) = asyncio.run(
             _call(repo, [("get_context", {"targets": ["x.py"]})], workspace=True, roots=[other])
         )
-        by_root, routed, repos, risk = asyncio.run(
+        by_root, routed, repos, risk, mixed, mixed_reversed = asyncio.run(
             _call(
                 repo,
                 [
@@ -294,6 +294,8 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
                     ("get_context", {"targets": ["other:x.py"]}),
                     ("list_repos", {}),
                     ("get_risk", {"targets": ["repo:pkg/calc.py"]}),
+                    ("get_context", {"targets": ["pkg/calc.py", "other:x.py"]}),
+                    ("get_context", {"targets": ["other:x.py", "pkg/calc.py"]}),
                 ],
                 workspace=True,
                 roots=[wt],
@@ -317,5 +319,8 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
     # a response about another repo, or about none.
     assert "served_checkout" not in routed["_meta"], routed
     assert "served_checkout" not in repos.get("_meta", {}), repos
+    # A batch spanning repos keeps the worktree's, whichever repo answers last.
+    for batch in (mixed, mixed_reversed):
+        assert batch["_meta"].get("served_checkout") == by_root["_meta"]["served_checkout"], batch
     # A routed alias:path for the caller's own member reaches its worktree in every tool.
     assert _same(risk["_meta"]["served_checkout"], repo), risk
