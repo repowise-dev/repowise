@@ -163,6 +163,26 @@ The other eleven are `imports`, `defines`, `has_method`, `extends`,
 registration layers out of dead-code reports, and a `framework_binds` hop counts
 as a use without appearing in an execution flow as a call.
 
+### Calls across a native boundary
+
+A managed declaration with no body binds to a C/C++ function by a name the
+interop ABI fixes, and repowise draws that binding as a `framework_binds` edge
+(confidence 0.90) from the declaration to every in-repo definition of the name.
+Its `hint_source` names the bridge, and the file pair gets a `framework` edge
+listing the functions, so callers, blast radius and dead code follow the call
+into native code.
+
+| Bridge | Declaration | Bound to | `hint_source` |
+|---|---|---|---|
+| P/Invoke | C# `[DllImport]` or `[LibraryImport]` method | The C/C++ function named by `EntryPoint`, else by the method name | `native_bridge:pinvoke` |
+| JNI | Java `native` or Kotlin `external` method | The `Java_<package>_<class>_<method>` C/C++ function, mangled as the JNI spec says (`_1`, `_00024` for a nested class, `_0xxxx`); an overload binds its own `__<signature>` export | `native_bridge:jni` |
+
+Platform backends that define one export in several files are all linked, since
+the build picks one. A declaration that loads an operating-system library
+(`user32`, `kernel32`, `libc` and the like) never links to a repo function of
+the same name. Natives registered at run time through `RegisterNatives`, and
+C/C++ calls back into Java through `GetMethodID`, are not linked.
+
 ### Flows that say why they stopped
 
 An execution flow walks the call graph from an entry point, and every flow ends
