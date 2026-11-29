@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
@@ -228,11 +229,49 @@ _CPP_BUILTIN_MACROS: frozenset[str] = frozenset(
 )
 
 
+_CPP_OPERATOR_NAME_RE = re.compile(r"(?:\w+::)*operator(?![\w])")
+
+
+def _is_cpp_copy_or_move_constructor(sym_name: str, signature: str) -> bool:
+    """``T(const T&)`` / ``T(T&&)``: its one parameter is a reference to its own class."""
+    head = f"{sym_name}("
+    start = signature.find(head)
+    end = signature.rfind(")")
+    if start == -1 or end < start:
+        return False
+    param = signature[start + len(head) : end]
+    own = re.escape(sym_name)
+    return bool(
+        re.fullmatch(
+            rf"\s*(?:const\s+)?(?:volatile\s+)?(?:\w+::)*{own}\s*(?:<.*>)?\s*(?:const\s*)?&&?\s*\w*\s*",
+            param,
+        )
+    )
+
+
+def _is_implicit_cpp_callee(sym: dict, sym_name: str) -> bool:
+    """A C/C++ member the language calls with no name written at the call site.
+
+    Destructors run at ``delete`` and scope exit, operators at an expression or
+    inside a library algorithm (``std::sort`` reaches ``operator<``), conversion
+    operators at an implicit conversion, and copy/move constructors when a
+    value is passed or returned. A virtual override of any of these is reached
+    through its base. None of them leaves a name use for the graph to see.
+    """
+    if sym.get("language") not in ("cpp", "c"):
+        return False
+    if sym_name.startswith("~") or _CPP_OPERATOR_NAME_RE.match(sym_name):
+        return True
+    return _is_cpp_copy_or_move_constructor(sym_name, sym.get("signature") or "")
+
+
 def _is_compiler_invoked(sym: dict, sym_name: str) -> bool:
     """Symbols the compiler or linker calls, which no graph edge can show."""
     # Fallback definitions of compiler intrinsics (``__has_include``) are only
     # ever used from preprocessor directives.
     if sym.get("language") in ("cpp", "c") and sym_name in _CPP_BUILTIN_MACROS:
+        return True
+    if _is_implicit_cpp_callee(sym, sym_name):
         return True
     # Rust proc-macro entry points are invoked by the compiler.
     if sym.get("language") == "rust":
