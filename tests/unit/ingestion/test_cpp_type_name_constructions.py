@@ -90,7 +90,7 @@ def test_construction_through_a_forward_declared_class_binds_by_argument_count(
 
 
 def test_no_fitting_constructor_draws_no_edge(tmp_path: Path) -> None:
-    # Neither the class node nor a constructor of another arity is what ran.
+    # A class with constructors: none of another arity, and not the class node.
     (tmp_path / "types.h").write_text(
         "#pragma once\nstruct Plain {\n  int a;\n  int b;\n};\n"
         "struct Vec {\n  Vec() {}\n  Vec(float x, float y, float z) {}\n};\n"
@@ -102,7 +102,7 @@ def test_no_fitting_constructor_draws_no_edge(tmp_path: Path) -> None:
         "void Three(float x) { Vec v = Vec(x, x, x); }\n"
     )
     graph = _build(tmp_path)
-    assert _callees_of(graph, "use.cc::Make") == set()
+    assert _callees_of(graph, "use.cc::Make") == {"types.h::Plain"}
     assert _callees_of(graph, "use.cc::Two") == set()
     assert _callee_lines(graph, "use.cc::Three") == {("method", 8)}
 
@@ -184,8 +184,7 @@ def test_alias_chains_and_inline_struct_typedefs(tmp_path: Path) -> None:
     )
     graph = _build(tmp_path)
     assert _callees_of(graph, "use.cc::Chain") == {"types.h::top"}
-    # ``typedef struct {..} point`` declares a class with no constructor to call.
-    assert _callees_of(graph, "use.cc::Inline") == set()
+    assert _callees_of(graph, "use.cc::Inline") == {"types.h::point"}
     assert _callees_of(graph, "use.cc::Pointer") == set()
     assert _callees_of(graph, "use.cc::Member") == set()
 
@@ -249,4 +248,22 @@ def test_constructions_through_the_repo_wide_tier_bind_by_argument_count(tmp_pat
     (made,) = _callees_of(graph, "use.cc::Make")
     assert graph.nodes[made]["kind"] == "method" and made.endswith("Vec::Vec")
     assert _callee_lines(graph, "use.cc::Zero") == {("method", 4)}
-    assert _callees_of(graph, "use.cc::Two") == set()
+    assert _callees_of(graph, "use.cc::Two") == {"vec.h::Pair"}
+
+
+def test_a_class_without_constructors_is_named_by_its_class_node(tmp_path: Path) -> None:
+    # Value-initialisation and aggregate-style construction run no user code.
+    (tmp_path / "cfg.h").write_text(
+        "#pragma once\nstruct Config {\n  int jobs;\n};\n"
+        "struct Wrap {\n  struct Inner {\n    int v;\n  };\n};\n"
+    )
+    (tmp_path / "use.cc").write_text(
+        '#include "cfg.h"\n'
+        "Config Fresh() { return Config(); }\n"
+        "Config Jobs(int n) { return Config(n); }\n"
+        "Wrap::Inner Nested() { return Wrap::Inner(); }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Fresh") == {"cfg.h::Config"}
+    assert _callees_of(graph, "use.cc::Jobs") == {"cfg.h::Config"}
+    assert _callee_lines(graph, "use.cc::Nested") == {("struct", 6)}

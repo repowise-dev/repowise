@@ -3,12 +3,13 @@
 C++ spells a construction and a conversion like a call, so a bare call can
 land on a class, one of its constructors or a type alias. Two rules settle it:
 
-- ``T()``, ``T(x)`` and ``T(a, b)`` on a repository class call the one user
-  constructor whose parameters admit that argument count, chosen the way any
-  overload set is (an exact arity first, then defaults). A tie the overload
-  phases cannot break, or a class with no constructor that fits (none
-  declared, so only a compiler-made one runs), draws no edge: neither the
-  class node nor a constructor of another arity is what the call ran.
+- ``T()``, ``T(x)`` and ``T(a, b)`` on a repository class that declares
+  constructors call the one whose parameters admit that argument count, chosen
+  the way any overload set is (an exact arity first, then defaults). A tie the
+  overload phases cannot break, or no constructor that fits, draws no edge:
+  neither the class node nor a constructor of another arity is what the call
+  ran. A class that declares no constructor at all (value-initialisation,
+  an aggregate) is named by the class node.
 - ``Alias(x)`` through a ``using``/``typedef`` of a non-class type
   (``using size_type = uint32_t``), of a library type (``std::pair<..>``) or of
   a class the repository does not declare is a conversion, never a call, so it
@@ -60,6 +61,9 @@ class CppConstructionMixin:
         if callee.kind not in _CONSTRUCTIBLE_KINDS and not self._is_cpp_constructor(callee):
             return resolved
         members = self._cpp_constructor_group(resolved, callee)
+        if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
+            # No user constructor: the construction is named by its class.
+            return resolved
         found = self._deciding_members(members, call.argument_count, call.argument_types)
         return replace(resolved, callee_id=found[0]) if len(found) == 1 else None
 
