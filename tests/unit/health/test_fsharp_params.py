@@ -121,3 +121,53 @@ def test_self_identifier_is_not_a_parameter():
     member x.Cons(c) = c
 """
     assert param_counts(src)["Cons"] == 1
+
+
+
+
+def test_secondary_constructor_does_not_raise():
+    src = """type T(a: int) =
+    new() = T(0)
+    member x.A = a
+"""
+    param_counts(src)   # should not throw IndexError
+
+def test_let_rec_counts_curried_parameters():
+    src = "let rec fact n acc = if n <= 1 then acc else fact (n - 1) (n * acc)"
+    assert param_counts(src)["fact"] == 2
+
+
+def test_let_inline_counts_curried_parameters():
+    src = "let inline add a b = a + b"
+    assert param_counts(src)["add"] == 2
+
+
+def test_let_private_counts_curried_parameters():
+    src = "let private helper a b = a + b"
+    assert param_counts(src)["helper"] == 2
+
+
+def test_let_generic_counts_curried_parameters():
+    src = "let id<'T> (x: 'T) = x"
+    assert param_counts(src)["id"] == 1
+
+
+def test_static_member_tupled_counts_each_element():
+    src = """type T() =
+    static member Add(a, b) = a + b
+"""
+    assert param_counts(src)["Add"] == 2
+
+
+def test_private_member_curried_counts_each_parameter():
+    src = """type T() =
+    member private x.Add a b = a + b
+"""
+    assert param_counts(src)["Add"] == 2
+
+
+def test_generic_member_tupled_counts_each_element():
+    src = """type T() =
+    member x.Map<'a>(f: 'a -> 'a, v: 'a) = f v
+"""
+    assert param_counts(src)["Map"] == 2
