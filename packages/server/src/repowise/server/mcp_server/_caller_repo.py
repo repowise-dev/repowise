@@ -11,8 +11,10 @@ member; roots still win there, with no note.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import weakref
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,20 +47,20 @@ class Binding:
     reason: str | None = None
 
 
-_binding: ContextVar[Binding | None] = ContextVar("_repowise_caller_binding", default=None)
+_BINDING: ContextVar[Binding | None] = ContextVar("_repowise_caller_binding", default=None)
 
 
 def current() -> Binding | None:
-    return _binding.get()
+    return _BINDING.get()
 
 
 def bind(binding: Binding | None) -> tuple[Any, Any]:
     """Bind the call's binding and the registry's caller alias; returns the tokens to unbind."""
-    return _binding.set(binding), caller_alias.set(binding.alias if binding is not None else None)
+    return _BINDING.set(binding), caller_alias.set(binding.alias if binding is not None else None)
 
 
 def unbind(tokens: tuple[Any, Any]) -> None:
-    _binding.reset(tokens[0])
+    _BINDING.reset(tokens[0])
     caller_alias.reset(tokens[1])
 
 
@@ -75,11 +77,14 @@ async def roots_changed(_notification: Any) -> None:
     _generation += 1
 
 
-async def caller_binding(request_context: Any, registry: Any) -> Binding:
+async def caller_binding(
+    request_context: Any, registry: Any, readable: Callable[[str], bool] | None = None
+) -> Binding:
     """The binding for the tool call in *request_context*.
 
-    Raises ``ToolError`` for a ``?repo=`` that names no member: a server URL
-    mistake must not quietly answer about another repo.
+    Raises ``ToolError`` for a ``?repo=`` that names no member, or one the
+    caller may not read when *readable* is given: a server URL mistake must not
+    quietly answer about another repo.
     """
     from mcp.server.fastmcp.exceptions import ToolError  # lazy: _meta imports this module
 
@@ -87,17 +92,24 @@ async def caller_binding(request_context: Any, registry: Any) -> Binding:
     query = getattr(request, "query_params", None)
     value = query.get("repo") if query is not None else None
     if value:
-        try:
-            alias = registry.resolve_repo_param(value)
-        except ValueError:
-            # No alias list: before the auth check it would show a scoped token every repo.
-            raise ToolError(
-                f"Fix the server URL's ?repo=: '{value}' is not a repo in the server's "
-                ".repowise-workspace.yaml."
-            ) from None
-        if not isinstance(alias, str):
+        alias, checkout = None, None
+        matched = registry.match_checkout(value)
+        if matched is not None:
+            alias, match = matched
+            checkout = None if match.same_checkout else match.checkout
+        else:
+            with contextlib.suppress(ValueError):
+                alias = registry.resolve_repo_param(value)
+        if isinstance(alias, list):
             raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
-        return Binding(alias, _other_checkout(registry, value, alias))
+        # No alias list, and one answer for unknown and unreadable: neither may
+        # show a scoped credential which repos exist.
+        if alias is None or (readable is not None and not readable(alias)):
+            raise ToolError(
+                f"Fix the server URL's ?repo=: '{value}' is not a repo you can read in the "
+                "server's .repowise-workspace.yaml."
+            )
+        return Binding(alias, checkout)
     # stdio has no request, and its default is already the member it was launched for.
     shared = request is not None and len(registry.get_all_aliases()) > 1
     session = request_context.session
@@ -161,24 +173,16 @@ async def _roots_binding(
     return Binding(alias, None if match.same_checkout else match.checkout, reason), True
 
 
-def _other_checkout(registry: Any, path: str, alias: str) -> Path | None:
-    """*path*'s worktree of *alias* when it is not the indexed checkout, else None."""
-    matched = registry.match_checkout(path)
-    if matched is None or matched[0] != alias or matched[1].same_checkout:
-        return None
-    return matched[1].checkout
-
-
 def repo_less_repo() -> str | None:
     """The ``repo`` a repo-less call resolves: the caller's worktree, else None (the default)."""
-    binding = _binding.get()
+    binding = _BINDING.get()
     # The worktree path is served like an explicit repo=<that path>.
     return str(binding.checkout) if binding is not None and binding.checkout is not None else None
 
 
 def default_repo_note_meta() -> dict[str, str]:
     """``default_repo_note`` when this call answered a repo-less call by fallback."""
-    binding = _binding.get()
+    binding = _BINDING.get()
     registry = _state._registry
     if binding is None or binding.reason is None or registry is None:
         return {}

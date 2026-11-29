@@ -885,21 +885,30 @@ class _RepowiseMCP(FastMCP):
             _caller_repo.unbind(tokens)
 
     async def _caller_binding(self) -> _caller_repo.Binding:
-        from mcp.server.fastmcp.exceptions import ToolError
+        from repowise.server.auth import authorize_repo, checks_repo_access
 
+        registry = _state._registry
+        principal = self._request_principal()
+        readable = None
+        if principal is not None and checks_repo_access(principal):
+            await self._read_repo_ids()
+
+            # Checked here, whatever the tool, so a ?repo= the credential may not
+            # read is refused like an unknown one even by list_repos.
+            def readable(alias: str) -> bool:
+                return authorize_repo(principal, (registry.repo_id(alias), alias))
+
+        return await _caller_repo.caller_binding(
+            self._mcp_server.request_context, registry, readable
+        )
+
+    async def _read_repo_ids(self) -> None:
+        # Repo checks read ids synchronously; a shared store's are read
+        # here. Unreadable, an id stays unknown and its check refuses.
         try:
-            return await _caller_repo.caller_binding(
-                self._mcp_server.request_context, _state._registry
-            )
-        except ToolError:
-            from repowise.server.auth import checks_repo_access
-
-            principal = self._request_principal()
-            # One refusal for an unknown and an out-of-scope ?repo=, so probing
-            # the URL does not tell a repo-checked credential which repos exist.
-            if principal is not None and checks_repo_access(principal):
-                raise ToolError("Repository is outside this credential's scope.") from None
-            raise
+            await _state._registry.ensure_repo_ids()
+        except (OSError, OperationalError):
+            _log.warning("repowise MCP: could not read repository ids", exc_info=True)
 
     async def _authorized_call(self, name: str, arguments: dict[str, Any]):
         principal = self._request_principal()
@@ -909,12 +918,7 @@ class _RepowiseMCP(FastMCP):
             from repowise.server.mcp_server._http_auth import call_denial
 
             if _state._registry is not None:
-                # Repo checks read ids synchronously; a shared store's are read
-                # here. Unreadable, an id stays unknown and its check refuses.
-                try:
-                    await _state._registry.ensure_repo_ids()
-                except (OSError, OperationalError):
-                    _log.warning("repowise MCP: could not read repository ids", exc_info=True)
+                await self._read_repo_ids()
 
             denial = call_denial(principal, name, arguments)
             if denial is not None:

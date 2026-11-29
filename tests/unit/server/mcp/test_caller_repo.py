@@ -129,7 +129,6 @@ async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
 
     worktree = tmp_path / "frontend-wt"
     registry = SimpleNamespace(
-        resolve_repo_param=lambda value: "frontend",
         match_checkout=lambda path: ("frontend", CheckoutMatch(worktree, False, 0)),
     )
     query = {"repo": str(worktree)}
@@ -190,13 +189,14 @@ def served(registry, monkeypatch):
         async def list_roots(_ctx):
             return ListRootsResult(roots=[Root(uri=r.as_uri()) for r in roots])
 
-        async def over_http(context, registry):
+        async def over_http(context, registry, readable=None):
             request = SimpleNamespace(query_params=http) if http is not None else None
             return await real(
                 SimpleNamespace(
                     request=request, session=context.session, request_id=context.request_id
                 ),
                 registry,
+                readable,
             )
 
         monkeypatch.setattr(_caller_repo, "caller_binding", over_http)
@@ -219,17 +219,22 @@ async def test_a_tool_call_without_repo_answers_about_the_callers_root(served, t
     assert await _default_repo(served, []) == "backend"
 
 
+@pytest.mark.parametrize("tool", ["get_overview", "list_repos"])
 @pytest.mark.parametrize("url_repo", ["nope", "frontend"])
 async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
-    served, monkeypatch, url_repo
+    served, monkeypatch, tool, url_repo
 ):
     from repowise.server.auth import Principal
     from repowise.server.mcp_server._server import _RepowiseMCP
 
     principal = Principal("token:t", "token", frozenset({"backend"}), None)
     monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
-    reply = await served("get_overview", [], http={"repo": url_repo})
-    assert reply.content[0].text == "Repository is outside this credential's scope.", reply.content
+    reply = await served(tool, [], http={"repo": url_repo})
+    assert reply.isError and reply.content[0].text == (
+        f"Fix the server URL's ?repo=: '{url_repo}' is not a repo you can read in the "
+        "server's .repowise-workspace.yaml."
+    ), reply.content
+    assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
 async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):

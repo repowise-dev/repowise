@@ -300,7 +300,11 @@ def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
             )
         )
         (explicit,) = asyncio.run(
-            _call(repo, [("get_context", {"targets": ["pkg/calc.py"], "repo": str(wt)})], workspace=True)
+            _call(
+                repo,
+                [("get_context", {"targets": ["pkg/calc.py"], "repo": str(wt)})],
+                workspace=True,
+            )
         )
     finally:
         (root / ".repowise-workspace.yaml").unlink(missing_ok=True)

@@ -159,7 +159,7 @@ def find_checkout(path: str | Path) -> Checkout | None:
             if linked and not _registered_worktree(git_dir, common, candidate):
                 return None
             return Checkout(candidate, common.resolve())
-    except OSError:  # e.g. a directory on the way up the server may not read
+    except OSError:  # e.g. a parent directory the server may not read
         return None
     return None
 
