@@ -1559,6 +1559,122 @@ def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:
     return len(owner) == 3 and owner[1] == names[-2]
 
 
+
+# A Windows profiler's ``module!function`` (VTune and Visual Studio CSV
+# through FlameGraph's collapse scripts, WPA's stack columns).
+_CPP_MODULE_RE = re.compile(r"^[^\s!:()<>]+!(?=\S)")
+_CPP_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
+
+
+def place_cpp_frames(
+    frames: Sequence[ProfileFrame],
+    *,
+    root: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None],
+) -> tuple[ProfileFrame, ...]:
+    """*frames* with each C or C++ frame that names no file put on its definition.
+
+    Collapsed stacks from ``perf script`` and the Windows profilers' exports
+    name ``ns::Class::method`` (or ``module!ns::Class::method``) and no file.
+    The frame goes to the one indexed definition (a callable whose span holds
+    a ``{``; a declaration does not) with the frame's last name and, for a
+    method, its class; a lambda's or local class's frame to the function it is
+    written in. The definition's first line becomes the frame's start line,
+    so :func:`_cpp` checks the name again at the join. With no such
+    definition or several (overloads, one name in two files), the frame keeps
+    its empty path and stays outside the checkout. *symbols_by_file* holds the
+    C and C++ files' types and callables (:func:`load_cpp_symbols`).
+    """
+    defs: dict[str, list[IndexedSymbol]] = {}
+    classes: set[str] = set()
+    for rel, symbols in symbols_by_file.items():
+        if path_origin(rel) in ("vendored", "generated"):
+            continue
+        for sym in symbols:
+            if sym.kind in _CLR_TYPE_KINDS:
+                classes.add(sym.name)
+            elif sym.kind in _CALLABLE_KINDS and _cpp_defines(sym, read_lines):
+                defs.setdefault(sym.name.replace(" ", ""), []).append(sym)
+    base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        if frame.language not in ("c", "cpp") or "/" in frame.path.replace("\\", "/"):
+            out.append(frame)
+            continue
+        name = _CPP_MODULE_RE.sub("", frame.function.strip())
+        groups = _cpp_scopes(name)
+        # The innermost scope the index may hold first: a local class's method, then its function.
+        found = next((s for g in reversed(groups) if (s := _cpp_definition(g, defs, classes))), None)
+        if found is None:
+            out.append(frame)
+            continue
+        out.append(
+            replace(frame, path=f"{base}/{found.file_path}", function=name, start_line=found.start_line)
+        )
+    return tuple(out)
+
+
+def _cpp_defines(symbol: IndexedSymbol, read_lines: Callable[[str], Sequence[str] | None]) -> bool:
+    text = read_lines(symbol.file_path)
+    return bool(text) and any("{" in line for line in text[symbol.start_line - 1 : symbol.end_line])
+
+
+def _cpp_definition(
+    names: list[str], defs: Mapping[str, Sequence[IndexedSymbol]], classes: Collection[str]
+) -> IndexedSymbol | None:
+    """The one definition *names* can mean, or None."""
+    # A free function only when the name before it is no indexed class: else it is a method.
+    method = len(names) > 1 and names[-2] in classes
+    fits = [
+        s
+        for s in defs.get(names[-1], ())
+        if (s.kind == "function") != method and (not method or _cpp_agrees(s, names))
+    ]
+    return fits[0] if len(fits) == 1 else None
+
+
+async def load_cpp_symbols(session: Any, repository_id: str) -> dict[str, list[IndexedSymbol]]:
+    """The indexed C and C++ files' types and callables, for :func:`place_cpp_frames`.
+
+    Empty when the repository also indexes Rust: a pathless ``a::B::c`` frame
+    could then be either language's, and only a file says which. Ceiling: a
+    mixed Rust and C++ repository joins only C++ frames that carry their file.
+    """
+    from sqlalchemy import or_, select
+
+    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    rust = await session.execute(
+        select(WikiSymbol.symbol_id)
+        .where(WikiSymbol.repository_id == repository_id, WikiSymbol.file_path.like("%.rs"))
+        .limit(1)
+    )
+    if rust.first() is not None:
+        return {}
+    rows = await session.execute(
+        select(
+            WikiSymbol.symbol_id, WikiSymbol.name, WikiSymbol.qualified_name,
+            WikiSymbol.kind, WikiSymbol.file_path, WikiSymbol.start_line,
+            WikiSymbol.end_line,
+        ).where(
+            WikiSymbol.repository_id == repository_id,
+            or_(*(WikiSymbol.file_path.like(f"%{suffix}") for suffix in _CPP_SUFFIXES)),
+            WikiSymbol.kind.in_(sorted({*_CLR_TYPE_KINDS, *_CALLABLE_KINDS})),
+        )
+    )
+    symbols: dict[str, list[IndexedSymbol]] = {}
+    for r in rows:
+        symbols.setdefault(r.file_path, []).append(
+            IndexedSymbol(
+                symbol_id=r.symbol_id, name=r.name, qualified_name=r.qualified_name,
+                kind=r.kind, signature="", file_path=r.file_path,
+                start_line=r.start_line, end_line=r.end_line, visibility="",
+            )
+        )
+    return symbols
+
 # -- JavaScript ----------------------------------------------------------------
 
 
@@ -1711,11 +1827,13 @@ __all__ = [
     "dirty_path_checker",
     "frame_paths",
     "load_clr_symbols",
+    "load_cpp_symbols",
     "load_frame_symbols",
     "load_jvm_source_paths",
     "parse_clr_frame",
     "parse_jvm_frame",
     "place_clr_frames",
+    "place_cpp_frames",
     "place_jvm_frames",
     "resolve_frames",
 ]

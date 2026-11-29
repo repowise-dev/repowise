@@ -279,7 +279,7 @@ Pascal, C# and C/C++ frames.
 | PHP | PHPUnit or Pest | no |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |
 | Object Pascal | DelphiCodeCoverage on a built test program; the report is read | pprof with source lines (Free Pascal built with `-gw3`) |
-| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, symbolised by `pprof -proto` with the binary built with `-g`) |
+| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, symbolised by `pprof -proto` with the binary built with `-g`); collapsed stacks by name (`perf script \| stackcollapse-perf.pl`, VTune or Visual Studio CSV through FlameGraph's collapse scripts) |
 | Every other language | none | no |
 
 Formats, the join rules and the workload classes:
