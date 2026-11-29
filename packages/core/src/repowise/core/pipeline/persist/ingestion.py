@@ -10,7 +10,12 @@ import structlog
 # ``repowise.core.pipeline.persist`` reaches this module too.
 from repowise.core.pipeline import persist as _persist
 
-from .graph import _edge_row, prune_absent_graph_rows, stamp_edges_parser_fingerprint
+from .graph import (
+    _edge_row,
+    prune_absent_graph_rows,
+    prune_absent_symbol_rows,
+    stamp_edges_parser_fingerprint,
+)
 
 logger = structlog.get_logger("repowise.core.pipeline.persist")
 
@@ -147,13 +152,23 @@ async def persist_ingestion(
     # The guard prevents double-set on retries, but callers should treat the
     # result as consumed after this call.
     all_symbols = []
+    parsed_paths: set[str] = set()
     for pf in result.parsed_files:
+        path = pf.file_info.path
+        if path:
+            parsed_paths.add(path)
         for sym in pf.symbols:
             if not getattr(sym, "file_path", None):
-                sym.file_path = pf.file_info.path
+                sym.file_path = path
             all_symbols.append(sym)
     if all_symbols:
         await batch_upsert_symbols(session, repo_id, all_symbols)
+    if parsed_paths:
+        from repowise.core.ingestion.symbol_identity import id_holders
+        from repowise.core.persistence.crud.external_systems import _symbol_id
+
+        fresh_symbol_ids = {_symbol_id(sym) for sym in id_holders(all_symbols)}
+        await prune_absent_symbol_rows(session, repo_id, fresh_symbol_ids, parsed_paths)
 
     # ---- Security scan -------------------------------------------------------
     # Best-effort — never breaks the rest of the phase.
