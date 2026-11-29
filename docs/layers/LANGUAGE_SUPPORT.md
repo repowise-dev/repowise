@@ -257,7 +257,7 @@ coverage and the commands that profile it; `coverage add` and `evidence add`
 read what they write. A coverage report in lcov, Cobertura, JaCoCo, Clover or
 Go cover profile format is read for any language, from any tool. A profile
 joins to code only for Python, Go, JavaScript, Java, Kotlin, Rust, Object
-Pascal and C# frames.
+Pascal, C# and C/C++ frames.
 
 | Language | Coverage command from setup | Profiles and benchmarks read |
 |----------|-----------------------------|------------------------------|
@@ -272,6 +272,7 @@ Pascal and C# frames.
 | PHP | PHPUnit or Pest | no |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |
 | Object Pascal | DelphiCodeCoverage on a built test program; the report is read | pprof with source lines (Free Pascal built with `-gw3`) |
+| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, symbolised by `pprof -proto` with the binary built with `-g`) |
 | Every other language | none | no |
 
 Formats, the join rules and the workload classes:

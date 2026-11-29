@@ -33,7 +33,9 @@ if TYPE_CHECKING:
 
     from repowise.core.workspace.repo_index import IndexedSymbol
 
-FrameLanguage = Literal["go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp"]
+FrameLanguage = Literal[
+    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp"
+]
 
 #: JVM frames: no file of their own, placed by class name (:func:`place_jvm_frames`).
 _JVM = frozenset({"java", "kotlin"})
@@ -160,7 +162,10 @@ def resolve_frames(
     generic arguments cut) to agree with the innermost function at its line,
     or with the function an attribute on its line (``#[instrument]``) sits on;
     a Rust frame with no line joins by name only when the file defines one
-    ``fn`` of that name. A frame is never put on one overload of several by
+    ``fn`` of that name. C and C++ need the demangled name
+    (``ns::Class::method``, with or without template arguments and
+    parameters) to agree with the innermost function at its line, and for a
+    method its class. A frame is never put on one overload of several by
     name alone.
 
     Folding, when the frame's own function has no symbol: a Go closure
@@ -170,7 +175,9 @@ def resolve_frames(
     matches; a JavaScript function that starts on a body line of an indexed
     function; a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
     ``{async_block#0}``) whose enclosing name matches, or one outside any
-    function into the file; a Pascal nested routine declared inside the symbol
+    function into the file; a C++ lambda or a method of a class local to a
+    function (``Outer::run()::Visitor::visit``) whose enclosing function is
+    the symbol at its line; a Pascal nested routine declared inside the symbol
     above the frame's line. Module bodies (Python ``<module>``, the Go package
     initializer, the CommonJS wrapper at 1:1, a JVM static initializer, a
     Pascal program or unit block) resolve to the file, and a Python frame on a
@@ -304,11 +311,25 @@ def _resolve(
     rel = paths.relative(frame.path)
     if rel is None:
         return "outside_root"
-    if frame.language not in ("go", "python", "javascript", "rust", "pascal", *_BY_NAME):
+    if frame.language not in (
+        "go",
+        "python",
+        "javascript",
+        "rust",
+        "pascal",
+        "c",
+        "cpp",
+        *_BY_NAME,
+    ):
         return "unsupported_language"
     # A JVM or .NET frame without a line still has its type, method and parameters;
-    # a Rust one its demangled path (:func:`_rust_by_name`).
-    if frame.line < 1 and frame.language not in (*_BY_NAME, "rust"):
+    # a Rust one its demangled path (:func:`_rust_by_name`); a C or C++ one
+    # (DWARF line 0 on optimised code) its function's declaration line.
+    if (
+        frame.line < 1
+        and frame.language not in (*_BY_NAME, "rust")
+        and not (frame.language in ("c", "cpp") and frame.start_line)
+    ):
         return "bad_line"
     indexed = paths.indexed(rel)
     if indexed is not None:
@@ -340,6 +361,8 @@ def _resolve(
         outcome = _rust(frame, symbols, lines)
     elif frame.language == "pascal":
         outcome = _pascal(frame, symbols, lines)
+    elif frame.language in ("c", "cpp"):
+        outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
     return (rel, outcome) if isinstance(outcome, tuple) else outcome
@@ -1435,6 +1458,90 @@ def _pascal(
     if any(declared.match(line) for line in text[symbol.start_line : frame.line]):
         return (symbol, True)
     return "second_signal_mismatch"
+
+
+# -- C and C++ -----------------------------------------------------------------
+
+# An operator's name holds brackets the scope split must not read as nesting.
+_CPP_OPERATOR_RE = re.compile(
+    r"operator\s*(?:\(\)|\[\]|->\*?|<=>|<<=?|>>=?|<=?|>=?|new\b|delete\b|[^\w\s(]{1,3})"
+)
+_CPP_OPEN, _CPP_CLOSE = "(<[{", ")>]}"
+
+
+def _cpp_scopes(name: str) -> list[list[str]]:
+    """``ns::Class::method`` split at its top-level ``::`` into bare names.
+
+    Template arguments, parameters and qualifiers are cut, and a leading
+    return type dropped. A scope that held a parameter list is a function
+    with a lambda or local class inside it, so the names start a new group
+    there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
+    """
+    groups: list[list[str]] = [[]]
+    part, depth, called, i = "", 0, False, 0
+    while i < len(name):
+        c = name[i]
+        if (
+            depth == 0
+            and not called
+            and not (i and (name[i - 1].isalnum() or name[i - 1] == "_"))
+            and (m := _CPP_OPERATOR_RE.match(name, i))
+        ):
+            part += re.sub(r"\s+", "", m.group())
+            i = m.end()
+            continue
+        if depth == 0 and name.startswith("::", i):
+            groups[-1].append(part.strip().rsplit(" ", 1)[-1])
+            if called:
+                groups.append([])
+            part, called, i = "", False, i + 2
+            continue
+        if c in _CPP_OPEN:
+            called = called or (c == "(" and depth == 0)
+            depth += 1
+        elif c in _CPP_CLOSE:
+            depth = max(depth - 1, 0)
+        elif depth == 0 and not called:
+            part += c
+        i += 1
+    groups[-1].append(part.strip().rsplit(" ", 1)[-1])
+    return groups
+
+
+def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A C or C++ frame by line and demangled name (DWARF via pprof or perf).
+
+    The innermost function at the line must carry the frame's last name, and
+    a method its class as the name before it; operators compare without
+    spaces. Instantiations of one template share its source span, so they
+    join to the one symbol. A lambda, or a local class's method the index
+    has no symbol for, folds into the function at its line when that is the
+    function the frame names around it. A frame on line 0 (code the
+    optimiser made) is placed by its function's declaration line, which lies
+    inside the function's span.
+    """
+    if not frame.function:
+        return "no_second_signal"
+    groups = _cpp_scopes(frame.function)
+    line = frame.line if frame.line >= 1 else frame.start_line or 0
+    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
+    if symbol is None:
+        return "no_span"
+    if _cpp_agrees(symbol, groups[-1]):
+        return (symbol, False)
+    if any(_cpp_agrees(symbol, names) for names in groups[:-1]):
+        return (symbol, True)
+    return "second_signal_mismatch"
+
+
+def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:
+    if names[-1] != symbol.name.replace(" ", ""):
+        return False
+    if symbol.kind == "function" or len(names) < 2:
+        return True
+    # The index qualifies by path, then class: the class is the second-last part.
+    owner = symbol.qualified_name.rsplit(".", 2)
+    return len(owner) == 3 and owner[1] == names[-2]
 
 
 # -- JavaScript ----------------------------------------------------------------
