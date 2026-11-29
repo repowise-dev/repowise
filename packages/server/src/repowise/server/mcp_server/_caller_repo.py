@@ -64,12 +64,14 @@ def unbind(tokens: tuple[Any, Any]) -> None:
     caller_alias.reset(tokens[1])
 
 
+# The members the client's roots fall in, in root order; or why there are none.
+_Roots = dict[str, CheckoutMatch] | str
+
+
 # The list_changed handler gets no session, so a change re-asks every session:
 # an entry cached under an older generation is a miss.
 _generation = 0
-_session_bindings: weakref.WeakKeyDictionary[Any, tuple[int, Binding]] = (
-    weakref.WeakKeyDictionary()
-)
+_session_roots: weakref.WeakKeyDictionary[Any, tuple[int, _Roots]] = weakref.WeakKeyDictionary()
 
 
 async def roots_changed(_notification: Any) -> None:
@@ -111,31 +113,25 @@ async def caller_binding(
                 "server's .repowise-workspace.yaml."
             )
         return Binding(alias, checkout)
-    # stdio has no request, and its default is already the member it was launched for.
-    shared = request is not None and len(registry.get_all_aliases()) > 1
     session = request_context.session
     generation = _generation
-    cached = _session_bindings.get(session)
+    cached = _session_roots.get(session)
     if cached is not None and cached[0] == generation:
-        return cached[1]
-    binding, settled = await _roots_binding(
-        session, request_context.request_id, registry, shared, readable
-    )
-    # Stored under the generation it started in, so a change during the ask still misses.
-    # A failed ask is not stored: the next call asks again.
-    if settled:
-        _session_bindings[session] = (generation, binding)
-    return binding
+        roots = cached[1]
+    else:
+        roots, settled = await _client_roots(session, request_context.request_id, registry)
+        # Stored under the generation it started in, so a change during the ask still misses.
+        # A failed ask is not stored: the next call asks again.
+        if settled:
+            _session_roots[session] = (generation, roots)
+    # stdio has no request, and its default is already the member it was launched for.
+    shared = request is not None and len(registry.get_all_aliases()) > 1
+    # Filtered per call, not cached: the credential's scope may change within a session.
+    return _pick(roots, readable, shared)
 
 
-async def _roots_binding(
-    session: Any,
-    request_id: Any,
-    registry: Any,
-    shared: bool,
-    readable: Callable[[str], bool] | None = None,
-) -> tuple[Binding, bool]:
-    """The binding the client's roots name, and False when the client did not answer."""
+async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_Roots, bool]:
+    """The members the client's roots name, and False when the client did not answer."""
     from mcp.shared.message import ServerMessageMetadata
     from mcp.types import (
         ClientCapabilities,
@@ -145,12 +141,9 @@ async def _roots_binding(
         ServerRequest,
     )
 
-    def fallback(reason: str) -> Binding:
-        return Binding(None, reason=reason if shared else None)
-
     # A stateless HTTP session (and protocol 2026-07-28) has no client params, so this is False.
     if not session.check_client_capability(ClientCapabilities(roots=RootsCapability())):
-        return fallback("the client declares no MCP roots"), True
+        return "the client declares no MCP roots", True
     try:
         # Tied to the tool call, so streamable HTTP sends it on that call's
         # stream; session.list_roots() would need the client's optional GET stream.
@@ -162,22 +155,33 @@ async def _roots_binding(
         result = await asyncio.wait_for(ask, _ROOTS_TIMEOUT_S)
     except Exception:
         _log.debug("repowise MCP: could not read client roots", exc_info=True)
-        return fallback("the client did not answer roots/list"), False
+        return "the client did not answer roots/list", False
     members: dict[str, CheckoutMatch] = {}
     for root in result.roots:
         # The MCP schema makes every root a file:// URI. VS Code sends a drive as
         # c%3A, which Windows' url2pathname only reads as a drive undecoded.
         uri_path = urlparse(str(root.uri)).path.replace("%3A", ":").replace("%3a", ":")
         matched = registry.match_checkout(url2pathname(uri_path))
-        if matched is not None and (readable is None or readable(matched[0])):
+        if matched is not None:
             members.setdefault(matched[0], matched[1])
-    if not members:
-        return fallback("no client root is inside a workspace repo you can read"), True
-    alias, match = next(iter(members.items()))
-    reason = None
-    if shared and len(members) > 1:
-        reason = f"the client roots span {', '.join(members)} and the first was used"
-    return Binding(alias, None if match.same_checkout else match.checkout, reason), True
+    return members or "no client root is inside a workspace repo", True
+
+
+def _pick(roots: _Roots, readable: Callable[[str], bool] | None, shared: bool) -> Binding:
+    """The first readable member *roots* name, else the default with the reason."""
+    reason = roots if isinstance(roots, str) else None
+    if reason is None:
+        members = [(a, m) for a, m in roots.items() if readable is None or readable(a)]
+        if members:
+            alias, match = members[0]
+            if shared and len(members) > 1:
+                reason = (
+                    f"the client roots span {', '.join(a for a, _ in members)} "
+                    "and the first was used"
+                )
+            return Binding(alias, None if match.same_checkout else match.checkout, reason)
+        reason = "no client root is inside a workspace repo you can read"
+    return Binding(None, reason=reason if shared else None)
 
 
 def repo_less_repo() -> str | None:

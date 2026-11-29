@@ -68,8 +68,8 @@ async def test_a_root_uri_is_decoded_once(tmp_path):
     asked: list[str] = []
     for name in ("my dir", "a%41b", "a%3Ab"):
         session = _Session([tmp_path / name])
-        binding, _ = await _caller_repo._roots_binding(session, "req-1", _recorder(asked), False)
-        assert binding.alias == "x"
+        roots, _ = await _caller_repo._client_roots(session, "req-1", _recorder(asked))
+        assert list(roots) == ["x"]
     assert asked == [str(tmp_path / name) for name in ("my dir", "a%41b", "a%3Ab")]
 
 
@@ -79,20 +79,20 @@ async def test_a_windows_drive_root_is_read(uri, monkeypatch):
 
     monkeypatch.setattr(_caller_repo, "url2pathname", nturl2path.url2pathname)
     asked: list[str] = []
-    await _caller_repo._roots_binding(_Session([uri]), "req-1", _recorder(asked), False)
+    await _caller_repo._client_roots(_Session([uri]), "req-1", _recorder(asked))
     assert asked == ["C:\\Users\\me\\proj"]
 
 
 async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
     binding = await _caller_repo.caller_binding(_context(_Session([tmp_path])), registry)
-    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo you can read")
+    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo")
 
 
 @pytest.mark.parametrize(
     ("session", "reason", "asks"),
     [
         (_Session(capable=False), "the client declares no MCP roots", 0),
-        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo you can read", 1),
+        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo", 1),
         # A failed ask is not cached: the next call asks again.
         (_Session(fail="error"), "the client did not answer roots/list", 2),
         (_Session(fail="hang"), "the client did not answer roots/list", 2),
@@ -106,7 +106,7 @@ async def test_no_usable_root_keeps_the_default(registry, session, reason, asks,
         assert binding == _caller_repo.Binding(None, reason=reason)
     assert session.calls == asks
     # stdio: its default is its launch member, so there is nothing to note.
-    stdio, _ = await _caller_repo._roots_binding(session, "req-1", registry, False)
+    stdio = await _caller_repo.caller_binding(_context(session, request=False), registry)
     assert stdio.reason is None
 
 
@@ -134,6 +134,20 @@ async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
     query = {"repo": str(worktree)}
     binding = await _caller_repo.caller_binding(_context(_Session(), query), registry)
     assert binding == _caller_repo.Binding("frontend", worktree)
+
+
+async def test_roots_are_filtered_per_call_not_cached_filtered(registry, tmp_path):
+    session = _Session([tmp_path / "frontend", tmp_path / "backend"])
+    first = await _caller_repo.caller_binding(_context(session), registry, lambda alias: True)
+    assert first.alias == "frontend"
+    # The scope narrows within the session: the cached roots are filtered again.
+    narrowed = await _caller_repo.caller_binding(
+        _context(session), registry, lambda alias: alias == "backend"
+    )
+    assert narrowed == _caller_repo.Binding("backend")
+    none = await _caller_repo.caller_binding(_context(session), registry, lambda alias: False)
+    assert none.reason == "no client root is inside a workspace repo you can read"
+    assert session.calls == 1
 
 
 async def test_roots_list_changed_asks_again(registry, tmp_path):
@@ -237,13 +251,8 @@ async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
     assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
-@pytest.mark.parametrize(
-    ("roots", "note"),
-    [(["frontend", "backend"], None), (["frontend"], "no client root is inside a workspace repo")],
-)
-async def test_a_root_the_credential_may_not_read_is_skipped(
-    served, tmp_path, monkeypatch, roots, note
-):
+@pytest.mark.parametrize("roots", [["frontend", "backend"], ["frontend"]])
+async def test_a_root_the_credential_may_not_read_is_skipped(served, tmp_path, monkeypatch, roots):
     from repowise.server.auth import Principal
     from repowise.server.mcp_server._server import _RepowiseMCP
 
@@ -251,9 +260,6 @@ async def test_a_root_the_credential_may_not_read_is_skipped(
     monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
     reply = await served("get_overview", [tmp_path / r for r in roots], http={})
     assert "outside this credential's scope" not in reply.content[0].text, reply.content
-    assert note in _meta(reply).get("default_repo_note", "") if note else (
-        "default_repo_note" not in _meta(reply)
-    )
 
 
 async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):

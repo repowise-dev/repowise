@@ -912,7 +912,6 @@ class _RepowiseMCP(FastMCP):
             current_principal.reset(reset)
 
 
-
 def _readable(principal: Any) -> Callable[[str], bool] | None:
     """Whether a repo-checked *principal* may read an alias, else None (no check).
 
