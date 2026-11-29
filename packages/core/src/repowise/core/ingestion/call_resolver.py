@@ -1926,6 +1926,10 @@ class CallResolver(
             own = self._cpp_class_member_call(file_path, call, caller_id, bare=True)
             if own is not None:
                 return own
+        elif not call.receiver_name:
+            handled, own = self._cpp_qualified_member_call(file_path, call, caller_id)
+            if handled:
+                return own
 
         # Tier 1: same-file
         handled, resolved = self._same_file_free_call(file_path, call, caller_id)
@@ -2667,6 +2671,9 @@ class CallResolver(
         caller_id: str,
     ) -> ResolvedCall | None:
         """Strategies 1 and 1b: the receiver names an imported module."""
+        if self._language_of(file_path) in ("c", "cpp"):
+            # An ``#include`` binds no name: a receiver spelled like a header's stem is a value.
+            return None
         receiver_name = call.receiver_name
         held = self._module_held_by_local(file_path, caller_id, receiver_name)
         if held is not None:
