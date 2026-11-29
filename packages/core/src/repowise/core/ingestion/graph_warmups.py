@@ -21,6 +21,7 @@ module stays language-agnostic.
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -290,30 +291,9 @@ def _warmup_cpp(ctx: ResolverContext) -> None:
     parsed_files = getattr(ctx, "parsed_files", None) or {}
 
     if macros:
-        for path, parsed in parsed_files.items():
-            if not path.endswith(_CPP_MACRO_SCAN_EXTS):
-                continue
-            for sym in parsed.symbols:
-                sig = sym.signature or ""
-                if not sig:
-                    continue
-                # Check macro presence as a token — cheap substring with a
-                # word-boundary check to avoid false matches inside other
-                # identifiers.
-                for macro in macros:
-                    idx = sig.find(macro)
-                    if idx == -1:
-                        continue
-                    before_ok = idx == 0 or not (sig[idx - 1].isalnum() or sig[idx - 1] == "_")
-                    end = idx + len(macro)
-                    after_ok = end >= len(sig) or not (sig[end].isalnum() or sig[end] == "_")
-                    if before_ok and after_ok:
-                        node = graph.nodes.get(sym.id)
-                        if node is not None:
-                            node["is_exported_symbol"] = True
-                            if node.get("visibility") == "private":
-                                node["visibility"] = "public"
-                        break
+        _mark_cpp_exported_symbols(
+            parsed_files, graph, macros, getattr(ctx, "source_map", None)
+        )
 
     _mark_cpp_entry_point_files(parsed_files, graph, getattr(ctx, "source_map", None))
     _stamp_cpp_build_listed(ctx, graph, index)
@@ -344,6 +324,42 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::used]]",
     "JNI_OnLoad",
 )
+
+
+def _mark_cpp_exported_symbols(
+    parsed_files: dict,
+    graph: Any,
+    macros: frozenset[str],
+    source_map: dict[str, bytes] | None,
+) -> None:
+    """Mark each symbol whose signature or written head names a project export macro."""
+    marker = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(macros))) + r")(?!\w)")
+    for path, parsed in parsed_files.items():
+        if not path.endswith(_CPP_MACRO_SCAN_EXTS):
+            continue
+        lines: list[str] | None = None
+        for sym in parsed.symbols:
+            text = sym.signature or ""
+            if sym.kind in ("function", "method"):
+                if lines is None:
+                    lines = (_read_warmup_source(path, parsed, source_map) or "").splitlines()
+                text += " " + _cpp_written_head(lines, sym)
+            node = graph.nodes.get(sym.id) if marker.search(text) else None
+            if node is not None:
+                node["is_exported_symbol"] = True
+                if node.get("visibility") == "private":
+                    node["visibility"] = "public"
+
+
+def _cpp_written_head(lines: list[str], sym: Any) -> str:
+    """A function's source text before its name, from its first line.
+
+    The parser blanks a head macro (``LUA_API int lua_gettop(..)``) before it
+    reads the source, so the signature no longer holds it.
+    """
+    head = " ".join(lines[max(sym.start_line - 1, 0) : sym.start_line + 2])
+    cut = head.find(sym.name)
+    return head[:cut] if cut >= 0 else ""
 
 
 def _read_warmup_source(

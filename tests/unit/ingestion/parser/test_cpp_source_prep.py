@@ -128,6 +128,13 @@ class TestCppSourcePrep:
             (b"  Q_OBJECT\n public:", b"Q_OBJECT"),
             (b"FMT_EXPORT\r\ntemplate <typename T> struct F;", b"FMT_EXPORT"),
             (b"FMT_EXPORT template <typename T> class S {", b"FMT_EXPORT "),
+            (b"\tJPH_INLINE Vec3 GetAxisX() const {", b"JPH_INLINE "),
+            (b"  static FORCE_INLINE int Clamp(int v);", b"FORCE_INLINE "),
+            (b"A_API B_NODISCARD const std::string &Name() {", b"A_API B_NODISCARD "),
+            (b"JPH_INLINE Vec3 Quat::Rotate(Vec3Arg v) const {", b"JPH_INLINE "),
+            (b"template <class T> JPH_INLINE T Get() const {", b"JPH_INLINE "),
+            (b"  JPH_INLINE explicit Context(const Header *h) {", b"JPH_INLINE "),
+            (b"LUA_API Array<int> *Rows(lua_State *L) {", b"LUA_API "),
             (
                 b'FMT_PRAGMA_CLANG(diagnostic error "-Wx")\n\nenum class E {};',
                 b'FMT_PRAGMA_CLANG(diagnostic error "-Wx")',
@@ -162,7 +169,7 @@ class TestCppSourcePrep:
             b"  FOO_T x(1); y = c ? a : b;",
             b"  MACRO_T Make(int n) const;",
             b"  Base::Base(int n) : n_(n) {}",
-            b"  Q_INVOKABLE T f(int n) :: x;",
+            b"  Q_INVOKABLE T(int n) :: x;",
             # A macro line that opens a body, ends the file, continues an
             # expression, or sits in a statement is left alone.
             b"TEST(Suite, Name)\n{",
@@ -179,6 +186,14 @@ class TestCppSourcePrep:
             b"NAPI_MODULE(addon, Init)\nstatic int later;",
             b"#undef A\\\nPI\nstruct API Fwd;",
             b'#define POP() _Pragma("pop_macro(\\"API\\")")\nPOP()\nstruct API Fwd;',
+            # A head macro that is itself the type, or a comment or directive line.
+            b"UINT32 Size() const {",
+            b"HRESULT WINAPI Run(int x) {",
+            b"HRESULT __stdcall Run(int x) {",
+            b"D3D12_GPU_HANDLE Heap::Gpu(int i) {",
+            b"  return MAKE_PAIR f(x);",
+            b"/* Load strings; NULL on failure (ctx names it). */",
+            b"#define DECL JPH_INLINE Vec3 Get() const",
             # A ``)`` with no ``(`` in reach is not a declarator.
             b"  x) GUARDED_BY(mu_);",
             b"  void F(" + b"a," * 2100 + b"b) REQUIRES(mu);",
@@ -398,3 +413,32 @@ class TestClassBodyRecovery:
         start = time.perf_counter()
         prepare_cpp_source(source)
         assert time.perf_counter() - start < 1.0
+
+
+HEAD_MACRO_METHODS = b"""#define JPH_INLINE inline
+class Vec3 {
+ public:
+  JPH_INLINE Vec3 GetAxisX() const { return Vec3(); }
+  static JPH_INLINE Vec3 sZero() { return Vec3(); }
+};
+class Quat {
+ public:
+  JPH_INLINE Vec3 Rotate(int v) const;
+};
+JPH_INLINE Vec3 Quat::Rotate(int v) const { return Vec3(); }
+"""
+
+
+class TestFunctionHeadMacro:
+    """``JPH_INLINE Vec3 GetAxisX()``: the macro is no return type and the class stays the owner."""
+
+    def test_the_return_type_is_the_type_after_the_macro(self, parser: ASTParser) -> None:
+        result = parser.parse_file(_make_file_info("cpp_pkg/vec.h", "cpp"), HEAD_MACRO_METHODS)
+        signatures = {s.id: s.signature for s in result.symbols}
+        assert signatures["cpp_pkg/vec.h::Vec3::GetAxisX"] == "GetAxisX() -> Vec3"
+        assert signatures["cpp_pkg/vec.h::Vec3::sZero"] == "sZero() -> Vec3"
+
+    def test_an_out_of_line_definition_keeps_its_class(self, parser: ASTParser) -> None:
+        result = parser.parse_file(_make_file_info("cpp_pkg/vec.h", "cpp"), HEAD_MACRO_METHODS)
+        defined = [s for s in result.symbols if s.name == "Rotate" and s.signature.endswith("Vec3")]
+        assert [s.id for s in defined] == ["cpp_pkg/vec.h::Quat::Rotate"]

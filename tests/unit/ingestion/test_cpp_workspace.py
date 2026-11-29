@@ -331,3 +331,24 @@ def test_siblings_in_targets(tmp_path):
     index = build_cpp_workspace_index(ctx)
     siblings = set(index.siblings_in_targets("a.cc"))
     assert siblings == {"b.cc", "c.cc"}
+
+
+def test_a_function_head_export_macro_still_marks_the_definition(tmp_path):
+    """The parser blanks ``COFFEE_EXPORT`` off ``int Brew(..)``'s head, so the mark reads the head."""
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    _write(tmp_path, "CMakeLists.txt", "add_library(coffee SHARED src/brew.cc)\n")
+    _write(tmp_path, "include/coffee/api.h", "#define COFFEE_EXPORT __declspec(dllexport)\n")
+    _write(
+        tmp_path,
+        "src/brew.cc",
+        '#include "coffee/api.h"\nCOFFEE_EXPORT int Brew(int n) { return n; }\n'
+        "int Local(int n) { return n; }\n",
+    )
+    builder, parser = GraphBuilder(repo_path=tmp_path), ASTParser()
+    for fi in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    graph = builder.build()
+    assert graph.nodes["src/brew.cc::Brew"]["signature"] == "Brew(int n) -> int"
+    assert graph.nodes["src/brew.cc::Brew"]["is_exported_symbol"] is True
+    assert not graph.nodes["src/brew.cc::Local"].get("is_exported_symbol")
