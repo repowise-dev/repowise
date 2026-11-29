@@ -36,8 +36,8 @@ _HEAD_COMMENT = re.compile(rb"/\*.*?\*/|//[^\n]*")
 class _RecordingScan(_GroupScan):
     """The group scan, keeping every settled group."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, source: bytes) -> None:
+        super().__init__(source)
         self.groups: list[_Group] = []
 
     def _settle(self, group: _Group) -> None:
@@ -48,13 +48,9 @@ class _RecordingScan(_GroupScan):
 def _groups(source: bytes) -> list[_Group]:
     if not _ARM_SWITCH_RE.search(source):
         return []
-    scan = _RecordingScan()
+    scan = _RecordingScan(source)
     for match in _TOKEN_RE.finditer(source):
-        brace = match["brace"]
-        if brace is not None:
-            scan.brace(1 if brace == b"{" else -1)
-        elif match["dir"] is not None:
-            scan.directive(match["dir"], *match.span("dir"))
+        scan.token(match)
     return scan.groups
 
 
