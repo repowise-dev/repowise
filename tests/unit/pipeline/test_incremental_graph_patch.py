@@ -1673,13 +1673,32 @@ def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
     _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
 
 
-def test_a_call_that_settles_on_another_overload_still_re_resolves(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("a_cpp", "extra", "edit"),
+    [
+        pytest.param(
+            '#include "api.hpp"\n#include "widget.hpp"\nusing Result = Widget;\nResult make() { return {}; }\n',
+            {},
+            lambda t: (t / "a.cpp").write_text(
+                (t / "a.cpp").read_text().replace('"widget.hpp"', '"bridge.hpp"')
+            ),
+            id="include-swapped",
+        ),
+        # The alias header is deleted: no file that exists now moved, yet the type did.
+        pytest.param(
+            '#include "api.hpp"\n#include "widget.hpp"\n#include "alias.hpp"\n'
+            "Result make() { return {}; }\n",
+            {"alias.hpp": '#pragma once\n#include "widget.hpp"\nusing Result = Widget;\n'},
+            lambda t: (t / "alias.hpp").unlink(),
+            id="alias-header-deleted",
+        ),
+    ],
+)
+def test_a_call_that_settles_on_another_overload_still_re_resolves(
+    tmp_path: Path, a_cpp: str, extra: dict[str, str], edit: Any
+) -> None:
     """``make(1)`` lands on b.cpp's overload, but its type was read off a.cpp's ``make()``."""
     tree = tmp_path / "overload"
-    a_cpp = (
-        '#include "api.hpp"\n#include "widget.hpp"\n'
-        "using Result = Widget;\nResult make() { return {}; }\n"
-    )
     files = {
         "widget.hpp": _WIDGETS,
         "bridge.hpp": '#pragma once\n#include "widget.hpp"\n',
@@ -1687,15 +1706,21 @@ def test_a_call_that_settles_on_another_overload_still_re_resolves(tmp_path: Pat
         "a.cpp": a_cpp,
         "b.cpp": '#include "api.hpp"\nWidget make(int n) { return {}; }\n',
         "main.cpp": _AUTO_LOCAL,
+        **extra,
     }
     _write(tree, files)
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
-    (tree / "a.cpp").write_text(a_cpp.replace('"widget.hpp"', '"bridge.hpp"'))
+    seeded = {(u, v) for u, v, _ in seed["edges"]}
+    typed = ("main.cpp::run", "widget.hpp::Widget::work")
+    assert ("main.cpp::run", "b.cpp::make") in seeded and typed in seeded
+    assert not any(u.startswith("main.cpp") and v.startswith("a.cpp") for u, v in seeded)
+    edit(tree)
 
     patched = _patched(tree, seed)
 
     assert patched.patch_plan.eligible, patched.patch_plan.reason
     assert "main.cpp" in patched.patch_plan.scope
+    assert not patched.graph().has_edge(*typed)
     _assert_equals_full(tree, patched, tmp_path / "overload-oracle")
 
 

@@ -342,3 +342,24 @@ def test_a_call_settled_on_another_overload_of_a_unit_definition_is_a_user() -> 
     graph.add_edge("main.cpp::run", "b.cpp::make", edge_type="calls")
 
     assert _verdict(graph, _seed(before), parsed).widen == frozenset({"main.cpp"})
+
+
+def test_a_deleted_include_widens_to_the_units_users() -> None:
+    before = [("a.cpp", "a.h", "imports"), ("a.cpp", "alias.h", "imports")]
+    after = [("a.cpp", "a.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "main.cpp")
+    graph = _graph(after)
+    graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
+
+    assert _verdict(graph, _seed(before), parsed).widen == frozenset({"main.cpp"})
+
+
+def test_a_dispatch_edge_is_no_user() -> None:
+    """The dispatch pass draws it from heritage on every build; no site read the unit."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "Base.java")
+    graph = _graph(after)
+    graph.add_edge("Base.java::Base::run", "a.cpp::Worker::run", edge_type="dispatches_to")
+
+    assert _verdict(graph, _seed(before), parsed) == include_reach.ReachVerdict()

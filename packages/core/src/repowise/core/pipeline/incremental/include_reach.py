@@ -52,6 +52,8 @@ from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
+# Drawn by the whole-graph dispatch pass from heritage, never by resolving a site.
+_DERIVED_EDGE_TYPES = frozenset({"dispatches_to", "method_implements"})
 _FUNCTION_KINDS = frozenset({"function", "method"})
 
 
@@ -114,12 +116,17 @@ def _scan(
         owner, user = _file_of(target), _file_of(source)
         if edge_type in _HERITAGE_EDGE_TYPES:
             scan.bases.setdefault(user, set()).add((source, target, edge_type))
-        if owner != user:
+        if owner != user and edge_type not in _DERIVED_EDGE_TYPES:
             scan.users.setdefault(owner, set()).add(user)
             node = attrs_of(target)
             key = (node.get("parent_name"), node.get("name"))
             scan.key_users.setdefault(key, set()).add(user)
     return scan
+
+
+def _was_a_file(node: str) -> bool:
+    """A repository file node, not a symbol or an external module."""
+    return "::" not in node and not node.startswith("external:")
 
 
 def _reach(start: str, adjacency: Mapping[str, set[str]]) -> set[str]:
@@ -165,12 +172,13 @@ def _verdict_for(
     moved = (_reach(path, before.reach) ^ _reach(path, after.reach)) | (
         direct_before ^ direct_after
     )
-    moved &= parsed_files.keys() - {path}
+    # A deleted file counts as moved too: what this file resolved through it is gone.
+    moved = {m for m in moved - {path} if m in parsed_files or _was_a_file(m)}
     if not moved:
         return ReachVerdict()
     if _reached_by_another(path, (before.reach, after.reach)):
         return ReachVerdict(f"{path}: the files its includes reach changed")
-    if _pairing_moves(parsed_files[path], moved, parsed_files):
+    if _pairing_moves(parsed_files[path], moved & parsed_files.keys(), parsed_files):
         return ReachVerdict(f"{path}: a file its includes reach declares what it defines")
     if _bases_move(path, moved, before, after):
         return ReachVerdict(f"{path}: a base of its classes can bind or be followed differently")
@@ -194,8 +202,7 @@ def include_reach_verdict(
     patch re-resolved; ``widen`` holds only files outside it. Only C, C++ and
     Objective-C files are compared: no other resolver follows includes
     transitively (an Objective-C++ definition pairs with a header it reaches). A reach is
-    compared over the files that exist now: a deleted file leaves every
-    reach, and what it declared is gone by name. A file whose includes moved
+    compared over repository files, a deleted one included. A file whose includes moved
     only directly, its reach the same, still counts: pairing and the context
     reads above take the direct includes.
     """
