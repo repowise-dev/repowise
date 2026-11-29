@@ -30,7 +30,8 @@ From an agent: `get_change_risk()` scores the working tree or HEAD,
 `get_risk(changed_files=["src/api/routes.ts", "src/middleware/cors.ts"])` runs PR mode.
 `get_change_risk` leads with what the change newly made worse: it compares the health of
 both revisions and keeps diff shape as supporting context. In the dashboard, the Commits
-page leads its table with review priority.
+page leads each row with what the commit did to code health; size and spread is the
+last column.
 
 ### What gets scored
 
@@ -271,7 +272,8 @@ Method, calibration and every public scale:
 
 - **CLI**: `repowise risk` (a change, or `--target` for files) and `repowise overlap`.
 - **MCP**: `get_change_risk` for a change; `get_risk(changed_files=[...])` for PR mode.
-- **Dashboard**: the Commits page leads its table with review priority.
+- **Dashboard**: the Commits page leads each commit with its health delta; size and
+  spread is a supporting column.
 - **REST**: `GET /api/repos/{repo_id}/risk/range`.
 - **CI**: the `risk` gate in the GitHub Action and the `repowise-risk` GitLab job (see
   [In CI](#in-ci)).

@@ -5,8 +5,8 @@ import type { ReviewPriority } from "@repowise-dev/types/git";
 // "Typical" are calm (this commit is not unusual for the repo); only
 // "Elevated", the top third of the repo's own distribution, draws the eye.
 //
-// All three lost their fill. The queue defaults to risk-sorted, so the first
-// screen is by construction almost entirely "Elevated": a tinted amber pill on
+// All three lost their fill. Sorted by size, the first screen is by
+// construction almost entirely "Elevated": a tinted amber pill on
 // every row stopped marking anything and just turned the leftmost column into
 // a block of colour competing with the subjects beside it. A dot plus a word
 // carries the same three-way distinction at a fraction of the ink, and the
