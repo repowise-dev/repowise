@@ -1,7 +1,7 @@
 """The workspace member a repo-less MCP call answers about.
 
 One shared HTTP daemon serves clients from many member repos. A call without
-``repo`` answers about, in order: the member the streamable-HTTP server URL's
+``repo`` answers about, in order: the member the streamable HTTP server URL's
 ``?repo=`` names, the member the client's MCP roots name, else the configured
 default, and then ``_meta.default_repo_note`` says so on a shared HTTP daemon.
 A stdio server is launched per client, so its default is already the client's
@@ -84,8 +84,6 @@ async def caller_binding(request_context: Any, registry: Any) -> Binding:
     from mcp.server.fastmcp.exceptions import ToolError  # lazy: _meta imports this module
 
     request = request_context.request
-    # stdio has no request, and its default is already the member it was launched for.
-    shared = request is not None and len(registry.get_all_aliases()) > 1
     query = getattr(request, "query_params", None)
     value = query.get("repo") if query is not None else None
     if value:
@@ -100,6 +98,8 @@ async def caller_binding(request_context: Any, registry: Any) -> Binding:
         if not isinstance(alias, str):
             raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
         return Binding(alias, _other_checkout(registry, value, alias))
+    # stdio has no request, and its default is already the member it was launched for.
+    shared = request is not None and len(registry.get_all_aliases()) > 1
     session = request_context.session
     generation = _generation
     cached = _session_bindings.get(session)
@@ -188,6 +188,6 @@ def default_repo_note_meta() -> dict[str, str]:
         "default_repo_note": (
             f"Answered about '{registry.get_default_alias()}' because {binding.reason}. "
             "For another repo pass repo=<alias>, or add ?repo=<alias> to the "
-            "streamable-HTTP server URL."
+            "streamable HTTP server URL."
         )
     }

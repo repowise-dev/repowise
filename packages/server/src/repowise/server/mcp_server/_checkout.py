@@ -36,7 +36,7 @@ class CallerCheckout:
 
 class _Slot:
     value: CallerCheckout | None = None
-    default_used: bool = False  # a repo-less call resolved to the default repo
+    default_used: bool = False  # a call without ``repo`` resolved (the default note may apply)
 
 
 # One slot per tool call, opened by the middleware. A mutable slot, so a

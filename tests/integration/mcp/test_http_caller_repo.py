@@ -82,6 +82,6 @@ def test_one_daemon_answers_each_client_about_its_own_repo(daemon, tmp_path):
     by_url, by_roots, neither = asyncio.run(run())
     assert by_url["default_repo"] == "frontend"  # the URL beats the roots
     assert by_roots["default_repo"] == "frontend"
-    assert neither["_meta"]["default_repo_note"].startswith(
-        "Answered about 'backend' because the client declares no MCP roots."
-    )
+    note = neither["_meta"]["default_repo_note"]
+    assert note.startswith("Answered about 'backend' because the client declares no MCP roots.")
+    assert "?repo=<alias>" in note

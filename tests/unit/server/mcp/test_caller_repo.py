@@ -124,6 +124,19 @@ async def test_the_url_repo_beats_roots_and_an_unknown_one_is_refused(registry, 
         await _caller_repo.caller_binding(_context(session, {"repo": "all"}), registry)
 
 
+async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
+    from repowise.core.git_head import CheckoutMatch
+
+    worktree = tmp_path / "frontend-wt"
+    registry = SimpleNamespace(
+        resolve_repo_param=lambda value: "frontend",
+        match_checkout=lambda path: ("frontend", CheckoutMatch(worktree, False, 0)),
+    )
+    query = {"repo": str(worktree)}
+    binding = await _caller_repo.caller_binding(_context(_Session(), query), registry)
+    assert binding == _caller_repo.Binding("frontend", worktree)
+
+
 async def test_roots_list_changed_asks_again(registry, tmp_path):
     session = _Session([tmp_path / "frontend"])
     await _caller_repo.caller_binding(_context(session), registry)
@@ -206,6 +219,19 @@ async def test_a_tool_call_without_repo_answers_about_the_callers_root(served, t
     assert await _default_repo(served, []) == "backend"
 
 
+@pytest.mark.parametrize("url_repo", ["nope", "frontend"])
+async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
+    served, monkeypatch, url_repo
+):
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server._server import _RepowiseMCP
+
+    principal = Principal("token:t", "token", frozenset({"backend"}), None)
+    monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
+    reply = await served("get_overview", [], http={"repo": url_repo})
+    assert reply.content[0].text == "Repository is outside this credential's scope.", reply.content
+
+
 async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
     reply = await served("get_overview", [], {"repo": "backend"}, http={"repo": "nope"})
     refusal = "Fix the server URL's ?repo="
@@ -229,12 +255,6 @@ async def test_a_scoped_credential_is_checked_against_the_callers_repo(
 
 def _meta(reply) -> dict:
     return json.loads(reply.content[0].text).get("_meta") or {}
-
-
-async def test_a_repo_less_http_call_without_roots_notes_the_default(served):
-    note = _meta(await served("get_overview", [], http={}))["default_repo_note"]
-    assert note.startswith("Answered about 'backend' because the client declares no MCP roots.")
-    assert "?repo=<alias>" in note
 
 
 async def test_roots_spanning_members_are_noted(served, tmp_path):

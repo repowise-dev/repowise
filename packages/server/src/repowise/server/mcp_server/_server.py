@@ -876,15 +876,30 @@ class _RepowiseMCP(FastMCP):
         # Only a repo-less call reads the binding; an explicit repo is auth-checked itself.
         if _state._registry is not None and not arguments.get("repo"):
             with contextlib.suppress(LookupError):  # no request in flight
-                binding = await _caller_repo.caller_binding(
-                    self._mcp_server.request_context, _state._registry
-                )
+                binding = await self._caller_binding()
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
         try:
             return await self._authorized_call(name, arguments)
         finally:
             _caller_repo.unbind(tokens)
+
+    async def _caller_binding(self) -> _caller_repo.Binding:
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        try:
+            return await _caller_repo.caller_binding(
+                self._mcp_server.request_context, _state._registry
+            )
+        except ToolError:
+            from repowise.server.auth import checks_repo_access
+
+            principal = self._request_principal()
+            # One refusal for an unknown and an out-of-scope ?repo=, so probing
+            # the URL does not tell a repo-checked credential which repos exist.
+            if principal is not None and checks_repo_access(principal):
+                raise ToolError("Repository is outside this credential's scope.") from None
+            raise
 
     async def _authorized_call(self, name: str, arguments: dict[str, Any]):
         principal = self._request_principal()
