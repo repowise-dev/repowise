@@ -13,6 +13,8 @@ from repowise.server.mcp_server import tool_change_risk as _pkg
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._call_tasks import start_call_task
 
+from . import cache as _cache
+
 #: Ceiling on the branch scan, bounded so a repository with hundreds of refs
 #: cannot hold the response.
 _BRANCH_OVERLAP_TIMEOUT_SECONDS = 20
@@ -76,11 +78,21 @@ def _scan_from_trunk(path: str, files: list[str], current: str) -> Any:
 
     *current* is the reviewed change's head, so a branch reviewed from another
     worktree is the change itself, not a rival to the served checkout's branch.
+
+    A repeat over unmoved tips and the same head is answered from the process's
+    kept scans. A scan that outruns the block's timeout still finishes here and
+    is kept, so the next call has it.
     """
     from repowise.core.analysis.branch_overlap import scan_branches
     from repowise.core.git_refs import default_base
 
-    return scan_branches(path, files, base=default_base(path), current=current)
+    # Read before the scan, so tips that move during it miss next time.
+    key = _cache.scan_key(path, files, current)
+    scan = _cache.remembered_scan(key)
+    if scan is None:
+        scan = scan_branches(path, files, base=default_base(path), current=current)
+        _cache.remember_scan(key, scan)
+    return scan
 
 
 async def _scan_overlap(ctx: Any, files: list[str], current: str = "HEAD") -> Any:
