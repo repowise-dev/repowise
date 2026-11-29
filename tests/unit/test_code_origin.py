@@ -726,12 +726,17 @@ def test_external_shelf_without_a_licensed_library_stays_production(
         "Demo/Contrib/fastlz/fastlz.c",
         "Demo/Contrib/stb_truetype.h",
         "Code/Externals/md5/md5.h",
+        r"Engine\External\zlib\inflate.c",
     ],
 )
 def test_c_and_cpp_under_a_capitalised_library_shelf_are_vendored(path: str) -> None:
     # No license file needed: the capitalised shelf name is the evidence.
     assert code_origin(path) == "vendored"
     assert is_vendored_or_generated_path(path)
+
+
+def test_generator_output_on_a_library_shelf_stays_generated() -> None:
+    assert code_origin("Plugins/X/External/Lib/moc_window.cpp") == "generated"
 
 
 @pytest.mark.parametrize(

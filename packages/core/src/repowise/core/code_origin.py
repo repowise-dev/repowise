@@ -1242,7 +1242,9 @@ def code_origin(
     when it holds a docs-site generator's config, and a C or C++ library under
     an ``external/``, ``extern/`` or ``contrib/`` shelf count as vendored when
     it carries its own license file. ``None`` skips those checks, so such
-    files stay production and only the path rules apply.
+    files stay production and only the path rules apply. A capitalised
+    ``External/``, ``Externals/`` or ``Contrib/`` shelf needs no license: the
+    path alone makes its C and C++ files vendored.
     """
     split = _split(path)
     if split is None:
