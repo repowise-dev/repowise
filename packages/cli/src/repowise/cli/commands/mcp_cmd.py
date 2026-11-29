@@ -95,7 +95,7 @@ def _print_network_startup(
             f"Repos: {repo_list or 'none'}"
         )
         if transport == "streamable-http":
-            console.print(f"Per-project URL: http://{host}:{port}/mcp?repo=<alias>")
+            console.print(f"Per-project URL: http://{host}:{port}/{endpoint}?repo=<alias>")
     else:
         console.print(f"Repo: {repo_path}")
 
