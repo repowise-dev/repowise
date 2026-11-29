@@ -23,7 +23,7 @@ import { ProportionBar } from "../shared/proportion-bar";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { formatNumber } from "../lib/format";
 import { NotChecked } from "./change-review";
-import { notMeasured, testsFigure, testsPlan, type HealthLane, type TestsPlan } from "./change-review-model";
+import { notMeasured, reasonHead, testsFigure, testsPlan, type HealthLane, type TestsPlan } from "./change-review-model";
 
 type Href = ((path: string) => string) | undefined;
 type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[] };
@@ -161,6 +161,7 @@ function Row({ children }: { children: ReactNode }) {
 /** Shown only when something is marked; a calm change says so once, in the status line. */
 function LookFirst({ reach, fileHref }: { reach: Reach; fileHref: Href }) {
   const spots = riskySpots(reach);
+  const rest = riskySpots(reach, Infinity).length - spots.length;
   return (
     <ul className="space-y-1.5">
       {spots.map((node) => (
@@ -169,6 +170,7 @@ function LookFirst({ reach, fileHref }: { reach: Reach; fileHref: Href }) {
           <SignalChips m={node} extra={node.changed ? null : <span className={CHIP}>depends on it</span>} />
         </Row>
       ))}
+      {rest > 0 && <li className={NONE}>{formatNumber(rest)} more marked, under Changed files and Files that depend on this.</li>}
     </ul>
   );
 }
@@ -257,24 +259,58 @@ function TestsToRun({ result }: { result: Result }) {
   );
 }
 
+/** Why the whole suite runs: one short line per reason, each reason in full behind a fold. */
+function RunAllReasons({ reasons, total }: { reasons: string[]; total: number }) {
+  if (reasons.length === 0) return null;
+  const shown = reasons.slice(0, 3);
+  return (
+    <div className="space-y-1">
+      <ul className="space-y-1 text-xs text-[var(--color-text-secondary)]">
+        {shown.map((r) => (
+          <li key={r} className="flex min-w-0 items-baseline gap-2">
+            <span className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--color-warning)]" aria-hidden />
+            <span className="min-w-0 truncate" title={r}>
+              {reasonHead(r)}
+            </span>
+          </li>
+        ))}
+        {total > shown.length && <li className={NONE}>{formatNumber(total - shown.length)} more reasons</li>}
+      </ul>
+      <details className="text-xs">
+        <summary className="cursor-pointer rounded-sm text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] max-sm:min-h-10">
+          Why each one
+        </summary>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[var(--color-text-tertiary)]">
+          {shown.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 /** The tests the change review selected: a list with its command, the whole suite, or none. */
 function ReviewTests({ plan }: { plan: TestsPlan }) {
   if (plan.kind === "none") return <p className={NONE}>No test needs to run for this change. {plan.summary}</p>;
   if (plan.kind === "run_all")
     return (
       <div className="space-y-2">
-        <p className="text-xs text-[var(--color-text-primary)]">Run the whole test suite: nothing narrower is known to cover this change.</p>
-        {plan.reasons.length > 0 && (
-          <ul className="list-disc space-y-0.5 pl-4 text-xs text-[var(--color-text-tertiary)]">
-            {plan.reasons.slice(0, 3).map((r) => (
-              <li key={r}>{r}</li>
-            ))}
-          </ul>
-        )}
+        <p className="text-xs text-[var(--color-text-primary)]">
+          <span className="font-semibold">Run all tests</span>
+          {plan.startTotal > 0 && (
+            <span className="text-[var(--color-text-secondary)]">
+              , starting with <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(plan.startTotal)}</span>{" "}
+              {plan.startTotal === 1 ? plan.unit : `${plan.unit}s`}
+            </span>
+          )}
+          <span className="text-[var(--color-text-secondary)]">. Nothing narrower is known to cover this change.</span>
+        </p>
+        <RunAllReasons reasons={plan.reasons} total={plan.reasonsTotal} />
         {plan.startWith.length > 0 && (
           <>
             <p className={NONE}>Start with these:</p>
-            <PathList paths={plan.startWith} total={plan.startWith.length} />
+            <PathList paths={plan.startWith} total={plan.startTotal} />
           </>
         )}
       </div>
