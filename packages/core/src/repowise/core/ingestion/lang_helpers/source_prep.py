@@ -244,10 +244,11 @@ _CPP_FUNCTION_HEAD_MACRO_RE = re.compile(
     rb"((?:[A-Z][A-Z0-9_]+[ \t]+)+)"
     rb"(?:(?:" + _CPP_HEAD_WORDS + rb"|const|volatile|unsigned|signed|typename)[ \t]+)*"
     rb"(?:explicit[ \t]+"
-    rb"|(?!(?:return|else|case|goto|throw|new|delete|co_return)\b)"
-    rb"(?:[A-Z]\b|(?!__)(?=\w*[a-z])[A-Za-z_]\w*)(?:::\w+)*(?:<[^;{}()]*>)?"
+    rb"|(?!(?:return|else|case|goto|throw|new|delete|co_return|const|volatile|operator"
+    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b)"
+    rb"(?:[A-Z]\b|(?!__)(?=\w*[a-z])[A-Za-z_]\w*)(?:::\w+)*(?:<[^;{}()\r\n]*>)?"
     rb"(?:[ \t]*[*&]+[ \t]*|[ \t]+))"
-    rb"~?[A-Za-z_]\w*(?:::~?\w+)*[ \t]*\(",
+    rb"(?:\w+::)*(?:operator[ \t]*(?:\(\)|\[\]|[^\w\s()]+)|~?[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*\(",
     re.MULTILINE,
 )
 
@@ -375,14 +376,23 @@ def _ctor_macro_spans(source: bytes) -> list[tuple[int, int]]:
 
 
 def _function_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
-    """Function-head macro runs, outside ``#define`` bodies and comment lines."""
+    """Function-head macro runs, outside ``#define`` bodies and comments."""
     spans = []
     for m in _CPP_FUNCTION_HEAD_MACRO_RE.finditer(source):
         line_start = source.rfind(b"\n", 0, m.start(1)) + 1
         line_end = source.find(b"\n", m.end(1))
         line = source[line_start : len(source) if line_end < 0 else line_end].rstrip()
-        if not (line.lstrip().startswith((b"#", b"*", b"/")) or line.endswith(b"\\")):
-            spans.append(m.span(1))
+        if line.lstrip().startswith((b"#", b"*", b"/")) or line.endswith(b"\\"):
+            continue
+        # A ``#define`` continued from the line above, or a block comment still open.
+        above = line_start - 2
+        if above >= 0 and source[above] == ord("\r"):
+            above -= 1
+        if above >= 0 and source[above] == ord("\\"):
+            continue
+        if source.rfind(b"/*", 0, line_start) > source.rfind(b"*/", 0, line_start):
+            continue
+        spans.append(m.span(1))
     return spans
 
 

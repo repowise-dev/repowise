@@ -343,7 +343,9 @@ def test_a_function_head_export_macro_still_marks_the_definition(tmp_path):
         tmp_path,
         "src/brew.cc",
         '#include "coffee/api.h"\nCOFFEE_EXPORT int Brew(int n) { return n; }\n'
-        "int Local(int n) { return n; }\n",
+        "int Local(int n) { return n; }\n"
+        "COFFEE_EXPORT int Shown() { return 1; } static int Hidden() { return 2; }\n"
+        "/* COFFEE_EXPORT */ static int Quiet() { return 3; }\n",
     )
     builder, parser = GraphBuilder(repo_path=tmp_path), ASTParser()
     for fi in FileTraverser(tmp_path).traverse():
@@ -351,4 +353,6 @@ def test_a_function_head_export_macro_still_marks_the_definition(tmp_path):
     graph = builder.build()
     assert graph.nodes["src/brew.cc::Brew"]["signature"] == "Brew(int n) -> int"
     assert graph.nodes["src/brew.cc::Brew"]["is_exported_symbol"] is True
-    assert not graph.nodes["src/brew.cc::Local"].get("is_exported_symbol")
+    assert graph.nodes["src/brew.cc::Shown"]["is_exported_symbol"] is True
+    for name in ("Local", "Hidden", "Quiet"):
+        assert not graph.nodes[f"src/brew.cc::{name}"].get("is_exported_symbol")

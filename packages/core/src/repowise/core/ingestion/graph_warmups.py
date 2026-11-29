@@ -355,11 +355,14 @@ def _cpp_written_head(lines: list[str], sym: Any) -> str:
     """A function's source text before its name, from its first line.
 
     The parser blanks a head macro (``LUA_API int lua_gettop(..)``) before it
-    reads the source, so the signature no longer holds it.
+    reads the source, so the signature no longer holds it. Text before the
+    last ``;``, brace or comment end is another declaration's or a comment's.
     """
     head = " ".join(lines[max(sym.start_line - 1, 0) : sym.start_line + 2])
-    cut = head.find(sym.name)
-    return head[:cut] if cut >= 0 else ""
+    cut = re.search(rf"(?<!\w){re.escape(sym.name)}\s*\(", head)
+    if cut is None:
+        return ""
+    return re.split(r"[;{}]|\*/", head[: cut.start()])[-1]
 
 
 def _read_warmup_source(
