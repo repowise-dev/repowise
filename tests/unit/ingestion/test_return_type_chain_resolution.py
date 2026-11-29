@@ -1907,3 +1907,36 @@ def test_cpp_arrow_on_a_pointer_to_a_handle_reaches_the_handle(tmp_path: Path) -
     )
 
     assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_handle_name_also_declared_as_a_pointer_types_nothing(tmp_path: Path) -> None:
+    body = (
+        "void spare(Ref<Mesh> shape) {}\n"
+        "void use(Ref<Shape>* shape)\n{\n  shape->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_comment_before_a_dot_call_does_not_make_it_an_arrow(tmp_path: Path) -> None:
+    body = "void use(Ref<Shape> shape)\n{\n  shape. // ->\n    Release();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Release") == ["use.cpp::Ref::Release"]
+
+
+def test_cpp_arrow_get_is_the_held_class_own_method(tmp_path: Path) -> None:
+    body = (
+        "class Part {\npublic:\n  Mesh* get() { return nullptr; }\n  float Center() { return 0; }\n};\n"
+        "float use(std::shared_ptr<Part> part)\n{\n  return part->get()->Center();\n}\n"
+    )
+
+    assert "use.cpp::Part::Center" not in _cpp_handle_edges(tmp_path, body, "Center")
+
+
+def test_cpp_declaration_scan_stays_linear_on_long_whitespace(tmp_path: Path) -> None:
+    body = (
+        "Ref<Shape>" + " " * 20000 + "different;\n"
+        "float use(Ref<Shape> shape)\n{\n  return shape->Center();\n}\n"
+    )
+
+    assert _cpp_handle_edges(tmp_path, body, "Center") == ["use.cpp::Shape::Center"]

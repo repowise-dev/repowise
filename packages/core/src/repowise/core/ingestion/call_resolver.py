@@ -587,6 +587,7 @@ class CallResolver(
         self._chain_cycle_hits = 0
         self._cpp_source_bytes: dict[str, bytes] = {}
         self._cpp_handles: dict[str, bool] = {}
+        self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
         self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}

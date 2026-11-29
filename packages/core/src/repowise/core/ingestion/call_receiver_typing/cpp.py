@@ -31,6 +31,7 @@ _TRAILING_RETURN = re.compile(
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
 _LINE_COMMENT = re.compile(r"//.*")
+_BYTE_COMMENTS = re.compile(rb"//[^\n]*|/\*.*?\*/", re.S)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 # What may sit between a chain link's ``)`` and the next link's name.
 _CHAIN_HOP = re.compile(rb"\s*(?:\.|->)\s*(?:template\s+)?")
@@ -585,6 +586,9 @@ class CppFieldOwners:
             if not (self._cpp_is_handle(type_name) and self._cpp_returns_parameter(callee_id)):
                 return None
             return self._cpp_written_argument(typing_file, receiver, type_name)
+        site = self._nested_receiver_site(file_path, call, inner, "cpp")
+        if site is None or self._cpp_arrow_call(file_path, site):
+            return None  # ``p->get()`` is the held class's own ``get``
         if inner.target_name == "lock" and type_name == "weak_ptr":
             return self._cpp_written_argument(typing_file, receiver, type_name)
         probe = replace(call, target_name="get", receiver_name=receiver)
@@ -600,15 +604,20 @@ class CppFieldOwners:
         lines = self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1]
         header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
         written = re.search(
-            rf"\b(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*(?:,[^;{{}}()]*)?>"
+            rf"\b((?:\w+\s*::\s*)*)(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*(?:,[^;{{}}()]*)?>"
             rf"\s*(?:const\b\s*)?&?\s*(?:\w+\s*::\s*)*{re.escape(symbol.name)}\s*\(",
             header,
         )
         if written is None:
             return None
-        head, held = written.group(1), written.group(2)
-        std_handle = unwrap_pointer_like(f"{head}<{held}>") is not None
-        return bare_type_name(held) if std_handle or self._cpp_is_handle(head) else None
+        qualifier, head, held = (written.group(i) for i in (1, 2, 3))
+        if self._cpp_foreign_qualifier(held):
+            return None
+        std_handle = qualifier.replace(" ", "") in ("", "std::") and (
+            unwrap_pointer_like(f"{head}<{held}>") is not None
+        )
+        handle = std_handle or (not qualifier and self._cpp_is_handle(head))
+        return bare_type_name(held) if handle else None
 
     def _cpp_returns_parameter(self, callee_id: str) -> bool:
         """Does a class template's member return the class's type parameter (``T* GetPtr()``)?"""
@@ -651,21 +660,33 @@ class CppFieldOwners:
         name = call.target_name.encode("utf-8")
         if data[call.start_byte : call.start_byte + len(name)] != name:
             return False
-        return data[max(call.start_byte - 64, 0) : call.start_byte].rstrip().endswith(b"->")
+        before = data[max(call.start_byte - 256, 0) : call.start_byte]
+        before = _BYTE_COMMENTS.sub(b" ", before)
+        return before.rstrip().endswith(b"->")
 
     def _cpp_written_argument(self, path: str, receiver: str, head: str) -> str | None:
         """The one first template argument *path* writes in ``head<Arg..> receiver``.
 
-        Only a handle or a reference to one: ``head<Arg>* p`` is a pointer, whose
-        arrow reaches the handle's own members.
+        Only a handle or a reference to one: where *path* also declares
+        ``head<Arg>* receiver``, a pointer whose arrow reaches the handle's own
+        members, the name types nothing. Ceiling: the whole file is read, not
+        the receiver's scope.
         """
-        declared = re.compile(
-            rf"\b{re.escape(head)}\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
-            rf"(?:,[^;{{}}()<>*]*)?>\s*(?:const\b\s*)?&?\s*"
-            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
-        )
-        found = {bare_type_name(m.group(1)) for m in declared.finditer(self._text_of(path))}
-        return found.pop() if len(found) == 1 else None
+        key = (path, head, receiver)
+        if key not in self._cpp_written_arguments:
+            declared = re.compile(
+                rf"\b{re.escape(head)}\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
+                rf"(?:,[^;{{}}()<>*]*)?>\s*(?:const\b\s*)?(?:([&*])\s*)?"
+                rf"(?:const\b\s*)?\b{re.escape(receiver)}\b"
+            )
+            matches = list(declared.finditer(self._text_of(path)))
+            held = {m.group(1) for m in matches}
+            pointer = any(m.group(2) == "*" for m in matches)
+            one = held.pop() if len(held) == 1 and not pointer else None
+            if one is not None and self._cpp_foreign_qualifier(one):
+                one = None
+            self._cpp_written_arguments[key] = bare_type_name(one) if one else None
+        return self._cpp_written_arguments[key]
 
     def _cpp_bytes_of(self, file_path: str) -> bytes:
         """*file_path*'s raw bytes, the ones call-site offsets count."""
