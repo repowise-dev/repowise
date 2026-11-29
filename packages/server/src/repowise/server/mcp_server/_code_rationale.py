@@ -39,8 +39,11 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.decisions.rationale_comments import (
+    C_BLOCK_EXTS,
+    LINE_PREFIXES,
     RATIONALE_MARKERS,
     extract_comment_blocks,
+    is_license_text,
 )
 from repowise.core.analysis.decisions.rationale_harvest import (
     harvest_repo_rationale,
@@ -325,6 +328,11 @@ def _truncate_block(comment: str) -> str:
     return comment
 
 
+def _not_code(line: str, leads: tuple[str, ...]) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith(leads)
+
+
 def _file_blocks(
     root: Path, path: str, idents: set[str], numbers: list[str]
 ) -> list[tuple[str, int, int, str, frozenset[str], frozenset[str]]]:
@@ -339,9 +347,24 @@ def _file_blocks(
         _log.debug("comment extraction failed for %s: %s", path, exc)
         return []
     lines = text.splitlines()
+    # What opens a comment line here, so ``#include`` in C++ counts as code.
+    leads = LINE_PREFIXES.get(ext, ()) + (("/*", "*") if ext in C_BLOCK_EXTS else ())
     out = []
+    head = True
+    prev_end = 0
     for block in found:
         start, end, comment = block.start_line, block.end_line, block.text
+        # The file head: comment blocks with only blank lines or comment rules
+        # (``// -----``, which end a block without starting code) before them.
+        # A trailing comment shares its line with code, which ends the head too.
+        head = head and all(_not_code(ln, leads) for ln in lines[prev_end:start])
+        prev_end = max(prev_end, end)
+        # A license header carries "must not" and "otherwise", so in path mode,
+        # where a marker is enough, it led every file that opens with one.
+        # Only the head is checked: a comment further down that names a
+        # copyright is about the code beside it.
+        if head and is_license_text(comment):
+            continue
         low = comment.lower()
         own = word_set(comment) | {_number_term(n) for n in numbers if _number_in_text(n, low)}
         lent = _anchored_words(lines, start, end, idents)
