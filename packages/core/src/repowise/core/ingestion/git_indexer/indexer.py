@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -481,7 +482,9 @@ class GitIndexer:
         # History-tier rows take none of the code signals.
         code_results = [meta for meta in results if meta["file_path"] not in history_files]
         merge_code_signals(code_results, walk, prior_defects, trace_index)
-        commit_rows, commit_file_rows = build_commit_tables(commit_sink, self._scope_prefix(repo))
+        commit_rows, commit_file_rows = build_commit_tables(
+            commit_sink, self._scope_prefix(repo), self._risk_excludes()
+        )
 
         duration = time.monotonic() - start
         hotspots = sum(1 for m in results if m.get("is_hotspot", False))
@@ -1150,7 +1153,7 @@ class GitIndexer:
                 known_shas=known_shas,
                 provenance_classifier=self._provenance_classifier(),
             )
-            rows = build_commit_rows(sink)
+            rows = build_commit_rows(sink, self._risk_excludes())
             files = build_commit_file_rows(sink, self._scope_prefix(repo))
             # Only after both succeed: the sink is the caller's list, and a
             # partial extend would outlive the failure that caused it.
@@ -1647,6 +1650,20 @@ class GitIndexer:
         if os.environ.get("REPOWISE_GIT_SCOPE", "module").strip().lower() == "repo":
             return ""
         return self._module_prefix(repo)
+
+    def _risk_excludes(self) -> tuple[str, ...]:
+        """The paths ``repowise risk`` leaves out of a score, for the commit rows.
+
+        The repository's ``.riskignore`` and repowise's own paths, read through
+        the same helper the live score uses. A read that fails excludes nothing:
+        the rows then count every file, as they did before ``.riskignore`` was read.
+        """
+        from ...analysis.change_risk.service import riskignore_patterns
+
+        try:
+            return riskignore_patterns(str(self.repo_path))
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return ()
 
     # ------------------------------------------------------------------
     # Backward-compatible instance shims
