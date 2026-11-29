@@ -317,6 +317,25 @@ def _is_php_method_call(masked_source: str, match: re.Match[str]) -> bool:
     return dashes % 2 == 1
 
 
+def _is_lexical_method_or_declaration(
+    file_path: str, kind: str, masked_source: str, match: re.Match[str]
+) -> bool:
+    """Whether a lexical eval/exec match is a method or a declaration, so runs no code."""
+    lowered = file_path.lower()
+    if lowered.endswith((".py", ".pyi")):
+        return _is_python_method_call(masked_source, match)
+    if kind != "eval_call":
+        return False
+    if lowered.endswith(".php"):
+        return _is_php_method_call(masked_source, match)
+    if not _is_native_source(file_path):
+        return False
+    # A compiled language has no eval of its own: a member call is an
+    # expression library's (``coeff.eval(t)``), a declaration is no call.
+    before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
+    return before.rstrip().endswith((".", "->")) or _is_native_declaration(before)
+
+
 def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> list[dict]:
     """Find executable eval/exec calls with AST or bounded lexical fallback.
 
@@ -368,23 +387,12 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
         snippet = _snippet(lines[lineno - 1]) if lineno <= len(lines) else ""
         findings.append({"kind": kind, "severity": severity, "snippet": snippet, "line": lineno})
 
-    is_php = file_path.lower().endswith(".php")
-    is_native = _is_native_source(file_path)
     for pattern, kind, severity in _CALL_PATTERNS:
         if kind == "exec_call" and not is_python:
             continue  # handled below, gated on child_process
         for match in pattern.finditer(masked_source):
-            if is_python and _is_python_method_call(masked_source, match):
-                continue
-            if is_php and kind == "eval_call" and _is_php_method_call(masked_source, match):
-                continue
-            # A compiled language has no eval of its own: a member call is an
-            # expression library's (``coeff.eval(t)``), a declaration is no call.
-            if is_native and kind == "eval_call":
-                before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
-                if before.rstrip().endswith((".", "->")) or _is_native_declaration(before):
-                    continue
-            add(kind, severity, match.start())
+            if not _is_lexical_method_or_declaration(file_path, kind, masked_source, match):
+                add(kind, severity, match.start())
 
     if not is_python:
         for offset in _child_process_exec_calls(source, masked_source):
