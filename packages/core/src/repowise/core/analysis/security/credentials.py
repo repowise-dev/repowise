@@ -88,6 +88,12 @@ _REFERENCE_PATH_VALUE = re.compile(
 )
 
 
+# Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
+# uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
+# markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
+_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
+
+
 def _is_own_name_value(value: str, name: str) -> bool:
     """Whether a letter-only constant holds its own name or a suffix of it."""
     if not _OWN_NAME_VALUE.fullmatch(value):
@@ -145,7 +151,21 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _REGEX_VALUE.search(value)
         or _is_plain_word(value)
         or bool(_REFERENCE_PATH_VALUE.fullmatch(value))
+        or bool(_FILLED_IN_VALUE.fullmatch(value))
+        or _is_sentence(value)
         or value.startswith("--")
+    )
+
+
+def _is_sentence(value: str) -> bool:
+    """Three or more plain words, punctuated as prose: a message, not a key.
+
+    ``"Signing configuration password not set."`` A passphrase of up to four
+    words is already a plain word; a digit or mixed-case word keeps it a key.
+    """
+    words = [word.rstrip(".,;:!?") for word in value.split()]
+    return len(words) >= 3 and all(
+        word.isalpha() and (word.islower() or word.istitle() or word.isupper()) for word in words
     )
 
 

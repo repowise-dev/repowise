@@ -1633,6 +1633,12 @@ class TestSecretPrecision:
             ("a.ts", 'const REF_API_KEY = "@group:reference:api";\n'),
             ("config.py", 'DB_PASSWORD = "secrets/db/password"\n'),
             ("config.py", 'DB_PASSWORD = "/secrets/db/password"\n'),
+            # A shell variable, a XAML markup binding, a message sentence.
+            ("ci/sign.sh", 'configure --set-value key.password="$CI_KEYSTORE_PASSWORD"\n'),
+            ("Views/Main.xaml", '<b:Filter FilterToken="{Binding Text, ElementName=Box}"/>\n'),
+            ("Views/Grid.axaml", '<b:Filter FilterToken="{StaticResource SearchKey}"/>\n'),
+            ("tool/android.py", 'MISSING_PASSWORD = "Signing configuration password not set."\n'),
+            ("src/Auth.cs", 'const string BadToken = "The access token has expired, sign in again";\n'),
         ],
     )
     def test_additional_placeholders_are_not_secrets(self, path: str, source: str) -> None:
@@ -1655,6 +1661,9 @@ class TestSecretPrecision:
             ('DB_PASSWORD = "admin:hunter@db"\n', "hardcoded_password"),
             ('password = "correct.horse"\n', "hardcoded_password"),
             ('DB_PASSWORD = "admin:hunter"\n', "hardcoded_password"),
+            ('password = "$ecretPass1"\n', "hardcoded_password"),
+            ('password = "{Zx9Qw8Rt5Yu3}"\n', "hardcoded_password"),
+            ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
         ],
     )
     def test_credential_like_values_still_fire(self, source: str, kind: str) -> None:
