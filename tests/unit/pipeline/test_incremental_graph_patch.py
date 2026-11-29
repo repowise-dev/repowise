@@ -1399,6 +1399,55 @@ def test_cpp_body_edits_are_patched_and_equal_a_full_rebuild(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+def test_a_patch_that_re_resolves_no_file_builds_no_call_resolver(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snapshot's declaration pairing stands; the resolver would answer no site."""
+    tree, seed = cpp_indexed
+    assert any(attrs.get("defined_by") for _, attrs in seed["nodes"])
+    import repowise.core.ingestion.call_resolver as call_resolver
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("call resolver built for an empty scope")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(call_resolver, "CallResolver", refuse)
+        patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ()
+    assert patched.external_call_sites == {}
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
+def _refreshed_empty_patch(tree: Path, seed: dict[str, list], **seed_args: Any) -> Any:
+    """A builder seeded from *seed* that re-resolves no file and re-runs the whole-graph passes."""
+    from repowise.core.ingestion import ASTParser, FileTraverser
+
+    builder = GraphBuilder(repo_path=tree)
+    parser = ASTParser()
+    for fi in FileTraverser(tree).traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    builder.seed_graph_snapshot(seed, **seed_args)
+    builder.build(scope=frozenset(), refresh_global=True)
+    return builder
+
+
+def test_a_patch_that_drops_a_file_pairs_afresh(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    """util.c held the bodies util.h's prototypes paired with; the seed's stamps are stale."""
+    tree, seed = cpp_indexed
+    (tree / "src/util.c").unlink()
+
+    patched = _refreshed_empty_patch(tree, seed, drop_paths=["src/util.c"])
+
+    stamped = [n for n, d in patched.graph().nodes(data=True) if d.get("defined_by")]
+    assert not [n for n in stamped if n.startswith("src/util.h")]
+    full = _full(tree, tmp_path / "full")
+    assert _nodes(patched) == _nodes(full)
+
+
 def test_cpp_header_pair_edges_survive_a_patch_of_either_side(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:

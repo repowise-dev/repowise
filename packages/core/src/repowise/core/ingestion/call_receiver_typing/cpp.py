@@ -9,7 +9,9 @@ from typing import NamedTuple
 from tree_sitter import Node, Parser, Query
 
 from ..languages.receiver_types import Declaration
-from ..models import CallSite, Symbol
+from ..models import CallReceiver, CallSite, Symbol
+from ..return_types import declared_return_type, normalize_return_type
+from ..source_text import source_bytes
 from ..type_names import bare_type_name, scoped_type_segments, strip_type_arguments
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS, _store_capped
 
@@ -22,6 +24,13 @@ _TRAILING_RETURN = re.compile(
     r"(?:\s*(?:const|volatile|noexcept|override|final|&{1,2}))*\s*->\s*(?:const\s+)?"
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
+_LINE_COMMENT = re.compile(r"//.*")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
+# What may sit between a chain link's ``)`` and the next link's name.
+_CHAIN_HOP = re.compile(rb"\s*(?:\.|->)\s*(?:template\s+)?")
+_CV_PREFIX = re.compile(r"^\s*(?:(?:const|volatile|typename|class|struct)\s+)+")
+# A function-head macro the signature took for the return type (``JPH_INLINE``).
+_HEAD_MACRO = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
 # How far above a declaration its ``template <..>`` list is looked for.
 _TEMPLATE_HEADER_LINES = 16
 # A ``template <..>`` list, one nesting level, and the names it declares.
@@ -41,6 +50,11 @@ _CPP_FACT_PATTERNS = """
 [(declaration) (field_declaration) (parameter_declaration) (optional_parameter_declaration)] @declaration
 """
 _CPP_FACT_QUERY: list[Query] = []
+
+# Words a declaration head may write right before a function's name that name no type.
+_NO_RETURN_TYPE = frozenset(
+    {"inline", "static", "virtual", "explicit", "constexpr", "friend", "extern", "return", "new"}
+)
 
 
 class _CppAlias(NamedTuple):
@@ -434,6 +448,161 @@ class CppFieldOwners:
             return None
         return self._cpp_aliased_type(path, name, 0)
 
+    def _cpp_chain_return_class(self, callee_id: str, argument_count: int | None) -> str | None:
+        """The repository class a C++ call to *callee_id* yields, as a bare name, or None.
+
+        A constructor builds its class. Otherwise the declared return type,
+        ``const``/``&``/``*`` dropped, read where the callee is declared: a
+        template parameter of the callee or its class is no class, and an alias
+        is followed to the one class it names (``using Vec3Arg = const Vec3;``).
+        Overloads that disagree on the type type nothing.
+        """
+        symbol = self._symbols_by_id.get(callee_id)
+        path = self._symbol_paths_by_id.get(callee_id)
+        if symbol is None or path is None:
+            return None
+        if _builds_its_class(symbol):
+            return symbol.name
+        if self._overloads_disagree(symbol, path, argument_count):
+            return None
+        written = self._cpp_return_written(symbol, path)
+        if not written or self._cpp_template_parameter(symbol, path, written):
+            return None
+        # An alias the callee's file writes outranks a same-named class elsewhere.
+        aliased = any(a.name == written for a in self._cpp_type_facts(path).aliases)
+        if self._declared_types_named(written) and not aliased:
+            return written
+        return self._cpp_alias_class(path, callee_id, written, 0)
+
+    def _cpp_return_written(self, symbol: Symbol, path: str) -> str | None:
+        """*symbol*'s return type as one plain name, read off its signature or declaration.
+
+        A qualifier naming no repository type or namespace (``std::``, a
+        library's) makes it a type the repository does not declare.
+        """
+        written = self._cpp_signature_return(symbol, path)
+        if written is None:
+            return None
+        # A head macro is kept as the return type, or drops it (``static JPH_INLINE T f()``).
+        if not written or self._cpp_is_head_macro(written):
+            written = self._cpp_head_return(symbol, path) or ""
+        return written if written.isidentifier() else None
+
+    def _cpp_signature_return(self, symbol: Symbol, path: str) -> str | None:
+        """The return name *symbol*'s signature writes, ``""`` for none, None for a foreign type."""
+        raw = declared_return_type(symbol.signature or "") or ""
+        if not raw:
+            return ""
+        written = normalize_return_type(raw, "cpp")
+        if written is None or self._cpp_foreign_qualifier(raw):
+            return None
+        return self._cpp_written_return(symbol, path, written)
+
+    def _cpp_is_head_macro(self, written: str) -> bool:
+        """Is *written* macro-shaped (``JPH_INLINE``) and no repository type's name?"""
+        return bool(_HEAD_MACRO.fullmatch(written)) and not self._declared_types_named(written)
+
+    def _cpp_closes_onto(self, file_path: str, site: CallSite, call: CallSite) -> bool:
+        """Is *site* the call whose ``)`` the ``.``/``->`` of *call* follows?
+
+        ``A::make(B::make(0)).hit()`` holds two ``make`` sites left of ``hit``;
+        only the outer one's argument list closes right before it. A site whose
+        argument list cannot be found is not ruled out.
+        """
+        data = self._cpp_source_bytes.get(file_path)
+        if data is None:
+            parsed = self._parsed_files.get(file_path)
+            abs_path = parsed.file_info.abs_path if parsed else file_path
+            data = source_bytes(file_path, abs_path, self._source_map)
+            _store_capped(self._cpp_source_bytes, file_path, data, _CPP_FACT_FILES // 64)
+        name = site.target_name.encode("utf-8")
+        opened = data.find(b"(", site.start_byte, call.start_byte)
+        # Offsets that do not land on the site's name were taken from other bytes.
+        if opened < 0 or data[site.start_byte : site.start_byte + len(name)] != name:
+            return True
+        depth, index = 0, opened
+        while index < call.start_byte:
+            depth += {40: 1, 41: -1}.get(data[index], 0)
+            index += 1
+            if depth == 0:
+                break
+        return _CHAIN_HOP.fullmatch(data, index, call.start_byte) is not None
+
+    def _cpp_foreign_qualifier(self, written: str) -> bool:
+        """Does *written* (``ns::T<..>``) carry a qualifier no repository type or namespace has?"""
+        plain = _CV_PREFIX.sub("", strip_type_arguments(written)).rstrip(" *&")
+        *qualifiers, _ = scoped_type_segments(plain)
+        if not qualifiers:
+            return False
+        host = bare_type_name(qualifiers[-1])
+        return not (self._cpp_names_type(host) or self._cpp_namespaces_named(host))
+
+    def _cpp_scope_misses(self, call: CallSite, callee_id: str) -> bool:
+        """Is *callee_id* a member of a class other than the one *call*'s qualifier names?
+
+        ``Vec3::make()`` may reach the flat tiers before the qualifier is read,
+        and a same-file ``Quat::make`` must not type the chain built on it.
+        """
+        callee = self._symbols_by_id.get(callee_id)
+        scope = bare_type_name(call.scope_name or "")
+        if not scope or callee is None or callee.language != "cpp" or not callee.parent_name:
+            return False
+        return self._cpp_names_type(scope) and bare_type_name(callee.parent_name) != scope
+
+    def _cpp_head_return(self, symbol: Symbol, path: str) -> str | None:
+        """The type written right before *symbol*'s name where it is declared.
+
+        ``JPH_INLINE Vec3 GetAxisX() const`` gives ``Vec3``: the head macro the
+        signature kept is skipped. Template arguments, ``const``, ``*`` and
+        ``&`` are dropped; another macro-shaped or keyword head gives None.
+        """
+        lines = self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1]
+        header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
+        written = re.search(
+            rf"\b([A-Za-z_]\w*)\s*(?:<[^;{{}}()]*>)?\s*(?:const\b\s*)?[*&]*\s*"
+            rf"(?:[A-Za-z_]\w*\s*::\s*)*{re.escape(symbol.name)}\s*\(",
+            header,
+        )
+        if written is None:
+            return None
+        name = written.group(1)
+        if _HEAD_MACRO.fullmatch(name) or name in _NO_RETURN_TYPE:
+            return None
+        return name
+
+    def _cpp_chain_head_class(self, file_path: str, inner: CallReceiver) -> str | None:
+        """The class a chain head ``T(args)`` builds when no constructor was chosen.
+
+        Two constructors fitting the argument count leave the call unbound, but
+        either one builds a ``T``, the one class of that name *file_path* sees.
+        """
+        if inner.receiver_name is not None:
+            return None
+        found = self._cpp_chain_type(inner.target_name, file_path, None)
+        return inner.target_name if found is not None else None
+
+    def _cpp_chain_type(
+        self, type_name: str, file_path: str, callee_id: str | None
+    ) -> tuple[str, bool, bool] | None:
+        """``(type id, reached, unique)`` for the class a C++ chain value of *type_name* has.
+
+        The repository's one class of that name, or else the one the includes
+        of the calling file or of the inner callee's file reach (*reached*): a
+        header such as an ``.inl`` body relies on its includer for its types,
+        so the callee's own reach counts too. *unique* says no other class
+        shares the name. Two reached candidates, or none of several, type nothing.
+        """
+        types = {identity[0] for _, identity, _ in self._declared_types_named(type_name)}
+        closures = [self._cpp_include_closure(file_path)]
+        callee_path = self._symbol_paths_by_id.get(callee_id or "")
+        if callee_path is not None:
+            closures.append(self._cpp_include_closure(callee_path))
+        reached = {t for t in types if any(self._symbol_paths_by_id.get(t) in c for c in closures)}
+        if len(types) == 1:
+            type_id = next(iter(types))
+            return type_id, type_id in reached, True
+        return (reached.pop(), True, False) if len(reached) == 1 else None
+
     def _cpp_template_parameter(self, symbol: Symbol, path: str, name: str) -> bool:
         """Does a ``template <..>`` list of *symbol* or its class declare *name*?"""
         from . import _enclosing_id  # the package imports this module
@@ -538,6 +707,13 @@ class CppFieldOwners:
                 names.update(sym.name for sym in candidates if _is_pure(lines, sym))
             self._pure_virtual_name_set = frozenset(names)
         return self._pure_virtual_name_set
+
+
+def _builds_its_class(symbol: Symbol) -> bool:
+    """Is a call to *symbol* a type conversion or a constructor, yielding the class it names?"""
+    if symbol.kind in _TYPE_KINDS:
+        return True
+    return symbol.kind == "method" and symbol.name == bare_type_name(symbol.parent_name or "")
 
 
 def _one_site(sites: Iterable[tuple[str, str | None]]) -> tuple[str, str] | None:

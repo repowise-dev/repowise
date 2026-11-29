@@ -824,29 +824,45 @@ class LanguageStrategiesMixin:
         return self._cpp_member_owners.get(name, frozenset())
 
     def _cpp_typed_chain(
-        self, call: CallSite, caller_id: str, type_name: str, found: tuple[str, str] | None
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        type_name: str,
+        found: tuple[str, str] | None,
+        inner_callee: str | None,
     ) -> tuple[bool, ResolvedCall | None]:
         """A C++ chain on a value of known type *type_name*, as ``(handled, edge)``.
 
-        It binds where the caller's file or its includes declare the method on
-        the one repository class of that name. It is refused where that class,
-        whose whole lineage the repository holds, neither declares nor inherits
-        the method. Anything else is left to the bare-name tiers.
+        It binds the method the class of that name declares or, lacking one,
+        the one method its ancestors declare. A method found only
+        repository-wide binds when the includes reach that class (see
+        ``_cpp_chain_type``). It is refused where that class, whose whole
+        lineage the repository holds, neither declares nor inherits the method.
+        Anything else is left to the bare-name tiers.
         """
-        types = {identity[0] for _, identity, _ in self._declared_types_named(type_name)}
-        if len(types) != 1:
+        chain_type = self._cpp_chain_type(type_name, file_path, inner_callee)
+        if chain_type is None:
             return False, None
-        type_id = types.pop()
+        type_id, reached, unique = chain_type
+        # *found* was looked up by bare name: with a same-named rival it may be the rival's.
+        found = found if unique else None
         if found is not None and found[1] != "global":
             return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
-        if (
-            found is None
-            and self._symbols_by_id[type_id].kind in ("class", "struct")
-            and self._lineage_is_in_repo(type_id)
-            and self._ancestor_method(type_id, call.target_name, caller_id) is None
-        ):
-            return True, None
-        return False, None
+        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
+        member = self._cpp_chain_member(type_id, call, caller_id)
+        if reached and member is not None:
+            return True, self._return_typed_call(caller_id, member, "import", call.line)
+        is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
+        return member is None and is_class and self._lineage_is_in_repo(type_id), None
+
+    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
+        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
+        own = self._declares(type_id, call.target_name)
+        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
+            return own
+        # A base's declaration hides the one further up a single-inheritance chain.
+        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
 
     def _is_cpp_class_method(self, sym_id: str) -> bool:
         """A C++ member function, not a constructor, of a class the repository declares."""
