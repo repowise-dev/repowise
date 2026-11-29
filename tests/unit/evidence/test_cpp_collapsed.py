@@ -28,6 +28,8 @@ public:
     void FindPairs(int n) const;
 };
 template <class T> void SortItems(T *a, int n) { for (int i = 0; i < n; ++i) a[i] = a[i]; }
+struct Opts { int n; };
+void Configure(Opts o = {});
 }
 """,
     "src/tree.cpp": b"""#include "tree.h"
@@ -46,6 +48,7 @@ static int sHelper(int x) { return x * 2; }
 """,
     "src/other.cpp": b"""namespace eng {
 static int sTwice(int x) { return x; }
+void sort(int *a, int n) { (void)a; (void)n; }
 }
 namespace eng2 {
 static int sTwice(int x) { return x + 1; }
@@ -79,8 +82,15 @@ def _lines(rel: str) -> list[str] | None:
     return SOURCES[rel].decode().splitlines() if rel in SOURCES else None
 
 
-def _join(*names: str) -> dict[str, tuple[str, str, bool] | str]:
+# Two indexed classes' methods in one run: what shows ``eng`` is the repo's namespace.
+CONTEXT = ("eng::Tree::FindPairs", "eng::Grid::FindPairs")
+
+
+def _join(
+    *names: str, context: tuple[str, ...] = CONTEXT
+) -> dict[str, tuple[str, str, bool] | str]:
     """Per frame name: (file, symbol name, folded), or why it did not join."""
+    names = (*context, *names)
     symbols = _symbols()
     frames = [
         f
@@ -147,7 +157,8 @@ def test_a_lambda_folds_into_the_function_it_is_written_in() -> None:
         "eng::sTwice",  # one name defined in two namespaces: the index cannot tell them apart
         "eng::Tree::sHelper",  # a class's method the index has no definition for, not the free one
         "eng::Tree::Missing",
-        "std::sort<int*>",
+        "std::sort<int*>",  # a library's function, though the repo defines a ``sort`` too
+        "eng::Configure",  # declared with a default ``{}`` argument, never defined
     ],
 )
 def test_a_name_with_no_single_definition_stays_outside(name: str) -> None:
@@ -163,3 +174,96 @@ def test_a_frame_that_carries_its_file_is_left_to_the_line_join() -> None:
     assert place_cpp_frames(framed, root=ROOT, symbols_by_file=symbols, read_lines=_lines) == tuple(
         framed
     )
+
+
+def test_a_function_in_the_repos_namespace_joins_and_a_librarys_namesake_does_not() -> None:
+    out = _join("eng::sort", "std::sort", "boost::algo::sort")
+    assert out["eng::sort"] == ("src/other.cpp", "sort", False)
+    assert out["std::sort"] == "outside_root"
+    assert out["boost::algo::sort"] == "outside_root"
+
+
+def test_one_class_in_a_namespace_does_not_make_it_the_repos() -> None:
+    out = _join("eng::Tree::FindPairs", "eng::sHelper", context=())
+    assert out["eng::Tree::FindPairs"] == "outside_root"
+    assert out["eng::sHelper"] == "outside_root"
+
+
+def test_a_local_class_method_outside_the_named_function_is_not_taken() -> None:
+    # ``Visit`` exists only as a global class's method: the frame's ``FindPairs()``
+    # scope says it ran inside FindPairs, so the frame folds there instead.
+    name = "eng::Tree::FindPairs(int) const::Visitor::Visit(int)"
+    symbols = _symbols()
+    symbols["src/visit.cpp"] = [
+        IndexedSymbol(
+            "src/visit.cpp::Visitor",
+            "Visitor",
+            "src.visit.Visitor",
+            "class",
+            "",
+            "src/visit.cpp",
+            1,
+            3,
+            "",
+        ),
+        IndexedSymbol(
+            "src/visit.cpp::Visitor::Visit",
+            "Visit",
+            "src.visit.Visitor.Visit",
+            "method",
+            "",
+            "src/visit.cpp",
+            2,
+            2,
+            "",
+        ),
+    ]
+    lines = {
+        **{k: v.decode().splitlines() for k, v in SOURCES.items()},
+        "src/visit.cpp": ["struct Visitor {", "  void Visit(int) {}", "};"],
+    }
+    frames = (
+        profile_formats.get("collapsed")
+        .read("".join(f"{n} 1\n" for n in (*CONTEXT, name)).encode())
+        .frames
+    )
+    placed = place_cpp_frames(frames, root=ROOT, symbols_by_file=symbols, read_lines=lines.get)
+    res = resolve_frames(placed, root=ROOT, symbols_by_file=symbols, read_lines=lines.get)
+    hit = next(r for r in res.resolved if frames[r.index].function == name)
+    assert (hit.path, hit.symbol.name, hit.folded) == ("src/tree.cpp", "FindPairs", True)
+
+
+def test_a_vendored_copy_makes_a_name_ambiguous_but_is_never_chosen() -> None:
+    symbols = _symbols()
+    copy = next(s for s in symbols["src/tree.cpp"] if s.name == "sHelper")
+    vendored = "third_party/lib/helper.cpp"
+    symbols[vendored] = [
+        copy.__class__(
+            **{**copy.__dict__, "file_path": vendored, "symbol_id": f"{vendored}::sHelper"}
+        )
+    ]
+    lines = {
+        **{k: v.decode().splitlines() for k, v in SOURCES.items()},
+        vendored: SOURCES["src/tree.cpp"].decode().splitlines(),
+    }
+    frames = (
+        profile_formats.get("collapsed")
+        .read("".join(f"{n} 1\n" for n in (*CONTEXT, "eng::sHelper")).encode())
+        .frames
+    )
+    placed = place_cpp_frames(frames, root=ROOT, symbols_by_file=symbols, read_lines=lines.get)
+    assert next(f for f in placed if f.function == "eng::sHelper").path == ""
+
+
+def test_a_frame_with_a_bare_file_name_keeps_it() -> None:
+    frames = (
+        profile_formats.get("collapsed")
+        .read("".join(f"{n} 1\n" for n in (*CONTEXT, "eng::sHelper (tree.cpp:12)")).encode())
+        .frames
+    )
+    placed = place_cpp_frames(frames, root=ROOT, symbols_by_file=_symbols(), read_lines=_lines)
+    assert next(f for f in placed if f.function == "eng::sHelper").path == "tree.cpp"
+
+
+def test_a_dotnet_frame_with_a_global_qualifier_stays_csharp() -> None:
+    assert frame_language("", "App.dll!Acme.Worker.Run(global::Acme.Arg)") == "csharp"

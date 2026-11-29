@@ -989,9 +989,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
   Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
   `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
-  indexed definition with its name and class, then checked the same way;
-  overloads, one name defined twice and a repository that also indexes
-  Rust leave it outside the checkout. C and C++ rows take no next step
+  indexed definition with its name and class, then checked the same way.
+  The index keeps no namespaces, so a frame is placed only under a
+  namespace the run shows is the repo's (two indexed classes' methods sit in
+  it, or it is nested in one): `std::sort` never lands on the repo's own
+  `sort`. Overloads, one name defined twice (a vendored copy included), a
+  name without a `::` scope, and a repository that also indexes Rust, Ruby
+  or PHP leave the frame outside the checkout. C and C++ rows take no next step
   yet: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame

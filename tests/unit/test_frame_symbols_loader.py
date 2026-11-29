@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from repowise.core.frame_resolver import load_frame_symbols
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine, init_db
@@ -139,7 +141,8 @@ def test_cpp_symbols_are_each_c_and_cpp_files_types_and_callables(tmp_path) -> N
     assert sorted(s.name for s in symbols["src/tree.cpp"]) == ["Find", "Tree"]
 
 
-def test_no_cpp_symbols_when_rust_is_indexed_too(tmp_path) -> None:
+@pytest.mark.parametrize("other", ["src/lib.rs", "lib/worker.rb", "src/Worker.php"])
+def test_no_cpp_symbols_when_another_scoped_language_is_indexed_too(tmp_path, other: str) -> None:
     # A pathless ``a::B::c`` frame could be either language's.
-    rows = [*CPP_ROWS, ("src/lib.rs", "src/lib.rs::find", "find", "function")]
+    rows = [*CPP_ROWS, (other, f"{other}::find", "find", "function")]
     assert _cpp_symbols(tmp_path, rows) == {}
