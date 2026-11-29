@@ -210,7 +210,11 @@ nothing overlaps or the branch scan times out.
 - `--exclude` / `-x PATTERN` (repeatable, gitignore-style) omits files. The same filter
   applies to the sampled commits, so the comparison stays like for like.
 - `.riskignore` at the repository root holds project-wide, risk-only patterns. They
-  apply automatically and combine with `-x`.
+  apply automatically and combine with `-x`. The indexed commit rows behind the
+  Commits page and review priority leave the same files out, so a commit that
+  touches only those paths ranks as size zero there too. The files stay indexed for
+  search, docs and chat. After an edit to `.riskignore`, the next `repowise update`
+  re-scores the stored commits.
 - `--ext` counts only the listed suffixes.
 - `--baseline N` sets the sample size; `0` turns ranking off and leaves only
   `fallback_band`.
