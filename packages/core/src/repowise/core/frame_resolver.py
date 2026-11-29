@@ -29,7 +29,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
     from repowise.core.workspace.repo_index import IndexedSymbol
 
@@ -1478,34 +1478,46 @@ def _cpp_scopes(name: str) -> list[list[str]]:
     there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
     """
     groups: list[list[str]] = [[]]
+    for piece, called in _cpp_pieces(name):
+        groups[-1].append(piece.strip().rsplit(" ", 1)[-1])
+        if called:
+            groups.append([])
+    return groups
+
+
+def _cpp_pieces(name: str) -> Iterator[tuple[str, bool]]:
+    """Each top-level scope's text outside brackets, and whether it was called."""
     part, depth, called, i = "", 0, False, 0
     while i < len(name):
-        c = name[i]
-        if (
-            depth == 0
-            and not called
-            and not (i and (name[i - 1].isalnum() or name[i - 1] == "_"))
-            and (m := _CPP_OPERATOR_RE.match(name, i))
-        ):
-            part += re.sub(r"\s+", "", m.group())
-            i = m.end()
+        if depth == 0 and not called and (end := _cpp_operator_end(name, i)):
+            part += re.sub(r"\s+", "", name[i:end])
+            i = end
             continue
         if depth == 0 and name.startswith("::", i):
-            groups[-1].append(part.strip().rsplit(" ", 1)[-1])
-            if called:
-                groups.append([])
+            yield part, called
             part, called, i = "", False, i + 2
             continue
-        if c in _CPP_OPEN:
-            called = called or (c == "(" and depth == 0)
-            depth += 1
-        elif c in _CPP_CLOSE:
-            depth = max(depth - 1, 0)
-        elif depth == 0 and not called:
-            part += c
+        depth, called, keep = _cpp_bracket(name[i], depth, called)
+        if keep:
+            part += name[i]
         i += 1
-    groups[-1].append(part.strip().rsplit(" ", 1)[-1])
-    return groups
+    yield part, False
+
+
+def _cpp_operator_end(name: str, i: int) -> int | None:
+    if i and (name[i - 1].isalnum() or name[i - 1] == "_"):
+        return None
+    m = _CPP_OPERATOR_RE.match(name, i)
+    return m.end() if m else None
+
+
+def _cpp_bracket(c: str, depth: int, called: bool) -> tuple[int, bool, bool]:
+    """Depth and called-ness after *c*, and whether *c* is part of the name."""
+    if c in _CPP_OPEN:
+        return depth + 1, called or (c == "(" and depth == 0), False
+    if c in _CPP_CLOSE:
+        return max(depth - 1, 0), called, False
+    return depth, called, depth == 0 and not called
 
 
 def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:

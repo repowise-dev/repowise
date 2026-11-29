@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.frame_resolver import ProfileFrame, resolve_frames
+from repowise.core.frame_resolver import FrameLanguage, ProfileFrame, resolve_frames
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 ROOT = "C:/work/repo"
@@ -517,8 +517,8 @@ CPP_SYMBOLS = {
 def _cpp(
     line: int, name: str, path: str = "src/tree.cpp", start: int | None = None
 ) -> ProfileFrame:
-    lang = "c" if path.endswith(".c") else "cpp"
-    return ProfileFrame(f"{ROOT}/{path}", line, lang, function=name, start_line=start)  # type: ignore[arg-type]
+    lang: FrameLanguage = "c" if path.endswith(".c") else "cpp"
+    return ProfileFrame(f"{ROOT}/{path}", line, lang, function=name, start_line=start)
 
 
 def _cpp_resolve(*frames: ProfileFrame):
