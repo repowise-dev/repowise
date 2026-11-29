@@ -358,7 +358,7 @@ def test_an_extract_method_step_carries_the_helper_header_and_call() -> None:
     # The header is on the step, in the full item; the compact row names the edit only.
     assert set(core.compact()["first_step"]) == {"action", "line"}
     # A finding with no plan of its own takes the same texts from the span it starts at.
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
     assert lone.action.steps[0].signature == "def _sum_rows(rows, limit):"
 
@@ -391,6 +391,14 @@ def test_an_item_no_test_reaches_says_to_pin_its_behaviour_first() -> None:
     queue = _build(validate=lambda *_: {"prerequisite": first})
     walk = next(i for i in queue.items if i.target.file_path == "src/plain.py")
     assert (walk.verify.basis, walk.verify.prerequisite) == ("unknown", first)
+
+
+def _borrowed(plans: list) -> list:
+    """``plans`` with the first one lifting from ``run`` in ``src/core.py``, and
+    removing enough of its CCN 44 to be named as a finding's step."""
+    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    plans[0]["evidence"] = {**plans[0]["evidence"], "ccn_removed": 5}
+    return plans
 
 
 def _staged_plans(count: int = 3, orchestrator: dict | None = None) -> list:
@@ -427,7 +435,7 @@ def test_a_staged_plan_without_its_complexity_figures_leaves_them_out() -> None:
 
 def test_a_finding_borrowing_a_staged_span_says_it_is_staged() -> None:
     plans = _staged_plans()
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
     assert lone.action.steps[0].text == (
         "Stage 1 of 3: Extract lines 20-35 of run into sum_rows(rows, limit) -> total "
@@ -502,7 +510,7 @@ def test_a_staged_anchored_step_quotes_its_first_stage_with_the_helper_brief() -
 def test_an_anchor_unique_only_in_its_function_says_so() -> None:
     anchors = {"first": "x = 1\n    y = 2", "last": "return y", "unique_in": "function"}
     plans = _anchored_plans(anchors)
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
     # A finding with no plan of its own borrows the span with its anchors.
     assert lone.action.steps[0].text == (
@@ -543,10 +551,8 @@ def test_a_plan_that_leaves_its_function_above_the_bar_can_wait() -> None:
 
 
 def test_a_finding_borrowing_a_plan_that_leaves_it_above_the_bar_says_so() -> None:
-    plans = copy.deepcopy(PLANS)
+    plans = _borrowed(copy.deepcopy(PLANS))
     plans[0].update(
-        file_path="src/core.py",
-        target_symbol="src/core.py::run",
         rank_json='{"leaves_above_bar": "leaves run at CCN 41, still above the break-up bar; '
         'more stages needed"}',
     )
@@ -576,7 +582,7 @@ def _hidden_plan(plans: list | None = None) -> tuple[list, list]:
     """The function's Extract Method plan is stored and open, but its
     opportunity recovers too little health to be an item of its own."""
     plans = copy.deepcopy(PLANS) if plans is None else plans
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     small = {**REFACTORING[1], "opportunity_id": "refop2_core_small", "file_path": "src/core.py"}
     return plans, [small]
 
@@ -656,9 +662,9 @@ def test_a_step_whose_parameter_object_cannot_be_written_is_not_offered() -> Non
     queue = _build(plans=_object_plans(declaration_text=None))
     assert "refac2_big" not in {p for i in queue.items for p in i.source.plan_ids}
     plans = _object_plans(construct_text="")
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
-    assert lone.action.steps[0].call is None
+    assert all(s.call is None for s in lone.action.steps)
 
 
 def test_a_staged_plan_leading_a_finding_names_its_helpers() -> None:
@@ -693,7 +699,7 @@ def test_a_dismissed_plan_never_gives_a_finding_its_step() -> None:
     plans[0]["status"] = "resolved"
     run = _run(plans, refactoring)
     assert run.title == "Break up run (CCN 44, 50 lines)"
-    assert run.source.plan_ids == () and "Extract" not in run.action.steps[0].text
+    assert run.source.plan_ids == () and run.action.steps == ()
 
 
 def _hotspot(function: str, commits: int) -> dict:
