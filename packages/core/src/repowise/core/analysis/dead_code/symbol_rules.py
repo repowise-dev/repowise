@@ -234,13 +234,20 @@ _CPP_OPERATOR_NAME_RE = re.compile(r"(?:\w+::)*operator(?![\w])")
 
 def _is_cpp_copy_or_move_constructor(sym_name: str, signature: str) -> bool:
     """``T(const T&)`` / ``T(T&&)``: its one parameter is a reference to its own class."""
-    head = f"{sym_name}("
+    own_name = sym_name.rsplit("::", 1)[-1]
+    head = f"{own_name}("
     start = signature.find(head)
-    end = signature.rfind(")")
-    if start == -1 or end < start:
+    if start == -1:
         return False
-    param = signature[start + len(head) : end]
-    own = re.escape(sym_name)
+    start += len(head)
+    depth, end = 1, start
+    while end < len(signature) and depth:
+        depth += {"(": 1, ")": -1}.get(signature[end], 0)
+        end += 1
+    if depth:
+        return False
+    param = signature[start : end - 1]
+    own = re.escape(own_name)
     return bool(
         re.fullmatch(
             rf"\s*(?:const\s+)?(?:volatile\s+)?(?:\w+::)*{own}\s*(?:<.*>)?\s*(?:const\s*)?&&?\s*\w*\s*",

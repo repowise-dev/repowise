@@ -572,7 +572,10 @@ class TestCppEndToEnd:
         }
         symbols = [fn(n, s) for n, s in implicit.items()]
         symbols.append(fn("Gadget", "def Gadget(Gadget &&other)"))
+        symbols.append(fn("Gizmo::Gizmo", "Gizmo::Gizmo(const Gizmo &o) noexcept(true)"))
         symbols.append(fn("~Hidden", "~Hidden()", visibility="private"))
+        symbols.append(fn("Hidden::operator()", "Hidden::operator()(int x)", visibility="private"))
+        symbols.append(fn("Sealed", "Sealed(const Sealed &other)", visibility="private"))
         symbols.append(fn("Tool", "Tool(int size)"))
         symbols.append(fn("operatorCount", "operatorCount() -> int"))
         graph = _build_graph({"lib/widget.cc": _cpp_file(symbols=symbols)})
