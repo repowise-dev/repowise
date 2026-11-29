@@ -1673,6 +1673,32 @@ def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
     _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
 
 
+def test_a_call_that_settles_on_another_overload_still_re_resolves(tmp_path: Path) -> None:
+    """``make(1)`` lands on b.cpp's overload, but its type was read off a.cpp's ``make()``."""
+    tree = tmp_path / "overload"
+    a_cpp = (
+        '#include "api.hpp"\n#include "widget.hpp"\n'
+        "using Result = Widget;\nResult make() { return {}; }\n"
+    )
+    files = {
+        "widget.hpp": _WIDGETS,
+        "bridge.hpp": '#pragma once\n#include "widget.hpp"\n',
+        "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make();\nWidget make(int n);\n',
+        "a.cpp": a_cpp,
+        "b.cpp": '#include "api.hpp"\nWidget make(int n) { return {}; }\n',
+        "main.cpp": _AUTO_LOCAL,
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "a.cpp").write_text(a_cpp.replace('"widget.hpp"', '"bridge.hpp"'))
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "main.cpp" in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path / "overload-oracle")
+
+
 def test_a_cpp_name_reaches_another_language_through_the_sites_that_name_it(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:

@@ -527,12 +527,14 @@ def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> A
 
     A checker failure is a refusal: it costs a full build, not a wrong graph.
     """
+    from .affected import _scope_refusal
     from .include_reach import ReachVerdict, include_reach_verdict
 
+    parsed_files = graph_builder._parsed_files
     try:
-        return include_reach_verdict(
-            graph_builder._graph, seed_edges, graph_builder._parsed_files, scope
-        )
+        verdict = include_reach_verdict(graph_builder._graph, seed_edges, parsed_files, scope)
+        too_wide = verdict.widen and _scope_refusal({*scope, *verdict.widen}, parsed_files)
+        return ReachVerdict(too_wide) if too_wide else verdict
     except Exception as exc:
         logger.warning("graph_patch_reach_check_failed", error=str(exc))
         return ReachVerdict(f"include reach check failed: {exc}")

@@ -26,7 +26,9 @@ are right. Another file's sites read its includes in these ways:
 - A site elsewhere that resolved to a symbol of this file can read this
   file's context for what comes next: the return type of a definition, for
   ``auto x = f()`` and chained calls (``_written_returned_class``), read
-  with this file's includes and its class scope. Those sites' files are
+  with this file's includes and its class scope. The type is read before
+  overload selection settles the edge, so a site whose edge went to another
+  symbol of the same ``(parent, name)`` counts too. Those sites' files are
   named in :attr:`ReachVerdict.widen`, and the caller patches again with
   them in scope, so they are re-resolved against the new includes.
 
@@ -42,7 +44,7 @@ file that starts to include it shows up as a changed reach of its own.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,6 +52,7 @@ from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
+_FUNCTION_KINDS = frozenset({"function", "method"})
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,7 @@ class _Scan:
     reach: dict[str, set[str]]
     bases: dict[str, set[tuple[str, str, str]]]
     users: dict[str, set[str]]
+    key_users: dict[tuple[str | None, str | None], set[str]]
 
 
 def _carries_reach(attrs: Mapping[str, Any]) -> bool:
@@ -94,8 +98,11 @@ def _file_of(node: str) -> str:
     return node.partition("::")[0]
 
 
-def _scan(edges: Iterable[tuple[str, str, Mapping[str, Any]]]) -> _Scan:
-    scan = _Scan({}, {}, {})
+def _scan(
+    edges: Iterable[tuple[str, str, Mapping[str, Any]]],
+    attrs_of: Callable[[str], Mapping[str, Any]],
+) -> _Scan:
+    scan = _Scan({}, {}, {}, {})
     reach_types = _reach_edge_types()
     for source, target, attrs in edges:
         edge_type = attrs.get("edge_type")
@@ -109,6 +116,9 @@ def _scan(edges: Iterable[tuple[str, str, Mapping[str, Any]]]) -> _Scan:
             scan.bases.setdefault(user, set()).add((source, target, edge_type))
         if owner != user:
             scan.users.setdefault(owner, set()).add(user)
+            node = attrs_of(target)
+            key = (node.get("parent_name"), node.get("name"))
+            scan.key_users.setdefault(key, set()).add(user)
     return scan
 
 
@@ -165,7 +175,11 @@ def _verdict_for(
     if _bases_move(path, moved, before, after):
         return ReachVerdict(f"{path}: a base of its classes can bind or be followed differently")
     users = before.users.get(path, set()) | after.users.get(path, set())
-    return ReachVerdict(widen=frozenset(users & parsed_files.keys()))
+    for symbol in parsed_files[path].symbols:
+        if symbol.kind in _FUNCTION_KINDS and not symbol.is_declaration:
+            key = (symbol.parent_name, symbol.name)
+            users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
+    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})))
 
 
 def include_reach_verdict(
@@ -190,8 +204,10 @@ def include_reach_verdict(
     }
     if not c_files:
         return ReachVerdict()
-    before, after = _scan(seed.get("edges", ())), _scan(graph.edges(data=True))
-    known = {node for node, _attrs in seed.get("nodes", ())}
+    seed_nodes = dict(seed.get("nodes", ()))
+    before = _scan(seed.get("edges", ()), lambda node: seed_nodes.get(node, {}))
+    after = _scan(graph.edges(data=True), lambda node: graph.nodes[node])
+    known = seed_nodes.keys()
     widen: set[str] = set()
     for path in sorted(c_files & known):
         verdict = _verdict_for(path, parsed_files, before, after)

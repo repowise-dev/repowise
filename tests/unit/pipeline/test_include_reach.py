@@ -315,3 +315,30 @@ def test_file_level_edges_into_the_unit_widen_nothing() -> None:
     graph.add_edge("a.h", "a.cpp", edge_type="imports", hint_source="header_source_pair")
 
     assert _verdict(graph, _seed(before), parsed) == include_reach.ReachVerdict()
+
+
+def test_users_come_from_both_the_seed_and_the_patched_graph() -> None:
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "old.cpp", "new.cpp")
+    seed = _seed(before)
+    seed["edges"].append(("old.cpp::run", "a.cpp::make", {"edge_type": "calls"}))
+    graph = _graph(after)
+    graph.add_edge("new.cpp::run", "a.cpp::make", edge_type="calls")
+
+    verdict = _verdict(graph, seed, parsed)
+
+    assert verdict.widen == frozenset({"old.cpp", "new.cpp"})
+
+
+def test_a_call_settled_on_another_overload_of_a_unit_definition_is_a_user() -> None:
+    """The return type is read off the unit's body before overload selection moves the edge."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "b.cpp", "main.cpp")
+    parsed["a.cpp"].symbols = [_symbol("make")]
+    graph = _graph(after)
+    graph.add_node("b.cpp::make", name="make", parent_name=None)
+    graph.add_edge("main.cpp::run", "b.cpp::make", edge_type="calls")
+
+    assert _verdict(graph, _seed(before), parsed).widen == frozenset({"main.cpp"})
