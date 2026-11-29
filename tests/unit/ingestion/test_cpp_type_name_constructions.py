@@ -404,3 +404,23 @@ def test_a_deleted_or_private_copy_constructor_is_no_rival_outside_its_class(
     assert _callee_lines(graph, "use.cc::Make") == {("method", 5)}
     # A member may run the private copy constructor: still a tie there.
     assert _callees_of(graph, "lock.h::Lock::Again") == set()
+
+
+def test_a_neighbours_delete_on_the_same_line_leaves_a_constructor_live(tmp_path: Path) -> None:
+    (tmp_path / "d.h").write_text(
+        "#pragma once\nstruct D {\n  D(int) {} D(const D&) = delete;\n  D& operator=(const D&) = delete;\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "d.h"\nvoid Use() { D d(1); }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 3)}
+
+
+def test_a_class_with_a_friend_keeps_its_private_constructors(tmp_path: Path) -> None:
+    # The friend may build the private one, which fits the count exactly.
+    (tmp_path / "f.h").write_text(
+        "#pragma once\nclass F {\n  F(long v) {}\n  friend void Make();\n"
+        " public:\n  F(int a, int b = 0) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "f.h"\nvoid Make() { F f(1L); }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Make") == {("method", 3)}

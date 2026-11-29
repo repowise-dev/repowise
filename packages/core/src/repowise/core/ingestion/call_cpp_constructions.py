@@ -45,8 +45,18 @@ _TYPEDEF_CLASS_BODY = re.compile(
     r"\s*typedef\s+(?:struct|class|union)\b[^;{]*\{.*\}\s*(?P<name>\w+)\s*;", re.S
 )
 _INLINE_CLASS = "{"
-# ``T(const T&) = delete;``: a constructor no construction can select.
-_DELETED = re.compile(r"\)\s*=\s*delete\b")
+# A constructor head with its parameter list, and whether ``= delete`` follows it.
+_CONSTRUCTOR_HEAD = re.compile(
+    r"\b(?P<name>\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*(?:noexcept\s*)?(?P<deleted>=\s*delete\b)?"
+)
+_FRIEND = re.compile(r"\bfriend\b")
+
+
+def _param_text(head: str) -> str:
+    """The parameter list of a constructor head or signature, whitespace removed."""
+    return "".join(head[head.find("(") + 1 : head.rfind(")")].split())
+
+
 _TYPE_QUALIFIERS = re.compile(r"\b(?:typename|const|volatile|struct|class|union)\b")
 # ``(constructor id, admitted argument count range)`` pairs, one class's or file's.
 _Members = tuple[tuple[str, tuple[int, int | None] | None], ...]
@@ -93,8 +103,8 @@ class CppConstructionMixin:
 
         Code that compiles never selects a deleted constructor, nor a private one
         outside its class: the noncopyable idiom's copy constructor is no rival to
-        the one-argument constructor beside it. Ceiling: a friend is treated as an
-        outsider, so its construction may lose the private constructor it meant.
+        the one-argument constructor beside it. A class that declares a friend
+        keeps its private constructors, since the friend may be the caller.
         """
         scopes = set(caller_id.split("::")[1:-1])
         return tuple(
@@ -102,11 +112,42 @@ class CppConstructionMixin:
             for member in members
             if member[0] not in self._cpp_deleted_constructors
             and not (
-                (symbol := self._symbols_by_id.get(member[0])) is not None
-                and symbol.visibility == "private"
-                and id_segment_name(bare_type_name(symbol.parent_name or "")) not in scopes
+                member[0] in self._cpp_private_constructors
+                and id_segment_name(
+                    bare_type_name(self._symbols_by_id[member[0]].parent_name or "")
+                )
+                not in scopes
             )
         )
+
+    def _cpp_mark_unrunnable(self, path: str, constructors: list[Symbol]) -> None:
+        """Record which of *path*'s *constructors* are deleted, or private to a friendless class.
+
+        A constructor is matched to its own text by its parameter list, so a
+        neighbour's ``= delete`` on the same line marks only that neighbour.
+        """
+        lines = self._lines_of(path)
+        bodies = [
+            (s.start_line, s.end_line, " ".join(lines[s.start_line - 1 : s.end_line]))
+            for s in getattr(self._parsed_files.get(path), "symbols", ())
+            if s.kind in _CONSTRUCTIBLE_KINDS
+        ]
+        for s in constructors:
+            text = " ".join(lines[s.start_line - 1 : s.end_line])
+            params = _param_text(s.signature or "")
+            for match in _CONSTRUCTOR_HEAD.finditer(text):
+                if match.group("name") == s.name and _param_text(match.group(0)) == params:
+                    if match.group("deleted"):
+                        self._cpp_deleted_constructors.add(s.id)
+                    break
+            if s.visibility == "private":
+                owner = min(
+                    (b for b in bodies if b[0] <= s.start_line <= b[1]),
+                    key=lambda b: b[1] - b[0],
+                    default=None,
+                )
+                if owner is None or not _FRIEND.search(owner[2]):
+                    self._cpp_private_constructors.add(s.id)
 
     def _cpp_constructor_group(self, resolved: ResolvedCall, callee: Symbol) -> _Members:
         """The constructors a call on class or constructor *callee* may mean, with admitted counts.
@@ -166,10 +207,7 @@ class CppConstructionMixin:
                 for s in getattr(self._parsed_files.get(path), "symbols", ()):
                     if self._is_cpp_constructor(s):
                         by_name[s.name].append(s)
-                        if _DELETED.search(
-                            " ".join(self._lines_of(path)[s.start_line - 1 : s.end_line])
-                        ):
-                            self._cpp_deleted_constructors.add(s.id)
+                self._cpp_mark_unrunnable(path, [s for v in by_name.values() for s in v])
             # An in-class declaration and its inline definition share one id; the
             # declaration comes first and is the one that carries default arguments.
             ranges: dict[str, tuple[int, int | None] | None] = {}
