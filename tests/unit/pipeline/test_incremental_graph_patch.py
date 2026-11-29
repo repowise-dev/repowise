@@ -1658,6 +1658,42 @@ def test_a_definition_unit_that_starts_including_the_declaration_moves_another_f
     _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
 
 
+_UNIT_CONTEXT_TREE = {
+    "engine/vec3.h": "#pragma once\nclass Vec3 { public: float Dot(const Vec3& o) const { return 0; } };\n",
+    "shader/vec3.h": "#pragma once\nstruct Vec3 { float Dot(const Vec3& o) const { return 1; } };\n",
+    "quat.h": (
+        "#pragma once\nclass Quat { public: float Angle(const Vec3& a, const Vec3& b) const; };\n"
+        '#include "quat.inl"\n'
+    ),
+    "quat.inl": "inline float Quat::Angle(const Vec3& a, const Vec3& b) const { return a.Dot(b); }\n",
+    "main.cpp": '#include "quat.h"\nint main() { return 0; }\n',
+}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param('#include "quat.h"', '#include "engine/vec3.h"\n#include "quat.h"', id="added"),
+        pytest.param('#include "engine/vec3.h"\n#include "quat.h"', '#include "quat.h"', id="dropped"),
+    ],
+)
+def test_a_header_that_reads_its_units_context_follows_a_unit_include(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    """``quat.inl`` types ``Vec3`` only through what ``main.cpp`` includes before it."""
+    tree = tmp_path / "unit-context"
+    main = _UNIT_CONTEXT_TREE["main.cpp"]
+    _write(tree, {**_UNIT_CONTEXT_TREE, "main.cpp": main.replace('#include "quat.h"', before)})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "main.cpp").write_text(main.replace('#include "quat.h"', after))
+
+    patched = _patched(tree, seed)
+
+    edge = ("quat.inl::Quat::Angle", "engine/vec3.h::Vec3::Dot")
+    assert patched.graph().has_edge(*edge) == (after != '#include "quat.h"')
+    _assert_equals_full(tree, patched, tmp_path / "unit-context-oracle")
+
+
 _WIDGETS = (
     "#pragma once\nstruct Widget { int work() { return 1; } };\n"
     "struct Rival { int work() { return 2; } };\n"

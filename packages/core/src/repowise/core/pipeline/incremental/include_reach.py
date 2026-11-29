@@ -32,6 +32,13 @@ are right. Another file's sites read its includes in these ways:
   named in :attr:`ReachVerdict.widen`, and the caller patches again with
   them in scope, so they are re-resolved against the new includes.
 
+A header also reads what every translation unit including it reaches
+(``CallResolver._cpp_include_closure``), so a unit whose includes moved can
+move the context of the headers it reaches. Such a header's own sites, the
+files that reach it (they read its context for a receiver declared there)
+and its symbols' users are named in :attr:`ReachVerdict.widen`; a base of its
+classes that can be followed differently is refused, as for the file itself.
+
 Every other reader (receiver typing, alias chains and free-function rivals
 from the caller, the import-merged name views) is keyed by the file being
 resolved or a file it reaches. Ceiling: the narrowing is only as complete as
@@ -182,12 +189,78 @@ def _verdict_for(
         return ReachVerdict(f"{path}: a file its includes reach declares what it defines")
     if _bases_move(path, moved, before, after):
         return ReachVerdict(f"{path}: a base of its classes can bind or be followed differently")
+    users = _users_of(path, parsed_files, before, after)
+    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})))
+
+
+def _users_of(path: str, parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> set[str]:
+    """Files with an edge into *path*'s symbols, or into a ``(parent, name)`` it defines."""
     users = before.users.get(path, set()) | after.users.get(path, set())
     for symbol in parsed_files[path].symbols:
         if symbol.kind in _FUNCTION_KINDS and not symbol.is_declaration:
             key = (symbol.parent_name, symbol.name)
             users |= before.key_users.get(key, set()) | after.key_users.get(key, set())
-    return ReachVerdict(widen=frozenset(users & (parsed_files.keys() - {path})))
+    return users
+
+
+def _reversed(adjacency: Mapping[str, set[str]]) -> dict[str, set[str]]:
+    flipped: dict[str, set[str]] = {}
+    for source, targets in adjacency.items():
+        for target in targets:
+            flipped.setdefault(target, set()).add(_file_of(source))
+    return flipped
+
+
+def _unit_context(
+    header: str, scan: _Scan, includers: Mapping[str, set[str]], reached: dict[str, set[str]]
+) -> set[str]:
+    """What *header* reaches with its units' shared reach, as ``_cpp_include_closure`` reads it."""
+    from repowise.core.ingestion.call_resolver import including_units
+
+    shared: set[str] | None = None
+    for unit in including_units(header, includers):
+        if unit not in reached:
+            reached[unit] = {unit} | _reach(unit, scan.reach)
+        shared = set(reached[unit]) if shared is None else shared & reached[unit]
+    context = {header} | _reach(header, scan.reach) | (shared or set())
+    return {node for node in context if _was_a_file(node)}
+
+
+def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> ReachVerdict:
+    """What moved includes ask for the headers whose units' context they change."""
+    from repowise.core.ingestion.call_resolver import is_cpp_header
+
+    moved = {
+        source
+        for source in before.reach.keys() | after.reach.keys()
+        if before.reach.get(source, set()) != after.reach.get(source, set())
+    }
+    if not moved:
+        return ReachVerdict()
+    includers_before, includers_after = _reversed(before.reach), _reversed(after.reach)
+    # A unit's reach moves when it reaches a moved file; the headers it reaches may follow.
+    units = set(moved)
+    for path in moved:
+        units |= _reach(path, includers_before) | _reach(path, includers_after)
+    headers = {
+        header
+        for unit in units
+        for header in _reach(unit, before.reach) | _reach(unit, after.reach)
+        if header in parsed_files and is_cpp_header(header, parsed_files[header].file_info.language)
+    }
+    reached_before: dict[str, set[str]] = {}
+    reached_after: dict[str, set[str]] = {}
+    widen: set[str] = set()
+    for header in sorted(headers):
+        old = _unit_context(header, before, includers_before, reached_before)
+        new = _unit_context(header, after, includers_after, reached_after)
+        if old == new:
+            continue
+        if _bases_move(header, old ^ new, before, after):
+            return ReachVerdict(f"{header}: a base of its classes can be followed differently")
+        reaching = _reach(header, includers_before) | _reach(header, includers_after)
+        widen |= {header} | reaching | _users_of(header, parsed_files, before, after)
+    return ReachVerdict(widen=frozenset(widen & parsed_files.keys()))
 
 
 def include_reach_verdict(
@@ -221,4 +294,7 @@ def include_reach_verdict(
         if verdict.refusal is not None:
             return verdict
         widen |= verdict.widen
-    return ReachVerdict(widen=frozenset(widen - set(scope)))
+    verdict = _context_verdict(parsed_files, before, after)
+    if verdict.refusal is not None:
+        return verdict
+    return ReachVerdict(widen=frozenset((widen | verdict.widen) - set(scope)))
