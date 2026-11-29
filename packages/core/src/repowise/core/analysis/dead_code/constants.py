@@ -1028,7 +1028,12 @@ def is_runner_file(path: str) -> bool:
 # Languages whose imports name a namespace, never a file, so a file no edge
 # reaches is not evidence that nothing uses it: a same-namespace ``new T()``
 # needs no ``using``, and one ``using`` stands for every file of the namespace.
-_NAMESPACE_IMPORT_LANGUAGES: frozenset[str] = frozenset({"csharp"})
+# Languages whose files a runtime or macro reaches by NAME rather than by a
+# file import: C# same-namespace instantiation, Elixir module wiring (router
+# macros, supervision children, config, ``use``). For these, in_degree=0 is
+# weak evidence, so an ``unreachable_file`` finding is capped below the
+# deletion-ready threshold and says why.
+_NAMESPACE_IMPORT_LANGUAGES: frozenset[str] = frozenset({"csharp", "elixir"})
 
 # Languages whose symbols the preprocessor reaches without naming them: a
 # ``typedef struct _X {...} X`` tag used only through ``X``, a function called

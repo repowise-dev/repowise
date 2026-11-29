@@ -146,9 +146,12 @@ log = structlog.get_logger(__name__)
 # duplication window budget still gets clones found in its production code
 # (#6357).
 #
+# v48 (fork, on 0.63): the Elixir dialect on top of v47 — call-target role
+# gates, stab arms, name/arity clause merging, ExUnit test units.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 47
+HEALTH_ANALYZER_VERSION = 48
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

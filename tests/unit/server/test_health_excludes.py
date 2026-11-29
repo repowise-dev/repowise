@@ -129,6 +129,7 @@ async def test_health_reads_honor_repo_settings_excludes(session, tmp_path) -> N
         "performance_analyzed_files": 0,
         "performance_skipped_files": 0,
         "performance_unsupported_languages": [],
+        "health_unsupported_languages": [],
         "worst_performance_path": None,
         "worst_performance_score": None,
     }

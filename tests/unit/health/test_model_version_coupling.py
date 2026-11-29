@@ -40,7 +40,7 @@ from repowise.core.analysis.health.refactoring.identity import (
 
 # The stamps as they stand together. Moving any identity kernel means moving the
 # analyzer with it, and updating this tuple in the same commit.
-_STAMPS = (47, 5, 4, 2, 1)
+_STAMPS = (48, 5, 4, 2, 1)
 
 
 def test_the_identity_models_and_the_analyzer_stamp_are_pinned_together() -> None:

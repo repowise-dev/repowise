@@ -35,6 +35,7 @@ from . import (
     express,
     fastapi,
     flask,
+    elixir_phoenix,
     flutter,
     go,
     godot,
@@ -110,6 +111,9 @@ _HANDLERS: list[FrameworkHandler] = [
     *js_conventions.HANDLERS,
     *trpc.HANDLERS,
     *go.HANDLERS,
+    # Elixir reaches modules by name (router macros, plugs, supervision
+    # children, defimpl); the import graph cannot see any of it.
+    *elixir_phoenix.HANDLERS,
     # `class_name Foo` registers a project-global identifier other scripts use
     # with no import at all: Godot's own name table, and the largest remaining
     # dead-code false positive once scene edges land.

@@ -265,7 +265,8 @@ class UnreachableFilePass:
             evidence.append(risk_line)
         if namespace_imported:
             evidence.append(
-                "Imported by namespace, not by file, so having no importer is weak evidence"
+                "Reached by name rather than by a file import "
+                "(namespace, macro or config wiring), so having no importer is weak evidence"
             )
         if weak_resolver:
             evidence.append(

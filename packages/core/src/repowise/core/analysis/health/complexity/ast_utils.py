@@ -17,7 +17,7 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from .languages import LanguageNodeMap
+from .languages import LanguageNodeMap, is_function_def
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -506,6 +506,44 @@ def is_extra_function_unit(node: Node, lmap: LanguageNodeMap) -> bool:
     )
 
 
+def _elixir_arguments(node: Node) -> Node | None:
+    """The ``arguments`` child of a ``call`` node, or ``None``."""
+    return next((c for c in node.children if c.type == "arguments"), None)
+
+
+def _elixir_head(node: Node) -> Node | None:
+    """The head of a ``def``/``defp`` call: ``f(a, b)`` (a nested call), the
+    ``when``-guarded form's left side, the bare ``f`` identifier, or the
+    first argument for ExUnit's ``test "..."`` (a string)."""
+    args = _elixir_arguments(node)
+    if args is None:
+        return None
+    head = next((c for c in args.children if c.is_named and c.type != "keywords"), None)
+    if head is not None and head.type == "binary_operator" and head.named_children:
+        # ``def f(x) when g(x)``: the guard's left side is the head.
+        head = head.named_children[0]
+    return head
+
+
+def _elixir_def_name(node: Node) -> str | None:
+    """Name of an Elixir def/test call: the head's target, the bare head
+    identifier, or ``test "…"`` kept as the string the runner reports."""
+    head = _elixir_head(node)
+    if head is None:
+        return None
+    if head.type == "call":
+        target = head.child_by_field_name("target")
+        if target is not None and target.type == "identifier" and target.text is not None:
+            return target.text.decode("utf-8", errors="replace")
+        return None
+    if head.type == "identifier" and head.text is not None:
+        return head.text.decode("utf-8", errors="replace")
+    text = (head.text or b"").decode("utf-8", errors="replace").strip()
+    if text:
+        return f"test {text}"
+    return None
+
+
 def _find_function_entry_name(node: Node, lmap: LanguageNodeMap) -> str:
     if (
         lmap.extra_unit_name is not None
@@ -514,6 +552,8 @@ def _find_function_entry_name(node: Node, lmap: LanguageNodeMap) -> str:
     ):
         return name
     if node.type not in lmap.lambda_kinds:
+        if lmap.function_target_texts:
+            return _elixir_def_name(node) or f"<anonymous@{node.start_point[0] + 1}>"
         if node.type == "function_body":
             sig = _dart_signature_sibling(node)
             if sig is not None:
@@ -539,7 +579,7 @@ def is_function_node(node: Node, lmap: LanguageNodeMap) -> bool:
     if is_extra_function_unit(node, lmap):
         return True
     return (
-        node.type in lmap.function_kinds
+        is_function_def(node, lmap)
         and not is_misread_scope(node, lmap)
         and not (lmap.bodyless is not None and lmap.bodyless(node))
         and not (lmap.local_value is not None and lmap.local_value(node))
@@ -648,6 +688,13 @@ def _nested_function_nodes(
 
 def _parameter_list(fn_node: Node) -> Node | None:
     """The node holding *fn_node*'s declared parameters, or ``None``."""
+    if fn_node.type == "call":
+        # Elixir: the parameter list is the head call's ``arguments``
+        # (``def f(a, b)``); a bare-identifier head (``def f``) has none.
+        head = _elixir_head(fn_node)
+        if head is not None and head.type == "call":
+            return _elixir_arguments(head)
+        return None
     params = fn_node.child_by_field_name("parameters")
     if params is not None and (params.type == "type_parameters" or _is_context_list(params)):
         # Scala tags ``[A, B]`` with the ``parameters`` field too, and an

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....analysis.health.grading import analysed_share
+from .....analysis.health.rows import field as _row_field
 from .....analysis.health.ranking import deduction_by_path, worst_kpis
 from .....analysis.health.rows import split_unscored
 from .....analysis.health.scoring import headline_split, nloc_weighted_attr
@@ -17,6 +19,11 @@ from ..shown import shown
 from .exclude import _filter_excluded_paths, health_exclude_spec
 from .findings import open_finding_count
 from .metrics import get_file_language_map, get_health_metrics
+
+
+def _row_path(row: Any) -> str:
+    """A metric row's file path, off the ORM row or a plain mapping."""
+    return _row_field(row, "file_path") or ""
 
 
 def _rounded(value: float | None) -> float | None:
@@ -119,13 +126,24 @@ async def get_health_summary(
     if metrics is None:
         metrics = await get_health_metrics(session, repository_id)
     # A file in a language health has no dialect for is stored unscored. It is
-    # counted apart and left out of every figure below.
+    # counted apart and left out of every figure below, with the languages
+    # named so the share beside ``average_health`` cannot read as full coverage
+    # of a repository it is not (the mirror of ``performance_unsupported_...``).
+    lang_by_path = await get_file_language_map(session, repository_id)
+    # The rows ``split_unscored`` is about to drop, keyed by the language that
+    # made health skip them -- the same population, so the two never disagree.
+    unsupported = Counter(
+        lang_by_path.get(_row_path(m)) or "unknown"
+        for m in metrics
+        if _row_field(m, "score", None) is None
+    )
     metrics, unanalysed = split_unscored(metrics)
     if not metrics:
         return {
             "file_count": 0,
             "unanalysed_file_count": unanalysed,
             "analysed_share": analysed_share(0, unanalysed),
+            "health_unsupported_languages": unsupported.most_common(),
             "average_health": None,
             "worst_performer_path": None,
             "worst_performer_score": None,
@@ -187,7 +205,6 @@ async def get_health_summary(
     from .....analysis.health.perf.coverage import coverage_for_metrics
     from ..performance import performance_headline
 
-    lang_by_path = await get_file_language_map(session, repository_id)
     coverage = coverage_for_metrics(metrics, lang_by_path)
     causes = await performance_headline(
         session,
@@ -200,6 +217,7 @@ async def get_health_summary(
         "file_count": len(metrics),
         "unanalysed_file_count": unanalysed,
         "analysed_share": analysed_share(len(metrics), unanalysed),
+        "health_unsupported_languages": unsupported.most_common(),
         "average_health": _rounded(avg),
         **worst,
         "open_findings": open_finding_count(findings),

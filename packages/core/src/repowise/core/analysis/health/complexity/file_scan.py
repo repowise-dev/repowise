@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from ..perf.io_boundaries import _finish_io_names, _io_visit
 from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
 from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
-from .languages import LanguageNodeMap
+from .languages import LanguageNodeMap, is_class_def
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
 from .nloc import CodeLineIndex, _source_lines, is_docstring_stmt
@@ -135,7 +135,7 @@ def scan_file(
             _io_visit(node, t, language, io_bound, io_rebound)
         if t in eh_kinds:
             _eh_visit(node, language, lmap, hits)
-        if class_kinds and t in class_kinds and node.is_named:
+        if class_kinds and t in class_kinds and node.is_named and is_class_def(node, lmap):
             class_nodes.append(node)
         if t in unit_kinds and (
             not extra_unit_kinds or t not in extra_unit_kinds or is_extra_function_unit(node, lmap)

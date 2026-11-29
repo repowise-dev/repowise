@@ -29,13 +29,13 @@ from repowise.core.pipeline.incremental import _numbers_moved
 
 
 @pytest.mark.parametrize(
-    "language", ["python", "typescript", "csharp", "razor", "sql", "php", "swift"]
+    "language", ["python", "typescript", "csharp", "razor", "sql", "php", "swift", "elixir"]
 )
 def test_languages_health_walks_have_a_dialect(language: str) -> None:
     assert has_health_dialect(language)
 
 
-@pytest.mark.parametrize("language", ["lua", "elixir", "markdown", "", None])
+@pytest.mark.parametrize("language", ["lua", "haskell", "markdown", "", None])
 def test_languages_nothing_walks_have_none(language: str | None) -> None:
     assert not has_health_dialect(language)
 
@@ -74,7 +74,7 @@ def _evaluate(path: str, language: str, source: bytes, tmp_path) -> HealthFileMe
 
 def test_an_unsupported_language_file_is_stored_with_no_score_and_no_complexity(tmp_path) -> None:
     metric = _evaluate(
-        "src/Big.ex", "elixir", b"defmodule Big do\ndef f(a), do: a\nend\n", tmp_path
+        "src/big.lua", "lua", b"local function f(a)\n  return a\nend\n", tmp_path
     )
     assert metric.score is None
     assert metric.max_ccn is None and metric.max_nesting is None
@@ -178,7 +178,7 @@ def test_an_update_clears_a_stored_ten_for_an_unscored_file() -> None:
 
 def test_walk_of_an_unsupported_language_is_empty() -> None:
     """Why the score is meaningless: no function is ever measured."""
-    fcx = walk_file("/tmp/x.ex", "elixir", b"defmodule X do\ndef f, do: 1\nend\n")
+    fcx = walk_file("/tmp/x.lua", "lua", b"local function f()\n  return 1\nend\n")
     assert isinstance(fcx, FileComplexity)
     assert fcx.functions == []
 
@@ -215,7 +215,7 @@ def _refresh(language: str | None, stored_score: float | None):
 
 
 def test_the_history_refresh_nulls_a_language_with_no_dialect() -> None:
-    assert _refresh("elixir", 10.0).score is None
+    assert _refresh("lua", 10.0).score is None
 
 
 def test_a_file_with_no_graph_node_keeps_its_score() -> None:

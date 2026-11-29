@@ -110,3 +110,31 @@ async def test_share_counts_unscored_files_like_the_summary(async_session, tmp_p
     assert avg == 9.0
     assert share == 0.25
     assert share == (await get_health_summary(async_session, repo.id))["analysed_share"]
+
+
+async def test_unsupported_languages_are_named_beside_the_share(async_session, tmp_path) -> None:
+    """A file health left unscored names its language, not just its count."""
+    repo = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
+    unscored = _metric("lib/app/big.ex", 0.0, 10)
+    unscored["score"] = None
+    await save_health_metrics(
+        async_session,
+        repo.id,
+        [unscored, _metric("src/small.py", 8.0, 100)],
+    )
+    from repowise.core.persistence.crud.analysis.health.metrics import GraphNode
+
+    async_session.add(
+        GraphNode(
+            node_id="lib/app/big.ex",
+            repository_id=repo.id,
+            node_type="file",
+            language="elixir",
+        )
+    )
+    await async_session.flush()
+
+    summary = await get_health_summary(async_session, repo.id)
+
+    assert summary["health_unsupported_languages"] == [("elixir", 1)]
+    assert summary["unanalysed_file_count"] == 1
