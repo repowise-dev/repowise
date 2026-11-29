@@ -12,7 +12,12 @@ from ..languages.receiver_types import Declaration
 from ..models import CallReceiver, CallSite, Symbol
 from ..return_types import declared_return_type, normalize_return_type
 from ..source_text import source_bytes
-from ..type_names import bare_type_name, scoped_type_segments, strip_type_arguments
+from ..type_names import (
+    bare_type_name,
+    scoped_type_segments,
+    strip_type_arguments,
+    unwrap_pointer_like,
+)
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS, _store_capped
 
 # ``virtual void f() = 0;``, a trailing ``const``/``override`` included.
@@ -25,6 +30,7 @@ _TRAILING_RETURN = re.compile(
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
 _LINE_COMMENT = re.compile(r"//.*")
+_BYTE_COMMENTS = re.compile(rb"//[^\n]*|/\*.*?\*/", re.S)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 # What may sit between a chain link's ``)`` and the next link's name.
 _CHAIN_HOP = re.compile(rb"\s*(?:\.|->)\s*(?:template\s+)?")
@@ -509,12 +515,7 @@ class CppFieldOwners:
         only the outer one's argument list closes right before it. A site whose
         argument list cannot be found is not ruled out.
         """
-        data = self._cpp_source_bytes.get(file_path)
-        if data is None:
-            parsed = self._parsed_files.get(file_path)
-            abs_path = parsed.file_info.abs_path if parsed else file_path
-            data = source_bytes(file_path, abs_path, self._source_map)
-            _store_capped(self._cpp_source_bytes, file_path, data, _CPP_FACT_FILES // 64)
+        data = self._cpp_bytes_of(file_path)
         name = site.target_name.encode("utf-8")
         opened = data.find(b"(", site.start_byte, call.start_byte)
         # Offsets that do not land on the site's name were taken from other bytes.
@@ -527,6 +528,185 @@ class CppFieldOwners:
             if depth == 0:
                 break
         return _CHAIN_HOP.fullmatch(data, index, call.start_byte) is not None
+
+    def _cpp_handle_held(
+        self, typing_file: str, file_path: str, call: CallSite, receiver: str, type_name: str
+    ) -> str:
+        """The class ``receiver->m()`` reaches through a repository handle, else *type_name*.
+
+        ``RefConst<Shape> mShape; mShape->Center()`` calls ``Shape::Center``
+        when ``RefConst`` is a class template whose own ``operator->`` returns
+        its type parameter. The held type is the first template argument
+        written where *typing_file* declares *receiver*; a dot call stays on
+        the handle.
+        """
+        if not self._cpp_is_handle(type_name) or not self._cpp_arrow_call(file_path, call):
+            return type_name
+        return self._cpp_written_argument(typing_file, receiver, type_name) or type_name
+
+    def _cpp_chain_held(
+        self,
+        file_path: str,
+        call: CallSite,
+        inner: CallReceiver,
+        callee_id: str | None,
+        caller_id: str,
+    ) -> str | None:
+        """The class ``a.b()->m()`` reaches when ``b()`` yields a handle, or None.
+
+        ``b()`` returns ``Ref<Shape>`` or ``std::unique_ptr<Shape>``; or it is
+        ``h.GetPtr()`` on a repository handle (a member returning its type
+        parameter), ``p.get()`` on a ``std`` smart pointer or ``w.lock()`` on a
+        ``std::weak_ptr``. The held type is the first template argument.
+        """
+        if not self._cpp_arrow_call(file_path, call):
+            return None
+        returned = self._cpp_returned_handle(callee_id) if callee_id is not None else None
+        if returned is not None or inner.receiver_name is None:
+            return returned
+        return self._cpp_receiver_held(file_path, call, inner, callee_id, caller_id)
+
+    def _cpp_receiver_held(
+        self,
+        file_path: str,
+        call: CallSite,
+        inner: CallReceiver,
+        callee_id: str | None,
+        caller_id: str,
+    ) -> str | None:
+        """The class ``h.GetPtr()``, ``p.get()`` or ``w.lock()`` yields, read off ``h``'s type."""
+        receiver = inner.receiver_name or ""
+        type_name, scope, typing_file = self._receiver_type_and_scope(
+            file_path, caller_id, "cpp", receiver, call.line
+        )
+        if type_name is None:
+            return None
+        if callee_id is not None:
+            if not (self._cpp_is_handle(type_name) and self._cpp_returns_parameter(callee_id)):
+                return None
+            return self._cpp_written_argument(typing_file, receiver, type_name)
+        site = self._nested_receiver_site(file_path, call, inner, "cpp")
+        if site is None or self._cpp_arrow_call(file_path, site):
+            return None  # ``p->get()`` is the held class's own ``get``
+        typed = (type_name, scope, typing_file)
+        return self._cpp_std_handle_held(file_path, site, caller_id, typed)
+
+    def _cpp_std_handle_held(
+        self, file_path: str, site: CallSite, caller_id: str, typed: tuple[str, str, str]
+    ) -> str | None:
+        """What ``w.lock()`` on a ``std::weak_ptr`` or ``p.get()`` on a smart pointer holds."""
+        type_name, scope, typing_file = typed
+        receiver = site.receiver_name or ""
+        if site.target_name == "lock" and type_name == "weak_ptr":
+            return self._cpp_written_argument(typing_file, receiver, type_name)
+        if site.target_name != "get":
+            return None
+        unwrapped = self._means_the_wrapper(file_path, caller_id, "cpp", site, receiver, scope)
+        return type_name if unwrapped else None
+
+    def _cpp_returned_handle(self, callee_id: str) -> str | None:
+        """``Shape`` for a callee declared to return ``Ref<Shape>`` or ``shared_ptr<Shape>``."""
+        symbol = self._symbols_by_id.get(callee_id)
+        path = self._symbol_paths_by_id.get(callee_id)
+        if symbol is None or path is None:
+            return None
+        lines = self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1]
+        header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
+        written = re.search(
+            rf"\b((?:\w+\s*::\s*)*)(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
+            rf"(?:,[^;{{}}()]*)?>"
+            rf"\s*(?:const\b\s*)?&?\s*(?:\w+\s*::\s*)*{re.escape(symbol.name)}\s*\(",
+            header,
+        )
+        if written is None:
+            return None
+        qualifier, head, held = (written.group(i) for i in (1, 2, 3))
+        if self._cpp_foreign_qualifier(held):
+            return None
+        std_handle = qualifier.replace(" ", "") in ("", "std::") and (
+            unwrap_pointer_like(f"{head}<{held}>") is not None
+        )
+        handle = std_handle or (not qualifier and self._cpp_is_handle(head))
+        return bare_type_name(held) if handle else None
+
+    def _cpp_returns_parameter(self, callee_id: str) -> bool:
+        """Does a class template's member return the class's type parameter (``T* GetPtr()``)?"""
+        from . import _enclosing_id  # the package imports this module
+
+        symbol = self._symbols_by_id.get(callee_id)
+        raw = declared_return_type(symbol.signature or "") if symbol is not None else None
+        if not raw:
+            return False
+        parameters = self._cpp_template_parameters(_enclosing_id(callee_id))
+        return normalize_return_type(raw, "cpp") in parameters
+
+    def _cpp_is_handle(self, type_name: str) -> bool:
+        """Is *type_name* the one repo class template whose ``operator->`` yields its parameter?
+
+        Ceiling: only a template with one type parameter, whose argument is
+        read as the first one written.
+        """
+        cached = self._cpp_handles.get(type_name)
+        if cached is not None:
+            return cached
+        types = {identity[0] for _, identity, _ in self._declared_types_named(type_name)}
+        found = False
+        if len(types) == 1:
+            class_id = types.pop()
+            parameters = self._cpp_template_parameters(class_id)
+            arrow = self._declares(class_id, "operator ->") or self._declares(
+                class_id, "operator->"
+            )
+            symbol = self._symbols_by_id.get(arrow or "")
+            if symbol is not None and len(parameters) == 1:
+                raw = declared_return_type(symbol.signature or "")
+                found = bool(raw) and normalize_return_type(raw, "cpp") in parameters
+        self._cpp_handles[type_name] = found
+        return found
+
+    def _cpp_arrow_call(self, file_path: str, call: CallSite) -> bool:
+        """Is *call* written ``x->m()``? Read from the source bytes before its name."""
+        data = self._cpp_bytes_of(file_path)
+        name = call.target_name.encode("utf-8")
+        if data[call.start_byte : call.start_byte + len(name)] != name:
+            return False
+        before = data[max(call.start_byte - 256, 0) : call.start_byte]
+        before = _BYTE_COMMENTS.sub(b" ", before)
+        return before.rstrip().endswith(b"->")
+
+    def _cpp_written_argument(self, path: str, receiver: str, head: str) -> str | None:
+        """The one first template argument *path* writes in ``head<Arg..> receiver``.
+
+        Only a handle or a reference to one: where *path* also declares
+        ``head<Arg>* receiver``, a pointer whose arrow reaches the handle's own
+        members, the name types nothing. Ceiling: the whole file is read, not
+        the receiver's scope.
+        """
+        key = (path, head, receiver)
+        if key not in self._cpp_written_arguments:
+            declared = re.compile(
+                rf"\b{re.escape(head)}\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
+                rf"(?:,[^;{{}}()<>*]*)?>\s*(?:const\b\s*)?(?:([&*])\s*)?"
+                rf"(?:const\b\s*)?\b{re.escape(receiver)}\b"
+            )
+            matches = list(declared.finditer(self._text_of(path)))
+            held = {m.group(1) for m in matches}
+            pointer = any(m.group(2) == "*" for m in matches)
+            one = held.pop() if len(held) == 1 and not pointer else None
+            if one is not None and self._cpp_foreign_qualifier(one):
+                one = None
+            self._cpp_written_arguments[key] = bare_type_name(one) if one else None
+        return self._cpp_written_arguments[key]
+
+    def _cpp_bytes_of(self, file_path: str) -> bytes:
+        """*file_path*'s raw bytes, the ones call-site offsets count."""
+        data = self._cpp_source_bytes.get(file_path)
+        if data is None:
+            parsed = self._parsed_files.get(file_path)
+            abs_path = parsed.file_info.abs_path if parsed else file_path
+            data = source_bytes(file_path, abs_path, self._source_map)
+            _store_capped(self._cpp_source_bytes, file_path, data, _CPP_FACT_FILES // 64)
+        return data
 
     def _cpp_foreign_qualifier(self, written: str) -> bool:
         """Does *written* (``ns::T<..>``) carry a qualifier no repository type or namespace has?"""

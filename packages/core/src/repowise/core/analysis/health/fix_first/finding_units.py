@@ -79,6 +79,9 @@ def _finding_unit(
     after = _plan_after(led, rank.shape, function) if led is not None else None
     if after is None or not _lowers_worst(after, rank.shape):
         led = None
+    if led is None and marker in SIZE_MARKERS:
+        # A size finding's step is only ever its leading plan's lift.
+        first = None
 
     def fields() -> dict[str, Any]:
         where = function or text.basename(path)

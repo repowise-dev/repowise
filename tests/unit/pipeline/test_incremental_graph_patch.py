@@ -1557,6 +1557,222 @@ def test_cpp_edits_that_move_include_reach_fall_back(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(
+            _replace("src/main.cpp", '#include "shape.h"\n', '#include "shape.h"\n#include "util.h"\n'),
+            id="unit-includes-a-new-header",
+        ),
+        pytest.param(
+            _replace("src/plugin.cpp", '#include "widget.h"\n', '#include "widget.h"\n#include "shape.h"\n'),
+            id="unit-includes-a-class-header",
+        ),
+        pytest.param(_replace("src/plugin.cpp", '#include "widget.h"\n', ""), id="unit-drops-its-only-include"),
+        pytest.param(_replace("src/cmain.c", '#include "util.h"\n', ""), id="c-unit-drops-the-declaring-header"),
+        pytest.param(
+            _both(
+                _replace("src/main.cpp", '#include "shape.h"\n', '#include "util.h"\n'),
+                _replace("src/cmain.c", '#include "util.h"\n', '#include "util.h"\n#include "widget.h"\n'),
+            ),
+            id="two-units-swap-headers",
+        ),
+    ],
+)
+def test_a_unit_nobody_includes_keeps_the_patch_when_its_reach_moves(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any
+) -> None:
+    """Only the unit reads its own reach here, and the patch re-resolved it."""
+    tree, seed = cpp_indexed
+    edit(tree)
+    timings = PhaseTimings()
+
+    patched = build_repo_graph(
+        tree, [], collect_sources=True, seed_edges=seed, patch_requested=True, timings=timings
+    )[2]
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "rebuild.graph.full" not in timings.totals
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        # util.h's prototypes pair with the definition whose file includes it.
+        pytest.param(
+            _replace("src/util.c", "int c_util(int a)", '#include "util.h"\nint c_util(int a)'),
+            "src/util.c: a file its includes reach declares what it defines",
+            id="definition-unit-includes-its-declarations",
+        ),
+        # A class's bases are kept only where its own file's includes reach.
+        pytest.param(
+            _replace(
+                "src/plugin.cpp",
+                '#include "widget.h"\n',
+                '#include "widget.h"\n#include "shape.h"\n'
+                "struct Square : public Shape { int area() const override { return 4; } };\n",
+            ),
+            "src/plugin.cpp: a base of its classes can bind or be followed differently",
+            id="unit-class-base-in-a-new-header",
+        ),
+    ],
+)
+def test_a_unit_whose_reach_can_move_another_files_resolution_falls_back(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+) -> None:
+    tree, seed = cpp_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert not patched.patch_plan.eligible
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
+def test_a_definition_unit_that_starts_including_the_declaration_moves_another_files_call(
+    tmp_path: Path,
+) -> None:
+    """Two bodies of ``f`` leave the prototype unpaired until one unit includes it.
+
+    Nothing includes ``a.c``, yet ``main.c``'s call moves onto its body: kept,
+    the patch would leave that call on the prototype.
+    """
+    tree = tmp_path / "pair"
+    files = {
+        "f.h": "int f(int a);\n",
+        "a.c": "int f(int a) { return a; }\n",
+        "b.c": "int f(int a) { return a + 1; }\n",
+        "main.c": '#include "f.h"\nint run(void) { return f(1); }\n',
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert ("main.c::run", "f.h::f") in {(u, v) for u, v, _ in seed["edges"]}
+    (tree / "a.c").write_text('#include "f.h"\n' + files["a.c"])
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == "a.c: a file its includes reach declares what it defines"
+    assert patched.graph().has_edge("main.c::run", "a.c::f")
+    _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
+
+
+_WIDGETS = (
+    "#pragma once\nstruct Widget { int work() { return 1; } };\n"
+    "struct Rival { int work() { return 2; } };\n"
+)
+_AUTO_LOCAL = '#include "api.hpp"\nint run() {\n  auto value = make(1);\n  return value.work();\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("files", "edit"),
+    [
+        # The alias ``Result`` ends on ``Widget`` only while widget.hpp is a direct include.
+        pytest.param(
+            {
+                "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
+                "factory.cpp": (
+                    '#include "api.hpp"\n#include "widget.hpp"\n'
+                    "using Result = Widget;\nResult make(int n) { return {}; }\n"
+                ),
+                "main.cpp": _AUTO_LOCAL,
+            },
+            ('"widget.hpp"', '"bridge.hpp"'),
+            id="alias-in-the-unit",
+        ),
+        pytest.param(
+            {
+                "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
+                "ali.hpp": '#pragma once\n#include "widget.hpp"\nusing Result /* note */ = Widget;\n',
+                "factory.cpp": (
+                    '#include "api.hpp"\n#include "widget.hpp"\n#include "ali.hpp"\n'
+                    "Result make(int n) { return {}; }\n"
+                ),
+                "main.cpp": _AUTO_LOCAL,
+            },
+            ('#include "widget.hpp"\n#include "ali.hpp"', '#include "bridge.hpp"\n#include "ali.hpp"'),
+            id="alias-in-a-direct-include",
+        ),
+    ],
+)
+def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
+    tmp_path: Path, files: dict[str, str], edit: tuple[str, str]
+) -> None:
+    """``auto value = make()`` reads ``make``'s return type where it is defined.
+
+    main.cpp includes nothing that moved, yet its typed call follows the
+    unit's includes: the patch re-resolves it rather than keep its seeded edge.
+    """
+    tree = tmp_path / "retype"
+    _write(tree, {"widget.hpp": _WIDGETS, "bridge.hpp": '#pragma once\n#include "widget.hpp"\n', **files})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    typed = ("main.cpp::run", "widget.hpp::Widget::work")
+    (tree / "factory.cpp").write_text(files["factory.cpp"].replace(*edit))
+    timings = PhaseTimings()
+
+    patched = build_repo_graph(
+        tree, [], collect_sources=True, seed_edges=seed, patch_requested=True, timings=timings
+    )[2]
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "main.cpp" in patched.patch_plan.scope
+    assert "rebuild.graph.full" not in timings.totals
+    assert patched.graph().has_edge(*typed) != (typed in {(u, v) for u, v, _ in seed["edges"]})
+    _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
+
+
+@pytest.mark.parametrize(
+    ("a_cpp", "extra", "edit"),
+    [
+        pytest.param(
+            '#include "api.hpp"\n#include "widget.hpp"\nusing Result = Widget;\nResult make() { return {}; }\n',
+            {},
+            lambda t: (t / "a.cpp").write_text(
+                (t / "a.cpp").read_text().replace('"widget.hpp"', '"bridge.hpp"')
+            ),
+            id="include-swapped",
+        ),
+        # The alias header is deleted: no file that exists now moved, yet the type did.
+        pytest.param(
+            '#include "api.hpp"\n#include "widget.hpp"\n#include "alias.hpp"\n'
+            "Result make() { return {}; }\n",
+            {"alias.hpp": '#pragma once\n#include "widget.hpp"\nusing Result = Widget;\n'},
+            lambda t: (t / "alias.hpp").unlink(),
+            id="alias-header-deleted",
+        ),
+    ],
+)
+def test_a_call_that_settles_on_another_overload_still_re_resolves(
+    tmp_path: Path, a_cpp: str, extra: dict[str, str], edit: Any
+) -> None:
+    """``make(1)`` lands on b.cpp's overload, but its type was read off a.cpp's ``make()``."""
+    tree = tmp_path / "overload"
+    files = {
+        "widget.hpp": _WIDGETS,
+        "bridge.hpp": '#pragma once\n#include "widget.hpp"\n',
+        "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make();\nWidget make(int n);\n',
+        "a.cpp": a_cpp,
+        "b.cpp": '#include "api.hpp"\nWidget make(int n) { return {}; }\n',
+        "main.cpp": _AUTO_LOCAL,
+        **extra,
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    seeded = {(u, v) for u, v, _ in seed["edges"]}
+    typed = ("main.cpp::run", "widget.hpp::Widget::work")
+    assert ("main.cpp::run", "b.cpp::make") in seeded and typed in seeded
+    assert not any(u.startswith("main.cpp") and v.startswith("a.cpp") for u, v in seeded)
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "main.cpp" in patched.patch_plan.scope
+    assert not patched.graph().has_edge(*typed)
+    _assert_equals_full(tree, patched, tmp_path / "overload-oracle")
+
+
 def test_a_cpp_name_reaches_another_language_through_the_sites_that_name_it(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:
