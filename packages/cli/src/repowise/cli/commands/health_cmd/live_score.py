@@ -139,6 +139,9 @@ def render_live(scores: LiveScores, fmt: str) -> None:
             "[dim]The index's clone state is unavailable (run `repowise update`): "
             "duplication counts only clones among the scored files.[/dim]"
         )
+    partial = _partial_clone_note(scores.head.clone_coverage)
+    if partial:
+        console.print(f"[dim]{partial}[/dim]")
     if not scores.indexed:
         console.print(
             "[dim]No index history: history, coverage and test pairing are left out "
@@ -158,6 +161,7 @@ def live_payload(scores: LiveScores) -> dict[str, Any]:
         "analyzer_version": HEALTH_ANALYZER_VERSION,
         "history_source": "index" if scores.indexed else "none",
         "clone_source": scores.head.clone_source,
+        "clone_coverage": scores.head.clone_coverage,
         "against": scores.against,
         "files": [
             {**row.as_dict(), "head_history": _history(scores.head, row.path)}
@@ -165,6 +169,22 @@ def live_payload(scores: LiveScores) -> dict[str, Any]:
         ],
         "score_change": change.as_dict() if change is not None else None,
     }
+
+
+def _partial_clone_note(coverage: dict[str, Any] | None) -> str | None:
+    """A line naming the files a budget-cut clone index never read, or None."""
+    if not coverage or coverage.get("complete", True):
+        return None
+    unread = ", ".join(
+        f"{row['unread']} {origin}"
+        for origin, row in coverage.get("by_origin", {}).items()
+        if row.get("unread")
+    )
+    return (
+        f"The index's clone state holds {coverage['files_indexed']} files; its window "
+        f"budget left {coverage['files_unread']} unread ({unread}): clones with those "
+        "are not counted."
+    )
 
 
 def _cells(row: FileScoreDelta, scores: LiveScores) -> list[str]:

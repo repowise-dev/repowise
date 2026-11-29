@@ -103,6 +103,9 @@ class DuplicationReport:
     # skipped as minified, degenerate buckets dropped, deadline hit, …).
     # Empty on the no-op fallback path. See ``limits.DuplicationDiagnostics``.
     diagnostics: dict[str, int | bool] = field(default_factory=dict)
+    # Set on a read against the index (:func:`clones_against_index`): how much
+    # of the repo the index holds, from ``budget_cut.index_coverage``.
+    coverage: dict[str, Any] | None = None
 
 
 def _read_source(abs_path: str, read_source: Any | None = None) -> bytes | None:
@@ -487,15 +490,19 @@ def clones_against_index(
     The same splice ``repowise update`` runs with these files as the changed
     ones, so a file scores as the next update would score it, with its clone
     partners as the index last read them. Nothing in *cache_dir* is written.
+
+    An index the window budget cut short still answers: *parsed_files* are all
+    read, and their partners are the files the index holds. The report's
+    ``coverage`` says how many files that is, and which origins went unread.
     ``None`` when the index's pair state cannot be spliced (missing, from
-    another analyzer version, truncated, or too many files moved).
+    another analyzer version, timed out, or too many files moved).
     """
     from .pair_index import load_pair_index
 
     lim = limits or DuplicationLimits()
     index = load_pair_index(cache_dir, window_tokens, lim)
-    if index is None:
-        return None
+    if index is None or not index.spliceable:
+        return None  # checked before the token cache, the expensive load
     cache = _load_token_cache(cache_dir, window_tokens)
     parsed_list = list(parsed_files)
     return _detect_clones_incremental(
@@ -775,7 +782,7 @@ def _detect_clones_incremental(
     """
     from collections import Counter
 
-    from .budget_cut import persisted_cut, splice_scope
+    from .budget_cut import index_coverage, persisted_cut, splice_scope
 
     if not index.spliceable:
         return None
@@ -823,9 +830,11 @@ def _detect_clones_incremental(
     #    pipeline would not truncate either state.
     n_old_aff = sum(len(wt) for _s, wt in old_aff.values())
     new_total = index.total_windows - n_old_aff + len(new_windows)
-    if not _budget_allows(cut, new_total, window_tokens, lim, cache, read_source):
+    #    A read-only splice writes no state, so it answers past the budget
+    #    and states its coverage instead.
+    if persist and not _budget_allows(cut, new_total, window_tokens, lim, cache, read_source):
         return None
-    diag.window_budget_hit = cut is not None
+    diag.window_budget_hit = cut is not None or (not persist and index.budget_stop is not None)
 
     # 4. Touched buckets = (grammar, hash) pairs present in moving windows.
     path_grammar = {
@@ -969,6 +978,7 @@ def _detect_clones_incremental(
             duplication_pct=duplication_pct,
             pairs_by_file=pairs_by_file,
             diagnostics={**diag.as_log_fields(), "incremental": True, "read_only": True},
+            coverage=index_coverage(index, lim.max_total_windows),
         )
 
     # 8. Persist the spliced state and the retained token cache before

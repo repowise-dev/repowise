@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from repowise.core.analysis.health.duplication.budget_cut import splice_scope
+from repowise.core.analysis.health.duplication.budget_cut import collection_order, splice_scope
 from repowise.core.analysis.health.duplication.detector import clones_against_index
 from repowise.core.analysis.health.duplication.limits import DuplicationLimits
 from repowise.core.analysis.health.duplication.pair_index import load_pair_index
@@ -101,10 +101,45 @@ def test_an_unchanged_file_crossing_the_cut_falls_back(tmp_path: Path):
     assert _key(report) == _key(_full(parsed, limits=CUT))
 
 
-def test_read_only_splice_refuses_a_cut_state(tmp_path: Path):
+def _read_only(tmp_path: Path, cache_dir: Path, path: str):
+    parsed = [pf for pf in _parsed(tmp_path) if pf.file_info.path == path]
+    return clones_against_index(parsed, None, cache_dir, window_tokens=WINDOW, limits=CUT)
+
+
+def test_read_only_splice_answers_over_a_cut_state_and_states_its_coverage(tmp_path: Path):
     cache_dir = _seed_cut(tmp_path)
-    parsed = [pf for pf in _parsed(tmp_path) if pf.file_info.path == "a.py"]
-    assert clones_against_index(parsed, None, cache_dir, window_tokens=WINDOW, limits=CUT) is None
+    report = _read_only(tmp_path, cache_dir, "a.py")
+    assert report is not None
+    # b.py is indexed; c.py (the stop) and d.py were never read, so no pair names them.
+    assert _file_pairs(report) == {("a.py", "b.py")}
+    assert report.diagnostics["window_budget_hit"] is True
+    assert report.coverage == {
+        "complete": False,
+        "files_indexed": 2,
+        "files_unread": 2,
+        "by_origin": {"production": {"indexed": 2, "unread": 2}},
+        "windows_indexed": load_pair_index(cache_dir, WINDOW, CUT).total_windows,
+        "window_budget": 70,
+    }
+
+
+def test_read_only_splice_reads_a_file_the_cut_left_unread(tmp_path: Path):
+    cache_dir = _seed_cut(tmp_path)
+    report = _read_only(tmp_path, cache_dir, "d.py")
+    assert report is not None
+    assert _file_pairs(report) == {("a.py", "d.py"), ("b.py", "d.py")}
+
+
+def test_read_only_splice_over_a_whole_index_is_complete(tmp_path: Path):
+    cache_dir = _seed(tmp_path, {"a.py": _BODY, "b.py": _BODY})
+    report = clones_against_index(
+        [pf for pf in _parsed(tmp_path) if pf.file_info.path == "a.py"],
+        None,
+        cache_dir,
+        window_tokens=WINDOW,
+    )
+    assert report is not None and report.coverage["complete"] is True
+    assert report.coverage["files_unread"] == 0
 
 
 def _scope(changed: set[str], unread: set[str], stop: str = "c.py"):
@@ -152,6 +187,13 @@ def _seed_mixed(tmp_path: Path) -> Path:
 
 def _file_pairs(report) -> set[tuple[str, str]]:
     return {(p.file_a, p.file_b) for p in report.pairs}
+
+
+def test_collection_reads_production_then_tests_then_the_rest():
+    paths = ["scripts/s.py", "vendor/v.py", "test_a.py", "x.py", "tests/t.py", "y.py"]
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path=p)) for p in paths]
+    ordered = [pf.file_info.path for pf in collection_order(parsed)]
+    assert ordered == ["x.py", "y.py", "test_a.py", "tests/t.py", "scripts/s.py", "vendor/v.py"]
 
 
 def test_the_budget_cuts_tests_before_production(tmp_path: Path):
