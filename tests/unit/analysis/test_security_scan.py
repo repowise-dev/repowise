@@ -1664,6 +1664,8 @@ class TestSecretPrecision:
             ('password = "$ecretPass1"\n', "hardcoded_password"),
             ('password = "{Zx9Qw8Rt5Yu3}"\n', "hardcoded_password"),
             ('password = "Zx9 Qw8 Rt5 Yu3"\n', "hardcoded_password"),
+            ('password = "correct horse battery staple"\n', "hardcoded_password"),
+            ('password = "Correct Horse Battery Staple Again"\n', "hardcoded_password"),
         ],
     )
     def test_credential_like_values_still_fire(self, source: str, kind: str) -> None:

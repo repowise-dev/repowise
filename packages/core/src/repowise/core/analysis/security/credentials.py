@@ -160,11 +160,13 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
 def _is_sentence(value: str) -> bool:
     """Three or more plain words, punctuated as prose: a message, not a key.
 
-    ``"Signing configuration password not set."`` A passphrase of up to four
-    words is already a plain word; a digit or mixed-case word keeps it a key.
+    ``"Signing configuration password not set."`` The punctuation is what keeps
+    a passphrase (``correct horse battery staple``) a key, as does a digit or a
+    mixed-case word.
     """
     words = [word.rstrip(".,;:!?") for word in value.split()]
-    return len(words) >= 3 and all(
+    punctuated = value.endswith((".", "!", "?")) or "," in value
+    return punctuated and len(words) >= 3 and all(
         word.isalpha() and (word.islower() or word.istitle() or word.isupper()) for word in words
     )
 
