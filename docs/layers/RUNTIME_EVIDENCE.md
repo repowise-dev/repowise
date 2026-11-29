@@ -401,7 +401,7 @@ migration.
 | `cpuprofile` | `node --cpu-prof`, as `setup` prints, or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
 | `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
 | `jfr` | `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
-| `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads), jfrconv, or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
+| `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
 
 - **Clock.** A profile needs `cpu` or `wall`. pyinstrument, cProfile and `.cpuprofile`
@@ -985,8 +985,17 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   name, with the class checked for a method; template instantiations share
   their template's one symbol, a lambda or a local class's method charges the
   function around it, and a frame on line 0 (optimised code) is placed by its
-  function's declaration line. Collapsed stacks and `perf script` text carry
-  no file, so their C++ frames do not join. C and C++ rows take no next step
+  function's declaration line. A C++ frame that names no file (collapsed
+  stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
+  Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
+  `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
+  indexed definition with its name and class, then checked the same way.
+  The index keeps no namespaces, so a frame is placed only under a
+  namespace the run shows is the repo's (two indexed classes' methods sit in
+  it, or it is nested in one): `std::sort` never lands on the repo's own
+  `sort`. Overloads, one name defined twice (a vendored copy included), a
+  name without a `::` scope, and a repository that also indexes Rust, Ruby
+  or PHP leave the frame outside the checkout. C and C++ rows take no next step
   yet: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame

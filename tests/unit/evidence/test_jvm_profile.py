@@ -180,7 +180,8 @@ def test_jvm_frame_spellings_parse(text: str, expected: tuple) -> None:
 )
 def test_names_of_other_runtimes_are_not_jvm_frames(text: str) -> None:
     assert parse_jvm_frame(text) is None
-    assert frame_language("", text) == "unknown"
+    # A ``::`` scope reads as C++ (placed by name at conversion), never as the JVM.
+    assert frame_language("", text) == ("cpp" if "::" in text else "unknown")
 
 
 def _collapsed(*lines: str):
