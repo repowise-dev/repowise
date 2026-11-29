@@ -41,7 +41,10 @@ _PINVOKE_TREE = {
         "void enAudioDestroy(void* p) {}\n"
         "}\n"
     ),
-    "native/audio_openal.cpp": 'extern "C" void* enAudioCreate(int rate) { return 0; }\n',
+    # ``extern "C"`` around a namespace keeps C linkage for what it holds.
+    "native/audio_openal.cpp": (
+        'extern "C" {\nnamespace openal {\nvoid* enAudioCreate(int rate) { return 0; }\n}\n}\n'
+    ),
     "native/font.h": 'extern "C" int enFontRaster(void* p);\n',
     "native/font.cpp": '#include "font.h"\nint enFontRaster(void* p) { return 1; }\n',
     # A repo shim that shares an OS export's name is not what user32 loads.
@@ -292,8 +295,8 @@ def _bridge_rows(builder: Any) -> set[tuple]:
         ),
         pytest.param(
             "native/audio_openal.cpp",
-            'extern "C" void* enAudioCreate(int rate) { return 0; }\n',
-            "static int unrelated() { return 0; }\n",
+            "void* enAudioCreate(int rate) { return 0; }",
+            "static int unrelated() { return 0; }",
             "native/audio_openal.cpp::enAudioCreate",
             id="native-definition-removed",
         ),

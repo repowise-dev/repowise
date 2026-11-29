@@ -64,11 +64,21 @@ class SourceFile:
         return {s.name: s.parent_name for s in self.parsed.symbols if s.kind in _TYPE_KINDS}
 
     @cached_property
-    def namespace_spans(self) -> list[tuple[int, int]]:
-        """Line spans of the C++ namespaces the file opens."""
+    def mangled_spans(self) -> list[tuple[int, int]]:
+        """Line spans of the C++ namespaces whose functions get a mangled linker name.
+
+        An ``extern "C"`` block keeps C linkage for a namespace it encloses, so a
+        file that opens one keeps its namespaced functions. Ceiling: whole-file,
+        not per block; the upgrade is ``extern "C"`` spans from the parser.
+        """
         if self.parsed.file_info.language != "cpp":
             return []
-        return [(s.start_line, s.end_line) for s in self.parsed.symbols if s.kind == "module"]
+        spans = [(s.start_line, s.end_line) for s in self.parsed.symbols if s.kind == "module"]
+        if not spans:
+            return spans
+        raw = self._source_map.get(self.path)
+        has_c_block = b'extern "C"' in raw if raw is not None else 'extern "C"' in self.text
+        return [] if has_c_block else spans
 
     @cached_property
     def string_constants(self) -> dict[str, str]:
@@ -164,12 +174,11 @@ def _balanced_args(text: str, start: int) -> str:
 
 
 def _c_function_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
-    # A ``static`` function (``private``) has internal linkage, and one inside a C++
-    # namespace a mangled linker name: no loader binds either by its bare name.
-    # Ceiling: an ``extern "C"`` block inside a namespace is skipped with it.
+    # A ``static`` function (``private``) has internal linkage, and a namespaced C++
+    # one a mangled linker name: no loader binds either by its bare name.
     if sym.kind != "function" or sym.is_declaration or sym.visibility == "private":
         return ()
-    if any(start <= sym.start_line <= end for start, end in file.namespace_spans):
+    if any(start <= sym.start_line <= end for start, end in file.mangled_spans):
         return ()
     return (sym.name,)
 
