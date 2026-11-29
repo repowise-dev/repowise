@@ -22,8 +22,10 @@ from typing import Any
 from repowise.core.analysis.actions.rules._text import code, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
+from repowise.core.analysis.health.fix_first.text import basename
+from repowise.core.analysis.health.grading import format_score
 
-from .model import FirstLookReport, Item, SectionBlock
+from .model import FirstLookReport, Item, SectionBlock, section_cap
 
 WRITER = "template"
 
@@ -155,12 +157,20 @@ def _lowest(item: Item) -> str:
     )
 
 
+def _file_name(item: Item) -> str | None:
+    """*item*'s first file by its base name, set in mono; ``None`` without one."""
+    return code(basename(item.locations[0].path)) if item.locations else None
+
+
 def _fragile(item: Item) -> str:
     f = item.title_facts
+    name = _file_name(item)
+    covered = f"{_pct(f.get('line_pct') or 0)} covered"
+    head = f"{name} is {covered}, yet" if name else f"{covered}, yet"
     return (
-        f"{_pct(f.get('line_pct') or 0)} of lines covered, and "
-        f"{_num(f.get('fix_commits_90d'))} of its {plural(int(f.get('commits_90d') or 0), 'commit')} "
-        "in 90 days were bug fixes. Add tests before the next change."
+        f"{head} {_num(f.get('fix_commits_90d'))} of its "
+        f"{plural(int(f.get('commits_90d') or 0), 'commit')} in 90 days were bug fixes. "
+        "Add tests before the next change."
     )
 
 
@@ -326,7 +336,9 @@ def _defect_line(stat: Mapping[str, Any]) -> str:
         f"in the last {_months(stat.get('window_days'))}"
     )
     if stat.get("lift") is not None and stat.get("base_rate") is not None:
-        line += f", {stat['lift']}x the {round(float(stat['base_rate']) * 100)}% baseline"
+        # One decimal, as every surface shows the multiplier.
+        lift = float(stat["lift"])
+        line += f", {lift:.1f}x the {round(float(stat['base_rate']) * 100)}% baseline"
     return line + "."
 
 
@@ -339,15 +351,13 @@ def _tests_intro(block: SectionBlock) -> str:
         parts.append(f"{_pct(f['line_pct'])} of lines")
     if f.get("branch_pct") is not None:
         parts.append(f"{_pct(f['branch_pct'])} of branches")
-    covered = ", ".join(parts) or "coverage"
-    text = f"Measured coverage: {covered}, {plural(int(f['files_measured']), 'file')} measured."
+    covered = " and ".join(parts) or "Coverage"
+    text = f"{covered} covered across {plural(int(f['files_measured']), 'measured file')}."
     if f.get("partial"):
         text += " Some report paths did not map to files in the index."
     if block.items:
-        text += (
-            f" {plural(len(block.items), 'file')} where bug fixes keep landing "
-            "and measured coverage is lowest:"
-        )
+        where = "this file" if len(block.items) == 1 else "these files"
+        text += f" Bug fixes keep landing where coverage is lowest: add tests to {where} first."
     return text
 
 
@@ -382,8 +392,15 @@ def _docs_intro(block: SectionBlock) -> str:
 def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
-    of = f" (of {_num(accepted)} accepted)" if accepted >= n else ""
-    return f"{plural(n, 'accepted decision')}{of} govern files that changed since. Check each still holds."
+    if accepted >= n:
+        head = f"{_num(n)} of the {_num(accepted)} accepted decisions govern"
+    else:
+        head = f"{plural(n, 'accepted decision')} {'governs' if n == 1 else 'govern'}"
+    text = f"{head} files that changed after they were accepted: {_num(n)} to review."
+    cap = section_cap(block.key)
+    if n > cap:
+        text += f" Check that each still holds, these {_num(cap)} first."
+    return text
 
 
 def _hygiene_intro(block: SectionBlock) -> str:
@@ -396,8 +413,12 @@ def _hygiene_intro(block: SectionBlock) -> str:
     )
     parts = []
     if cycles:
-        of_them = f", {_num(static_only)} of them static only" if static_only else ""
-        parts.append(f"{plural(cycles, 'static import cycle')}{of_them}.")
+        of_them = f", {_num(static_only)} of them static only," if static_only else ""
+        tie = "ties" if cycles == 1 else "tie"
+        parts.append(
+            f"{plural(cycles, 'static import cycle')}{of_them} {tie} modules together "
+            "that should depend one way."
+        )
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")
     return " ".join(parts)
@@ -405,7 +426,14 @@ def _hygiene_intro(block: SectionBlock) -> str:
 
 def _ownership_intro(block: SectionBlock) -> str:
     n = int(block.facts.get("components") or 0)
-    return f"Counted across {plural(n, 'component')}; owners are counted, never named."
+    single = sum(int(i.title_facts.get("bus_factor_1") or 0) for i in block.items)
+    if not single:
+        return f"No component of {_num(n)} rests on one person. Owners are counted, never named."
+    rest = "rests" if single == 1 else "rest"
+    return (
+        f"{_num(single)} of {plural(n, 'component')} {rest} on one person: a standing risk "
+        "to plan around, not a task to finish. Owners are counted, never named."
+    )
 
 
 SECTION_WRITERS: dict[str, Callable[[SectionBlock], str]] = {
@@ -432,52 +460,65 @@ def section_text(block: SectionBlock) -> str:
 # The summary and the headline
 # ---------------------------------------------------------------------------
 
-#: How the summary counts a section: noun for one item, from its items or facts.
-_FOUND: dict[str, Callable[[SectionBlock], str | None]] = {
-    "security": lambda b: (
-        plural(sum(max(i.locations_total, 1) for i in b.items), "live secret") if b.items else None
-    ),
-    "performance": lambda b: plural(len(b.items), "performance cause") + " worth fixing now",
-    "health": lambda b: plural(len(b.items), "refactor-first item"),
-    "tests": lambda b: (
-        f"{_pct(b.facts['line_pct'])} line coverage" if b.facts.get("line_pct") is not None else None
-    ),
-    "dead_code": lambda b: _dead_count(b),
-    "docs": lambda b: plural(len(b.items), "document") + " with broken references",
-    "decisions": lambda b: plural(len(b.items), "stale decision"),
-    "hygiene": lambda b: plural(len(b.items), "hygiene item"),
-    "ownership": lambda b: plural(len(b.items), "ownership item"),
+#: What the summary says about the first item to do, by section: the clause
+#: after its name.
+_START_WHY: dict[str, str] = {
+    "security": "which holds a live secret",
+    "performance": "where a performance cause is worth fixing now",
+    "health": "the first refactor to do",
+    "tests": "where bug fixes keep landing",
+    "dead_code": "which nothing reaches",
+    "docs": "where references are broken",
+    "hygiene": "part of an import cycle",
 }
 
 
-def _dead_count(block: SectionBlock) -> str | None:
-    safe = int(block.facts.get("safe_exports") or 0)
-    unreachable = int(block.facts.get("unreachable_files") or 0)
-    parts = []
-    if safe:
-        parts.append(f"{plural(safe, 'export')} safe to delete")
-    if unreachable:
-        parts.append(f"{plural(unreachable, 'file')} nothing reaches")
-    return " and ".join(parts) or None
+def _start_with(item: Item) -> str:
+    """The summary's last sentence: the first item to do, by name and why."""
+    symbol = item.title_facts.get("symbol") if item.section == "health" else None
+    name = code(str(symbol)) if symbol else _file_name(item)
+    why = _START_WHY.get(item.section)
+    if name is None:
+        return f"Start with {title(item.section).split(':')[0]}."
+    return f"Start with {name}, {why}." if why else f"Start with {name}."
+
+
+def _risk_line(report: FirstLookReport) -> str:
+    """Where the risk sits: live secrets first, else the measured defect line."""
+    security = next((b for b in report.sections if b.key == "security"), None)
+    secrets = sum(max(i.locations_total, 1) for i in security.items) if security else 0
+    if secrets:
+        need = "needs" if secrets == 1 else "need"
+        return f"{plural(secrets, 'live secret')} in tracked files {need} rotating first."
+    for fact in report.repo.get("headline_facts") or ():
+        if fact.get("id") == "defect_accuracy" and fact.get("k"):
+            hits, k = int(fact["hits"]), int(fact["k"])
+            share = "every one" if hits == k else _num(hits)
+            return (
+                f"The risk is concentrated: {share} of the {_num(k)} lowest-scoring files "
+                f"needed a bug fix in the last {_months(fact.get('window_days'))}."
+            )
+    return ""
 
 
 def _summary(report: FirstLookReport) -> str:
+    """A conclusion in two or three sentences: how the code is, where the risk
+    sits, and the one thing to start with."""
     health = report.repo.get("health") or {}
-    lead = ""
+    parts = []
     if health.get("score") is not None:
-        band = f" ({health['band_label']})" if health.get("band_label") else ""
-        lead = f"Health is {float(health['score']):.1f}/10{band}. "
-    found = [
-        text
-        for block in report.sections
-        if (block.items or block.key == "tests")
-        and (text := _FOUND.get(block.key, lambda b: plural(len(b.items), "item"))(block))
-    ]
-    if not found:
-        return lead + "Nothing to act on was found at the precision this report lists."
+        band = f", {health['band_label']}" if health.get("band_label") else ""
+        # Floored as every page shows the score, so the sentence and the figure agree.
+        parts.append(f"Health is {format_score(float(health['score']))} out of 10{band}.")
     first = report.item(report.top[0]) if report.top else None
-    then = f" {title(first.section).split(':')[0]} comes first." if first else ""
-    return f"{lead}Found: {', '.join(found)}.{then}"
+    if first is None:
+        parts.append("Nothing to act on was found at the precision this report lists.")
+        return " ".join(parts)
+    risk = _risk_line(report)
+    if risk:
+        parts.append(risk)
+    parts.append(_start_with(first))
+    return " ".join(parts)
 
 
 def _headline(report: FirstLookReport) -> str:

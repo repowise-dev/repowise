@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from repowise.core.report.render import _code, html_page, report_renderers
 
-from .model import SECTION_CAP
+from .model import section_cap
 from .text import top_items_summary
 
 #: Renderer names on the ``report-renderer`` seam. They read a first-look
@@ -149,7 +149,8 @@ def progress_text(doc: Mapping[str, Any]) -> str | None:
 
 def _shown(section: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
     items = section.get("items") or []
-    return items[:SECTION_CAP], max(len(items) - SECTION_CAP, 0)
+    cap = section_cap(section["key"])
+    return items[:cap], max(len(items) - cap, 0)
 
 
 def _prose(doc: Mapping[str, Any]) -> Mapping[str, Any]:
