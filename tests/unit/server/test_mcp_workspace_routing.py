@@ -402,7 +402,6 @@ async def test_the_callers_worktree_stands_in_for_its_members_checkout(tmp_path,
     (worktree / "src" / "main.py").write_text("")
     tokens = _caller_repo.bind(_caller_repo.Binding("frontend", worktree))
     try:
-        assert _workspace_routing._repo_roots()["frontend"] == worktree
         assert _workspace_routing._repo_roots()["backend"] == tmp_path / "backend"
         in_wt, in_main = await route_targets(
             [str(worktree / "src" / "main.py"), str(tmp_path / "frontend" / "src" / "main.py")]

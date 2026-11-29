@@ -92,8 +92,7 @@ async def caller_binding(
     from mcp.server.fastmcp.exceptions import ToolError  # lazy: _meta imports this module
 
     request = request_context.request
-    query = getattr(request, "query_params", None)
-    value = query.get("repo") if query is not None else None
+    value = getattr(request, "query_params", {}).get("repo")
     if value:
         alias, checkout = None, None
         matched = registry.match_checkout(value)
@@ -102,7 +101,7 @@ async def caller_binding(
             checkout = None if match.same_checkout else match.checkout
         else:
             # RuntimeError: a symlink loop before 3.13; its text must not reach the client.
-            with contextlib.suppress(ValueError, OSError, RuntimeError):
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
                 alias = registry.resolve_repo_param(value)
         if isinstance(alias, list):
             raise ToolError("Fix the server URL's ?repo=: it must name one repo, not 'all'.")
@@ -164,7 +163,7 @@ async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_
         uri_path = urlparse(str(root.uri)).path.replace("%3A", ":").replace("%3a", ":")
         try:
             path = url2pathname(uri_path)
-        except OSError:  # Windows' "Bad URL", e.g. file:///a:b:c
+        except OSError:  # e.g. Windows' "Bad URL" for file:///a:b:c
             continue
         matched = registry.match_checkout(path)
         if matched is not None:
@@ -180,10 +179,13 @@ def _pick(roots: _Roots, readable: Callable[[str], bool] | None, shared: bool) -
         members = [alias for alias in roots if readable is None or readable(alias)]
         if members:
             match = roots[members[0]]
+            # A worktree removed since the roots were read: the member's own checkout.
+            gone = not match.same_checkout and not match.checkout.is_dir()
             reason = None
             if shared and len(members) > 1:
                 reason = f"the client roots span {', '.join(members)} and the first was used"
-            return Binding(members[0], None if match.same_checkout else match.checkout, reason)
+            checkout = None if match.same_checkout or gone else match.checkout
+            return Binding(members[0], checkout, reason)
         # One reason for no member and no readable one: a scoped credential must
         # not learn which of its roots are workspace repos.
         reason = "no client root is inside a workspace repo you can read"

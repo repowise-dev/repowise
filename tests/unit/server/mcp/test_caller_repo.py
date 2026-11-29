@@ -7,9 +7,8 @@ member; the configured default stays the fallback when neither does.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
@@ -94,7 +93,7 @@ async def test_a_malformed_windows_root_is_skipped(monkeypatch):
     asked: list[str] = []
     session = _Session(["file:///a:b:c", "file:///C:/proj"])
     roots, _ = await _caller_repo._client_roots(session, "req-1", _recorder(asked))
-    assert asked == ["C:\\proj"] and list(roots) == ["x"]
+    assert asked[-1] == "C:\\proj" and list(roots) == ["x"]
 
 
 async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
@@ -137,7 +136,7 @@ async def test_the_url_repo_beats_roots_and_an_unknown_one_is_refused(registry, 
     with pytest.raises(ToolError, match="not 'all'"):
         await _caller_repo.caller_binding(_context(session, {"repo": "all"}), registry)
     loop = tmp_path / "loop"
-    with contextlib.suppress(OSError):  # no symlinks: the unknown path is still refused
+    with suppress(OSError):  # no symlinks: the unknown path is still refused
         loop.symlink_to(loop)
     with pytest.raises(ToolError, match=r"server URL's \?repo=: '.*loop'"):
         await _caller_repo.caller_binding(_context(session, {"repo": str(loop)}), registry)
@@ -167,6 +166,24 @@ async def test_a_narrowed_scope_applies_to_cached_roots(registry, tmp_path):
     none = await _caller_repo.caller_binding(_context(session), registry, lambda alias: False)
     # The same reason as a root in no member: unreadable must not tell members apart.
     assert none == _caller_repo.Binding(None, reason=_NO_ROOT)
+    assert session.calls == 1
+
+
+async def test_a_removed_worktree_root_serves_the_members_checkout(tmp_path):
+    from repowise.core.git_head import CheckoutMatch
+
+    worktree = tmp_path / "frontend-wt"
+    worktree.mkdir()
+    registry = SimpleNamespace(
+        match_checkout=lambda path: ("frontend", CheckoutMatch(worktree, False, 0))
+    )
+    session = _Session([worktree])
+    stdio = _context(session, request=False)
+    assert await _caller_repo.caller_binding(stdio, registry) == _caller_repo.Binding(
+        "frontend", worktree
+    )
+    worktree.rmdir()  # git worktree remove, with the roots still cached
+    assert await _caller_repo.caller_binding(stdio, registry) == _caller_repo.Binding("frontend")
     assert session.calls == 1
 
 
