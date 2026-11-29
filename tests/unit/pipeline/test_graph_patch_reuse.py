@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import networkx as nx
 import pytest
+import structlog
 
 from repowise.core.ingestion import GraphBuilder, graph_warmups
 from repowise.core.pipeline.incremental import build_repo_graph
@@ -37,6 +38,48 @@ def test_a_warmup_two_languages_share_runs_once_per_context(monkeypatch: pytest.
     graph_warmups.run_warmups(parsed, other)
 
     assert calls == [ctx, other]
+
+
+def test_a_failing_warmup_logs_a_warning_and_the_build_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A warmup that raises must not abort the build, but it must be visible.
+
+    The old ``contextlib.suppress`` swallowed the exception whole: the phase
+    still closed and downstream the index just looked empty.
+    """
+
+    def boom(ctx: object) -> None:
+        raise RuntimeError("corrupt index")
+
+    monkeypatch.setattr(
+        graph_warmups,
+        "_WARMUPS",
+        {"typescript": ("graph.ts_index", boom)},
+    )
+    parsed = {"a.ts": _parsed("typescript")}
+    ctx = SimpleNamespace()
+    phases: list[str] = []
+
+    class Progress:
+        def on_phase_start(self, name: str, arg: object) -> None:
+            phases.append(name)
+
+        def on_phase_done(self, name: str) -> None:
+            phases.append(name)
+
+    with structlog.testing.capture_logs() as logs:
+        graph_warmups.run_warmups(parsed, ctx, progress=Progress())
+
+    # A warning naming the phase and the error was logged ...
+    assert any(
+        record.get("log_level") == "warning"
+        and record.get("phase") == "graph.ts_index"
+        and record.get("error") == "corrupt index"
+        for record in logs
+    )
+    # ... but the build still continued and the phase still closed.
+    assert phases == ["graph.ts_index", "graph.ts_index"]
 
 
 @pytest.mark.parametrize(
