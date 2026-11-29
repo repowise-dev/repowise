@@ -22,7 +22,9 @@ other arms, and leaves every byte offset and line number where it was.
 Only a group with a second arm to choose from and an arm whose braces do not
 net to zero is touched, plus, in C++, a one-arm group that splits one
 construct: its code does not end a declaration or statement (``;``, ``{``,
-``}`` or a label's ``:``). There the directive sits inside a class head
+``}`` or a label's ``:``), or it starts with the ``else`` of an ``if`` opened
+before the group (``if (a) f();`` / ``#ifdef X`` / ``else if (b) g();`` /
+``#endif``). There the directive sits inside an ``if`` / ``else`` chain, a class head
 (``class`` / ``#ifndef X`` / ``EXPORT alignas(16)`` / ``#endif`` / ``Body``), a
 constructor's initializer list, or between an attribute and its member, and
 the grammar, which places a directive only between whole declarations, loses
@@ -64,6 +66,8 @@ _GROUP_OPEN_RE = re.compile(rb"^[ \t]*#[ \t]*if", re.MULTILINE)
 # one piece of a concatenation the grammar already reads across directives.
 _CONSTRUCT_ENDS = frozenset(b';{}:"')
 _MACRO_ONLY_RE = re.compile(rb"[ \t]*[A-Z][A-Z0-9_]*(?:\(.*\))?")
+# An arm whose code opens on ``else`` continues an ``if`` from before the group.
+_ELSE_HEAD_RE = re.compile(rb"\s*else\b")
 
 # One preprocessor logical line: continuation lines, a complete ``/* */``
 # comment and string literals stay inside it, so a brace in ``#define X {`` or
@@ -127,7 +131,7 @@ class _Arm:
     body_end: int = 0
     delta: int = 0  # braces opened minus closed, nested groups included
     code_mark: int = 0  # the scan's code count when the arm opened
-    splits: bool = False  # its code ends inside a construct
+    splits: bool = False  # its code starts or ends inside a construct
 
 
 @dataclass
@@ -162,6 +166,9 @@ class _GroupScan:
         if self.split_constructs:
             gap = self.source[self.pos : match.start()].rstrip()
             if gap:
+                arm = self.stack[-1].arms[-1] if self.stack else None
+                if arm is not None and self.code_count == arm.code_mark:
+                    arm.splits = _ELSE_HEAD_RE.match(gap) is not None
                 self.code(self.pos + len(gap) - 1)
             self.pos = match.end()
         brace = match["brace"]
@@ -209,7 +216,7 @@ class _GroupScan:
             at = self.last_code
             line = self.source[self.source.rfind(b"\n", 0, at) + 1 : at + 1]
             open_end = self.source[at] not in _CONSTRUCT_ENDS
-            arm.splits = open_end and _MACRO_ONLY_RE.fullmatch(line) is None
+            arm.splits = arm.splits or (open_end and _MACRO_ONLY_RE.fullmatch(line) is None)
 
     def _settle(self, group: _Group) -> None:
         arms = self._drop_csharp_dead_arms(group.arms) if self.csharp else group.arms

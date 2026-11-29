@@ -310,6 +310,24 @@ class TestSplitConstructs:
         assert lines[1].strip() == b"" and lines[3].strip() == b""
         assert lines[2].startswith(b"__attribute__")
 
+    @pytest.mark.parametrize(
+        "arm",
+        [
+            pytest.param(b"  else if (b)\n    g();\n", id="else-if"),
+            pytest.param(b"  // why\n  else {\n    g();\n  }\n", id="else-block-after-comment"),
+        ],
+    )
+    def test_arm_opening_on_else_loses_only_its_directives(self, arm: bytes) -> None:
+        source = b"void f() {\n  if (a)\n    f();\n#ifdef X\n" + arm + b"#endif\n  h();\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out
+        assert arm in out
+        assert len(out) == len(source)
+
+    def test_else_later_in_an_arm_is_not_a_split(self) -> None:
+        source = b"void f() {\n#ifdef X\n  if (a) g();\n  else h();\n#endif\n}\n"
+        assert blank_unbalanced_preproc_arms(source, split_constructs=True) is source
+
     def test_split_group_with_a_rival_arm_is_untouched(self) -> None:
         # The live arm may be the second one: keeping the first would drop ``live``.
         source = (

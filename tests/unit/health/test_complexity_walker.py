@@ -1500,6 +1500,37 @@ def test_nested_preproc_blocks_take_the_largest_arm(language):
     assert fn.cognitive == 3
 
 
+_PREPROC_ELSE_ARM = b"""int parse(const char* arg, int n) {
+  int out = 0;
+  for (int i = 0; i < n; ++i) {
+    if (arg[i] == 'a')
+      out = 1;
+#ifdef EXTRA
+    else if (arg[i] == 'b')
+      out = 2;
+#endif
+    else if (arg[i] == 'c')
+      out = 3;
+    else
+      out = 4;
+  }
+  if (out > 2)
+    return out;
+  return 0;
+}
+"""
+
+
+def test_preproc_arm_inside_an_else_if_chain_keeps_the_rest_of_the_function():
+    """An ``#ifdef`` around one ``else if`` arm used to break the chain, and with
+    it every branch after the group: the for, the c arm and the last if."""
+    _require_language("cpp")
+    fn = _find(walk_file("p.cpp", "cpp", _PREPROC_ELSE_ARM).functions, "parse")
+    assert fn is not None
+    assert (fn.start_line, fn.end_line) == (1, 18)
+    assert fn.ccn == 6
+
+
 # ---------------------------------------------------------------------------
 # A function whose body is one expression scores like its block twin (#4792)
 # ---------------------------------------------------------------------------
