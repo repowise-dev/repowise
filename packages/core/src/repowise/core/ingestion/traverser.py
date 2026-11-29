@@ -1313,6 +1313,31 @@ def _cpp_inc_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     return "cpp" if _CPP_INC_SIGNAL_RE.search(_inc_declarations(head)) else None
 
 
+# An XML declaration, a doctype or a ``<TS`` root element opening the file.
+# No TypeScript file starts with one: a ``/// <reference>`` directive opens
+# with a comment, and a generic never opens a file.
+_QT_LINGUIST_HEAD_RE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:<\?xml|<!DOCTYPE|<TS[\s>])")
+
+# Enough for the declaration, the doctype and the root element.
+_TS_SNIFF_BYTES = 512
+
+
+def _typescript_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``typescript``, or ``None`` for a ``.ts`` file that is a Qt Linguist translation.
+
+    Qt keeps its translations in ``.ts`` files: XML with a ``<TS>`` root.
+    Parsed as TypeScript, each one is a source file nothing imports, and so
+    reads as unreachable code. It stays unindexed like any other XML file.
+    Only the first few hundred bytes of a ``.ts`` file are read.
+    """
+    if abs_path.suffix.lower() != ".ts":
+        return "typescript"
+    head = _head(abs_path, source, _TS_SNIFF_BYTES)
+    if head is not None and _QT_LINGUIST_HEAD_RE.match(head):
+        return None
+    return "typescript"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1342,6 +1367,8 @@ def _content_language(
         if abs_path.suffix.lower() == ".inc":
             return _cpp_inc_language(abs_path, source)
         return _objc_header_language(abs_path, source) or language
+    if language == "typescript":
+        return _typescript_language(abs_path, source)
     return language or _dclgen_language(abs_path, source)
 
 

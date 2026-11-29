@@ -73,6 +73,9 @@ project's namespace. Object Pascal resolves `uses` through the project files
 that compile each unit and matches names case-insensitively; its form files
 (`.dfm`, `.fmx`, `.lfm`) bind the event handlers they name to the unit's form
 class.
+A `.ts` file that opens with an XML declaration, a doctype or a `<TS>` root
+is a Qt Linguist translation, not TypeScript. Like any other XML file it is
+not indexed, so it never shows as an unreachable file.
 Scala, Elixir and F# have dedicated import resolvers with known gaps; see
 [Accuracy and limits](#accuracy-and-limits).
 
