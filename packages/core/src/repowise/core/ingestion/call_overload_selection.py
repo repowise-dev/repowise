@@ -16,7 +16,7 @@ from types import MappingProxyType
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
 from .language_data import get_builtin_types
 from .languages.receiver_types import _CPP_TYPE, external_type_name
-from .models import CPP_NOT_VA_LIST, CSHARP_INTEGER_CONSTANT, CallSite, ParsedFile, Symbol
+from .models import CSHARP_INTEGER_CONSTANT, CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
@@ -562,9 +562,14 @@ def _refuses_without_va_list(
         return False
     passed = argument_types or ()
     return any(
-        parameter == "va_list" and i < len(passed) and passed[i] == CPP_NOT_VA_LIST
+        parameter == "va_list" and i < len(passed) and _cpp_not_va_list(passed[i])
         for i, parameter in enumerate(erased_parameter_types(symbol)[:argument_count])
     )
+
+
+def _cpp_not_va_list(argument: str | None) -> bool:
+    """Is a C++ argument of type or mark *argument* (``_cpp_arguments``) proven no ``va_list``?"""
+    return argument is not None and argument.rstrip("&") != "va_list"
 
 
 def _takes(symbol: Symbol, argument_count: int) -> bool:
@@ -1259,9 +1264,11 @@ class OverloadSelectionMixin:
         self, found: list[str], argument_types: _ArgumentTypes, *, expanded: bool
     ) -> list[str]:
         """*found* narrowed to the one member its typed arguments fit closest, if one does."""
-        # A C++ argument type is only ever ``va_list``, which the phases already read.
-        if len(found) < 2 or not argument_types or self._symbols_by_id[found[0]].language == "cpp":
+        if len(found) < 2 or not argument_types:
             return found
+        if self._symbols_by_id[found[0]].language == "cpp":
+            # Past the declared parameters a varargs call is not ranked.
+            return found if expanded else self._cpp_typed_takers(found, argument_types)
         if self._symbols_by_id[found[0]].language == "csharp":
             return self._csharp_takers(found, argument_types)
         typed = [(m, erased_parameter_types(self._symbols_by_id[m])) for m in found]
@@ -1443,7 +1450,7 @@ class OverloadSelectionMixin:
         if self._language_of(file_path) == "csharp":
             return replace(call, argument_types=self._csharp_arguments(file_path, call))
         if self._language_of(file_path) == "cpp":
-            return replace(call, argument_types=self._cpp_va_list_arguments(file_path, call))
+            return replace(call, argument_types=self._cpp_arguments(file_path, call))
         names = call.argument_names
         if not names:
             return call
@@ -1454,33 +1461,6 @@ class OverloadSelectionMixin:
             for literal, name in zip(literals, names, strict=True)
         )
         return replace(call, argument_types=types if any(types) else None)
-
-    def _cpp_va_list_arguments(
-        self, file_path: str, call: CallSite
-    ) -> tuple[str | None, ...] | None:
-        """Whether each argument is a ``va_list``, cannot be one (``CPP_NOT_VA_LIST``), or is unknown.
-
-        The only C++ argument type overload choice reads (``_refuses_without_va_list``).
-        A name the caller declares is a ``va_list`` or not; any other name is unknown.
-        """
-        marks = call.argument_types or ()
-        names = call.argument_names or ()
-        if not names:
-            return marks or None
-        caller_id = call.caller_symbol_id or ""
-        va_lists = self._cpp_va_list_names(file_path, caller_id)
-        declared = self._names_declared_by(file_path, caller_id) | _parameter_names(
-            self._symbols_by_id.get(caller_id)
-        )
-        types = tuple(
-            (
-                ("va_list" if name in va_lists else CPP_NOT_VA_LIST if name in declared else None)
-                if name
-                else (marks[i] if i < len(marks) else None)
-            )
-            for i, name in enumerate(names)
-        )
-        return types if any(types) else None
 
     def _cpp_va_list_names(self, file_path: str, caller_id: str) -> frozenset[str]:
         """The names *caller_id* declares ``va_list``, parameters included (``va_list ap, aq;``).

@@ -42,6 +42,7 @@ from .call_barrel_forwarding import (  # noqa: F401
 from .call_cobol import CobolCallsMixin
 from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
+from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
 from .call_inheritance import (  # noqa: F401
     _EXTERNAL_PREFIX,
@@ -360,6 +361,7 @@ class CallResolver(
     LanguageStrategiesMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
+    CppOverloadTypesMixin,
     BarrelForwardingMixin,
     InheritanceMixin,
     CppClassScopeMixin,
