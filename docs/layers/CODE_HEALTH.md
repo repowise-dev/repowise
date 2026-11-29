@@ -99,7 +99,7 @@ gain, the effort and the tests to run.
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
 | Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar |
-| First step | A stored Extract Method plan that shrinks the function leads (title names the first lift; next call opens the plan), else "Break up" with the function's shape and what splitting buys |
+| First step | A stored Extract Method plan that shrinks the function leads (title names the first lift; next call opens the plan) when it removes at least 10% of the function's CCN or 5 decisions, whichever is smaller, and touches the lines the finding names (the deepest nested block for a nesting finding). Otherwise "Break up" with the function's shape and what splitting buys, and no step |
 | Shown | A `now` or `next` item shows its first step and check command on the card and over MCP (the lead, and each `only=["fix_first"]` item); Extract Method shows the helper header and replacing call ([how](../architecture/code-health.md#fix-first-steps)) |
 | Verify | When no test reaches the code, add a characterization test first |
 | Counts | Counted the same everywhere (open, in scope, eligible, due, shown, each exclusion by reason), so the dashboard, `get_health` and `repowise health --format json` (`queue_counts`) agree |

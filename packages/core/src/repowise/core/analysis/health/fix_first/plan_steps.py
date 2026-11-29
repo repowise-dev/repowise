@@ -249,6 +249,37 @@ def _extraction_worth(plan: Any) -> tuple[int, int]:
     return int(evidence.get("ccn_removed") or 0), int(evidence.get("slice_nloc") or 0)
 
 
+#: A stored plan is a finding's first step only when it removes at least this
+#: share of the function's CCN, or ``MIN_STEP_DECISIONS``, whichever is smaller.
+MIN_STEP_SHARE = 0.10
+MIN_STEP_DECISIONS = 5
+
+
+def _meaningful_step(plan: Any, ccn: int, named: tuple[Any, Any]) -> bool:
+    """Whether an Extract Method plan is worth naming as a finding's first step.
+
+    Lifting two decisions out of a CCN-90 function, or lifting a block away from
+    the lines the finding names, reads as a fix and leaves the problem where it
+    was. So the plan must remove a meaningful share of the function's ``ccn``
+    (``MIN_STEP_SHARE`` / ``MIN_STEP_DECISIONS``; the floor alone when no CCN is
+    measured), and one of its spans (each stage's, for a staged plan, whose
+    ``ccn_removed`` is the whole split) must overlap ``named``: the deepest
+    block for a nesting finding, else the finding's own lines. An unknown
+    ``named`` bound is no constraint.
+    """
+    bar = min(MIN_STEP_SHARE * ccn, MIN_STEP_DECISIONS) if ccn else MIN_STEP_DECISIONS
+    if _extraction_worth(plan)[0] < bar:
+        return False
+    low, high = named
+    if not low or not high:
+        return True
+    body = _plan_body(plan)
+    stages = body.get("stages") if _stage_count(body) else [body]
+    return any(
+        _has_span(s) and s["span"]["start"] <= high and s["span"]["end"] >= low for s in stages
+    )
+
+
 def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:
     """Open Extract Method plans with a span, by (file, function name). A plan
     a step names is read whatever its status, so a dismissed one is skipped."""
