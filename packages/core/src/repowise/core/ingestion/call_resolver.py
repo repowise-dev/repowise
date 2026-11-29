@@ -275,6 +275,9 @@ _RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
+# Links of one chain typed at once; a longer chain stops there rather than exhaust the stack.
+_CHAIN_DEPTH = 32
+
 _BOUND_CHAIN_LANGUAGES = frozenset({"java", "csharp", "typescript", "go", "apex"})
 
 
@@ -571,12 +574,13 @@ class CallResolver(
         # {file: {(line, receiver, target): the call it is chained onto}}, and
         # the chain links being typed right now, which a cycle would revisit.
         self._chained_sites: dict[str, dict[tuple[int, str | None, str], CallReceiver]] = {}
-        self._chain_links_in_flight: set[tuple[str, int, str | None, str]] = set()
+        self._chain_links_in_flight: set[tuple[str, int, int, str | None, str]] = set()
         # Each chain link's resolved inner call, for the file being resolved: a
         # self-typed hop walks back down its chain, which would otherwise
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
+        self._cpp_source_bytes: dict[str, bytes] = {}
         self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
@@ -1499,7 +1503,7 @@ class CallResolver(
         if found is None and language == "csharp":
             return self._csharp_chain_member(file_path, call, caller_id, type_name)
         if language == "cpp" and not _admitted_cpp_chain(type_name, call.target_name):
-            return self._cpp_typed_chain(call, caller_id, type_name, found)
+            return self._cpp_typed_chain(file_path, call, caller_id, type_name, found, inner_callee)
         if found is None or (found[1] == "global" and language in _BOUND_CHAIN_LANGUAGES):
             return self._chain_refusal_is_proven(language, type_name, from_table), None
 
@@ -1646,11 +1650,12 @@ class CallResolver(
         language: str,
     ) -> ResolvedCall | None:
         """The inner call of a chain resolved, in any language; None inside a cycle."""
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         memo_key = (*link, inner.argument_count, caller_id)
         if memo_key in self._chain_inner_resolved:
             return self._chain_inner_resolved[memo_key]
-        if link in self._chain_links_in_flight:
+        # Two links on a line share a name, so the key keeps the outer call's position.
+        if link in self._chain_links_in_flight or len(self._chain_links_in_flight) >= _CHAIN_DEPTH:
             self._chain_cycle_hits += 1
             return None
         return self._resolve_chain_link(file_path, call, inner, caller_id, language)
@@ -1700,7 +1705,7 @@ class CallResolver(
         """Resolve a chain's inner call, remembered unless a cycle cut it short."""
         matched = self._nested_receiver_site(file_path, call, inner, language)
         nested = matched.receiver_call if matched is not None else None
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         inner_call = CallSite(
             target_name=inner.target_name,
             receiver_name=inner.receiver_name,
@@ -1709,6 +1714,8 @@ class CallResolver(
             argument_count=inner.argument_count,
             receiver_call=nested,
             start_byte=matched.start_byte if matched is not None else call.start_byte,
+            # A receiver keeps no qualifier, so ``T::make().m()`` reads it off the link's own site.
+            scope_name=matched.scope_name if matched is not None else None,
         )
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
@@ -1716,6 +1723,8 @@ class CallResolver(
             resolved = self._resolve_one(file_path, inner_call)
         finally:
             self._chain_links_in_flight.discard(link)
+        if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):
+            resolved = None
         if self._chain_cycle_hits == cycles:
             self._chain_inner_resolved[(*link, inner.argument_count, caller_id)] = resolved
         return resolved
@@ -1730,7 +1739,7 @@ class CallResolver(
         language: str,
     ) -> str | None:
         if callee_id is None:
-            return None
+            return self._cpp_chain_head_class(file_path, inner) if language == "cpp" else None
         if language == "java" and self._returns_java_self_type(callee_id):
             # A self-bounded ``B`` is the type of whatever the call was made on.
             # Ceiling: only a chained receiver is typed; ``b.name(x).w(1)`` stops.
@@ -1754,8 +1763,10 @@ class CallResolver(
         if sites is None:
             parsed = self._parsed_files.get(file_path)
             sites = {}
+            # A C++ chain's first link is a site of its own, chained or not.
+            every = self._language_of(file_path) == "cpp"
             for c in parsed.calls if parsed else ():
-                if c.receiver_call is not None:
+                if c.receiver_call is not None or every:
                     sites.setdefault((c.line, c.receiver_name, c.target_name), []).append(c)
             _store_capped(self._chained_sites, file_path, sites, _SOURCE_CACHE_FILES)
         return sites
@@ -1769,7 +1780,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "csharp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -1777,6 +1788,8 @@ class CallResolver(
         if not matches:
             return None
         candidates = [c for c in matches if c.start_byte < call.start_byte]
+        if language == "cpp":
+            candidates = [c for c in candidates if self._cpp_closes_onto(file_path, c, call)]
         for c in reversed(candidates):
             if inner.argument_count is None or c.argument_count == inner.argument_count:
                 return c
@@ -1786,6 +1799,8 @@ class CallResolver(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
         """The type a call to *callee_id* yields, unless its overloads disagree."""
+        if language == "cpp":
+            return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
         if symbol is None:
             return None
