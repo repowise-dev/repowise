@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from repowise.core.analysis.decisions.rationale_comments import (
 )
 from repowise.core.code_origin import code_origin
 from repowise.core.exclusion import build_exclude_spec, is_excluded
+from repowise.core.git_refs import remote_name
 
 _log = logging.getLogger(__name__)
 
@@ -122,10 +124,20 @@ def _code_paths(root: Path, blobs: list[tuple[str, str]]) -> list[tuple[str, str
 _NOT_ITS_OWN = frozenset({"vendored", "generated"})
 
 
+@lru_cache(maxsize=32)
+def _project(root: Path) -> str:
+    """The repository's name, as the health pass reads it for ``code_origin``."""
+    return remote_name(str(root)) or root.name
+
+
 def _origin(root: Path, path: str, text: str) -> str:
-    # *repo_root* lets a library copied under an ``external/`` or ``contrib/``
-    # shelf with its own license file read as vendored, as the index stores it.
-    return code_origin(path, text, repo_root=root)
+    # Read as the index stores it: *repo_root* lets a library copied under an
+    # ``external/`` or ``contrib/`` shelf with its own license file read as
+    # vendored, and *project* keeps the repository's own release banner from
+    # reading as a copied library's. Ceiling: an entry is keyed by the file's
+    # blob, so a license file added or removed beside an unchanged file keeps
+    # its old verdict until the file or this code changes.
+    return code_origin(path, text, project=_project(root), repo_root=root)
 
 
 def _harvest_file(root: Path, path: str, blob: str) -> Entry | None:

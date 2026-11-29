@@ -205,3 +205,19 @@ def test_a_vendored_library_serves_no_row_in_either_mode(tmp_path):
         assert "demo/contrib/zlite/zlite.c" not in paths
         assert "third_party/lib.py" not in paths
     assert _store(repo)["files"]["demo/contrib/zlite/zlite.c"][2] == []
+
+
+def test_a_copied_single_header_library_is_read_with_the_project_name(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "src").mkdir()
+    (repo / "src" / "widget.hpp").write_text(
+        "/*! widget v2.1 | Copyright (c) 2024 Widget Inc. | MIT License */\n"
+        "// Inlined because the call costs more than the body otherwise.\n"
+        "inline int f() { return 1; }\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "copy")
+
+    for rows in _both_modes(repo):
+        assert "src/widget.hpp" not in {r["path"] for r in rows}
