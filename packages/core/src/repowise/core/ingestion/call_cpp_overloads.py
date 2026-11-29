@@ -183,6 +183,8 @@ _BEFORE_ARGUMENTS = re.compile(rb"\s*(?:<[^;{}()]*>)?\s*(?:[A-Za-z_]\w*\s*)?[({]
 # An argument list longer than this is not read.
 _ARGUMENTS_SCAN = 4096
 _ARGUMENT_COMMENT = re.compile(rb"//[^\n]*|/\*.*?\*/", re.S)
+# What splitting an argument list reads: brackets and commas, quoted literals skipped whole.
+_ARGUMENT_TOKENS = re.compile(rb'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[()\[\]{},]')
 # ``f``, ``A::f``, ``x.f``, ``x->f``, ``this->f``: what one call in an argument names.
 _CALLEE = re.compile(
     r"(?:(?P<receiver>\w+)\s*(?P<op>\.|->)\s*)?(?P<scope>(?:[A-Za-z_]\w*\s*::\s*)*)"
@@ -465,16 +467,24 @@ class CppOverloadTypesMixin:
         for index in range(count):
             name = names[index] if index < len(names) else None
             mark = marks[index] if index < len(marks) else None
-            if name:
-                mark = self._cpp_named_argument(file_path, caller_id, name)
-            elif mark and mark.startswith(CPP_EXPRESSION):
-                mark = self._cpp_expression_type(file_path, caller_id, mark[len(CPP_EXPRESSION) :])
-            elif mark in (None, CPP_NOT_VA_LIST):
+            if not name and mark in (None, CPP_NOT_VA_LIST):
                 if not texts:
                     texts = self._cpp_argument_texts(file_path, call) or [""] * count
                 mark = self._cpp_text_argument(file_path, caller_id, texts[index]) or mark
+            else:
+                mark = self._cpp_marked_argument(file_path, caller_id, name, mark)
             types.append(self._cpp_unaliased_argument(mark) if mark else mark)
         return tuple(types) if any(types) else None
+
+    def _cpp_marked_argument(
+        self, file_path: str, caller_id: str, name: str | None, mark: str | None
+    ) -> str | None:
+        """The type of a named argument, or of one the parser marked for the resolver."""
+        if name:
+            return self._cpp_named_argument(file_path, caller_id, name)
+        if mark and mark.startswith(CPP_EXPRESSION):
+            return self._cpp_expression_type(file_path, caller_id, mark[len(CPP_EXPRESSION) :])
+        return mark
 
     def _cpp_alias_types(self) -> dict[str, str]:
         """``{alias name: the type it stands for, as written}`` for the C++ aliases read through.
@@ -794,29 +804,20 @@ def _split_arguments(data: bytes, opened: int) -> list[bytes] | None:
     """
     if data[opened : opened + 1] not in (b"(", b"{"):
         return None
-    depth, start, quote = 0, opened + 1, 0
-    index, end = opened, min(len(data), opened + _ARGUMENTS_SCAN)
-    parts: list[bytes] = []
-    while index < end:
-        char = data[index]
-        if quote:
-            if char == 92:  # a backslash escapes the next byte
-                index += 1
-            elif char == quote:
-                quote = 0
-        elif char in (34, 39):
-            quote = char
-        elif char in b"([{":
+    depth, start, parts = 0, opened + 1, []
+    end = min(len(data), opened + _ARGUMENTS_SCAN)
+    for token in _ARGUMENT_TOKENS.finditer(data, opened, end):
+        char = token.group()
+        if char in (b"(", b"[", b"{"):
             depth += 1
-        elif char in b")]}":
+        elif char in (b")", b"]", b"}"):
             depth -= 1
             if depth == 0:
-                parts.append(data[start:index].strip())
+                parts.append(data[start : token.start()].strip())
                 return parts if parts != [b""] else []
-        elif char == 44 and depth == 1:
-            parts.append(data[start:index].strip())
-            start = index + 1
-        index += 1
+        elif char == b"," and depth == 1:
+            parts.append(data[start : token.start()].strip())
+            start = token.end()
     return None
 
 
