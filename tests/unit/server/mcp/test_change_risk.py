@@ -1324,3 +1324,47 @@ async def test_per_commit_refuses_a_negative_baseline(tmp_path, monkeypatch) -> 
     result = await module.get_change_risk("HEAD~1..HEAD", baseline=-1, per_commit=True)
 
     assert result == {"error": "baseline must be non-negative"}
+
+
+@pytest.mark.asyncio
+async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edits(
+    tmp_path, monkeypatch
+) -> None:
+    """The readers of one call share their git reads; nothing carries to the next call."""
+    from repowise.core.analysis import git_cli
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _commit(repo, {"src/app.py": "a = 1\n", "src/b.py": "b = 1\n"}, "seed")
+    (repo / "src" / "app.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    untracked_listings: list[str] = []
+    real_run = git_cli.subprocess.run
+
+    def _run(argv, *args, **kwargs):
+        if argv[:3] == ["git", "ls-files", "--others"]:
+            untracked_listings.append(" ".join(argv))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(git_cli.subprocess, "run", _run)
+
+    first = await module.get_change_risk(baseline=0, include=["diagnostics"])
+    # The score, the changed lines, the push scope and the delta each list the
+    # untracked files; one listing answers them all.
+    assert len(untracked_listings) == len(set(untracked_listings))
+    assert {row["path"] for row in first["health_delta"]["files"]} == {"src/app.py"}
+
+    (repo / "src" / "new.py").write_text("def g():\n    return 2\n", encoding="utf-8")
+    second = await module.get_change_risk(baseline=0, include=["diagnostics"])
+    assert {row["path"] for row in second["health_delta"]["files"]} == {
+        "src/app.py",
+        "src/new.py",
+    }
+    assert second["features"]["nf"] == first["features"]["nf"] + 1

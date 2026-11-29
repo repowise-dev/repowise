@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ...owned_paths import OWNED_PATTERNS
-from ..git_cli import generated_worktree_paths
 from ..risk_semantics import change_risk_authority, change_risk_scales
 from .baseline import (
     BaselineSample,
@@ -22,11 +21,11 @@ from .features import (
     GIT_TIMEOUT_SECONDS,
     ChangeFeatures,
     _git,
+    dirty_worktree,
     extract_commit_features,
     extract_range_features,
     extract_worktree_features,
     split_revspec,
-    working_tree_is_dirty,
 )
 from .fix_history import (
     FixHistoryUnavailableError,
@@ -255,10 +254,11 @@ def score_live_change(
     target = revspec or "HEAD"
     uncommitted = None
     generated: tuple[str, ...] = ()
-    if revspec is None and working_tree_is_dirty(repo_path):
+    dirty = dirty_worktree(repo_path) if revspec is None else None
+    if dirty is not None:
+        generated = dirty
         # A managed file (CLAUDE.md, .mcp.json) whose edit is only repowise's
         # block or entry is repowise's output too, while the user's edits count.
-        generated = generated_worktree_paths(repo_path)
         worktree_ignores = from_riskignore + generated
         uncommitted = extract_worktree_features(
             repo_path,
