@@ -62,8 +62,9 @@ export interface NextStepCardProps {
   agentConnected: boolean | null;
   /** Pages built from the index alone, for the docs step's sentence. */
   pagesFromIndex: number;
-  /** The step's action: a link (agent setup) or a click (the model sheet). */
-  agent: { href: string } | { onClick: () => void };
+  /** Where the agent step's button goes: the host's agent setup page. */
+  agentHref: string;
+  /** Opens the host's model sheet, which shows the cost before anything runs. */
   onWriteDocs: () => void;
   LinkComponent?: React.ElementType | undefined;
   copy?: Partial<NextStepCopy> | undefined;
@@ -71,6 +72,12 @@ export interface NextStepCardProps {
 
 const ACTION =
   "inline-flex h-9 shrink-0 items-center rounded-lg bg-[var(--color-action-primary)] px-4 text-[13px] font-medium text-[var(--color-text-on-action)] hover:bg-[var(--color-action-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+
+/** "Step n of total": the docs step counts as step 2 only where the agent step is known done. */
+function stepPosition(isAgent: boolean, docsNext: boolean, agentConnected: boolean | null) {
+  const total = isAgent ? (docsNext ? 2 : 1) : agentConnected ? 2 : 1;
+  return { number: isAgent ? 1 : total, total };
+}
 
 /**
  * One card with the next setup step, and nothing once every step is done. The
@@ -82,7 +89,7 @@ export function NextStepCard({
   docsNext,
   agentConnected,
   pagesFromIndex,
-  agent,
+  agentHref,
   onWriteDocs,
   LinkComponent,
   copy,
@@ -91,24 +98,7 @@ export function NextStepCard({
   const c = { ...NEXT_STEP_COPY, ...copy };
   const A = LinkComponent ?? "a";
   const isAgent = step === "agent";
-  // The docs step counts as step 2 only where the agent step is known done.
-  const total = isAgent ? (docsNext ? 2 : 1) : agentConnected ? 2 : 1;
-  const number = isAgent ? 1 : total;
-  const action = isAgent ? (
-    "href" in agent ? (
-      <A href={agent.href} className={ACTION}>
-        {c.agentAction}
-      </A>
-    ) : (
-      <button type="button" className={ACTION} onClick={agent.onClick}>
-        {c.agentAction}
-      </button>
-    )
-  ) : (
-    <button type="button" className={ACTION} onClick={onWriteDocs}>
-      {c.docsAction}
-    </button>
-  );
+  const { number, total } = stepPosition(isAgent, docsNext, agentConnected);
   return (
     <section
       aria-labelledby="next-step"
@@ -128,7 +118,15 @@ export function NextStepCard({
         </p>
       </div>
       <div className="flex flex-col items-start gap-1.5 sm:items-end">
-        {action}
+        {isAgent ? (
+          <A href={agentHref} className={ACTION}>
+            {c.agentAction}
+          </A>
+        ) : (
+          <button type="button" className={ACTION} onClick={onWriteDocs}>
+            {c.docsAction}
+          </button>
+        )}
         {isAgent && docsNext ? (
           <span className="text-xs text-[var(--color-text-tertiary)]">{c.agentThen}</span>
         ) : null}

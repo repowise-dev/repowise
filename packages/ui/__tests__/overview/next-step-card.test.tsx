@@ -25,7 +25,7 @@ describe("NextStepCard", () => {
         docsNext
         agentConnected={false}
         pagesFromIndex={900}
-        agent={{ href: "/r/settings/setup" }}
+        agentHref="/r/settings/setup"
         onWriteDocs={vi.fn()}
       />,
     );
@@ -42,7 +42,7 @@ describe("NextStepCard", () => {
         docsNext
         agentConnected
         pagesFromIndex={900}
-        agent={{ href: "/r" }}
+        agentHref="/r"
         onWriteDocs={onWriteDocs}
       />,
     );
@@ -51,7 +51,7 @@ describe("NextStepCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Write with a model" }));
     expect(onWriteDocs).toHaveBeenCalledOnce();
     rerender(
-      <NextStepCard step={null} docsNext={false} agentConnected pagesFromIndex={0} agent={{ href: "/r" }} onWriteDocs={vi.fn()} />,
+      <NextStepCard step={null} docsNext={false} agentConnected pagesFromIndex={0} agentHref="/r" onWriteDocs={vi.fn()} />,
     );
     expect(container).toBeEmptyDOMElement();
   });

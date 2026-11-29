@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl";
 import { NextStepCard, docsWanted, nextStep, type NextStepCopy } from "@repowise-dev/ui/overview";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
 import { useSetupData } from "@/components/setup/use-setup";
+import type { SetupResponse } from "@/lib/api/setup";
 
 function useNextStepCopy(): NextStepCopy {
   const t = useTranslations("overview.nextStep");
@@ -34,6 +35,12 @@ function useNextStepCopy(): NextStepCopy {
   );
 }
 
+/** Connected when Setup lists an agent registered for this repo or the index served a call; null when unknown. */
+function agentState(data: SetupResponse): boolean | null {
+  if (data.calls.first_call_at) return true;
+  return data.agents_available ? Boolean(data.agents?.some((a) => a.connected)) : null;
+}
+
 export function NextStepHost({
   repoId,
   pages,
@@ -45,15 +52,11 @@ export function NextStepHost({
 }) {
   const copy = useNextStepCopy();
   const router = useRouter();
-  const { data } = useSetupData(repoId);
+  const { data, error } = useSetupData(repoId);
   const upgrade = useModelUpgrade(repoId, { onGenerated: () => router.refresh() });
   // Until Setup answers, the card waits rather than offering a step that may be done.
-  if (!data) return null;
-  const agentConnected = data.agents_available
-    ? Boolean(data.agents?.some((a) => a.connected) || data.calls.first_call_at)
-    : data.calls.first_call_at
-      ? true
-      : null;
+  if (!data && !error) return null;
+  const agentConnected = data ? agentState(data) : null;
   const wantDocs = docsWanted(pages, prosePages);
   return (
     <>
@@ -62,7 +65,7 @@ export function NextStepHost({
         docsNext={wantDocs}
         agentConnected={agentConnected}
         pagesFromIndex={Math.max(0, pages - (prosePages ?? 0))}
-        agent={{ href: `/repos/${repoId}/settings/setup` }}
+        agentHref={`/repos/${repoId}/settings/setup`}
         onWriteDocs={upgrade.openSheet}
         LinkComponent={Link}
         copy={copy}
