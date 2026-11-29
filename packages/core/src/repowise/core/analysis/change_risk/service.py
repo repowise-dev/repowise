@@ -36,9 +36,7 @@ from .fix_history import (
     hot_files,
 )
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, score_change
-from .normalize import RiskNormalizer, review_priority_classification
-
-_MIN_BASELINE = 8
+from .normalize import MIN_RANK_SAMPLE, RiskNormalizer, review_priority_classification
 
 
 @dataclass(frozen=True)
@@ -402,7 +400,7 @@ def assess_change(
     fix_pressure: Mapping[str, float] | None = None,
     baseline_scores: Sequence[float] = (),
     baseline_fix_densities: Sequence[float] = (),
-    min_baseline: int = _MIN_BASELINE,
+    min_baseline: int = MIN_RANK_SAMPLE,
     working_tree: bool = False,
     riskignore_excludes: tuple[str, ...] = (),
     request_excludes: tuple[str, ...] = (),
@@ -430,15 +428,11 @@ def assess_change(
     pressure = dict(fix_pressure or {})
     density = change_fix_density(pressure, features.file_churn)
 
-    percentile: float | None = None
-    priority: str | None = None
-    if len(baseline_scores) >= min_baseline:
-        normalizer = RiskNormalizer.from_scores(list(baseline_scores))
-        # Author experience is a property of the author, not of the change, so
-        # it is excluded from the score this change is *ranked* by.
-        rank_score = score_change(replace(features, exp=None)).score
-        percentile = normalizer.percentile(rank_score)
-        priority = normalizer.priority(rank_score)
+    # Author experience is a property of the author, not of the change, so
+    # it is excluded from the score this change is *ranked* by.
+    percentile, priority = RiskNormalizer.from_scores(list(baseline_scores)).rank(
+        score_change(replace(features, exp=None)).score, min_sample=min_baseline
+    )
 
     return ChangeRiskResult(
         features=features,
