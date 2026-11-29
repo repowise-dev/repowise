@@ -1499,7 +1499,7 @@ class CallResolver(
         if found is None and language == "csharp":
             return self._csharp_chain_member(file_path, call, caller_id, type_name)
         if language == "cpp" and not _admitted_cpp_chain(type_name, call.target_name):
-            return self._cpp_typed_chain(call, caller_id, type_name, found)
+            return self._cpp_typed_chain(file_path, call, caller_id, type_name, found, inner_callee)
         if found is None or (found[1] == "global" and language in _BOUND_CHAIN_LANGUAGES):
             return self._chain_refusal_is_proven(language, type_name, from_table), None
 
@@ -1709,6 +1709,8 @@ class CallResolver(
             argument_count=inner.argument_count,
             receiver_call=nested,
             start_byte=matched.start_byte if matched is not None else call.start_byte,
+            # A receiver keeps no qualifier, so ``T::make().m()`` reads it off the link's own site.
+            scope_name=matched.scope_name if matched is not None else None,
         )
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
@@ -1730,7 +1732,7 @@ class CallResolver(
         language: str,
     ) -> str | None:
         if callee_id is None:
-            return None
+            return self._cpp_chain_head_class(file_path, inner) if language == "cpp" else None
         if language == "java" and self._returns_java_self_type(callee_id):
             # A self-bounded ``B`` is the type of whatever the call was made on.
             # Ceiling: only a chained receiver is typed; ``b.name(x).w(1)`` stops.
@@ -1754,8 +1756,10 @@ class CallResolver(
         if sites is None:
             parsed = self._parsed_files.get(file_path)
             sites = {}
+            # A C++ chain's first link is a site of its own, chained or not.
+            every = self._language_of(file_path) == "cpp"
             for c in parsed.calls if parsed else ():
-                if c.receiver_call is not None:
+                if c.receiver_call is not None or every:
                     sites.setdefault((c.line, c.receiver_name, c.target_name), []).append(c)
             _store_capped(self._chained_sites, file_path, sites, _SOURCE_CACHE_FILES)
         return sites
@@ -1769,7 +1773,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "csharp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -1786,6 +1790,8 @@ class CallResolver(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
         """The type a call to *callee_id* yields, unless its overloads disagree."""
+        if language == "cpp":
+            return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
         if symbol is None:
             return None

@@ -9,7 +9,8 @@ from typing import NamedTuple
 from tree_sitter import Node, Parser, Query
 
 from ..languages.receiver_types import Declaration
-from ..models import CallSite, Symbol
+from ..models import CallReceiver, CallSite, Symbol
+from ..return_types import declared_return_type, normalize_return_type
 from ..type_names import bare_type_name, scoped_type_segments, strip_type_arguments
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS, _store_capped
 
@@ -22,6 +23,8 @@ _TRAILING_RETURN = re.compile(
     r"(?:\s*(?:const|volatile|noexcept|override|final|&{1,2}))*\s*->\s*(?:const\s+)?"
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
+# A function-head macro the signature took for the return type (``JPH_INLINE``).
+_HEAD_MACRO = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
 # How far above a declaration its ``template <..>`` list is looked for.
 _TEMPLATE_HEADER_LINES = 16
 # A ``template <..>`` list, one nesting level, and the names it declares.
@@ -41,6 +44,11 @@ _CPP_FACT_PATTERNS = """
 [(declaration) (field_declaration) (parameter_declaration) (optional_parameter_declaration)] @declaration
 """
 _CPP_FACT_QUERY: list[Query] = []
+
+# Words a declaration head may write right before a function's name that name no type.
+_NO_RETURN_TYPE = frozenset(
+    {"inline", "static", "virtual", "explicit", "constexpr", "friend", "extern", "return", "new"}
+)
 
 
 class _CppAlias(NamedTuple):
@@ -433,6 +441,92 @@ class CppFieldOwners:
         if any(alias.name == name and alias.scope is not None for alias in aliases):
             return None
         return self._cpp_aliased_type(path, name, 0)
+
+    def _cpp_chain_return_class(self, callee_id: str, argument_count: int | None) -> str | None:
+        """The repository class a C++ call to *callee_id* yields, as a bare name, or None.
+
+        A constructor builds its class. Otherwise the declared return type,
+        ``const``/``&``/``*`` dropped, read where the callee is declared: a
+        template parameter of the callee or its class is no class, and an alias
+        is followed to the one class it names (``using Vec3Arg = const Vec3;``).
+        Overloads that disagree on the type type nothing.
+        """
+        symbol = self._symbols_by_id.get(callee_id)
+        path = self._symbol_paths_by_id.get(callee_id)
+        if symbol is None or path is None:
+            return None
+        if symbol.kind in _TYPE_KINDS:
+            return symbol.name
+        if symbol.kind == "method" and symbol.name == bare_type_name(symbol.parent_name or ""):
+            return symbol.name
+        raw = declared_return_type(symbol.signature or "")
+        written = normalize_return_type(raw, "cpp") if raw else ""
+        if written is None or self._overloads_disagree(symbol, path, argument_count):
+            return None
+        written = self._cpp_written_return(symbol, path, written) if written else ""
+        # A head macro is kept as the return type, or drops it (``static JPH_INLINE T f()``).
+        if not written or (
+            _HEAD_MACRO.fullmatch(written) and not self._declared_types_named(written)
+        ):
+            written = self._cpp_head_return(symbol, path) or ""
+        if not written.isidentifier() or self._cpp_template_parameter(symbol, path, written):
+            return None
+        if self._declared_types_named(written):
+            return written
+        return self._cpp_alias_class(path, callee_id, written, 0)
+
+    def _cpp_head_return(self, symbol: Symbol, path: str) -> str | None:
+        """The type written right before *symbol*'s name where it is declared.
+
+        ``JPH_INLINE Vec3 GetAxisX() const`` gives ``Vec3``: the head macro the
+        signature kept is skipped. Template arguments, ``const``, ``*`` and
+        ``&`` are dropped; another macro-shaped or keyword head gives None.
+        """
+        header = " ".join(self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1])
+        written = re.search(
+            rf"\b([A-Za-z_]\w*)\s*(?:<[^;{{}}()]*>)?\s*[*&]*\s*"
+            rf"(?:[A-Za-z_]\w*\s*::\s*)*{re.escape(symbol.name)}\s*\(",
+            header,
+        )
+        if written is None:
+            return None
+        name = written.group(1)
+        if _HEAD_MACRO.fullmatch(name) or name in _NO_RETURN_TYPE:
+            return None
+        return name
+
+    def _cpp_chain_head_class(self, file_path: str, inner: CallReceiver) -> str | None:
+        """The class a chain head ``T(args)`` builds when no constructor was chosen.
+
+        Two constructors fitting the argument count leave the call unbound, but
+        either one builds a ``T``, the one class of that name *file_path* sees.
+        """
+        if inner.receiver_name is not None:
+            return None
+        found = self._cpp_chain_type(inner.target_name, file_path, None)
+        return inner.target_name if found is not None else None
+
+    def _cpp_chain_type(
+        self, type_name: str, file_path: str, callee_id: str | None
+    ) -> tuple[str, bool, bool] | None:
+        """``(type id, reached, unique)`` for the class a C++ chain value of *type_name* has.
+
+        The repository's one class of that name, or else the one the includes
+        of the calling file or of the inner callee's file reach (*reached*): a
+        header such as an ``.inl`` body relies on its includer for its types,
+        so the callee's own reach counts too. *unique* says no other class
+        shares the name. Two reached candidates, or none of several, type nothing.
+        """
+        types = {identity[0] for _, identity, _ in self._declared_types_named(type_name)}
+        reach = self._cpp_include_closure(file_path)
+        callee_path = self._symbol_paths_by_id.get(callee_id or "")
+        if callee_path is not None:
+            reach |= self._cpp_include_closure(callee_path)
+        reached = {t for t in types if self._symbol_paths_by_id.get(t) in reach}
+        if len(types) == 1:
+            type_id = next(iter(types))
+            return type_id, type_id in reached, True
+        return (reached.pop(), True, False) if len(reached) == 1 else None
 
     def _cpp_template_parameter(self, symbol: Symbol, path: str, name: str) -> bool:
         """Does a ``template <..>`` list of *symbol* or its class declare *name*?"""

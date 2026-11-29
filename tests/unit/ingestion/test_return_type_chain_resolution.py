@@ -1582,3 +1582,136 @@ def test_cpp_chain_on_a_class_without_the_method_is_refused(tmp_path: Path) -> N
     )
 
     assert _cpp_chain_edges(tmp_path, source, "name") == []
+
+
+# Two classes declare ``LengthSq``, so no bare-name tier can bind it.
+_CPP_VECTORS = (
+    "#define JPH_INLINE inline\n"
+    "class Vec3 {\npublic:\n"
+    "  Vec3(float x) {}\n  Vec3(int x) {}\n"
+    "  float LengthSq() const { return 0; }\n"
+    "  static JPH_INLINE Vec3 sZero() { return Vec3(0); }\n};\n"
+    "class Quat {\npublic:\n"
+    "  float LengthSq() const { return 0; }\n"
+    "  static JPH_INLINE Quat sZero() { return Quat(); }\n};\n"
+)
+
+
+def _cpp_files_edges(
+    tmp_path: Path,
+    files: dict[str, str],
+    imports: dict[str, set[str]],
+    outer: str,
+    heritage: dict[str, set[str]] | None = None,
+) -> list[str]:
+    parsed: dict[str, ParsedFile] = {}
+    for path, source in files.items():
+        parsed.update(_parse(tmp_path, path, "cpp", source))
+    caller = list(files)[-1]
+    calls = [c for c in parsed[caller].calls if c.target_name == outer and c.receiver_call]
+    assert calls
+    resolver = CallResolver(parsed, imports, heritage_parents=heritage or {})
+    return [edge.callee_id for edge in resolver.resolve_file(caller, calls)]
+
+
+def test_cpp_chain_binds_a_class_its_includes_reach_only_transitively(tmp_path: Path) -> None:
+    files = {
+        "vec.h": _CPP_VECTORS,
+        "body.h": '#include "vec.h"\nclass Body {\npublic:\n  Vec3 Pos() const { return Vec3(0); }\n};\n',
+        "use.cpp": '#include "body.h"\nvoid use(const Body& body)\n{\n  body.Pos().LengthSq();\n}\n',
+    }
+    imports = {"vec.h": set(), "body.h": {"vec.h"}, "use.cpp": {"body.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "LengthSq") == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_takes_the_same_named_class_its_includes_reach(tmp_path: Path) -> None:
+    files = {
+        "math.h": "class Mat44 {\npublic:\n  Mat44 Transposed() const { return *this; }\n};\n",
+        "shader.h": "struct Mat44 {\n  Mat44 Transposed() const { return *this; }\n};\n",
+        "body.h": '#include "math.h"\nclass Body {\npublic:\n  Mat44 GetRotation() const;\n};\n',
+        "body.cpp": '#include "body.h"\nMat44 Body::GetRotation() const { return Mat44(); }\n',
+        "use.cpp": '#include "body.h"\nvoid use(const Body& body)\n{\n  body.GetRotation().Transposed();\n}\n',
+    }
+    imports = {
+        "math.h": set(),
+        "shader.h": set(),
+        "body.h": {"math.h"},
+        "body.cpp": {"body.h"},
+        "use.cpp": {"body.h"},
+    }
+
+    assert _cpp_files_edges(tmp_path, files, imports, "Transposed") == ["math.h::Mat44::Transposed"]
+
+
+def test_cpp_chain_binds_the_method_a_base_class_declares(tmp_path: Path) -> None:
+    source = (
+        "class StatusBase {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Reply {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Status : public StatusBase {\n};\n"
+        "class Database {\npublic:\n  Status Get(int key) { return Status(); }\n};\n"
+        "void use(Database* db)\n{\n  db->Get(1).ok();\n}\n"
+    )
+    heritage = {"use.cpp::Status": {"use.cpp::StatusBase"}}
+
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": source}, {"use.cpp": set()}, "ok", heritage)
+
+    assert edges == ["use.cpp::StatusBase::ok"]
+
+
+@pytest.mark.parametrize(
+    ("body", "outer"),
+    [
+        # Three links: the middle one is typed from the first.
+        (
+            "class Motion {\npublic:\n  Vec3 Velocity() const { return Vec3(0); }\n};\n"
+            "class Body {\npublic:\n  Motion& GetMotion() { return m; }\n  Motion m;\n};\n"
+            "void use(Body& body)\n{\n  body.GetMotion().Velocity().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A return type written through an alias that adds const.
+        (
+            "using Vec3Arg = const Vec3;\n"
+            "class Matrix {\npublic:\n  Vec3Arg Column() const { return Vec3(0); }\n};\n"
+            "void use(const Matrix& mat)\n{\n  mat.Column().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A head macro before the return type.
+        (
+            "class Matrix {\npublic:\n  JPH_INLINE Vec3 GetAxisX() const { return Vec3(0); }\n};\n"
+            "void use(const Matrix& mat)\n{\n  mat.GetAxisX().LengthSq();\n}\n",
+            "LengthSq",
+        ),
+        # A construction whose two one-argument constructors tie.
+        ("void use(double d)\n{\n  Vec3(d).LengthSq();\n}\n", "LengthSq"),
+    ],
+)
+def test_cpp_chain_types_the_value_its_head_yields(tmp_path: Path, body: str, outer: str) -> None:
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, outer)
+
+    assert edges == ["use.cpp::Vec3::LengthSq"]
+
+
+def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) -> None:
+    body = (
+        "template <class Vec3> class Holder {\npublic:\n  Vec3 Get() const { return v; }\n  Vec3 v;\n};\n"
+        "void use(const Holder<Quat>& holder)\n{\n  holder.Get().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == []
+
+
+def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path) -> None:
+    vec, quat = _CPP_VECTORS.split("class Quat")
+    files = {
+        "vec.h": vec,
+        "quat.h": "#define JPH_INLINE inline\nclass Quat" + quat,
+        "use.cpp": '#include "vec.h"\n#include "quat.h"\nvoid use()\n{\n  Vec3::sZero().LengthSq();\n}\n',
+    }
+    imports = {"vec.h": set(), "quat.h": set(), "use.cpp": {"vec.h", "quat.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "LengthSq") == ["vec.h::Vec3::LengthSq"]
