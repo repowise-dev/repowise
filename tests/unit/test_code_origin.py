@@ -150,6 +150,10 @@ _OWN_HEADER = (
         ("Code/Tools/ShaderCompiler/Source/export_keywords.py", "tooling"),
         ("Plugins/Art/Interface/Tools/DCC/Blender/start.py", "tooling"),
         ("Engine/Tools/Deploy/run.bat", "tooling"),
+        ("Code\\Tools\\Gen\\gen.py", "tooling"),
+        ("Engine/Tools/tests/test_gen.py", "test"),
+        ("public/Tools/install.sh", "production"),  # served to users
+        ("Engine/tools/gen.py", "production"),
         ("Code/Tools/AssetProcessor/Native/main.cpp", "production"),  # a shipped program
         ("Source/Tools/Inspector.cs", "production"),
         # A root ``cmake/`` holds the build's helpers, whatever their language.
@@ -157,6 +161,7 @@ _OWN_HEADER = (
         ("cmake/check_include_style.py", "tooling"),
         ("CMake/install_test_project/test.sh", "tooling"),
         ("cmake/detect_libcpp_version.cpp", "tooling"),
+        ("cmake/FindFoo.cmake", "build"),
         ("internal/grammars/cmake/parser.c", "production"),  # a CMake grammar
         ("src/cmake/__init__.py", "production"),
         # Dart's ``tool/`` (flutter samples' CI scripts), but not a shipped one.

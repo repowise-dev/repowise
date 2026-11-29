@@ -958,13 +958,15 @@ _TOOLING_DIR_TOKENS = frozenset(
         "migrations",
     }
 )
-# Build logic kept as its own Gradle build at the repository root, and a root
-# ``cmake/`` of CMake modules with the scripts they run. Root only: deeper, a
-# ``build-tools`` package is as likely the product of a repository that ships
-# build tooling, and a nested ``cmake/`` a parser or grammar for the language.
+# Build logic kept as its own Gradle build at the repository root. Root only:
+# deeper, a ``build-tools`` package is as likely the product of a repository
+# that ships build tooling.
 _TOOLING_ROOT_DIRS = frozenset(
-    {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal", "cmake"}
+    {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
 )
+# A root ``cmake/`` holds CMake modules and the scripts they run; a nested one is
+# as often a parser or grammar for the language. Kept apart from the Gradle set.
+_CMAKE_ROOT_DIR = "cmake"
 # Schema migrations: a ``migrations/`` directory (above), or adjacent
 # directories where neither name does alone. Rails keeps them in
 # ``db/migrate``, Alembic in ``alembic/versions``; a bare ``versions/`` is too
@@ -1088,11 +1090,9 @@ _SERVED_SCRIPTS_DIR = "scripts"
 _BENCHMARK_DIR = "benchmark"
 _TOOLS_DIR = "tools"
 _TOOLS_PARENT_DIRS = frozenset({"eng", "hack", "ci", "dev"})
-# Trees that spell folders in PascalCase (C++ and C# engines) keep developer
-# scripts in a ``Tools/`` folder at any depth. Only scripts count: a C++ or C#
-# ``Tools/`` also holds shipped programs (an asset processor, an editor). The
-# lower-case spelling stays out: nested, it is as often a Python package of the
-# product (an agent's tools), and Python packages are named in lower case.
+# PascalCase C++ and C# trees keep developer scripts in ``Tools/`` at any depth.
+# Only scripts count, since such a ``Tools/`` also holds shipped programs; a
+# nested lower-case ``tools/`` is as often a product's Python package.
 _PASCAL_TOOLS_DIR = "Tools"
 _DEV_SCRIPT_SUFFIXES = (".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl")
 # ``build/`` and ``devtools/`` inside a ``src/`` tree are modules of the product:
@@ -1119,8 +1119,8 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
 def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
-        or _is_pascal_tools_script(normalized, name)
-        or bool(dirs and dirs[0] in _TOOLING_ROOT_DIRS)
+        or _is_pascal_tools_script(normalized, name, dirs)
+        or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
         or _is_migration(name, dirs)
         or (not dirs and name in _TOOLING_ROOT_NAMES)
         or bool(_TOOLING_NAME_RE.match(name.lower()))
@@ -1129,10 +1129,11 @@ def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     )
 
 
-def _is_pascal_tools_script(normalized: str, name: str) -> bool:
-    return name.lower().endswith(_DEV_SCRIPT_SUFFIXES) and (
-        _PASCAL_TOOLS_DIR in normalized.split("/")[:-1]
-    )
+def _is_pascal_tools_script(normalized: str, name: str, dirs: list[str]) -> bool:
+    segments = normalized.split("/")[:-1]
+    if not name.lower().endswith(_DEV_SCRIPT_SUFFIXES) or _PASCAL_TOOLS_DIR not in segments:
+        return False
+    return _SERVED_DIRS.isdisjoint(dirs)
 
 
 def _is_dart_tool(name: str, dirs: list[str]) -> bool:
