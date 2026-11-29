@@ -964,6 +964,9 @@ _TOOLING_DIR_TOKENS = frozenset(
 _TOOLING_ROOT_DIRS = frozenset(
     {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
 )
+# A root ``cmake/`` holds CMake modules and the scripts they run; a nested one is
+# as often a parser or grammar for the language. Kept apart from the Gradle set.
+_CMAKE_ROOT_DIR = "cmake"
 # Schema migrations: a ``migrations/`` directory (above), or adjacent
 # directories where neither name does alone. Rails keeps them in
 # ``db/migrate``, Alembic in ``alembic/versions``; a bare ``versions/`` is too
@@ -1087,6 +1090,11 @@ _SERVED_SCRIPTS_DIR = "scripts"
 _BENCHMARK_DIR = "benchmark"
 _TOOLS_DIR = "tools"
 _TOOLS_PARENT_DIRS = frozenset({"eng", "hack", "ci", "dev"})
+# PascalCase C++ and C# trees keep developer scripts in ``Tools/`` at any depth.
+# Only scripts count, since such a ``Tools/`` also holds shipped programs; a
+# nested lower-case ``tools/`` is as often a product's Python package.
+_PASCAL_TOOLS_DIR = "Tools"
+_DEV_SCRIPT_SUFFIXES = (".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl")
 # ``build/`` and ``devtools/`` inside a ``src/`` tree are modules of the product:
 # Next.js ships its build pipeline from ``packages/next/src/build``, React its
 # DevTools UI from ``react-devtools-shared/src/devtools``. Outside one (a root
@@ -1108,16 +1116,24 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
-def _is_tooling(name: str, dirs: list[str]) -> bool:
+def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
-        or bool(dirs and dirs[0] in _TOOLING_ROOT_DIRS)
+        or _is_pascal_tools_script(normalized, name, dirs)
+        or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
         or _is_migration(name, dirs)
         or (not dirs and name in _TOOLING_ROOT_NAMES)
         or bool(_TOOLING_NAME_RE.match(name.lower()))
         or _is_benchmark_file(name)
         or _is_dart_tool(name, dirs)
     )
+
+
+def _is_pascal_tools_script(normalized: str, name: str, dirs: list[str]) -> bool:
+    segments = normalized.split("/")[:-1]
+    if not name.lower().endswith(_DEV_SCRIPT_SUFFIXES) or _PASCAL_TOOLS_DIR not in segments:
+        return False
+    return _SERVED_DIRS.isdisjoint(dirs)
 
 
 def _is_dart_tool(name: str, dirs: list[str]) -> bool:
@@ -1294,7 +1310,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(name, dirs):
+    if _is_tooling(normalized, name, dirs):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"
