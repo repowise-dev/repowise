@@ -457,12 +457,18 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
 # count. Ceiling: a C or C++ project that capitalises its own ``External/``
 # module reads as vendored.
 _PASCAL_LIBRARY_SHELVES = frozenset({"External", "Externals", "Contrib"})
+# "External libraries" (``extlibs/headers/stb_image/stb_image.h``), in any case.
+# C and C++ only: a Go module can name its own package ``extlibs``.
+_EXTLIBS_DIR = "extlibs"
 
 
 def _on_native_library_shelf(normalized: str, lowered_name: str) -> bool:
     if not lowered_name.endswith(_deps_suffixes()):
         return False
-    return not _PASCAL_LIBRARY_SHELVES.isdisjoint(normalized.split("/")[:-1])
+    segments = normalized.split("/")[:-1]
+    return not _PASCAL_LIBRARY_SHELVES.isdisjoint(segments) or any(
+        s.lower() == _EXTLIBS_DIR for s in segments
+    )
 
 
 # A library unpacked under its release name in a static resource
