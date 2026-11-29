@@ -986,7 +986,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   their template's one symbol, a lambda or a local class's method charges the
   function around it, and a frame on line 0 (optimised code) is placed by its
   function's declaration line. Collapsed stacks and `perf script` text carry
-  no file, so their C++ frames do not join.
+  no file, so their C++ frames do not join. C and C++ rows take no next step
+  yet: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame
   writes. Lambdas, local functions and async or iterator state machines

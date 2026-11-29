@@ -1509,7 +1509,7 @@ def _cpp_scopes(name: str) -> list[list[str]]:
 
 
 def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
-    """A C or C++ frame by line and demangled name (DWARF via pprof or perf).
+    """A C or C++ frame by line and demangled name (pprof with DWARF lines).
 
     The innermost function at the line must carry the frame's last name, and
     a method its class as the name before it; operators compare without
@@ -1537,8 +1537,11 @@ def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRe
 def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:
     if names[-1] != symbol.name.replace(" ", ""):
         return False
-    if symbol.kind == "function" or len(names) < 2:
+    if symbol.kind == "function":
         return True
+    # A method needs its class: a name the split could not qualify never joins one.
+    if len(names) < 2:
+        return False
     # The index qualifies by path, then class: the class is the second-last part.
     owner = symbol.qualified_name.rsplit(".", 2)
     return len(owner) == 3 and owner[1] == names[-2]

@@ -531,6 +531,7 @@ def _cpp_resolve(*frames: ProfileFrame):
         "ns::Tree::FindPairs",
         "ns::Tree::FindPairs(ns::Array<int, ns::Alloc<int> > const&, float) const",
         "void ns::Tree::FindPairs<ns::Visitor>(ns::Visitor&)",
+        "decltype(auto) ns::Tree::FindPairs()",
     ],
 )
 def test_cpp_method_joins_by_line_name_and_class(name: str) -> None:
@@ -577,6 +578,7 @@ def test_cpp_lambda_or_local_class_folds_into_its_function(name: str) -> None:
         "ns::Tree::Insert",  # an inlined callee the index has no span for
         "std::__atomic_base::load",  # a library frame the compiler placed on a repo line
         "ns::Other::Run()::$_0::operator()",
+        "FindPairs",  # a method's frame with no class to check
     ],
 )
 def test_cpp_name_that_disagrees_with_the_function_at_the_line_is_a_mismatch(name: str) -> None:

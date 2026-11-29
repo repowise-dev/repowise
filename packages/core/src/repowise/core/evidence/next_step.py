@@ -463,6 +463,11 @@ _AGREES = {
     "db": frozenset({"db_read", "db_write_loop"}),
 }
 
+#: Languages whose rows join but have no lexicon yet: the bare callee names the
+#: rules match (``write``, ``read``, ``end``) mean other things in C and C++, so
+#: their rows stay silent until a measured corpus says which rules hold.
+_NO_LEXICON = frozenset({"c", "cpp"})
+
 _SILENT = frozenset(
     {
         "wait",
@@ -588,6 +593,8 @@ def next_step(
     if is_import_row(symbol):
         return None
     lang = _family(language)
+    if lang in _NO_LEXICON:
+        return None
     findings = list(findings)
     eager = _eager_default(row, symbol, inside, lang, findings)
     if eager is not None:
