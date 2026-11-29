@@ -356,6 +356,48 @@ class TestQualifierBeatsASameFileTwin:
         )
         assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Mid::Make"}
 
+    def test_a_templated_qualifier_answers(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "template <class T> class Vec {\n public:\n  static int sZero() { return 0; }\n};\n"
+            "class Quat {\n public:\n  static int sZero() { return 1; }\n};\n"
+            "template <class T> int Use() { return Vec<T>::sZero(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Vec::sZero"}
+
+    def test_an_explicit_base_call_from_an_override(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "class Base {\n public:\n  virtual int Draw() { return 0; }\n};\n"
+            "class Shape : public Base {\n public:\n"
+            "  int Draw() override { return Base::Draw(); }\n};\n"
+            "class Other {\n public:\n  int Draw() { return 1; }\n};\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Shape::Draw") == {"math.cc::Base::Draw"}
+
+    def test_two_bases_declaring_the_name_refuse(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "class Left {\n public:\n  static int Make() { return 0; }\n};\n"
+            "class Right {\n public:\n  static int Make() { return 1; }\n};\n"
+            "class Both : public Left, public Right {\n};\n"
+            "void Use() { Both::Make(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == set()
+
+    def test_a_namespace_sharing_a_class_name_keeps_its_function(self, tmp_path: Path) -> None:
+        """A class of the qualifier's name the caller never reaches does not take the call."""
+        (tmp_path / "a.cc").write_text(
+            "namespace Foo {\nint bar() { return 1; }\n}\nint Use() { return Foo::bar(); }\n"
+        )
+        (tmp_path / "b.cc").write_text("class Foo {\n public:\n  int bar() { return 2; }\n};\n")
+        assert _callees_of(_build(tmp_path), "a.cc::Use") == {"a.cc::bar"}
+
+    def test_a_typed_receiver_binds_its_own_class_beside_a_twin(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "class Alpha {\n public:\n  int f() { return 1; }\n};\n"
+            "class Beta {\n public:\n  int f() { return 2; }\n};\n"
+            "int Use(Alpha& alpha) { return alpha.f(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Alpha::f"}
+
 
 class TestAnIncludeBindsNoReceiverName:
     """A local spelled like an included header's stem is a value, typed by its declaration."""

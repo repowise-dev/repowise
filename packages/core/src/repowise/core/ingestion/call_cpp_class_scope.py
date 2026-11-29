@@ -53,36 +53,55 @@ class CppClassScopeMixin:
 
     def _cpp_qualified_member_call(
         self, file_path: str, call: CallSite, caller_id: str
-    ) -> ResolvedCall | None:
-        """The member a C++ ``Class::name()`` call names: the class's own, else its nearest base's.
+    ) -> tuple[bool, ResolvedCall | None]:
+        """The member a C++ ``Class::name()`` call names, as ``(handled, edge)``.
 
-        Asked ahead of the same-file tier, whose flat table keys a member on
-        its bare name alone and so answers with whichever class in the file
-        declared ``name`` last. A qualifier no single repository class answers
-        to (a namespace, a library class) is left to the later tiers.
+        The class's own member answers, else its nearest base's. Asked ahead of
+        the same-file tier, whose flat table keys a member on its bare name
+        alone and so answers with whichever class in the file declared ``name``
+        last. Two bases declaring the name on separate paths refuse the call.
+        """
+        class_id = self._cpp_qualifier_class(file_path, call)
+        if class_id is None:
+            return False, None
+        own = self._resolve_cpp_scoped_call(file_path, call, caller_id)
+        if own is not None:
+            return True, own
+        declared = self._declares(class_id, call.target_name)
+        if declared is not None:
+            return True, self._cpp_scope_edge(call, declared, "scoped_name")
+        inherited = self._ancestor_method(
+            class_id, call.target_name, caller_id, class_chain_first=True
+        )
+        if inherited is not None:
+            return True, self._cpp_scope_edge(call, inherited, "self_inherited")
+        bases = {
+            sym_id
+            for ancestor in self._ancestors_of(class_id)
+            if (sym_id := self._declares(ancestor, call.target_name)) not in (None, caller_id)
+        }
+        return len(bases) > 1, None
+
+    def _cpp_qualifier_class(self, file_path: str, call: CallSite) -> str | None:
+        """The one class or struct C++ *call*'s qualifier names among those its file reaches.
+
+        None for a qualifier that may name a namespace: one the file opens, or
+        one no class the file declares or includes answers to.
         """
         if self._language_of(file_path) != "cpp" or call.receiver_name or not call.scope_name:
             return None
-        own = self._resolve_cpp_scoped_call(file_path, call, caller_id)
-        if own is not None:
-            return own
+        name = bare_type_name(call.scope_name)
+        if file_path in self._cpp_namespaces_named(name):
+            return None
+        reach = self._cpp_include_closure(file_path)
         types = {
-            identity[0]
-            for _, identity, _ in self._declared_types_named(bare_type_name(call.scope_name))
+            identity[0] for path, identity, _ in self._declared_types_named(name) if path in reach
         }
         if len(types) != 1:
             return None
         class_id = types.pop()
-        if getattr(self._symbols_by_id.get(class_id), "kind", None) not in ("class", "struct"):
-            return None
-        if self._declares(class_id, call.target_name) is not None:
-            return None
-        inherited = self._ancestor_method(
-            class_id, call.target_name, caller_id, class_chain_first=True
-        )
-        if inherited is None:
-            return None
-        return self._cpp_scope_edge(call, inherited, "self_inherited")
+        kind = getattr(self._symbols_by_id.get(class_id), "kind", None)
+        return class_id if kind in ("class", "struct") else None
 
     def _cpp_member_beside_caller(
         self, file_path: str, call: CallSite, here: str, *, bare: bool
@@ -127,6 +146,8 @@ class CppClassScopeMixin:
         if self._typed_callee(sym_id, caller_id) in (None, caller_id):
             return None
         confidence = 0.90 if origin.endswith("_inherited") else 0.95
+        if origin == "scoped_name":
+            confidence = 0.93
         return ResolvedCall(caller_id, sym_id, confidence, call.line, origin)
 
     def _cpp_followed_parents(self, type_id: str, parents: set[str]) -> list[str]:

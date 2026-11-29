@@ -1918,8 +1918,8 @@ class CallResolver(
             if own is not None:
                 return own
         elif not call.receiver_name:
-            own = self._cpp_qualified_member_call(file_path, call, caller_id)
-            if own is not None:
+            handled, own = self._cpp_qualified_member_call(file_path, call, caller_id)
+            if handled:
                 return own
 
         # Tier 1: same-file
