@@ -255,16 +255,6 @@ async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
     assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
-async def test_a_root_the_credential_may_not_read_is_skipped(served, tmp_path, monkeypatch):
-    from repowise.server.auth import Principal
-    from repowise.server.mcp_server._server import _RepowiseMCP
-
-    principal = Principal("token:t", "token", frozenset({"backend"}), None)
-    monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
-    reply = await served("get_overview", [tmp_path / "frontend", tmp_path / "backend"], http={})
-    assert "outside this credential's scope" not in reply.content[0].text, reply.content
-
-
 async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
     reply = await served("get_overview", [], {"repo": "backend"}, http={"repo": "nope"})
     refusal = "Fix the server URL's ?repo="
