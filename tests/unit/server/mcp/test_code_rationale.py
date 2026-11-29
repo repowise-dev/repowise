@@ -114,6 +114,21 @@ def test_mine_path_mode_returns_marker_comments_without_query(tmp_path):
     assert "refactor this later" not in comments
 
 
+def test_mine_path_mode_skips_a_license_header(tmp_path):
+    header = (
+        "/*\n"
+        "   Copyright (c) 2009 Example Author\n"
+        "   This software is provided 'as-is', without any express or implied\n"
+        "   warranty. The origin of this software must not be misrepresented.\n"
+        "*/\n"
+    )
+    _write(tmp_path, "mesh.cpp", header + TS_SOURCE.replace("import { x } from 'y';\n", ""))
+    out = mine_rationale(str(tmp_path), ["mesh.cpp"], None)
+    comments = " ".join(r["comment"] for r in out)
+    assert "Copyright" not in comments
+    assert out[0]["comment"].startswith("We debounce at 200ms")
+
+
 def test_mine_drops_non_rationale_comments_under_query(tmp_path):
     _write(tmp_path, "mod.ts", TS_SOURCE)
     out = mine_rationale(str(tmp_path), ["mod.ts"], "debounce rate limit")

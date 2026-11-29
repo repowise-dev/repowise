@@ -41,6 +41,7 @@ from typing import Any
 from repowise.core.analysis.decisions.rationale_comments import (
     RATIONALE_MARKERS,
     extract_comment_blocks,
+    is_license_or_boilerplate,
 )
 from repowise.core.analysis.decisions.rationale_harvest import (
     harvest_repo_rationale,
@@ -342,6 +343,10 @@ def _file_blocks(
     out = []
     for block in found:
         start, end, comment = block.start_line, block.end_line, block.text
+        # A license header carries "must not" and "otherwise", so in path mode,
+        # where a marker is enough, it led every file that opens with one.
+        if is_license_or_boilerplate(comment):
+            continue
         low = comment.lower()
         own = word_set(comment) | {_number_term(n) for n in numbers if _number_in_text(n, low)}
         lent = _anchored_words(lines, start, end, idents)
