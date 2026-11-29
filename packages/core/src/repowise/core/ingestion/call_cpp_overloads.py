@@ -123,6 +123,10 @@ _BINDING = r"\bauto\s*&{{0,2}}\s*\[[^\]]*\b{name}\b[^\]]*\]"
 # The spelling of a declaration whose type is not read.
 _UNREAD = "?"
 
+# Leads an argument type whose value, or pointee, is ``const`` (``const char*``).
+_CONST = "const "
+_CONST_PARAMETER = re.compile(r"\bconst\b")
+
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 
 # Words that open a statement, never a declaration's type.
@@ -226,14 +230,16 @@ def _is_known(type_name: str, known: frozenset[str]) -> bool:
 
 
 def _cpp_fit(
-    parameter: str, argument: str | None, template: _Templates, known: frozenset[str]
+    parameter: str, written: str, argument: str | None, template: _Templates, known: frozenset[str]
 ) -> _Fit:
     """How *argument* (a type, ``T&`` for a named value, or a mark) reaches *parameter*.
 
-    A parameter spelled as one of the member's own template parameters takes
-    any argument exactly, as deduction makes it, except ``T&&``: a forwarding
-    reference, whose fit turns on the argument's constness, is unjudged. A
-    parameter of the class template is a type the call does not show.
+    *parameter* is erased; *written*, the parameter as declared, says whether
+    it is ``const``. A parameter spelled as one of the member's own template
+    parameters takes any argument exactly, as deduction makes it, except
+    ``T&&``: a forwarding reference, whose fit turns on the argument's
+    constness, is unjudged. A parameter of the class template is a type the
+    call does not show.
     """
     reference = _reference(parameter)
     base = parameter.rstrip("&")
@@ -241,26 +247,62 @@ def _cpp_fit(
     deduced = held in template.own
     if argument is None or argument == CPP_NOT_VA_LIST:
         return _Fit(True, None, None, deduced)
+    if deduced and reference == "&&":
+        return _Fit(True, None, None, True)
+    constant = argument.startswith(_CONST)
+    argument = argument.removeprefix(_CONST)
     named = argument.endswith("&")
     if deduced:
-        if reference == "&&":
-            return _Fit(True, None, None, True)
-        if not base.endswith("*"):
-            rank = 0
-        elif argument == CPP_TEMPORARY:
-            rank = None
-        else:
-            rank = 0 if argument.rstrip("&").endswith("*") else 3
+        rank = _deduced_rank(base, argument)
     elif held in template.enclosing or argument == CPP_TEMPORARY:
-        rank = None
-    elif not named and reference == "&":
-        # Erased, ``const T&`` and ``T&`` read alike; only the first takes a temporary.
         rank = None
     else:
         rank = _cpp_type_rank(base, argument, known)
-    if named:
-        return _Fit(reference != "&&", rank, 0, deduced)
-    return _Fit(True, rank, 1 if reference == "&" else 0, deduced)
+    viable = _binds(
+        reference,
+        base,
+        _CONST_PARAMETER.search(written.split("*")[0]) is not None,
+        named,
+        constant,
+        rank,
+        held in template.enclosing,
+    )
+    binding = 0 if named or reference != "&" else 1
+    return _Fit(viable, rank, binding, deduced)
+
+
+def _deduced_rank(base: str, argument: str) -> int | None:
+    """The rank of a parameter spelled as the member's own template parameter: exact when deduced."""
+    if not base.endswith("*"):
+        return 0
+    if argument == CPP_TEMPORARY:
+        return None
+    return 0 if argument.rstrip("&").endswith("*") else 3
+
+
+def _binds(
+    reference: str,
+    base: str,
+    written_const: bool,
+    named: bool,
+    constant: bool,
+    rank: int | None,
+    enclosing: bool,
+) -> bool:
+    """Can the argument bind the parameter at all?
+
+    A non-``const`` ``T&`` takes only a non-``const`` named value of its own
+    type, a ``T&&`` a temporary (a converted value is one), and a pointer to
+    non-``const`` no pointer to ``const``. A class template's parameter is
+    taken to be the named value's own type.
+    """
+    if base.endswith("*") and constant and not written_const:
+        return False
+    if reference == "&" and not written_const:
+        return named and not constant and rank in (0, None, 3)
+    if reference == "&&" and named:
+        return rank in (1, 2, 3) and not enclosing
+    return True
 
 
 def _compare(mine: _Fit, theirs: _Fit, p_mine: str, p_theirs: str) -> int | None:
@@ -327,14 +369,13 @@ class CppOverloadTypesMixin:
         members = {}
         for member in found:
             symbol = self._symbols_by_id[member]
-            parameters = [
-                erased_type(p) for p in signature_parameters(symbol.signature or "") or []
-            ]
+            written = signature_parameters(symbol.signature or "") or []
+            parameters = [erased_type(p) for p in written]
             own = frozenset(_TEMPLATE_PARAMETER.findall(symbol.template_parameters or ""))
             template = _Templates(own, self._cpp_template_parameters(outer_scope(member)))
             fits = [
-                _cpp_fit(p, a, template, known)
-                for p, a in zip(parameters, argument_types, strict=False)
+                _cpp_fit(p, w, a, template, known)
+                for p, w, a in zip(parameters, written, argument_types, strict=False)
             ]
             members[member] = _Member(parameters, fits, bool(symbol.template_parameters))
         best = [
@@ -508,10 +549,27 @@ def _spelling(
     closer = match.group("closer")
     if (body or closer != "(") and _opens_declaration(text, match, signature_end, parameter):
         erased = erased_type(f"{match.group('type')}{match.group('marks')} {name}")
-        return erased + ("*" if closer == "[" else "")
+        # ``const T x`` and ``const T* x``: the value, or what it points at, is const.
+        constant = _CONST_PARAMETER.search(match.group("type")) is not None
+        return (_CONST if constant else "") + erased + ("*" if closer == "[" else "")
     # A lambda or ``catch`` parameter in the body: declared, with its type not read.
-    opened = text[: match.start()].rstrip()[-1:] in ("(", ",")
-    return _UNREAD if body and parameter and opened else None
+    return _UNREAD if body and parameter and _in_lambda_or_catch(text, match.start()) else None
+
+
+def _in_lambda_or_catch(text: str, at: int) -> bool:
+    """Is offset *at* inside the parameter list of a lambda (``[..](``) or a ``catch (``?"""
+    depth = 0
+    for index in range(at - 1, -1, -1):
+        char = text[index]
+        if char in ";{}":
+            return False
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            if depth == 0:
+                return text[:index].rstrip().endswith(("]", "catch"))
+            depth -= 1
+    return False
 
 
 def _opens_declaration(

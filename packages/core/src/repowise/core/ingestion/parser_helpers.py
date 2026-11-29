@@ -810,7 +810,7 @@ def _cpp_argument_type(node: Node, src: str) -> str | None:
         operator = node.child_by_field_name("operator")
         # A stream's ``<<`` and ``>>`` return the stream by reference.
         shifts = operator is not None and node_text(operator, src) in ("<<", ">>")
-        return None if shifts else CPP_TEMPORARY
+        return CPP_NOT_VA_LIST if shifts else CPP_TEMPORARY
     if node.type == "cast_expression":
         written = node.child_by_field_name("type")
         return CPP_TEMPORARY if written is not None and "&" not in node_text(written, src) else None
@@ -830,7 +830,7 @@ def _cpp_literal_type(node: Node, text: str) -> str | None:
     character = _CPP_CHARACTER_PREFIXES.get(prefix)
     if character is None:
         return None
-    return character if node.type == "char_literal" else character + "*"
+    return character if node.type == "char_literal" else f"const {character}*"
 
 
 def _cpp_number_type(lowered: str) -> str | None:

@@ -258,3 +258,44 @@ def test_explicit_template_arguments_are_seen(call: str, explicit: bool) -> None
         site = node if node.type == "call_expression" else None
         stack.extend(node.children)
     assert _cpp_explicit_template_call(site) is explicit
+
+
+class TestBindingRules:
+    @pytest.mark.parametrize(
+        ("declarations", "caller", "member"),
+        [
+            # A pointer to const binds no pointer to non-const.
+            ("void F(int* p);\nvoid F(bool b);\n", "void Run(const int* x) { F(x); }", "F#1(bool)"),
+            # A converted value is a temporary: no ``int&``, but an ``int&&``.
+            ("void F(int& r);\nvoid F(double d);\n", "void Run(short x) { F(x); }", "F#1(double)"),
+            ("void F(double d);\nvoid F(int&& r);\n", "void Run(short x) { F(x); }", "F#1(int&&)"),
+            # A literal binds ``const int&`` exactly, over a conversion to ``double&&``.
+            ("void F(double&& r);\nvoid F(const int& r);\n", "void Run() { F(1); }", "F#1(int&)"),
+            # A deduced ``T&`` takes no temporary.
+            (
+                "template <class T> void F(T& r) {}\nvoid F(double d);\n",
+                "void Run() { F(1); }",
+                "F#1(double)",
+            ),
+        ],
+    )
+    def test_binding(self, tmp_path: Path, declarations: str, caller: str, member: str) -> None:
+        edges = _edges(tmp_path, {"run.cc": declarations + caller + "\n"})
+        assert _callees(edges, "run.cc::Run") == {member}
+
+    def test_a_product_in_a_call_declares_nothing(self, tmp_path: Path) -> None:
+        run = (
+            '#include "s.h"\nvoid G(int a);\n'
+            "void Run() {\n  int x = 1, y = 2;\n  G(y * x);\n  F(x);\n}\n"
+        )
+        edges = _edges(tmp_path, {"s.h": _SCALARS, "run.cc": run})
+        assert "F#1(int)" in _callees(edges, "run.cc::Run")
+
+    def test_a_shift_is_no_va_list(self, tmp_path: Path) -> None:
+        run = (
+            "#include <stdarg.h>\n"
+            "void E(const char* f, va_list ap);\nvoid E(const char* f, ...);\n"
+            'void Run(int x) { E("%d", x << 1); }\n'
+        )
+        edges = _edges(tmp_path, {"run.cc": run})
+        assert _callees(edges, "run.cc::Run") == {"E#2(char*,[])"}
