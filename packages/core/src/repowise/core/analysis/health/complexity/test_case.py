@@ -106,9 +106,32 @@ _JAVA = TestCaseDialect(
 # class-level ``@IsTest`` alone marks no method.
 _APEX = TestCaseDialect(annotations=frozenset({"istest"}), modifiers=frozenset({"testmethod"}))
 
+# GoogleTest, Catch2, doctest and Boost.Test cases are macro bodies with no
+# function of their own, so the graph files their calls under the test file's
+# module, as it does a JS ``it`` callback: the test file is the case to run.
+_CPP = TestCaseDialect(
+    callback_callees=frozenset(
+        {
+            "test",
+            "test_f",
+            "test_p",
+            "typed_test",
+            "typed_test_p",
+            "test_case",
+            "test_case_method",
+            "test_case_fixture",
+            "template_test_case",
+            "scenario",
+            "boost_auto_test_case",
+            "boost_fixture_test_case",
+        }
+    )
+)
+
 #: Keyed by ``LanguageTag``, as the sibling lexicons are.
 TEST_CASE_DIALECTS: dict[str, TestCaseDialect] = {
     "apex": _APEX,
+    "cpp": _CPP,
     "go": _GO,
     "java": _JAVA,
     "javascript": _JS_TS,

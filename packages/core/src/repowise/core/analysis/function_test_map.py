@@ -74,9 +74,18 @@ def _language(path: str) -> str | None:
     return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix)
 
 
+# C++ calls resolve less often than the tests reach them (overloads, templates,
+# macros), so a C++ function no test edge reaches is left unmapped rather than
+# called untested. Lift when C++ call recall nears the other languages'.
+_REACH_ONLY_LANGUAGES = frozenset({"cpp"})
+
+
 @lru_cache(maxsize=64)
 def _seeds_tests(language: str | None) -> bool:
-    """Whether the language's test cases can be found from the graph alone."""
+    """Whether the language's test cases can be found from the graph alone, so
+    a called function no test reaches can be called untested."""
+    if language in _REACH_ONLY_LANGUAGES:
+        return False
     return test_case_by_name("", language) is not None or runs_module_callbacks(language)
 
 
