@@ -57,7 +57,13 @@ from .lang_helpers.type_heads import (
     _rust_head_type_identifier,
     _rust_shadowed_by_type_param,
 )
-from .models import CPP_NOT_VA_LIST, CSHARP_INTEGER_CONSTANT, TS_JS_LANGUAGES
+from .models import (
+    CPP_EXPRESSION,
+    CPP_NOT_VA_LIST,
+    CPP_TEMPORARY,
+    CSHARP_INTEGER_CONSTANT,
+    TS_JS_LANGUAGES,
+)
 from .type_names import kotlin_extension_receiver
 
 log = structlog.get_logger(__name__)
@@ -715,8 +721,8 @@ def _kotlin_fraction_type(lowered: str) -> str | None:
     return "Double" if "." in lowered or "e" in lowered else None
 
 
-# C++ argument nodes whose value is never a ``va_list``.
-_CPP_NOT_VA_LIST_NODES = frozenset(
+# C++ literal nodes, none of them a ``va_list``.
+_CPP_LITERAL_NODES = frozenset(
     {
         "string_literal",
         "raw_string_literal",
@@ -725,10 +731,106 @@ _CPP_NOT_VA_LIST_NODES = frozenset(
         "number_literal",
         "true",
         "false",
-        "nullptr",
-        "call_expression",
+        "null",
     }
 )
+
+# The argument expressions the resolver types from declarations: ``this``,
+# ``*this``, ``&x``, ``x.f``, ``x->f``, ``&x->f``.
+_CPP_TYPED_EXPRESSION = re.compile(
+    r"(?:&|\*(?=this$))?(?:this|[A-Za-z_]\w*)(?:(?:\.|->)[A-Za-z_]\w*)?"
+)
+
+# C++ character and string literal prefixes, by the character type they give.
+_CPP_CHARACTER_PREFIXES = {"": "char", "L": "wchar_t", "u": "char16_t", "U": "char32_t"}
+
+# Integer literal suffixes, lowercased, by the type they give an ``int``-range value.
+_CPP_INTEGER_SUFFIXES = {
+    "": "int",
+    "u": "unsigned_int",
+    "l": "long",
+    "ul": "unsigned_long",
+    "lu": "unsigned_long",
+    "ll": "long_long",
+    "ull": "unsigned_long_long",
+    "llu": "unsigned_long_long",
+}
+
+
+# C++ argument nodes that are temporaries: ``{a, b}``, ``a + 1``, ``new T``,
+# ``T{..}``, ``-x``. An overloaded operator returning a reference is the ceiling.
+_CPP_TEMPORARY_NODES = frozenset(
+    {
+        "initializer_list",
+        "binary_expression",
+        "unary_expression",
+        "new_expression",
+        "lambda_expression",
+        "sizeof_expression",
+        "compound_literal_expression",
+    }
+)
+
+
+def _cpp_argument_type(node: Node, src: str) -> str | None:
+    """A C++ argument's type as an overload id spells it, or a mark the resolver reads.
+
+    A literal gives its type (``2.0f`` is ``float``, ``"s"`` is ``char*``), an
+    expression the resolver types from declarations ``CPP_EXPRESSION`` plus
+    its text, and a temporary of unread type ``CPP_TEMPORARY``. A call is
+    no ``va_list`` (``CPP_NOT_VA_LIST``) but may return a reference, so only
+    ``std::move`` reads as a temporary. Anything else is None.
+    """
+    if node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        moved = function is not None and node_text(function, src) in ("std::move", "move")
+        return CPP_TEMPORARY if moved else CPP_NOT_VA_LIST
+    if node.type in ("this", "pointer_expression", "field_expression"):
+        text = "".join(node_text(node, src).split())
+        if _CPP_TYPED_EXPRESSION.fullmatch(text):
+            return CPP_EXPRESSION + text
+        # An address is a temporary; a dereference or a deeper member is unread.
+        return CPP_TEMPORARY if text.startswith("&") else None
+    if node.type in _CPP_LITERAL_NODES:
+        return _cpp_literal_type(node, node_text(node, src)) or CPP_NOT_VA_LIST
+    if node.type in _CPP_TEMPORARY_NODES:
+        return CPP_TEMPORARY
+    if node.type == "cast_expression":
+        written = node.child_by_field_name("type")
+        return CPP_TEMPORARY if written is not None and "&" not in node_text(written, src) else None
+    return None
+
+
+def _cpp_literal_type(node: Node, text: str) -> str | None:
+    """The type of the C++ literal *node*, spelled *text*; None where it is not read."""
+    if node.type in ("true", "false"):
+        return "bool"
+    if node.type == "null":
+        # ``NULL`` is ``0`` or ``nullptr``, as the platform defines it.
+        return "nullptr_t" if text == "nullptr" else None
+    if node.type == "number_literal":
+        return _cpp_number_type(text.lower().replace("'", ""))
+    prefix = text[: len(text) - len(text.lstrip("LuUR8"))].replace("R", "")
+    character = _CPP_CHARACTER_PREFIXES.get(prefix)
+    if character is None:
+        return None
+    return character if node.type == "char_literal" else character + "*"
+
+
+def _cpp_number_type(lowered: str) -> str | None:
+    """``int``, ``unsigned_long``, ``double``, ``float``... for a lowercased C++ number."""
+    hexadecimal = lowered.lstrip("-+").startswith("0x")
+    if "." in lowered or "p" in lowered or ("e" in lowered and not hexadecimal):
+        return {"f": "float", "l": "long_double"}.get(lowered[-1:], "double")
+    digits = lowered.rstrip("ulz")
+    suffix = _CPP_INTEGER_SUFFIXES.get(lowered[len(digits) :])
+    try:
+        value = abs(int(digits, 0))
+    except ValueError:
+        # ``int("010", 0)`` refuses an octal; its type is still the suffix's.
+        value = 0 if digits.lstrip("-+").isdigit() else None
+    # A value past ``int`` takes the next type its base allows, which is not read.
+    return suffix if value is not None and value < 2**31 else None
 
 
 def _argument_literal_types(
@@ -737,14 +839,11 @@ def _argument_literal_types(
     """The type of each literal argument, None where an argument is no literal.
 
     None overall when no argument is a literal. C# reports a lambda's and a
-    construction's shape instead (``_csharp_argument_shape``). C++ marks only
-    an argument that cannot be a ``va_list`` (``CPP_NOT_VA_LIST``).
+    construction's shape instead (``_csharp_argument_shape``), C++ marks for
+    the resolver too (``_cpp_argument_type``).
     """
     if language == "cpp":
-        marks = tuple(
-            CPP_NOT_VA_LIST if argument.type in _CPP_NOT_VA_LIST_NODES else None
-            for argument in arguments
-        )
+        marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
         return marks if any(marks) else None
     literal_type = {
         "apex": _apex_literal_type,

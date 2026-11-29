@@ -407,6 +407,12 @@ CSHARP_INTEGER_CONSTANT = "int constant"
 #: a name its caller declares with another type.
 CPP_NOT_VA_LIST = "not va_list"
 
+#: A C++ argument that is a call's result, a temporary of a type not read.
+CPP_TEMPORARY = "temporary"
+
+#: Leads a C++ argument expression the resolver types from declarations (``=&x``, ``=this``).
+CPP_EXPRESSION = "="
+
 
 @dataclass
 class CallSite:

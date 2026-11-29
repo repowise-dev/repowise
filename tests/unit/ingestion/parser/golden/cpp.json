@@ -89,8 +89,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -110,8 +110,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -131,8 +131,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -152,8 +152,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -173,8 +173,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -194,8 +194,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -215,8 +215,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -236,8 +236,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -257,8 +257,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -278,8 +278,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -299,8 +299,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -320,8 +320,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -341,8 +341,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -362,8 +362,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -383,8 +383,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -404,8 +404,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -425,8 +425,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": [
-          "not va_list",
-          "not va_list"
+          "int",
+          "int"
         ],
         "argument_names": null,
         "is_construction": false
@@ -447,7 +447,7 @@
         "program_call": false,
         "argument_types": [
           null,
-          "not va_list"
+          "int"
         ],
         "argument_names": [
           "x",
