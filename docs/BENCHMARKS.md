@@ -15,7 +15,7 @@ code, against answer keys we did not write, with every sample published in
 | **Up to 99.5% less noise** | Test, install and git output trimmed before the agent reads it, with every error line kept. [Details](#4-command-output-compression) |
 | **15 million lines on a laptop** | dotnet/runtime indexed on one laptop with no API key, building the map with 10x less memory than the next tool. [Details](#scale) |
 
-Also measured: **93.9% to 99.8%** of the calls it draws are confirmed by the
+Also measured: **94.2% to 99.8%** of the calls it draws are confirmed by the
 language's own compiler ([by language](#accuracy-by-language)), and **97.5%**
 correct on which tests to run for a change ([tests](#test-intelligence)).
 
@@ -235,11 +235,11 @@ Guide: [docs/agent/DISTILL.md](agent/DISTILL.md).
 ## Call graph accuracy by language
 
 When repowise says "function A calls function B", the language's own compiler
-checks it. Precision is **0.939 to 0.998** on Go, TypeScript, Dart, C and
-Python, **0.898 to 1.000** on Java, and **0.780 to 0.975** on Kotlin, C#, C++
+checks it. Precision is **0.942 to 0.998** on Go, TypeScript, Dart, C and
+Python, **0.898 to 1.000** on Java, and **0.863 to 0.978** on Kotlin, C#, C++
 and Rust. Held-out repositories, never used to pick a fix, sit beside the ones
-accuracy work is developed against. Measured October 2026 on repowise main; C and
-C++ rows November 2026.
+accuracy work is developed against. Measured October 2026 on repowise main; C, C++
+and C# rows November 2026.
 
 | Language | Repository | Set | Answer key | Precision | Recall | Edges |
 |---|---|---|---|---:|---:|---:|
@@ -254,12 +254,16 @@ C++ rows November 2026.
 | Python | attrs | dev | jedi | **0.942** | 0.757 | 1,472 |
 | Python | typer | held out | jedi | **0.963** | 0.847 | 2,099 |
 | Python | alembic | held out | jedi | **0.991** | 0.696 | 1,319 |
-| C | redis | dev | scip-clang (clang) | **0.939** | 0.771 | 32,787 |
-| C | git | held out | scip-clang (clang) | **0.978** | 0.852 | 27,797 |
-| C++ | fmt | dev | scip-clang (clang) | **0.902** | 0.830 | 1,314 |
-| C++ | ninja | dev | scip-clang (clang) | **0.973** | 0.943 | 1,027 |
-| C++ | yaml-cpp | held out | scip-clang (clang) | **0.857** | 0.699 | 1,351 |
-| C++ | jsoncpp 1.9.6 | held out | scip-clang (clang) | **0.924** | 0.771 | 1,104 |
+| C | redis | dev | scip-clang (clang) | **0.942** | 0.835 | 32,787 |
+| C | git | held out | scip-clang (clang) | **0.974** | 0.920 | 27,797 |
+| C++ | fmt | dev | scip-clang (clang) | **0.907** | 0.813 | 1,348 |
+| C++ | ninja | dev | scip-clang (clang) | **0.978** | 0.964 | 1,059 |
+| C++ | leveldb | dev | scip-clang (clang) | **0.963** | 0.910 | 1,861 |
+| C++ | recast | dev | scip-clang (clang) | **0.962** | 0.961 | 1,765 |
+| C++ | Jolt | dev | scip-clang (clang) | **0.915** | 0.802 | 12,637 |
+| C++ | yaml-cpp | held out | scip-clang (clang) | **0.887** | 0.736 | 1,360 |
+| C++ | jsoncpp 1.9.6 | held out | scip-clang (clang) | **0.942** | 0.797 | 1,136 |
+| C++ | SFML 3.1.0 | held out | scip-clang (clang) | **0.913** | 0.860 | 6,856 |
 | Java | jsoup | dev | scip-java (javac) | **0.980** | 0.943 | 4,332 |
 | Java | gson | dev | scip-java (javac) | **0.958** | 0.949 | 1,760 |
 | Java | eclipse-hawkbit (Spring Boot application) | dev | scip-java (javac) | **0.937** | 0.845 | 5,977 |
@@ -270,10 +274,11 @@ C++ rows November 2026.
 | Kotlin | nowinandroid | dev | Kotlin K2 compiler | **0.975** | 0.801 | 643 |
 | Kotlin | ktor-samples | dev | Kotlin K2 compiler | **0.973** | 0.821 | 347 |
 | Kotlin | okio (JVM) | dev | Kotlin K2 compiler | **0.901** | 0.654 | 1,468 |
-| C# | FluentValidation | dev | scip-dotnet (Roslyn) | **0.942** | 0.633 | 621 |
-| C# | Polly (4 projects) | dev | scip-dotnet (Roslyn) | **0.780** | 0.436 | 962 |
-| C# | eShopOnWeb (ASP.NET Core application) | dev | scip-dotnet (Roslyn) | **0.877** | 0.773 | 185 |
-| C# | AutoMapper | held out | scip-dotnet (Roslyn) | **0.866** | 0.347 | 3,074 |
+| C# | FluentValidation | dev | scip-dotnet (Roslyn) | **0.978** | 0.851 | 572 |
+| C# | Polly (4 projects) | dev | scip-dotnet (Roslyn) | **0.919** | 0.810 | 895 |
+| C# | eShopOnWeb (ASP.NET Core application) | dev | scip-dotnet (Roslyn) | **0.971** | 0.903 | 185 |
+| C# | AutoMapper | held out | scip-dotnet (Roslyn) | **0.885** | 0.429 | 3,057 |
+| C# | Stateless 5.21.0 | held out | scip-dotnet (Roslyn) | **0.962** | 0.674 | 595 |
 | Rust | fd | dev | rust-analyzer | **0.917** | 0.661 | 233 |
 | Rust | ripgrep | dev | rust-analyzer | **0.863** | 0.546 | 4,567 |
 | Apex | 7 public Salesforce repositories | dev | census of literal references, 90 hand-graded edges | **90/90** | 0.999 | 40,907 |
@@ -651,10 +656,12 @@ Reports:
   declaration line the compiler names. Python's reference is jedi, which follows
   re-exports and type stubs to the real definition. Where clang or Roslyn's index
   cannot tell which overload an unresolved call names, that call is left
-  ungraded. On C and C++, clang's index is read with half-open source ranges,
-  as the SCIP format defines them, and a call where clang names no function,
-  such as a call through a function-pointer field or inside a macro expansion,
-  is left ungraded. Java's reference places Lombok-generated members where javac
+  ungraded. On C and C++, each edge is checked against the function scip-clang,
+  clang's own index, records at that call site. Constructing an object counts
+  as a call to its constructor, and scoring is strict: an edge to any other
+  function, a sibling overload included, counts as wrong. A call where clang
+  names no function, such as a call through a function-pointer field, is left
+  ungraded. Java's reference places Lombok-generated members where javac
   does. Apex has no public compiler index, so its recall is read against a census
   of literal `new X(` and `X.m(` references and its precision from 30
   hand-graded edges on each of three repositories. Every cell carries a 95%
