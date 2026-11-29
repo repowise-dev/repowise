@@ -127,7 +127,7 @@ async def caller_binding(
     # stdio has no request, and its default is already the member it was launched for.
     shared = request is not None and len(registry.get_all_aliases()) > 1
     # Filtered per call, not cached: the credential's scope may change within a session.
-    return _pick(roots, readable, shared)
+    return _pick(roots, readable, shared, registry)
 
 
 async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_Roots, bool]:
@@ -171,21 +171,32 @@ async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_
     return members, True
 
 
-def _pick(roots: _Roots, readable: Callable[[str], bool] | None, shared: bool) -> Binding:
+def _worktree(registry: Any, alias: str, match: CheckoutMatch) -> Path | None:
+    """*match*'s worktree of *alias*, None for the member's own checkout.
+
+    Matched again per call: a cached worktree may since be removed, or another repo's.
+    """
+    if match.same_checkout:
+        return None
+    again = registry.match_checkout(str(match.checkout))
+    if again is None or again[0] != alias or again[1].same_checkout:
+        return None
+    return again[1].checkout
+
+
+def _pick(
+    roots: _Roots, readable: Callable[[str], bool] | None, shared: bool, registry: Any
+) -> Binding:
     """The first readable member *roots* name, else the default with the reason."""
     if isinstance(roots, str):
         reason = roots
     else:
         members = [alias for alias in roots if readable is None or readable(alias)]
         if members:
-            match = roots[members[0]]
-            # A worktree removed since the roots were read: the member's own checkout.
-            gone = not match.same_checkout and not match.checkout.is_dir()
             reason = None
             if shared and len(members) > 1:
                 reason = f"the client roots span {', '.join(members)} and the first was used"
-            checkout = None if match.same_checkout or gone else match.checkout
-            return Binding(members[0], checkout, reason)
+            return Binding(members[0], _worktree(registry, members[0], roots[members[0]]), reason)
         # One reason for no member and no readable one: a scoped credential must
         # not learn which of its roots are workspace repos.
         reason = "no client root is inside a workspace repo you can read"

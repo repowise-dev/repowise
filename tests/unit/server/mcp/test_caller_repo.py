@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import ListRootsResult, Root
 
+from repowise.core.git_head import CheckoutMatch
 from repowise.core.workspace.registry import RepoRegistry
 from repowise.server.mcp_server import _caller_repo, _state
 from tests.unit.workspace.test_registry import _make_workspace
@@ -142,15 +143,21 @@ async def test_the_url_repo_beats_roots_and_an_unknown_one_is_refused(registry, 
         await _caller_repo.caller_binding(_context(session, {"repo": str(loop)}), registry)
 
 
-async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
-    from repowise.core.git_head import CheckoutMatch
-
-    worktree = tmp_path / "frontend-wt"
-    registry = SimpleNamespace(
-        match_checkout=lambda path: ("frontend", CheckoutMatch(worktree, False, 0)),
+def _worktree_registry(worktree):
+    """A registry whose ``frontend`` has *worktree* as another worktree while it exists."""
+    match = CheckoutMatch(worktree, False, 0)
+    return SimpleNamespace(
+        match_checkout=lambda path: ("frontend", match) if worktree.is_dir() else None,
     )
+
+
+async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
+    worktree = tmp_path / "frontend-wt"
+    worktree.mkdir()
     query = {"repo": str(worktree)}
-    binding = await _caller_repo.caller_binding(_context(_Session(), query), registry)
+    binding = await _caller_repo.caller_binding(
+        _context(_Session(), query), _worktree_registry(worktree)
+    )
     assert binding == _caller_repo.Binding("frontend", worktree)
 
 
@@ -170,21 +177,30 @@ async def test_a_narrowed_scope_applies_to_cached_roots(registry, tmp_path):
 
 
 async def test_a_removed_worktree_root_serves_the_members_checkout(tmp_path):
-    from repowise.core.git_head import CheckoutMatch
-
     worktree = tmp_path / "frontend-wt"
     worktree.mkdir()
-    registry = SimpleNamespace(
-        match_checkout=lambda path: ("frontend", CheckoutMatch(worktree, False, 0))
-    )
+    registry = _worktree_registry(worktree)
     session = _Session([worktree])
     stdio = _context(session, request=False)
-    assert await _caller_repo.caller_binding(stdio, registry) == _caller_repo.Binding(
-        "frontend", worktree
-    )
+    binding = await _caller_repo.caller_binding(stdio, registry)
+    assert binding == _caller_repo.Binding("frontend", worktree)
     worktree.rmdir()  # git worktree remove, with the roots still cached
-    assert await _caller_repo.caller_binding(stdio, registry) == _caller_repo.Binding("frontend")
+    binding = await _caller_repo.caller_binding(stdio, registry)
+    assert binding == _caller_repo.Binding("frontend")
     assert session.calls == 1
+
+
+async def test_a_cached_worktree_now_of_another_repo_is_not_served(tmp_path):
+    worktree = tmp_path / "wt"
+    owner = ["frontend"]
+    registry = SimpleNamespace(
+        match_checkout=lambda path: (owner[0], CheckoutMatch(worktree, False, 0)),
+    )
+    stdio = _context(_Session([worktree]), request=False)
+    await _caller_repo.caller_binding(stdio, registry)
+    owner[0] = "backend"  # the path is now another repo's worktree, roots still cached
+    binding = await _caller_repo.caller_binding(stdio, registry)
+    assert binding == _caller_repo.Binding("frontend")
 
 
 async def test_roots_list_changed_asks_again(registry, tmp_path):
