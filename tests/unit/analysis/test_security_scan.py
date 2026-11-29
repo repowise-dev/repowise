@@ -150,7 +150,11 @@ class TestScanFile:
             ("model = Net().to(device).eval()\n", set()),
             ("model.eval()\n", set()),
             ("self.parser.eval(expr)\n", set()),
-            ("obj.exec(payload)\n", {"exec_call"}),
+            # Nor is a method named exec: a Qt dialog's, or a project wrapper's.
+            ("builtins.exec(payload)\n", {"exec_call"}),
+            ("obj.exec(payload)\n", set()),
+            ("app.exec()\n", set()),
+            ("super().exec(['devices'], capture_stdout=True)\n", set()),
             ("retrieval (payload)\n", set()),
             ("my_eval(payload)\n", set()),
             ("# eval(payload)\n", set()),
@@ -172,7 +176,8 @@ class TestScanFile:
             ("x = (\nbuiltins . eval(payload)\n", ["eval_call"]),
             ("x = (\nmodel = Net().to(device).eval()\n", []),
             ("x = (\nmodel . eval()\n", []),
-            ("x = (\nobj.exec(payload)\n", ["exec_call"]),
+            ("x = (\nobj.exec(payload)\n", []),
+            ("x = (\nexec (payload)\n", ["exec_call"]),
             ("x = (\n...\neval(payload)\n", ["eval_call"]),
         ],
     )
@@ -2098,6 +2103,7 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         )
         assert masked_braces == "var u = $                          hole  ;\n"
 
+
 @pytest.mark.parametrize("prefix", ["$@", "@$"])
 @pytest.mark.parametrize("strings", [False, True])
 def test_verbatim_interpolation_trailing_backslash_preserves_following_code(prefix, strings):
@@ -2176,3 +2182,71 @@ def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:
     findings = scan_source("src/lib.rs", source)
     assert any(f["kind"] == "hardcoded_password" for f in findings)
 
+
+class TestCompiledLanguageCalls:
+    """A compiled language has no eval or JavaScript of its own."""
+
+    @staticmethod
+    def _lines(path: str, source: str, kind: str) -> list[int]:
+        return [f["line"] for f in scan_source(path, source) if f["kind"] == kind]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "expected"),
+        [
+            # Declarations and definitions, and an expression library's member eval.
+            ("src/spline.h", "inline T eval(float t) const { return t; }\n", []),
+            ("src/spline.h", "val = coeff.eval(u);\nval = m_coeffs[k]->eval(u);\n", []),
+            ("src/bridge.cpp", "Variant Bridge::eval(const String &code, bool g) {\n", []),
+            ("src/bridge.h", "    Variant eval(const String &code, bool g = false);\n", []),
+            ("src/bridge.h", "static Variant\neval(const String &code);\n", []),
+            ("src/calc.go", "func (c *Calc) eval(s string) int {\n", []),
+            ("src/calc.go", "func eval(s string) int {\n", []),
+            ("src/Calc.cs", "var v = expr?.eval(x);\n", []),
+            # A free or namespace-qualified call can be an embedded interpreter.
+            ("src/py.cpp", "pybind11::object r = pybind11::eval(src, scope);\n", [1]),
+            ("src/py.cpp", "return eval(src);\n", [1]),
+            ("src/calc.go", "x := eval(s)\n", [1]),
+            ("src/run.cpp", "if (ok && eval(src)) {}\n", [1]),
+            ("src/run.cpp", "double y = 2 * eval(x);\nbool b = a > eval(x);\n", [1, 2]),
+            ("src/run.cpp", "public:\n    std::vector<int> eval(int n);\n", []),
+            ("src/run.cpp", "case 1: eval(x); break;\n", [1]),
+            ("src/run.cpp", "Interp::eval(src);\n", [1]),
+            ("src/lib.rs", "if eval(x) {\nmatch eval(x) {\nlet f = |v| eval(v);\n", [1, 2, 3]),
+            ("src/lib.rs", "Some(v) => eval(v),\n", [1]),
+            ("src/lib.rs", "pub fn eval(src: &str) -> i32 {\n", []),
+            ("src/calc.go", "go eval(s)\ndefer eval(s)\n", [1, 2]),
+            ("src/Run.cs", "var r = await eval(x);\nFoo(arg: eval(x));\n", [1, 2]),
+            # ``.inc`` is as often a PHP include, which has an eval.
+            ("lib/helpers.inc", "<?php\necho eval($code);\n", [2]),
+        ],
+    )
+    def test_eval_is_a_call_only_when_free_or_namespaced(
+        self, path: str, source: str, expected: list[int]
+    ) -> None:
+        assert self._lines(path, source, "eval_call") == expected
+
+    def test_member_eval_in_javascript_is_still_reported(self) -> None:
+        assert self._lines("web/run.js", "val = coeff.eval(u);\n", "eval_call") == [1]
+
+    @pytest.mark.parametrize("path", ["src/Layer.cs", "src/layer.cpp", "src/layer.go"])
+    def test_new_function_is_the_projects_own_type(self, path: str) -> None:
+        source = "return new Function(coordTransform, scale);\n"
+        assert self._lines(path, source, "new_function_call") == []
+
+    @pytest.mark.parametrize(
+        ("path", "source", "expected"),
+        [
+            ("core/crypto.h", "static Error md5(const uint8_t *src, int n, uint8_t r[16]);\n", []),
+            ("core/crypto.cpp", "Error CryptoCore::md5(const uint8_t *src, int n) {\n", []),
+            ("core/sha1.h", "    constexpr Sha1() = default;\n", []),
+            ("core/file.cpp", "CryptoCore::md5(data, size, hash);\n", [1]),
+            ("core/file.cpp", "ERR_FAIL_COND_V(CryptoCore::md5(d, n, h) != OK, ERR_BUG);\n", [1]),
+            ("src/Hash.cs", "using var h = System.Security.Cryptography.MD5.Create();\n", [1]),
+            ("src/Hash.cs", "var h = new SHA1Managed();\n", [1]),
+            ("core/file.c", "#include <openssl/md5.h>\nmd5(data, n, out);\n", [2]),
+        ],
+    )
+    def test_a_weak_hash_definition_is_not_a_use(
+        self, path: str, source: str, expected: list[int]
+    ) -> None:
+        assert self._lines(path, source, "weak_hash") == expected

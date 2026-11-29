@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
+from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
 from repowise.core.ingestion.ts_declarations import is_declaration_file
 from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.test_paths import is_test_related_path
@@ -71,6 +72,33 @@ def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
         or (origin in _NON_SHIPPING_ORIGINS and kind not in SECRET_KINDS)
         or (origin == "docs_example" and kind == "hardcoded_password")
     )
+
+
+# Compiled languages with no ``eval`` and no JavaScript of their own. An
+# ``eval(`` there is the project's own function or an expression library's
+# method, and ``new Function(`` constructs the project's own type.
+_NATIVE_LANGUAGES = frozenset(
+    {
+        "c",
+        "cpp",
+        "csharp",
+        "dlang",
+        "fsharp",
+        "go",
+        "pascal",
+        "rust",
+        "swift",
+        "vbnet",
+        "zig",
+    }
+)
+
+
+def _is_native_source(file_path: str) -> bool:
+    """Whether *file_path* is written in one of :data:`_NATIVE_LANGUAGES`."""
+    suffix = PurePosixPath(file_path.replace("\\", "/")).suffix.lower()
+    # ``.inc`` is as often a PHP include, which has an eval.
+    return suffix != ".inc" and EXTENSION_TO_LANGUAGE.get(suffix) in _NATIVE_LANGUAGES
 
 
 # Prose is documentation, not executable code. Only secret kinds scan it,
