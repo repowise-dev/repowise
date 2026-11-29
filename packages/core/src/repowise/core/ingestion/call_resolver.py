@@ -472,6 +472,7 @@ class CallResolver(
         self._cpp_included_aliases: dict[tuple[str, str], tuple[str, str] | None] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
+        self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
         self._cpp_va_lists: dict[tuple[str, str], frozenset[str]] = {}
         # {C++ type alias id: whether it names a repository class}, {file: ids in function bodies}.
         self._cpp_alias_classes: dict[str, bool] = {}
