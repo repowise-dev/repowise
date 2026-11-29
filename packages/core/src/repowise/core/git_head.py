@@ -145,9 +145,6 @@ def find_checkout(path: str | Path) -> Checkout | None:
     """
     try:
         start = Path(path).resolve()
-    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before 3.13
-        return None
-    try:
         for candidate in (start, *start.parents):
             if not (candidate / ".git").exists():
                 continue
@@ -159,7 +156,7 @@ def find_checkout(path: str | Path) -> Checkout | None:
             if linked and not _registered_worktree(git_dir, common, candidate):
                 return None
             return Checkout(candidate, common.resolve())
-    except (OSError, RuntimeError):  # e.g. an unreadable parent, a symlink loop (3.12)
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before 3.13
         return None
     return None
 
