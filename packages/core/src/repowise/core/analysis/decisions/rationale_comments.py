@@ -498,7 +498,8 @@ def extract_comment_blocks(
             kind = "doc" if opens_doc else "block"
             if close_idx != -1:
                 seg = stripped[open_idx + 2 : close_idx]
-                seg = (seg[1:] if opens_doc else seg).strip()
+                # ``/**< x */`` documents the member to its left.
+                seg = (seg[1:].lstrip("<") if opens_doc else seg).strip()
                 if seg:
                     blocks.append(CommentBlock(i, i, seg, (seg,), kind))
             else:
