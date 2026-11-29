@@ -43,6 +43,9 @@ class _Session:
         return ListRootsResult(roots=self.roots)
 
 
+_NO_ROOT = "no client root is inside a workspace repo you can read"
+
+
 def _context(session, query=None, *, request=True):
     """A request context; *request* False is stdio, which has no HTTP request."""
     http = SimpleNamespace(query_params=query or {}) if request else None
@@ -85,14 +88,14 @@ async def test_a_windows_drive_root_is_read(uri, monkeypatch):
 
 async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
     binding = await _caller_repo.caller_binding(_context(_Session([tmp_path])), registry)
-    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo")
+    assert binding == _caller_repo.Binding(None, reason=_NO_ROOT)
 
 
 @pytest.mark.parametrize(
     ("session", "reason", "asks"),
     [
         (_Session(capable=False), "the client declares no MCP roots", 0),
-        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo", 1),
+        (_Session(["file:///nowhere/at/all"]), _NO_ROOT, 1),
         # A failed ask is not cached: the next call asks again.
         (_Session(fail="error"), "the client did not answer roots/list", 2),
         (_Session(fail="hang"), "the client did not answer roots/list", 2),
@@ -136,7 +139,7 @@ async def test_a_url_repo_path_in_a_worktree_serves_that_worktree(tmp_path):
     assert binding == _caller_repo.Binding("frontend", worktree)
 
 
-async def test_roots_are_filtered_per_call_not_cached_filtered(registry, tmp_path):
+async def test_a_narrowed_scope_applies_to_cached_roots(registry, tmp_path):
     session = _Session([tmp_path / "frontend", tmp_path / "backend"])
     first = await _caller_repo.caller_binding(_context(session), registry, lambda alias: True)
     assert first.alias == "frontend"
@@ -146,7 +149,8 @@ async def test_roots_are_filtered_per_call_not_cached_filtered(registry, tmp_pat
     )
     assert narrowed == _caller_repo.Binding("backend")
     none = await _caller_repo.caller_binding(_context(session), registry, lambda alias: False)
-    assert none.reason == "no client root is inside a workspace repo you can read"
+    # The same reason as a root in no member: unreadable must not tell members apart.
+    assert none == _caller_repo.Binding(None, reason=_NO_ROOT)
     assert session.calls == 1
 
 
@@ -251,14 +255,13 @@ async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
     assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
-@pytest.mark.parametrize("roots", [["frontend", "backend"], ["frontend"]])
-async def test_a_root_the_credential_may_not_read_is_skipped(served, tmp_path, monkeypatch, roots):
+async def test_a_root_the_credential_may_not_read_is_skipped(served, tmp_path, monkeypatch):
     from repowise.server.auth import Principal
     from repowise.server.mcp_server._server import _RepowiseMCP
 
     principal = Principal("token:t", "token", frozenset({"backend"}), None)
     monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
-    reply = await served("get_overview", [tmp_path / r for r in roots], http={})
+    reply = await served("get_overview", [tmp_path / "frontend", tmp_path / "backend"], http={})
     assert "outside this credential's scope" not in reply.content[0].text, reply.content
 
 

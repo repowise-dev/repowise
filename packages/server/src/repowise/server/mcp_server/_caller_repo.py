@@ -64,7 +64,7 @@ def unbind(tokens: tuple[Any, Any]) -> None:
     caller_alias.reset(tokens[1])
 
 
-# The members the client's roots fall in, in root order; or why there are none.
+# The members the client's roots fall in, in root order; or why the client gave none.
 _Roots = dict[str, CheckoutMatch] | str
 
 
@@ -164,22 +164,23 @@ async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_
         matched = registry.match_checkout(url2pathname(uri_path))
         if matched is not None:
             members.setdefault(matched[0], matched[1])
-    return members or "no client root is inside a workspace repo", True
+    return members, True
 
 
 def _pick(roots: _Roots, readable: Callable[[str], bool] | None, shared: bool) -> Binding:
     """The first readable member *roots* name, else the default with the reason."""
-    reason = roots if isinstance(roots, str) else None
-    if reason is None:
-        members = [(a, m) for a, m in roots.items() if readable is None or readable(a)]
+    if isinstance(roots, str):
+        reason = roots
+    else:
+        members = [alias for alias in roots if readable is None or readable(alias)]
         if members:
-            alias, match = members[0]
+            match = roots[members[0]]
+            reason = None
             if shared and len(members) > 1:
-                reason = (
-                    f"the client roots span {', '.join(a for a, _ in members)} "
-                    "and the first was used"
-                )
-            return Binding(alias, None if match.same_checkout else match.checkout, reason)
+                reason = f"the client roots span {', '.join(members)} and the first was used"
+            return Binding(members[0], None if match.same_checkout else match.checkout, reason)
+        # One reason for no member and no readable one: a scoped credential must
+        # not learn which of its roots are workspace repos.
         reason = "no client root is inside a workspace repo you can read"
     return Binding(None, reason=reason if shared else None)
 
