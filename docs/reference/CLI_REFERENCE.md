@@ -781,7 +781,7 @@ repowise risk main..HEAD -x 'tests/' -x '*.spec.ts'
 repowise risk --fail-above-percentile 95 --format github
 ```
 
-**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change. `base...head`: from the merge-base, excluding commits landed on `base`.
+**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change; once `base` has moved past the fork it is read as `base...head`, with a note on stderr, in every command that takes a REVSPEC. `base...head`: from the merge-base, excluding commits landed on `base`.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
