@@ -10,6 +10,7 @@ from .call_receiver_typing._shared import _FUNCTION_KINDS, _TYPE_KINDS
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
+from .type_names import bare_type_name
 
 # ``template <typename T, class Base = X>`` ahead of the class name it heads.
 _TEMPLATE_HEAD = r"template\s*<(.*?)>\s*(?:class|struct)\s+{name}\b"
@@ -49,6 +50,39 @@ class CppClassScopeMixin:
         if own is not None:
             return self._cpp_scope_edge(call, own, "enclosing_class" if bare else "self_scope")
         return self._cpp_base_member_call(class_id, call, bare=bare)
+
+    def _cpp_qualified_member_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """The member a C++ ``Class::name()`` call names: the class's own, else its nearest base's.
+
+        Asked ahead of the same-file tier, whose flat table keys a member on
+        its bare name alone and so answers with whichever class in the file
+        declared ``name`` last. A qualifier no single repository class answers
+        to (a namespace, a library class) is left to the later tiers.
+        """
+        if self._language_of(file_path) != "cpp" or call.receiver_name or not call.scope_name:
+            return None
+        own = self._resolve_cpp_scoped_call(file_path, call, caller_id)
+        if own is not None:
+            return own
+        types = {
+            identity[0]
+            for _, identity, _ in self._declared_types_named(bare_type_name(call.scope_name))
+        }
+        if len(types) != 1:
+            return None
+        class_id = types.pop()
+        if getattr(self._symbols_by_id.get(class_id), "kind", None) not in ("class", "struct"):
+            return None
+        if self._declares(class_id, call.target_name) is not None:
+            return None
+        inherited = self._ancestor_method(
+            class_id, call.target_name, caller_id, class_chain_first=True
+        )
+        if inherited is None:
+            return None
+        return self._cpp_scope_edge(call, inherited, "self_inherited")
 
     def _cpp_member_beside_caller(
         self, file_path: str, call: CallSite, here: str, *, bare: bool

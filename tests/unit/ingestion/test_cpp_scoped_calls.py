@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -296,3 +298,77 @@ class TestVariadicOverloadTakesTheCall:
         edges = _edges(_build(tmp_path))
         for caller in ("ByField", "ByPointer", "ByGlobal"):
             assert (f"fwd.cc::{caller}", "util.cc::Error#2(char*,va_list)") in edges
+
+
+def _callees_of(graph, caller: str) -> set[str]:
+    return {t for s, t in _edges(graph) if s == caller}
+
+
+_TWINS = (
+    "class Vec3 {\n public:\n  static Vec3 sZero() { return Vec3(); }\n};\n"
+    "class Quat {\n public:\n  static Quat sZero() { return Quat(); }\n};\n"
+)
+
+
+class TestQualifierBeatsASameFileTwin:
+    """``Vec3::sZero()`` names Vec3's member even when another class in the file declares one."""
+
+    @pytest.mark.parametrize("qualifier", ["Vec3", "Quat"])
+    def test_the_named_class_answers_from_a_free_function(
+        self, tmp_path: Path, qualifier: str
+    ) -> None:
+        (tmp_path / "math.cc").write_text(_TWINS + f"void Use() {{ {qualifier}::sZero(); }}\n")
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {f"math.cc::{qualifier}::sZero"}
+
+    def test_the_named_class_answers_inside_another_class(self, tmp_path: Path) -> None:
+        """The caller's own class declares the name too, but the qualifier names another."""
+        (tmp_path / "math.cc").write_text(
+            "class Vec3 {\n public:\n  static int sZero() { return 0; }\n};\n"
+            "class Quat {\n public:\n  static int sZero() { return 1; }\n"
+            "  void Use() { Vec3::sZero(); }\n};\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Quat::Use") == {"math.cc::Vec3::sZero"}
+
+    def test_a_namespace_qualified_class_answers(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "namespace geo {\nclass Vec3 {\n public:\n  static int sZero() { return 0; }\n};\n}\n"
+            "class Quat {\n public:\n  static int sZero() { return 1; }\n};\n"
+            "void Use() { geo::Vec3::sZero(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Vec3::sZero"}
+
+    def test_an_inherited_member_answers_through_the_named_class(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "class Base {\n public:\n  static int Make() { return 0; }\n};\n"
+            "class Shape : public Base {\n};\n"
+            "class Other {\n public:\n  static int Make() { return 1; }\n};\n"
+            "void Use() { Shape::Make(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Base::Make"}
+
+    def test_the_nearest_base_hides_a_farther_one(self, tmp_path: Path) -> None:
+        (tmp_path / "math.cc").write_text(
+            "class Base {\n public:\n  static int Make() { return 0; }\n};\n"
+            "class Mid : public Base {\n public:\n  static int Make() { return 2; }\n};\n"
+            "class Shape : public Mid {\n};\n"
+            "class Other {\n public:\n  static int Make() { return 1; }\n};\n"
+            "void Use() { Shape::Make(); }\n"
+        )
+        assert _callees_of(_build(tmp_path), "math.cc::Use") == {"math.cc::Mid::Make"}
+
+
+class TestAnIncludeBindsNoReceiverName:
+    """A local spelled like an included header's stem is a value, typed by its declaration."""
+
+    _HEADER = (
+        "#pragma once\n"
+        "class Alpha {\n public:\n  int f(int n) { return n; }\n};\n"
+        "class Beta {\n public:\n  int f(int n) { return n; }\n};\n"
+    )
+
+    def test_the_local_binds_its_declared_class(self, tmp_path: Path) -> None:
+        (tmp_path / "geom.h").write_text(self._HEADER)
+        (tmp_path / "use.cc").write_text(
+            '#include "geom.h"\nint Use() {\n  Alpha geom;\n  return geom.f(1);\n}\n'
+        )
+        assert _callees_of(_build(tmp_path), "use.cc::Use") == {"geom.h::Alpha::f"}
