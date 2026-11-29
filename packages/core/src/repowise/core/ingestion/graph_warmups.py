@@ -21,6 +21,7 @@ module stays language-agnostic.
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -290,32 +291,12 @@ def _warmup_cpp(ctx: ResolverContext) -> None:
     parsed_files = getattr(ctx, "parsed_files", None) or {}
 
     if macros:
-        for path, parsed in parsed_files.items():
-            if not path.endswith(_CPP_MACRO_SCAN_EXTS):
-                continue
-            for sym in parsed.symbols:
-                sig = sym.signature or ""
-                if not sig:
-                    continue
-                # Check macro presence as a token — cheap substring with a
-                # word-boundary check to avoid false matches inside other
-                # identifiers.
-                for macro in macros:
-                    idx = sig.find(macro)
-                    if idx == -1:
-                        continue
-                    before_ok = idx == 0 or not (sig[idx - 1].isalnum() or sig[idx - 1] == "_")
-                    end = idx + len(macro)
-                    after_ok = end >= len(sig) or not (sig[end].isalnum() or sig[end] == "_")
-                    if before_ok and after_ok:
-                        node = graph.nodes.get(sym.id)
-                        if node is not None:
-                            node["is_exported_symbol"] = True
-                            if node.get("visibility") == "private":
-                                node["visibility"] = "public"
-                        break
+        _mark_cpp_exported_symbols(
+            parsed_files, graph, macros, getattr(ctx, "source_map", None)
+        )
 
     _mark_cpp_entry_point_files(parsed_files, graph, getattr(ctx, "source_map", None))
+    _stamp_cpp_build_listed(ctx, graph, index)
 
 
 # Tokens whose presence means the surrounding TU wires itself into a
@@ -343,6 +324,57 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::used]]",
     "JNI_OnLoad",
 )
+
+
+def _mark_cpp_exported_symbols(
+    parsed_files: dict,
+    graph: Any,
+    macros: frozenset[str],
+    source_map: dict[str, bytes] | None,
+) -> None:
+    """Mark each symbol whose signature or written head names a project export macro."""
+    marker = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(macros))) + r")(?!\w)")
+    marked = [
+        sym_id
+        for path, parsed in parsed_files.items()
+        if path.endswith(_CPP_MACRO_SCAN_EXTS)
+        for sym_id in _cpp_marked_symbols(path, parsed, marker, source_map)
+    ]
+    for node in filter(None, map(graph.nodes.get, marked)):
+        node["is_exported_symbol"] = True
+        if node.get("visibility") == "private":
+            node["visibility"] = "public"
+
+
+def _cpp_marked_symbols(
+    path: str, parsed: Any, marker: re.Pattern[str], source_map: dict[str, bytes] | None
+) -> list[str]:
+    """Ids of *parsed*'s symbols whose signature, or function head as written, *marker* finds."""
+    lines: list[str] | None = None
+    found = []
+    for sym in parsed.symbols:
+        text = sym.signature or ""
+        if sym.kind in ("function", "method"):
+            if lines is None:
+                lines = (_read_warmup_source(path, parsed, source_map) or "").splitlines()
+            text += " " + _cpp_written_head(lines, sym)
+        if marker.search(text):
+            found.append(sym.id)
+    return found
+
+
+def _cpp_written_head(lines: list[str], sym: Any) -> str:
+    """A function's source text before its name, from its first line.
+
+    The parser blanks a head macro (``LUA_API int lua_gettop(..)``) before it
+    reads the source, so the signature no longer holds it. Text before the
+    last ``;``, brace or comment end is another declaration's or a comment's.
+    """
+    head = " ".join(lines[max(sym.start_line - 1, 0) : sym.start_line + 2])
+    cut = re.search(rf"(?<!\w){re.escape(sym.name)}\s*\(", head)
+    if cut is None:
+        return ""
+    return re.split(r"[;{}]|\*/", head[: cut.start()])[-1]
 
 
 def _read_warmup_source(
@@ -443,6 +475,28 @@ def _warmup_dotnet(ctx: ResolverContext) -> None:
         node = graph.nodes.get(path)
         if node is not None and package_of(path, roots):
             node["package_export"] = True
+
+
+def _warmup_ruby(ctx: ResolverContext) -> None:
+    """Mark each gem's entry file as published, for the per-symbol public API
+    flag (``analysis.public_api``).
+
+    A gem's front door is ``lib/<name>.rb`` beside its gemspec. Only the entry
+    is stamped here, together with the ``lib`` root it sits in
+    (``ruby_gem_lib``): the files it requires are not resolved yet, so
+    ``stamp_public_api`` follows them once imports are. With no gemspec nothing
+    is stamped.
+    """
+    from .resolvers.ruby import gem_entry_files
+
+    graph = getattr(ctx, "graph", None)
+    if graph is None:
+        return
+    for path, lib_root in gem_entry_files(ctx).items():
+        node = graph.nodes.get(path)
+        if node is not None:
+            node["package_export"] = True
+            node["ruby_gem_lib"] = lib_root
 
 
 def _warmup_rust(ctx: ResolverContext) -> None:
@@ -745,6 +799,7 @@ _WARMUPS: dict[str, tuple[str, Warmup]] = {
     "csharp": ("graph.dotnet_index", _warmup_dotnet),
     "go": ("graph.go_index", _warmup_go),
     "rust": ("graph.rust_targets", _warmup_rust),
+    "ruby": ("graph.ruby_gems", _warmup_ruby),
     "typescript": ("graph.ts_index", _warmup_typescript),
     "javascript": ("graph.ts_index", _warmup_typescript),
     "cpp": ("graph.cpp_index", _warmup_cpp),
@@ -773,18 +828,16 @@ def run_warmups(
     than dropping it into ``graph.imports``.
     """
     present_langs: set[str] = {pf.file_info.language for pf in parsed_files.values()}
-    fired_phases: set[str] = set()
+    # Languages that share an index (TS + JS, Java + Kotlin, C + C++) share
+    # one warmup, and a warmup's stamps depend only on the context: it runs
+    # once per context, however many of its languages are present or however
+    # many times this is called on that context.
+    done_warmups: set[Warmup] = getattr(ctx, "_warmups_run", None) or set()
+    ctx._warmups_run = done_warmups  # type: ignore[attr-defined]
     for lang, (phase_name, warmup) in _WARMUPS.items():
-        if lang not in present_langs:
+        if lang not in present_langs or warmup in done_warmups:
             continue
-        # Some warmups (TS + JS) share a phase event because they share the
-        # underlying index — only fire start/done once per phase name and
-        # rely on the warmup's own idempotency for the second invocation.
-        if phase_name in fired_phases:
-            with contextlib.suppress(Exception):
-                warmup(ctx)
-            continue
-        fired_phases.add(phase_name)
+        done_warmups.add(warmup)
         if progress is not None:
             progress.on_phase_start(phase_name, None)
         with contextlib.suppress(Exception):  # warmup failures must not abort the build
@@ -793,3 +846,81 @@ def run_warmups(
             done = getattr(progress, "on_phase_done", None)
             if callable(done):
                 done(phase_name)
+
+
+def _stamp_header_only_target(graph: Any, tid: str, target: Any) -> None:
+    for hdr in (*target.public_headers, *target.private_headers):
+        if hdr in graph.nodes:
+            owners = graph.nodes[hdr].get("cpp_header_only_targets", ())
+            if tid not in owners:
+                graph.nodes[hdr]["cpp_header_only_targets"] = (*owners, tid)
+
+
+def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> None:
+    """Stamp file nodes compiled by CMake, .vcxproj, or included by .rc as build_listed.
+
+    Headers of a target with no sources (a header-only library) get the
+    target's id under ``cpp_header_only_targets`` instead: no TU compiles
+    them, so reachability reads the target as one unit.
+    """
+    import re
+
+    from repowise.core.fs_walk import glob_via
+
+    # Stamped from scratch on every build: a patch build seeds untouched nodes
+    # from the last snapshot with every attribute, and a file that left a
+    # target or project must lose what it had.
+    for _node, data in graph.nodes(data=True):
+        data.pop("build_listed", None)
+        data.pop("cpp_header_only_targets", None)
+
+    repo_path = ctx.repo_path
+    if repo_path is None:
+        return
+    root = repo_path.resolve()
+
+    # 1. CMake targets from cpp_workspace index (sources only; headers are not compiled TUs)
+    for tid, target in getattr(index, "targets", {}).items():
+        for src in getattr(target, "sources", ()):
+            if src in graph.nodes:
+                graph.nodes[src]["build_listed"] = True
+        if not getattr(target, "sources", ()):
+            _stamp_header_only_target(graph, tid, target)
+
+    # 2. MSBuild .vcxproj files (ClCompile only; ClInclude headers are not compiled TUs)
+    item_re = re.compile(r"""<ClCompile\s+Include=["']([^"']+)["']""", re.IGNORECASE)
+    for vcxproj in glob_via(ctx.walk_snapshot, root, "*.vcxproj", prune_nested_git=ctx.prune_nested_git):
+        try:
+            content = vcxproj.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        vdir = vcxproj.parent
+        for m in item_re.finditer(content):
+            inc = m.group(1).strip()
+            if "$(" in inc or "*" in inc or "?" in inc:
+                continue
+            resolved = (vdir / inc.replace("\\", "/")).resolve()
+            try:
+                rel = str(resolved.relative_to(root)).replace("\\", "/")
+                if rel in graph.nodes:
+                    graph.nodes[rel]["build_listed"] = True
+            except ValueError:
+                pass
+
+    # 3. Windows resource scripts (.rc)
+    rc_re = re.compile(r"""^[ 	]*#[ 	]*include[ 	]+["']([^"']+)["']""", re.MULTILINE)
+    for rc in glob_via(ctx.walk_snapshot, root, "*.rc", prune_nested_git=ctx.prune_nested_git):
+        try:
+            content = rc.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        rc_dir = rc.parent
+        for m in rc_re.finditer(content):
+            inc = m.group(1).strip()
+            resolved = (rc_dir / inc.replace("\\", "/")).resolve()
+            try:
+                rel = str(resolved.relative_to(root)).replace("\\", "/")
+                if rel in graph.nodes:
+                    graph.nodes[rel]["build_listed"] = True
+            except ValueError:
+                pass

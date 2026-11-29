@@ -28,6 +28,10 @@ Capture-name conventions (shared across ALL .scm files):
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
 from tree_sitter import Language
 
 from ..extractors import extract_heritage, extract_module_docstring
@@ -46,13 +50,19 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
 from ..models import FileInfo, Import, ParsedFile, Symbol, compute_content_hash
 from ..parser_helpers import _collect_error_nodes, _run_query
 from ..python_local_refs import local_refs_from_tree, parse_python_module
 from ..python_registrars import registering_functions
-from ..sfc_source import component_call_sites, prepare_source
+from ..salesforce_soql import apex_schema_refs
+from ..sfc_source import component_call_sites, prepare_source, scan
 from ..special_handlers import SPECIAL_HANDLER_LANGUAGES, parse_special
+
+if TYPE_CHECKING:
+    from ..cpp_active_arms import MacroFacts
+
 from .calls import (
     _DOTTED_PATH,
     _PATH_RECEIVERS,
@@ -73,16 +83,17 @@ from .grammars import (
     _MISSING_GRAMMAR_REPORTED,
     _PASSTHROUGH_LANGUAGES,
     QUERIES_DIR,
-    _build_language_registry,
     _compile_query,
     _get_language,
     _load_compiled_query,
     _parse_tree,
     _recover_kotlin_annotated_declarations,
+    _recover_kotlin_misparsed_spans,
     failed_query_languages,
     grammar_tag_for,
     log,
     missing_grammar_languages,
+    unavailable_runtime_grammars,
 )
 from .imports import _extract_imports
 from .references import (
@@ -131,6 +142,9 @@ from .symbols import (
 # A file with more symbols than this is almost certainly generated; warn, never truncate.
 _SYMBOL_COUNT_WARN_THRESHOLD = 500
 
+# ``parse_file`` was given no macro facts: read the repo's own (``ASTParser._facts_of_repo``).
+_REPO_FACTS: Any = object()
+
 
 class ASTParser:
     """Unified AST parser — works for all languages via .scm query files.
@@ -147,7 +161,32 @@ class ASTParser:
     """
 
     def __init__(self) -> None:
-        pass
+        # {(repo root, its database's stat): MacroFacts}, for a caller that passes none.
+        self._repo_facts: dict[tuple[str, tuple], MacroFacts | None] = {}
+
+    def _macro_facts_for(self, file_info: FileInfo, given: Any) -> Callable[[], Any]:
+        """What the twin pass calls for the facts: *given*, or the repo's when none were."""
+        if given is _REPO_FACTS:
+            return lambda: self._facts_of_repo(file_info)
+        return lambda: given
+
+    def _facts_of_repo(self, file_info: FileInfo) -> MacroFacts | None:
+        """The :class:`MacroFacts` of *file_info*'s repo, read from disk.
+
+        Re-read when the compilation database changes. Ceiling: a long-lived
+        parser keeps the facts it read across an edit to a header that decides
+        an arm; the pipeline passes fresh facts on every run instead.
+        """
+        from ..cpp_active_arms import database_signature, repo_macro_facts
+
+        abs_path = Path(file_info.abs_path).as_posix()
+        if not file_info.path or not abs_path.endswith("/" + file_info.path):
+            return None
+        root = abs_path[: -len(file_info.path) - 1]
+        key = (root, database_signature(Path(root)))
+        if key not in self._repo_facts:
+            self._repo_facts[key] = repo_macro_facts(Path(root)) if key[1] else None
+        return self._repo_facts[key]
 
     def parse_imports(self, file_info: FileInfo, source: bytes) -> list[Import]:
         """Only *source*'s imports: :meth:`parse_file`'s grammar, query and import pass.
@@ -166,15 +205,25 @@ class ASTParser:
             or _is_fsharp_signature(file_info)
         ):
             return self.parse_file(file_info, source).imports
+        original_source = source
         source = prepare_source(lang, source, path=file_info.path)
         root, _, grammar_tag, language = _parse_tree(lang, language, grammar_tag, source)
         query = _load_compiled_query(lang, grammar_tag)
         matches = _run_query(query, root) if query is not None else []
         src = source.decode("utf-8", errors="replace")
-        return _extract_imports(matches, config, file_info, src)
+        imports = _extract_imports(matches, config, file_info, src)
+        return imports + _masked_imports(lang, original_source)
 
-    def parse_file(self, file_info: FileInfo, source: bytes) -> ParsedFile:
-        """Parse *source* bytes and return a fully populated ParsedFile."""
+    def parse_file(
+        self, file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS
+    ) -> ParsedFile:
+        """Parse *source* bytes and return a fully populated ParsedFile.
+
+        *macro_facts* picks the ``#define`` arm a multi-arm macro keeps
+        (:mod:`..cpp_active_arms`): the pipeline passes the facts it computed, or
+        None for today's first live arm. Left out, they are computed once per repo,
+        and only when a file has a multi-arm macro.
+        """
         lang = file_info.language
         content_hash = compute_content_hash(source)
 
@@ -191,8 +240,9 @@ class ASTParser:
         if config is None or language is None or _is_fsharp_signature(file_info):
             return _parse_without_grammar(file_info, source, config, language, content_hash)
 
-        # An SFC (.svelte, .vue) is blanked to its script at byte-identical
-        # offsets; ``content_hash`` above keeps hashing the original bytes.
+        # An SFC (.svelte, .vue, .razor, .astro) is blanked to its script at
+        # byte-identical offsets; ``content_hash`` above keeps hashing the
+        # original bytes.
         original_source = source
         source = prepare_source(lang, source, path=file_info.path)
 
@@ -200,12 +250,14 @@ class ASTParser:
 
         recovered_annotations: dict[int, tuple[int, str]] = {}
         if lang == "kotlin":
+            parsed_root = root
+            root, source = _recover_kotlin_misparsed_spans(language, root, source)
             root, source, recovered_annotations = _recover_kotlin_annotated_declarations(
                 language,
                 root,
                 source,
             )
-            if recovered_annotations:
+            if recovered_annotations or root is not parsed_root:
                 parse_errors = _collect_error_nodes(root)
 
         src = source.decode("utf-8", errors="replace")
@@ -215,14 +267,21 @@ class ASTParser:
         query = _load_compiled_query(lang, grammar_tag)
         matches = _run_query(query, root) if query is not None else []
 
-        symbols = _finalize_symbols(
-            _extract_symbols(matches, config, file_info, src), root, src, file_info
+        extracted, dropped = without_inactive_arm_twins(
+            lang,
+            _extract_symbols(matches, config, file_info, src, original_source),
+            source,
+            original=original_source,
+            macro_facts=self._macro_facts_for(file_info, macro_facts),
         )
+        symbols = _finalize_symbols(extracted, root, src, file_info)
         _restore_kotlin_annotations(symbols, recovered_annotations)
         imports = _extract_imports(matches, config, file_info, src)
+        imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
         # An SFC's markup tags (``<Foo />``) are component calls the TS buffer lost.
         calls.extend(component_call_sites(lang, original_source, symbols))
+        calls.extend(_masked_call_sites(lang, original_source, symbols))
         references = (
             _extract_references(matches, file_info, src, symbols, imports)
             if lang in _REFERENCE_LANGUAGES
@@ -233,6 +292,7 @@ class ASTParser:
         local_refs, registrars = (
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
+        calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
 
         return ParsedFile(
@@ -240,6 +300,7 @@ class ASTParser:
             symbols=symbols,
             imports=imports,
             exports=_derive_exports(symbols),
+            module_name=_go_package_name(root) if lang == "go" else None,
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),
@@ -250,7 +311,22 @@ class ASTParser:
             local_refs=local_refs,
             registrars=registrars,
             references=references,
+            # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
+            schema_refs=(
+                apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []
+            ),
         )
+
+
+def _go_package_name(root: Any) -> str | None:
+    """Return the Go package clause, which participates in import resolution."""
+    for node in root.named_children:
+        if node.type != "package_clause":
+            continue
+        for child in node.named_children:
+            if child.type == "package_identifier":
+                return child.text.decode("utf-8", errors="replace")
+    return None
 
 
 def _is_fsharp_signature(file_info: FileInfo) -> bool:
@@ -285,16 +361,60 @@ def _parse_without_grammar(
         docstring=None,
         parse_errors=[],
         content_hash=content_hash,
+        grammar_missing=config is not None and language is None,
     )
 
 
+def _masked_imports(lang: str, original_source: bytes) -> list[Import]:
+    """Imports ``prepare_source`` masked from the grammar, read from the original bytes."""
+    if lang == "cobol":
+        from ..cobol.facts import cobol_imports
+
+        return cobol_imports(original_source)
+    if lang == "astro":
+        return _astro_markup_imports(original_source)
+    return []
+
+
+def _astro_markup_imports(original_source: bytes) -> list[Import]:
+    """An Astro page's markup ``<script src>`` / ``<link href>``, as imports.
+
+    Astro bundles a ``<script>`` whose only attribute is ``src`` as ``import "<src>"``,
+    so its value is kept as written, like a frontmatter import: an alias or a package
+    resolves. Any other value is a URL the browser fetches, page-relative as in HTML,
+    so a bare one (``favicon.ico``) gains ``./``. The resolver tries it beside the
+    page, then under the nearest ``public/``.
+    """
+    from ..lightweight_imports.html import ref_imports
+
+    markup: list[Import] = []
+    for tag, value, bundled in scan("astro", original_source).asset_refs:
+        for imp in ref_imports([(tag, value)]):
+            if not bundled and not imp.module_path.startswith((".", "/")):
+                imp.module_path = f"./{imp.module_path}"
+            markup.append(imp)
+    return markup
+
+
+def _masked_call_sites(lang: str, original_source: bytes, symbols: list[Symbol]) -> list:
+    """Call sites ``prepare_source`` masked from the grammar (COBOL ``EXEC CICS``)."""
+    if lang == "cobol":
+        from ..cobol.facts import cobol_call_sites
+
+        return cobol_call_sites(original_source, symbols)
+    return []
+
+
 def _warn_symbol_bloat(file_info: FileInfo, symbols: list[Symbol]) -> None:
-    if len(symbols) > _SYMBOL_COUNT_WARN_THRESHOLD:
+    # COBOL's only children are level-88 condition names: values of one data
+    # item, not declarations. Methods still count, so a generated class warns.
+    counted = sum(1 for s in symbols if not (s.language == "cobol" and s.parent_name))
+    if counted > _SYMBOL_COUNT_WARN_THRESHOLD:
         log.warning(
             "parser.symbol_bloat",
             path=file_info.path,
             language=file_info.language,
-            symbol_count=len(symbols),
+            symbol_count=counted,
             threshold=_SYMBOL_COUNT_WARN_THRESHOLD,
         )
 
@@ -328,9 +448,9 @@ def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str
     )
 
 
-def parse_file(file_info: FileInfo, source: bytes) -> ParsedFile:
+def parse_file(file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS) -> ParsedFile:
     """Module-level convenience: parse a file using the default ASTParser."""
     global _DEFAULT_PARSER
     if _DEFAULT_PARSER is None:
         _DEFAULT_PARSER = ASTParser()
-    return _DEFAULT_PARSER.parse_file(file_info, source)
+    return _DEFAULT_PARSER.parse_file(file_info, source, macro_facts)

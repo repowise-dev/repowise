@@ -12,7 +12,7 @@ from repowise.core.analysis.health.worth import LowPriority
 from repowise.core.ci.markdown import code as md_code
 
 from . import text
-from ._parts import _helper_code, _open
+from ._parts import _helper_code, _open, object_code, shared_object
 from .model import FixStep
 
 
@@ -134,6 +134,14 @@ def _extract_text(sym: str, body: Mapping[str, Any], start: Any, end: Any) -> st
     return line_text
 
 
+def _extract_ready(body: Mapping[str, Any]) -> bool:
+    """Whether the step can be written as it reads: a helper taking the shared
+    parameter object needs the object's declaration and the line building it,
+    or its call names a variable and a type that do not exist."""
+    obj = shared_object(body)
+    return obj is None or object_code(obj) is not None
+
+
 #: A refactoring step's sentence, by plan type, from (symbol, path, plan, plan body).
 _STEP_TEXT: dict[str, Callable[[str, str, Any, Mapping[str, Any]], str]] = {
     "extract_method": lambda sym, path, plan, body: _extract_text(sym, body, *_span(plan)),
@@ -218,7 +226,7 @@ def _concrete(step: Mapping[str, Any], plan: Any) -> bool:
     body = _plan_body(plan)
     if kind == "extract_method":
         start, end = _span(plan)
-        return bool(start and end)
+        return bool(start and end) and _extract_ready(body)
     if kind == "extract_helper":
         return any(
             isinstance(o, dict) and o.get("line_start") for o in body.get("occurrences") or ()
@@ -241,6 +249,25 @@ def _extraction_worth(plan: Any) -> tuple[int, int]:
     return int(evidence.get("ccn_removed") or 0), int(evidence.get("slice_nloc") or 0)
 
 
+#: A stored plan is a finding's first step only when it removes at least this
+#: share of the function's CCN, or ``MIN_STEP_DECISIONS``, whichever is smaller.
+MIN_STEP_SHARE = 0.10
+MIN_STEP_DECISIONS = 5
+
+
+def _meaningful_step(plan: Any, ccn: int) -> bool:
+    """Whether an Extract Method plan is worth naming as a finding's first step.
+
+    Lifting two decisions out of a CCN-90 function reads as a fix and leaves the
+    problem where it was, so the plan must remove a meaningful share of the
+    function's ``ccn`` (``MIN_STEP_SHARE`` / ``MIN_STEP_DECISIONS``; the floor
+    alone when no CCN is measured). A staged plan's ``ccn_removed`` is the whole
+    split, which its step names.
+    """
+    bar = min(MIN_STEP_SHARE * ccn, MIN_STEP_DECISIONS) if ccn else MIN_STEP_DECISIONS
+    return _extraction_worth(plan)[0] >= bar
+
+
 def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:
     """Open Extract Method plans with a span, by (file, function name). A plan
     a step names is read whatever its status, so a dismissed one is skipped."""
@@ -250,7 +277,7 @@ def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:
         if field(plan, "refactoring_type") != "extract_method" or not symbol or not _open(plan):
             continue
         start, end = _span(plan)
-        if start and end:
+        if start and end and _extract_ready(_plan_body(plan)):
             out[(field(plan, "file_path"), text.short_symbol(symbol).rsplit(".", 1)[-1])].append(
                 plan
             )
