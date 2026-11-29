@@ -599,7 +599,7 @@ async def _branch_scan(
     """``(the branch scan, the branch inputs it starts from)``; no inputs when uncached."""
     # Read before the scan, so tips that move during it fail the next check.
     branches = await asyncio.to_thread(_cache.branch_inputs, str(ctx.path)) if key else None
-    return _start_overlap_scan(ctx, changed, revspec_head(revspec)), branches
+    return _start_overlap_scan(ctx, changed, revspec_head(revspec), branches), branches
 
 
 async def _from_cache(
@@ -633,7 +633,9 @@ async def _revalidated(
     """
     branches = await asyncio.to_thread(_cache.branch_inputs, str(ctx.path))
     if _needs_branch_rescan(stored, branches):
-        scan = _start_overlap_scan(ctx, dict.fromkeys(stored.targets or ()), revspec_head(revspec))
+        scan = _start_overlap_scan(
+            ctx, dict.fromkeys(stored.targets or ()), revspec_head(revspec), branches
+        )
         answer = await _scan_answer(scan)
         # A failed scan is no answer, so it never vouches for the stored one.
         if answer != stored.overlap or (answer is None and stored.targets):

@@ -194,16 +194,19 @@ _SCAN_CAPACITY = 16
 _SCANS_LOCK = threading.Lock()
 
 
-def scan_key(root: str, files: list[str], current: str) -> tuple | None:
+def scan_key(
+    root: str, files: list[str], current: str, branches: str | None = None
+) -> tuple | None:
     """What a branch scan's answer depends on, or ``None`` when git cannot say.
 
     The scan reads the branch tips, the remotes' default branches and the
     checked-out branch (all in :func:`branch_inputs`), and *current*'s commit.
-    Everything else it reads is fixed by those commits.
+    Everything else it reads is fixed by those commits. *branches* is that
+    digest when the caller already read it, before the scan.
     """
     from repowise.core import git_refs
 
-    branches = branch_inputs(root)
+    branches = branches or branch_inputs(root)
     head = git_refs.resolve(root, current)
     if branches is None or not head:
         return None
