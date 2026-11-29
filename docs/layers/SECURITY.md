@@ -57,8 +57,8 @@ informational: it marks where security code lives, not a problem.
 
 | Kind | Severity | Matches |
 |------|----------|---------|
-| `eval_call` | high | `eval(...)`, including a receiver chain (`vm.eval(`) |
-| `exec_call` | high | `exec(...)`. Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
+| `eval_call` | high | `eval(...)`, including a receiver chain (`vm.eval(`). In Python only the builtin; in compiled languages (C, C++, C#, Go, Rust and others) only a free or namespace-qualified call, not a member call or a declaration |
+| `exec_call` | high | `exec(...)`, the Python builtin only (a Qt dialog's `exec()` does not fire). Outside Python, only a call through a name bound to `child_process` (`exec`, `execSync`). `execFile` runs no shell and does not fire |
 | `pickle_loads` | high | `pickle.loads`, except a round trip of an own object (`pickle.loads(pickle.dumps(x))`) |
 | `subprocess_shell_true` | high | `subprocess.*` with `shell=True`, also across lines |
 | `os_system` | high | `os.system` |
@@ -74,7 +74,7 @@ informational: it marks where security code lives, not a problem.
 | `git_url_credentials` | high | a password in a git remote URL (`https://user:password@host/repo`): a GitHub, GitLab, Bitbucket or Azure DevOps host, or a path ending in `.git`. Database URLs, local and `example.*` hosts, `$VAR`/`${VAR}`/`%VAR%`/`<slot>` and word-like passwords do not fire |
 | `private_key_pem` | high | a `-----BEGIN ... PRIVATE KEY-----` header followed by a base64 body line (an escaped `\n` counts) |
 | `public_env_secret` | high | `API_KEY`/`SECRET`/`TOKEN`/`PASSWORD` behind `NEXT_PUBLIC_` or `VITE_`, excluding `..._ANON_...` |
-| `new_function_call` | high | `new Function(...)` |
+| `new_function_call` | high | `new Function(...)`, outside Python and the compiled languages |
 | `fstring_sql` | med | a Python f-string query (`SELECT` with `FROM`) that interpolates a value after a comparison or `LIKE` (`WHERE id = {uid}`). A table, column, fragment or placeholder list cannot be bound, so interpolating one does not fire |
 | `concat_sql` | med | `.execute("SELECT ... +` |
 | `template_literal_sql` | med | a JS/TS template literal with `SELECT`+`FROM` or `UPDATE`+`SET` and an interpolation |

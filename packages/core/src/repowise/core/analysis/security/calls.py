@@ -10,6 +10,7 @@ from repowise.core.pyparse import parse_python
 
 from .credentials import _snippet
 from .masking import source_lines
+from .paths import _is_native_source
 from .patterns import _CALL_PATTERNS
 
 # ``exec`` is not a global in JavaScript; the name belongs to
@@ -201,8 +202,8 @@ def _tls_verify_off_lines(source: str) -> set[int] | None:
     return found
 
 
-# Only the builtin runs a string. ``model.eval()`` (a PyTorch mode switch) and
-# any other method named ``eval`` do not.
+# Only the builtins run a string. ``model.eval()`` (a PyTorch mode switch), a Qt
+# dialog's ``exec()`` and any other method named ``eval`` or ``exec`` do not.
 _PYTHON_EVAL_OWNERS = frozenset({"builtins", "__builtins__"})
 
 
@@ -212,15 +213,13 @@ def _python_call_name(func: ast.expr) -> str | None:
         return func.id
     if not isinstance(func, ast.Attribute):
         return None
-    if func.attr == "eval":
-        owner = func.value
-        return "eval" if isinstance(owner, ast.Name) and owner.id in _PYTHON_EVAL_OWNERS else None
-    return func.attr
+    owner = func.value
+    return func.attr if isinstance(owner, ast.Name) and owner.id in _PYTHON_EVAL_OWNERS else None
 
 
-def _is_python_method_eval(masked_source: str, match: re.Match) -> bool:
-    """Is a lexical ``eval(`` match a method call rather than the builtin?"""
-    qualifier = re.sub(r"\s+", "", match.group(0)).rpartition("eval")[0]
+def _is_python_method_call(masked_source: str, match: re.Match) -> bool:
+    """Is a lexical ``eval(`` or ``exec(`` match a method call rather than the builtin?"""
+    qualifier = re.sub(r"\s+", "", match.group(0)).rpartition("(")[0][:-4]
     if qualifier and qualifier.rstrip(".") not in _PYTHON_EVAL_OWNERS:
         return True
     # ``Net().eval(``: the pattern's qualifier only spans names, so a call or
@@ -228,6 +227,46 @@ def _is_python_method_eval(masked_source: str, match: re.Match) -> bool:
     # the line before is a statement, not a method dot.
     prefix = masked_source[: match.start()].rstrip()
     return not qualifier and prefix.endswith(".") and not prefix.endswith("...")
+
+
+# A word before a name that is called, not declared: ``return eval(x)``.
+_CALL_KEYWORDS = frozenset(
+    {
+        "return",
+        "co_return",
+        "co_await",
+        "throw",
+        "else",
+        "case",
+        "await",
+        "yield",
+        "do",
+        "new",
+        "not",
+    }
+)
+_NAMESPACE_TAIL = re.compile(r"(?:[A-Za-z_]\w*\s*::\s*)+$")
+_GO_RECEIVER_TAIL = re.compile(r"\bfunc\s*\([^()]*\)$")
+_LOOKBEHIND = 200  # a return type or receiver sits well within this
+
+
+def _is_native_declaration(before: str) -> bool:
+    """Whether a name in compiled-language source is being declared, not called.
+
+    *before* is the masked source up to the name. A definition or prototype has
+    a type, a ``func``/``fn`` keyword or a ``Class::`` before the name
+    (``T eval(float t) const``, ``Variant Bridge::eval(...)``). A free or
+    namespace-qualified call (``ns::eval(src)``, ``return eval(x)``) does not.
+    """
+    head = _NAMESPACE_TAIL.sub("", before[-_LOOKBEHIND:].rstrip()).rstrip()
+    if _GO_RECEIVER_TAIL.search(head):
+        return True
+    if head.endswith("&&"):
+        return False
+    word = re.search(r"\w+$", head)
+    if word:
+        return word.group() not in _CALL_KEYWORDS
+    return head.endswith((">", "*", "&"))
 
 
 def _is_php_method_call(masked_source: str, match: re.Match[str]) -> bool:
@@ -304,13 +343,21 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
         findings.append({"kind": kind, "severity": severity, "snippet": snippet, "line": lineno})
 
     is_php = file_path.lower().endswith(".php")
+    is_native = _is_native_source(file_path)
     for pattern, kind, severity in _CALL_PATTERNS:
         if kind == "exec_call" and not is_python:
             continue  # handled below, gated on child_process
         for match in pattern.finditer(masked_source):
-            if kind == "eval_call" and is_python and _is_python_method_eval(masked_source, match):
+            if is_python and _is_python_method_call(masked_source, match):
                 continue
             if is_php and kind == "eval_call" and _is_php_method_call(masked_source, match):
+                continue
+            # A compiled language has no eval of its own: a member call is an
+            # expression library's (``coeff.eval(t)``), a declaration is no call.
+            before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
+            if is_native and (
+                before.rstrip().endswith((".", "->")) or _is_native_declaration(before)
+            ):
                 continue
             add(kind, severity, match.start())
 
