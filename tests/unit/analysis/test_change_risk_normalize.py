@@ -7,6 +7,7 @@ import pytest
 from repowise.core.analysis.change_risk import (
     MIN_RANK_SAMPLE,
     RiskNormalizer,
+    ranks_before,
     review_priority_band,
     review_priority_classification,
 )
@@ -133,3 +134,30 @@ def test_review_priority_classification() -> None:
     assert review_priority_classification("moderate") == "Typical"
     assert review_priority_classification("high") == "Elevated"
     assert review_priority_classification(None) is None
+
+
+def test_ranks_before_reads_only_earlier_commits() -> None:
+    ranks = ranks_before([("a", 1.0), ("b", 3.0), ("c", 2.0), ("d", 3.0)], min_sample=1)
+
+    assert ranks["a"] == (None, None)  # nothing before the first commit
+    assert ranks["b"] == (100.0, "high")
+    assert ranks["c"] == (50.0, "moderate")  # above 1.0, below 3.0
+    # A tie with an earlier commit counts half, as RiskNormalizer ranks ties.
+    assert ranks["d"] == (pytest.approx(250 / 3), "high")
+
+
+def test_ranks_before_keeps_the_live_rank_floor() -> None:
+    history = [(str(i), float(i)) for i in range(MIN_RANK_SAMPLE + 1)]
+
+    ranks = ranks_before(history)
+
+    assert all(ranks[str(i)] == (None, None) for i in range(MIN_RANK_SAMPLE))
+    assert ranks[str(MIN_RANK_SAMPLE)] == (100.0, "high")
+
+
+def test_ranks_before_slides_its_window() -> None:
+    # With a window of two, the 9.0 three commits back no longer counts.
+    ranks = ranks_before([("a", 9.0), ("b", 1.0), ("c", 2.0), ("d", 3.0)], window=2, min_sample=1)
+
+    assert ranks["c"][0] == RiskNormalizer.from_scores([9.0, 1.0]).percentile(2.0)
+    assert ranks["d"] == (100.0, "high")

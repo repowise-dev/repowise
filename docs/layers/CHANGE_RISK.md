@@ -103,8 +103,9 @@ in every payload.
 
 ### What the sample is anchored to
 
-`repowise risk` samples recent commits live (`--baseline`, default 200). The web UI uses
-the indexed commit history.
+`repowise risk` samples recent commits live (`--baseline`, default 200). The Commits page
+ranks each indexed commit against the 200 indexed commits before it, and leaves one with
+fewer than 8 before it unranked, as a live change is.
 
 | Subject | Sample runs back from |
 |---|---|

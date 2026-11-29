@@ -16,7 +16,8 @@ re-bucket only for display.
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..risk_semantics import (
@@ -150,3 +151,37 @@ class RiskNormalizer:
         if score is None or self.count < min_sample:
             return None, None
         return self.percentile(score), self.priority(score)
+
+
+#: How many earlier commits a stored commit ranks against: the depth of a live
+#: change's baseline sample (``score_live_change``'s default ``baseline``), so a
+#: commit row and ``repowise risk <sha>`` rank against the same span of history.
+STORED_RANK_WINDOW = 200
+
+
+def ranks_before(
+    history: Sequence[tuple[str, float]],
+    *,
+    window: int = STORED_RANK_WINDOW,
+    min_sample: int = MIN_RANK_SAMPLE,
+) -> dict[str, tuple[float | None, str | None]]:
+    """Each stored commit's percentile and priority among the commits before it.
+
+    *history* is ``(sha, score)`` oldest first. A commit ranks against the
+    *window* scored commits that precede it, never itself or anything after it,
+    so its rank is fixed once it is indexed and does not move as later commits
+    land. Fewer than *min_sample* earlier commits leaves it unranked,
+    ``(None, None)``, by the same floor :meth:`RiskNormalizer.rank` applies to
+    a live change.
+
+    One sliding sorted window over the whole history, so ranking every stored
+    row costs about ``len(history) * window`` element moves.
+    """
+    ranks: dict[str, tuple[float | None, str | None]] = {}
+    earlier: list[float] = []  # sorted; the window before the current commit
+    for i, (sha, score) in enumerate(history):
+        ranks[sha] = RiskNormalizer(scores=earlier).rank(score, min_sample=min_sample)
+        insort(earlier, score)
+        if len(earlier) > window:
+            del earlier[bisect_left(earlier, history[i - window][1])]
+    return ranks
