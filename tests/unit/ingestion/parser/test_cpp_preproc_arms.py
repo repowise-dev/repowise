@@ -324,8 +324,31 @@ class TestSplitConstructs:
         assert arm in out
         assert len(out) == len(source)
 
-    def test_else_later_in_an_arm_is_not_a_split(self) -> None:
-        source = b"void f() {\n#ifdef X\n  if (a) g();\n  else h();\n#endif\n}\n"
+    def test_nested_groups_opening_on_else_all_lose_their_directives(self) -> None:
+        source = b"void f() {\n  if (a) g();\n#ifdef OUTER\n#ifdef INNER\n  else h();\n#endif\n#endif\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out
+        assert b"  else h();\n" in out
+
+    def test_dead_arm_opening_on_else_goes_whole(self) -> None:
+        source = b"void f() {\n  if (a) g();\n#if 0\n  else h();\n#endif\n  else k();\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out and b"h()" not in out
+        assert b"  else k();\n" in out and len(out) == len(source)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                b"void f() {\n#ifdef X\n  if (a) g();\n  else h();\n#endif\n}\n", id="else-later"
+            ),
+            pytest.param(
+                "void f() {\n#ifdef X\n  elseé();\n#endif\n}\n".encode(), id="utf8-identifier"
+            ),
+            pytest.param(b"void f() {\n#ifdef X\n  elsewhere();\n#endif\n}\n", id="identifier"),
+        ],
+    )
+    def test_code_not_opening_on_the_else_keyword_is_not_a_split(self, source: bytes) -> None:
         assert blank_unbalanced_preproc_arms(source, split_constructs=True) is source
 
     def test_split_group_with_a_rival_arm_is_untouched(self) -> None:

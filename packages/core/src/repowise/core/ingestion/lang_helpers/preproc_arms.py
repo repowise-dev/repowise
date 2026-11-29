@@ -67,7 +67,8 @@ _GROUP_OPEN_RE = re.compile(rb"^[ \t]*#[ \t]*if", re.MULTILINE)
 _CONSTRUCT_ENDS = frozenset(b';{}:"')
 _MACRO_ONLY_RE = re.compile(rb"[ \t]*[A-Z][A-Z0-9_]*(?:\(.*\))?")
 # An arm whose code opens on ``else`` continues an ``if`` from before the group.
-_ELSE_HEAD_RE = re.compile(rb"\s*else\b")
+# A UTF-8 byte continues an identifier (``elseé``), so ``\b`` alone is not enough.
+_ELSE_HEAD_RE = re.compile(rb"\s*else(?![\w\x80-\xff])")
 
 # One preprocessor logical line: continuation lines, a complete ``/* */``
 # comment and string literals stay inside it, so a brace in ``#define X {`` or
@@ -166,9 +167,11 @@ class _GroupScan:
         if self.split_constructs:
             gap = self.source[self.pos : match.start()].rstrip()
             if gap:
-                arm = self.stack[-1].arms[-1] if self.stack else None
-                if arm is not None and self.code_count == arm.code_mark:
-                    arm.splits = _ELSE_HEAD_RE.match(gap) is not None
+                if _ELSE_HEAD_RE.match(gap):
+                    # Every enclosing arm with no code yet opens on this ``else`` too.
+                    for group in self.stack:
+                        arm = group.arms[-1]
+                        arm.splits = arm.splits or self.code_count == arm.code_mark
                 self.code(self.pos + len(gap) - 1)
             self.pos = match.end()
         brace = match["brace"]
@@ -222,7 +225,11 @@ class _GroupScan:
         arms = self._drop_csharp_dead_arms(group.arms) if self.csharp else group.arms
         unbalanced = len(arms) > 1 and any(arm.delta for arm in arms)
         # A split with a rival arm stays: keeping one arm could drop the live one.
-        if unbalanced or (len(arms) == 1 and arms[0].splits):
+        if len(arms) == 1 and arms[0].splits and _DEAD_ARM_RE.match(arms[0].head):
+            # ``#if 0`` around a split: the code never compiles, so it goes too.
+            self._drop_all_but(group, None)
+            contribution = 0
+        elif unbalanced or (len(arms) == 1 and arms[0].splits):
             keep = next((arm for arm in arms if not _DEAD_ARM_RE.match(arm.head)), arms[0])
             self._drop_all_but(group, keep)
             contribution = keep.delta
@@ -240,7 +247,7 @@ class _GroupScan:
                 live.append(arm)
         return live
 
-    def _drop_all_but(self, group: _Group, keep: _Arm) -> None:
+    def _drop_all_but(self, group: _Group, keep: _Arm | None) -> None:
         self.blank.extend(group.directives)
         for arm in group.arms:
             if arm is not keep:
