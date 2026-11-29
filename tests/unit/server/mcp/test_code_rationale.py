@@ -129,6 +129,35 @@ def test_mine_path_mode_skips_a_license_header(tmp_path):
     assert out[0]["comment"].startswith("We debounce at 200ms")
 
 
+def test_mine_skips_a_license_split_by_a_blank_line(tmp_path):
+    src = (
+        "// Copyright (c) 2009 Example Author\n"
+        "\n"
+        "// This software is provided 'as-is', without any express or implied warranty.\n"
+        "// The origin of this software must not be misrepresented.\n"
+        "\n"
+        "// Cached because the lookup walks every tile otherwise.\n"
+        "int cache = 0;\n"
+    )
+    _write(tmp_path, "tile.cpp", src)
+    out = mine_rationale(str(tmp_path), ["tile.cpp"], None)
+    assert [r["comment"] for r in out] == ["Cached because the lookup walks every tile otherwise."]
+
+
+def test_mine_keeps_a_comment_naming_a_copyright_below_the_head(tmp_path):
+    src = (
+        "#!/usr/bin/env python3\n"
+        "# We invoke Python through env because this runs inside virtual environments.\n"
+        "import os\n"
+        "# Keep the copyright notice because exported files lose their metadata.\n"
+        "def export(): pass\n"
+    )
+    _write(tmp_path, "export.py", src)
+    comments = " ".join(r["comment"] for r in mine_rationale(str(tmp_path), ["export.py"], None))
+    assert "virtual environments" in comments
+    assert "Keep the copyright notice" in comments
+
+
 def test_mine_drops_non_rationale_comments_under_query(tmp_path):
     _write(tmp_path, "mod.ts", TS_SOURCE)
     out = mine_rationale(str(tmp_path), ["mod.ts"], "debounce rate limit")

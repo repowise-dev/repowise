@@ -36,6 +36,7 @@ __all__ = [
     "has_causal_marker",
     "has_rationale_marker",
     "is_license_or_boilerplate",
+    "is_license_text",
     "looks_like_commented_out_code",
     "marker_strength",
 ]
@@ -239,6 +240,10 @@ _LICENSE_RE = re.compile(
         | apache\ license
         | bsd\ license
         | this\ (file|software|program)\ is\ (free\ software|distributed)
+        # zlib and MIT warranty text, which a header can split from its
+        # copyright line by a blank line.
+        | provided\ ['"]?as[-\ ]is
+        | express\ or\ implied\ warranty
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -501,6 +506,11 @@ def marker_strength(text: str) -> int:
     comments so the strongest survive the per-file cap."""
     low = text.lower()
     return sum(1 for m in RATIONALE_MARKERS if m in low)
+
+
+def is_license_text(text: str) -> bool:
+    """True for license, copyright and SPDX text, without the preamble check."""
+    return bool(_LICENSE_RE.search(text))
 
 
 def is_license_or_boilerplate(text: str) -> bool:

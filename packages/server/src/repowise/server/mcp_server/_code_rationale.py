@@ -41,7 +41,7 @@ from typing import Any
 from repowise.core.analysis.decisions.rationale_comments import (
     RATIONALE_MARKERS,
     extract_comment_blocks,
-    is_license_or_boilerplate,
+    is_license_text,
 )
 from repowise.core.analysis.decisions.rationale_harvest import (
     harvest_repo_rationale,
@@ -326,6 +326,14 @@ def _truncate_block(comment: str) -> str:
     return comment
 
 
+_COMMENT_LEADS = ("//", "#", "/*", "*", "--", ";")
+
+
+def _not_code(line: str) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith(_COMMENT_LEADS)
+
+
 def _file_blocks(
     root: Path, path: str, idents: set[str], numbers: list[str]
 ) -> list[tuple[str, int, int, str, frozenset[str], frozenset[str]]]:
@@ -341,11 +349,19 @@ def _file_blocks(
         return []
     lines = text.splitlines()
     out = []
+    head = True
+    prev_end = 0
     for block in found:
         start, end, comment = block.start_line, block.end_line, block.text
+        # The file head: comment blocks with only blank lines or comment rules
+        # (``// -----``, which end a block without starting code) before them.
+        head = head and all(_not_code(ln) for ln in lines[prev_end : start - 1])
+        prev_end = max(prev_end, end)
         # A license header carries "must not" and "otherwise", so in path mode,
         # where a marker is enough, it led every file that opens with one.
-        if is_license_or_boilerplate(comment):
+        # Only the head is checked: a comment further down that names a
+        # copyright is about the code beside it.
+        if head and is_license_text(comment):
             continue
         low = comment.lower()
         own = word_set(comment) | {_number_term(n) for n in numbers if _number_in_text(n, low)}
