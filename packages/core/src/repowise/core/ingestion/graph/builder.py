@@ -750,6 +750,7 @@ class GraphBuilder(
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
         )
+        self._seeded_pairings = None  # read once: the next build seeds again or resolves
 
         # --- Pascal property -> the read/write methods it runs ---
         self._resolve_pascal_property_accessors()

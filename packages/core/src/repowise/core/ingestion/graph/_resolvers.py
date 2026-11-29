@@ -680,9 +680,9 @@ class ResolveMixin:
         the build already made, so the call resolver does not make another;
         *rails_index* is the Zeitwerk index, on the same terms.
         """
-        idle = scope is not None and not scope and not registrations
-        if idle and self._seeded_pairings is not None:
-            self._skip_call_resolution(scope)
+        sites = self._registration_sites() if registrations else None
+        if scope is not None and not scope and not sites and self._seeded_pairings is not None:
+            self._skip_call_resolution(scope, registrations)
             return
 
         from ..call_resolver import CallResolver
@@ -810,16 +810,17 @@ class ResolveMixin:
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
-            self._add_registration_edges(resolver)
+            self._add_registration_edges(resolver, sites or [])
 
-    def _skip_call_resolution(self, scope: frozenset[str]) -> None:
+    def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
         """Finish the call pass of a patch that re-resolves no file, without a resolver.
 
         The resolver's index over every symbol is the pass's cost, and here it
-        would answer no call site. Its one whole-repo output, the declaration
-        pairing, reads only the parses and the import targets, which an empty
-        scope leaves as the snapshot's: so the snapshot's stamps are the ones
-        it would make. A refreshing patch never comes here.
+        would answer no call site and no registration. Its one whole-repo
+        output, the declaration pairing, reads only the parses and the import
+        targets, which a patch that re-resolves and removes no file leaves as
+        the snapshot's (the seed keeps no stamps when it drops files): so the
+        snapshot's stamps are the ones it would make.
         """
         assert self._seeded_pairings is not None
         for decl_id, def_id in self._seeded_pairings.items():
@@ -828,6 +829,8 @@ class ResolveMixin:
         self.external_call_sites, self.external_call_scope = {}, scope
         self.external_calls_complete = True
         log.info("Call edges resolved", total=0, non_invoking=0, resolver="skipped")
+        if registrations:
+            log.info("Registration edges resolved", total=0)
 
     def _add_reference_edges(self, resolver: Any, scope: frozenset[str] | None = None) -> None:
         """Emit ``references`` edges for functions named but never called.
@@ -925,27 +928,40 @@ class ResolveMixin:
         )
         return 1
 
-    def _add_registration_edges(self, resolver: Any) -> None:
-        """Link each registering decorator to the functions it decorates.
-
-        The decorated function is reached through the registry, never by name.
-        A mention, not a call: running the decorator does not run the function.
-        """
-        registrar_ids = {
+    def _registrar_ids(self) -> set[str]:
+        return {
             make_symbol_id(path, name)
             for path, parsed in self._parsed_files.items()
             for name in parsed.registrars
         }
+
+    def _registration_sites(self) -> list[tuple[str, list[CallSite]]]:
+        """``(file, decorator sites)`` that may name a registrar, empty when none can."""
+        registrar_ids = self._registrar_ids()
         if not registrar_ids:
-            return
+            return []
         names = {node_id.rsplit("::", 1)[1] for node_id in registrar_ids}
-        total = 0
+        found = []
         for path, parsed in self._parsed_files.items():
             sites = _decorator_sites(parsed, names)
-            if not sites:
-                continue
+            if sites:
+                found.append((path, sites))
+        return found
+
+    def _add_registration_edges(
+        self, resolver: Any, sites: list[tuple[str, list[CallSite]]]
+    ) -> None:
+        """Link each registering decorator to the functions it decorates.
+
+        The decorated function is reached through the registry, never by name.
+        A mention, not a call: running the decorator does not run the function.
+        *sites* are :meth:`_registration_sites`.
+        """
+        registrar_ids = self._registrar_ids() if sites else set()
+        total = 0
+        for path, file_sites in sites:
             resolved = resolve_contained(
-                self.resolve_failures, "registrations", path, resolver.resolve_file, path, sites
+                self.resolve_failures, "registrations", path, resolver.resolve_file, path, file_sites
             )
             for rc in resolved or ():
                 if rc.confidence < _MIN_REFERENCE_CONFIDENCE or rc.callee_id not in registrar_ids:

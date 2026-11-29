@@ -150,6 +150,37 @@ def _package(**changes: Any) -> str:
     return json.dumps({**_PACKAGE, **changes}, indent=2) + "\n"
 
 
+_REGISTRARS = {
+    "tool/registry.py": "_HANDLERS = []\ndef register(fn):\n    _HANDLERS.append(fn)\n    return fn\n",
+    "tool/handlers.py": "from tool.registry import register\n\n@register\ndef handle():\n    return 1\n",
+}
+
+
+@pytest.mark.parametrize("registrars", [False, True], ids=["no-registrar", "registrar"])
+def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registrars: bool
+) -> None:
+    """A cleared config edit re-resolves no file; only registrations need the resolver then."""
+    import repowise.core.ingestion.call_resolver as call_resolver
+
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **(_REGISTRARS if registrars else {})})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    built: list[bool] = []
+    real = call_resolver.CallResolver
+    monkeypatch.setattr(
+        call_resolver, "CallResolver", lambda *a, **k: built.append(True) or real(*a, **k)
+    )
+
+    patched = _update(tree, seed, {"requirements.txt": "httpx==0.2\n"})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ()
+    assert patched.patch_plan.refresh
+    assert bool(built) is registrars
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
 @pytest.mark.parametrize(
     "edits",
     [

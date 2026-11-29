@@ -136,7 +136,8 @@ class ScopedBuildMixin:
         graph = self._graph
         rescoped = set(scope)
         nodes = list(snapshot.get("nodes", ()))
-        self._seeded_pairings = {
+        # A dropped file can take a paired definition with it, so its patch pairs afresh.
+        self._seeded_pairings = None if drop_paths else {
             node: attrs["defined_by"] for node, attrs in nodes if "defined_by" in attrs
         }
         dropped = _seed_nodes(graph, nodes, set(drop_paths), rescoped)
