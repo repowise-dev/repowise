@@ -197,6 +197,18 @@ def runs_module_callbacks(language: str | None) -> bool:
     return dialect is not None and bool(dialect.callback_callees)
 
 
+def is_case_macro(name: str, language: str | None) -> bool:
+    """Whether graph symbol *name* is a case macro the grammar read as a function
+    (GoogleTest's ``TEST(Suite, Name) { ... }`` parses as a function ``TEST``).
+
+    Only the macro's own upper-case spelling counts, so a JS helper named
+    ``test`` is not one. An overload suffix (``TEST#2(...)``) is ignored.
+    """
+    dialect = TEST_CASE_DIALECTS.get(language or "")
+    base = name.split("#", 1)[0]
+    return dialect is not None and base.isupper() and base.lower() in dialect.callback_callees
+
+
 def is_test_case(fn_node: Node, name: str, language: str) -> bool:
     """True when *fn_node* is a test case the language's runner would collect."""
     dialect = TEST_CASE_DIALECTS.get(language)

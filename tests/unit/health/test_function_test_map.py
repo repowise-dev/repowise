@@ -51,6 +51,10 @@ def test_only_collected_tests_are_selectors() -> None:
     # helper in the test file is walked through, never quoted.
     assert runnable_selector("tests/parser_test.cpp::__module__") == "tests/parser_test.cpp"
     assert runnable_selector("tests/parser_test.cpp::RunCase") is None
+    # GoogleTest's ``TEST(Suite, Name) { ... }`` parses as a function named ``TEST``.
+    assert runnable_selector("tests/parser_test.cpp::TEST") == "tests/parser_test.cpp"
+    assert runnable_selector("tests/parser_test.cpp::TEST_F#2(Fix,Two)") == "tests/parser_test.cpp"
+    assert runnable_selector("src/a.test.ts::test") is None
 
 
 def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> None:

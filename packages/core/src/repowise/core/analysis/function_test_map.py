@@ -36,6 +36,7 @@ from pathlib import PurePosixPath
 
 from repowise.core.analysis.execution_graph import ExecutionGraphIndex
 from repowise.core.analysis.health.complexity.test_case import (
+    is_case_macro,
     runs_module_callbacks,
     test_case_by_name,
 )
@@ -96,7 +97,7 @@ def runnable_selector(symbol_id: str) -> str | None:
         return None
     language = _language(path)
     name = rest.rsplit("::", 1)[-1]
-    if name == _MODULE:
+    if name == _MODULE or is_case_macro(name, language):
         return path if runs_module_callbacks(language) else None
     return symbol_id if test_case_by_name(name, language) else None
 
