@@ -155,7 +155,7 @@ async def persist_ingestion(
     parsed_paths: set[str] = set()
     for pf in result.parsed_files:
         path = pf.file_info.path
-        if path:
+        if path and not getattr(pf, "grammar_missing", False):
             parsed_paths.add(path)
         for sym in pf.symbols:
             if not getattr(sym, "file_path", None):

@@ -200,4 +200,12 @@ async def test_full_reindex_prunes_removed_symbols_and_preserves_unparsed_files(
     await async_session.commit()
     assert await _symbol_row(async_session, repo.id, "a.hpp::Keep") is None
     assert await _symbol_row(async_session, repo.id, "b.hpp::Stay") is not None
+
+    # A grammar-missing placeholder must not wipe stored symbols for that file.
+    missing_b = [pf for pf in _parse(tmp_path) if pf.file_info.path == "b.hpp"]
+    missing_b[0].symbols = []
+    missing_b[0].grammar_missing = True
+    await persist_ingestion(_view(missing_b), async_session, repo.id)
+    await async_session.commit()
+    assert await _symbol_row(async_session, repo.id, "b.hpp::Stay") is not None
     assert await prune_absent_symbol_rows(async_session, repo.id, set(), set()) == 0
