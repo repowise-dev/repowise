@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from repowise.core.ingestion.framework_edges.native_bridges import _jni_mangle
+from repowise.core.ingestion.framework_edges.native_bridges import _jni_mangle, _param_token
 from repowise.core.pipeline.incremental import build_repo_graph
 
 _NATIVE_INVOKE = """\
@@ -175,6 +175,81 @@ def test_jni_natives_bind_by_spec_mangling(tmp_path: Path) -> None:
 )
 def test_jni_mangle_follows_the_spec(name: str, mangled: str) -> None:
     assert _jni_mangle(name) == mangled
+
+
+@pytest.mark.parametrize(
+    ("param", "kotlin", "token"),
+    [
+        ("long n", False, "J"),
+        ("Long n", False, "Long"),
+        ("final @NonNull String[] names", False, "[String"),
+        ("String ...names", False, "[String"),
+        ("int values[]", False, "[I"),
+        ("n: Int", True, "I"),
+        ("n: Int?", True, "Integer"),
+        ("values: Array<Int>", True, "[Integer"),
+        ("values: Array<out Any>", True, "[Object"),
+        ("values: IntArray", True, "[I"),
+        ("vararg values: Int", True, "[I"),
+    ],
+)
+def test_overload_keys_read_parameters_as_the_compiler_erases_them(
+    param: str, kotlin: bool, token: str
+) -> None:
+    assert _param_token(param, kotlin) == token
+
+
+def test_jni_signed_exports_bind_only_their_own_overload(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "src/org/demo/Codec.java": (
+                "package org.demo;\n"
+                "public class Codec {\n"
+                "    public native int run(int n);\n"
+                "    public native int run(String s);\n"
+                "    public static native void _reset();\n"
+                "}\n"
+            ),
+            "jni/codec.cpp": (
+                'extern "C" {\n'
+                "int Java_org_demo_Codec_run__I(void* env, void* self, int n) { return n; }\n"
+                "void Java_org_demo_Codec__1reset(void* env, void* cls) {}\n"
+                "}\n"
+            ),
+        },
+    )
+    graph = _build(tmp_path).graph()
+    assert set(_bridges(graph)) == {
+        ("src/org/demo/Codec.java::Codec::run#1(int)", "jni/codec.cpp::Java_org_demo_Codec_run__I"),
+        ("src/org/demo/Codec.java::Codec::_reset", "jni/codec.cpp::Java_org_demo_Codec__1reset"),
+    }
+
+
+def test_pinvoke_reads_a_same_file_library_constant_and_skips_internal_linkage(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "managed/Os.cs": (
+                "using System.Runtime.InteropServices;\n"
+                "static class Os {\n"
+                '  const string Kernel = "kernel32.dll";\n'
+                "  [DllImport(Kernel)] public static extern uint GetTickCount();\n"
+                '  [DllImport("engine_native", EntryPoint = @"enTick")] public static extern uint Tick();\n'
+                '  [DllImport("engine_native")] public static extern int enHidden();\n'
+                "}\n"
+            ),
+            "native/os_shim.cpp": (
+                'extern "C" unsigned GetTickCount() { return 0; }\n'
+                'extern "C" unsigned enTick() { return 1; }\n'
+                "static int enHidden() { return 2; }\n"
+            ),
+        },
+    )
+    graph = _build(tmp_path).graph()
+    assert set(_bridges(graph)) == {("managed/Os.cs::Os::Tick", "native/os_shim.cpp::enTick")}
 
 
 def _seed_rows(builder: Any) -> dict[str, list]:

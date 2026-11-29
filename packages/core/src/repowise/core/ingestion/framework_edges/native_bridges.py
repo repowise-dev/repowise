@@ -56,21 +56,21 @@ class BridgeSpec:
 
 # One bracket may hold several attributes: ``[DllImport("x"), SuppressGCTransition]``.
 _INTEROP_ATTR_RE = re.compile(
-    r"(?:^|[,\s])(?:[\w.]*\.)?(?:DllImport|LibraryImport)(?:Attribute)?\s*\("
+    r"(?:^|[,\s])(?:[\w.:]*[.:])?(?:DllImport|LibraryImport)(?:Attribute)?\s*\("
 )
 _ENTRY_POINT_RE = re.compile(r"\bEntryPoint\s*=\s*(?P<value>[^,)]+)")
-_LIBRARY_ARG_RE = re.compile(r'^\s*@?"(?P<lib>[^"]*)"')
+_LIBRARY_ARG_RE = re.compile(r'^\s*(?:@?"(?P<lib>[^"]*)"|(?:[\w.]*\.)?(?P<const>\w+)\s*(?:[,)]|$))')
 # Operating-system libraries: a repo function of the same name is never what
 # the declaration loads.
 _SYSTEM_LIBRARIES = frozenset(
     {
         "advapi32", "bcrypt", "comctl32", "comdlg32", "crypt32", "d3d11", "d3d12",
-        "d3dcompiler_47", "dbghelp", "dwmapi", "dxgi", "gdi32", "hid", "imm32",
+        "d3dcompiler_47", "dbghelp", "dwmapi", "dxgi", "gdi32", "imm32",
         "kernel32", "kernelbase", "msvcrt", "ntdll", "ole32", "oleaut32", "opengl32",
         "psapi", "secur32", "setupapi", "shcore", "shell32", "ucrtbase", "user32",
-        "uxtheme", "version", "winhttp", "wininet", "winmm", "ws2_32", "xinput1_4",
-        "c", "dl", "m", "pthread", "rt", "system", "objc", "gl", "egl", "x11",
-        "android", "log", "corefoundation", "foundation", "uikit", "appkit",
+        "uxtheme", "winhttp", "wininet", "winmm", "ws2_32", "xinput1_4",
+        "c", "dl", "m", "pthread", "system", "objc", "x11",
+        "android", "corefoundation", "uikit", "appkit",
     }
 )  # fmt: skip
 
@@ -82,8 +82,24 @@ def _library_stem(literal: str) -> str:
     return stem[3:] if stem.startswith("lib") and len(stem) > 3 else stem
 
 
+def _library_literal(args: str, text: Callable[[], str]) -> str | None:
+    """The library a declaration loads: its string literal, or a same-file string constant."""
+    match = _LIBRARY_ARG_RE.match(args)
+    if match is None or match["lib"] is not None:
+        return match["lib"] if match else None
+    # Ceiling: a constant declared in another file stays unknown and is matched by name.
+    const = re.search(rf'\bconst\s+string\s+{match["const"]}\s*=\s*@?"([^"]*)"', text())
+    return const[1] if const else None
+
+
+def _is_system_library(literal: str | None) -> bool:
+    return literal is not None and (
+        _library_stem(literal) in _SYSTEM_LIBRARIES or literal.lower().startswith("api-ms-win-")
+    )
+
+
 def _pinvoke_import_keys(
-    sym: Symbol, _parsed: ParsedFile, _text: Callable[[], str]
+    sym: Symbol, _parsed: ParsedFile, text: Callable[[], str]
 ) -> tuple[str, ...]:
     if sym.kind != "method":
         return ()
@@ -92,18 +108,15 @@ def _pinvoke_import_keys(
         if match is None:
             continue
         args = _balanced_args(decorator, match.end())
-        library = _LIBRARY_ARG_RE.match(args)
-        if library is not None and (
-            _library_stem(library["lib"]) in _SYSTEM_LIBRARIES
-            or library["lib"].lower().startswith("api-ms-win-")
-        ):
+        if _is_system_library(_library_literal(args, text)):
             return ()
         entry = _ENTRY_POINT_RE.search(args)
         if entry is None:
             return (sym.name,)
         # An entry point given by a constant or an ordinal names no function here.
         value = entry["value"].strip()
-        return (value[1:-1],) if re.fullmatch(r'"[A-Za-z_]\w*"', value) else ()
+        literal = re.fullmatch(r'@?"([A-Za-z_]\w*)"', value)
+        return (literal[1],) if literal else ()
     return ()
 
 
@@ -118,22 +131,25 @@ def _balanced_args(text: str, start: int) -> str:
 
 
 def _c_function_keys(sym: Symbol) -> tuple[str, ...]:
-    if sym.kind != "function" or sym.is_declaration:
+    # A ``static`` function (``private``) has internal linkage: no loader can bind it.
+    if sym.kind != "function" or sym.is_declaration or sym.visibility == "private":
         return ()
     return (sym.name,)
 
 
 # --- JNI -------------------------------------------------------------------
 
-_JNI_PRIMITIVES = {
+_JAVA_PRIMITIVES = {
     "boolean": "Z", "byte": "B", "char": "C", "short": "S",
     "int": "I", "long": "J", "float": "F", "double": "D",
-    "Boolean": "Z", "Byte": "B", "Char": "C", "Short": "S",
-    "Int": "I", "Long": "J", "Float": "F", "Double": "D",
 }  # fmt: skip
-_KOTLIN_PRIMITIVE_ARRAYS = {
-    f"{name}Array": f"[{code}" for name, code in _JNI_PRIMITIVES.items() if name[0].isupper()
-}
+_KOTLIN_PRIMITIVES = {name.capitalize(): code for name, code in _JAVA_PRIMITIVES.items()}
+_KOTLIN_PRIMITIVE_ARRAYS = {f"{name}Array": f"[{code}" for name, code in _KOTLIN_PRIMITIVES.items()}
+# The class a nullable or generic Kotlin primitive boxes to, where its name differs.
+_KOTLIN_BOXED = {"Int": "Integer", "Char": "Character", "Any": "Object"}
+# The overload signature starts with a type descriptor (``[A-Z]``, ``_3`` for an
+# array, or nothing); ``__`` before ``1`` or ``0`` is a name's own escaped ``_``.
+_JNI_SIGNATURE_SPLIT_RE = re.compile(r"__(?=[A-Z]|_3|$)")
 
 
 def _jni_mangle(text: str) -> str:
@@ -201,7 +217,7 @@ def _split_params(params: str) -> list[str]:
     for i, ch in enumerate(params):
         if ch in "<([":
             depth += 1
-        elif ch in ">)]":
+        elif ch in ">)]" and params[i - 1 : i + 1] != "->":
             depth -= 1
         elif ch == "," and depth == 0:
             parts.append(params[start:i])
@@ -210,23 +226,36 @@ def _split_params(params: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _simple_name(written: str) -> str:
+    return re.sub(r"<.*>", "", written).strip().rsplit(".", 1)[-1]
+
+
+def _kotlin_token(written: str, boxed: bool = False) -> str:
+    written = written.strip()
+    nullable = written.endswith("?")
+    written = written.rstrip("?")
+    if written.startswith("Array<"):
+        element = re.sub(r"^(?:out|in)\s+", "", written[6:-1].strip())
+        return "[" + _kotlin_token(element, boxed=True)
+    if written in _KOTLIN_PRIMITIVE_ARRAYS:
+        return _KOTLIN_PRIMITIVE_ARRAYS[written]
+    base = _simple_name(written)
+    if base in _KOTLIN_PRIMITIVES and not (boxed or nullable):
+        return _KOTLIN_PRIMITIVES[base]
+    return _KOTLIN_BOXED.get(base, base)
+
+
 def _param_token(param: str, kotlin: bool) -> str:
     if kotlin:
-        written = param.split(":", 1)[-1].strip().rstrip("?")
-        if written.startswith("Array<"):
-            element = re.sub(r"^(?:out|in)\s+", "", written[6:-1].strip())
-            return "[" + _param_token("_: " + element, True)
-        if written in _KOTLIN_PRIMITIVE_ARRAYS:
-            return _KOTLIN_PRIMITIVE_ARRAYS[written]
-    else:
-        written = re.sub(r"@\w+(\([^)]*\))?|\bfinal\b", "", param).strip()
-        written = written.rsplit(None, 1)[0] if " " in written else written
-        written = written.replace("...", "[]")
-    dims = written.count("[]")
-    base = re.sub(r"<.*>", "", written.replace("[]", "")).strip().rsplit(".", 1)[-1]
-    if kotlin and base == "Any":
-        base = "Object"
-    return "[" * dims + _JNI_PRIMITIVES.get(base, base)
+        name, _, written = param.partition(":")
+        token = _kotlin_token(written)
+        # ``vararg x: Int`` compiles to an ``IntArray``, ``vararg x: Foo`` to a ``Foo[]``.
+        return "[" + token if re.search(r"\bvararg\b", name) else token
+    written = re.sub(r"@\w+(\([^)]*\))?|\bfinal\b", "", param).strip()
+    dims = written.count("[]") + written.count("...")
+    written = re.sub(r"\[\]|\.\.\.", " ", written).strip()
+    base = _simple_name(written.rsplit(None, 1)[0] if " " in written else written)
+    return "[" * dims + _JAVA_PRIMITIVES.get(base, base)
 
 
 def _owner_chain(sym: Symbol, parsed: ParsedFile) -> list[str] | None:
@@ -258,7 +287,8 @@ def _jni_import_keys(sym: Symbol, parsed: ParsedFile, text: Callable[[], str]) -
     package = _PACKAGE_RE.search(text())
     owner = (package[1] + "." if package else "") + "$".join(chain)
     short = f"Java_{_jni_mangle(owner)}_{_jni_mangle(sym.name)}"
-    params = sym.signature.partition("(")[2].rpartition(")")[0]
+    open_paren = sym.signature.find("(")
+    params = _balanced_args(sym.signature, open_paren + 1) if open_paren >= 0 else ""
     tokens = [_param_token(p, kotlin) for p in _split_params(params)]
     return (f"{short}({','.join(tokens)})", short)
 
@@ -266,11 +296,12 @@ def _jni_import_keys(sym: Symbol, parsed: ParsedFile, text: Callable[[], str]) -
 def _jni_export_keys(sym: Symbol) -> tuple[str, ...]:
     if not sym.name.startswith("Java_") or not _c_function_keys(sym):
         return ()
-    # ``__`` only ever separates the overload signature: a name's own ``_`` is ``_1``.
-    short, _, signature = sym.name.partition("__")
-    if not signature:
-        return (short,)
-    return (f"{short}({','.join(_descriptor_tokens(_jni_unmangle(signature)))})", short)
+    split = _JNI_SIGNATURE_SPLIT_RE.search(sym.name)
+    if split is None:
+        return (sym.name,)
+    # A signed export answers its own overload only: the JVM never looks it up by the bare name.
+    short, signature = sym.name[: split.start()], sym.name[split.end() :]
+    return (f"{short}({','.join(_descriptor_tokens(_jni_unmangle(signature)))})",)
 
 
 PINVOKE = BridgeSpec(
