@@ -529,8 +529,19 @@ def _include_reach_refusal(graph_builder: Any, seed_edges: Any) -> str | None:
     """
     from .include_reach import include_reach_refusal
 
+    parsed_files, sources = graph_builder._parsed_files, graph_builder._source_map
+
+    def text_of(path: str) -> str | None:
+        data = sources.get(path)
+        if data is not None:
+            return data.decode("utf-8", errors="ignore")
+        try:
+            return Path(parsed_files[path].file_info.abs_path).read_text(encoding="utf-8", errors="ignore")
+        except (KeyError, OSError):
+            return None
+
     try:
-        return include_reach_refusal(graph_builder._graph, seed_edges, graph_builder._parsed_files)
+        return include_reach_refusal(graph_builder._graph, seed_edges, parsed_files, text_of)
     except Exception as exc:
         logger.warning("graph_patch_reach_check_failed", error=str(exc))
         return f"include reach check failed: {exc}"

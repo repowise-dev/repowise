@@ -1609,6 +1609,41 @@ def test_a_definition_unit_that_starts_including_the_declaration_moves_another_f
     _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
 
 
+def test_a_definition_unit_whose_includes_move_retypes_another_files_auto_local(
+    tmp_path: Path,
+) -> None:
+    """``auto value = make(1)`` reads ``make``'s return type where it is defined.
+
+    There the alias ``Result`` ends on ``Widget`` only while ``widget.hpp`` is
+    a direct include; kept, the patch would leave ``main.cpp``'s typed call.
+    """
+    tree = tmp_path / "retype"
+    factory = (
+        '#include "api.hpp"\n#include "widget.hpp"\n'
+        "using Result = Widget;\nResult make(int n) { return {}; }\n"
+    )
+    files = {
+        "widget.hpp": (
+            "#pragma once\nstruct Widget { int work() { return 1; } };\n"
+            "struct Rival { int work() { return 2; } };\n"
+        ),
+        "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
+        "bridge.hpp": '#pragma once\n#include "widget.hpp"\n',
+        "factory.cpp": factory,
+        "main.cpp": '#include "api.hpp"\nint run() {\n  auto value = make(1);\n  return value.work();\n}\n',
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert ("main.cpp::run", "widget.hpp::Widget::work") in {(u, v) for u, v, _ in seed["edges"]}
+    (tree / "factory.cpp").write_text(factory.replace('"widget.hpp"', '"bridge.hpp"'))
+
+    patched = _patched(tree, seed)
+
+    reason = "factory.cpp: a file its includes reach can change a type it names for other files"
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
+
+
 def test_a_cpp_name_reaches_another_language_through_the_sites_that_name_it(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:

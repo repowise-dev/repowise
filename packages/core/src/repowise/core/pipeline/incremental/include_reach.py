@@ -19,16 +19,22 @@ and the patch is refused when one of them could move:
   (``_defining_set``) or not (``_signature_candidates``), and a call anywhere
   to the declaration lands on that definition. So a file entering or leaving
   the reach that declares a ``(parent, name)`` this file defines refuses.
-- A C++ class's bases bind through its own file's includes and are filtered
-  by that file's reach (``_cpp_followed_parents``); an inherited-member call
-  in any file walks them. So a class here whose base is named by a symbol of
-  a file entering or leaving the reach, or resolved into such a file, refuses.
+- A C++ class's bases are filtered by its own file's reach
+  (``_cpp_followed_parents``); an inherited-member call in any file walks
+  them. So a class here whose resolved base lives in such a file refuses.
+- A name this file spells for others is resolved in this file's context: the
+  return type of a function it defines, read for ``auto x = f()`` and chained
+  calls anywhere (``_written_returned_class``), and a field or base type of a
+  class it defines, read by chain hops and heritage. That lookup reads the
+  file's direct includes (alias sites, chain ends) and its reach. So such a
+  name declared by a file entering or leaving the reach, or bound as an alias
+  here, in a file it includes directly or in one that moved, refuses.
 
-Every other reader (receiver typing, alias chains, free-function rivals, the
-import-merged name views, heritage binding) is keyed by the file being
-resolved or a file it reaches. Ceiling: the narrowing is only as complete as
-this list; a resolver step that reads the reach of a file the caller does not
-reach must add its test here.
+Every other reader (receiver typing at the caller, alias chains from the
+caller, free-function rivals, the import-merged name views) is keyed by the
+file being resolved or a file it reaches. Ceiling: the narrowing is only as
+complete as this list; a resolver step that reads the context of a file the
+caller does not reach must add its test here.
 
 A file the update added has no earlier reach; it is re-resolved in full, and a
 file that starts to include it shows up as a changed reach of its own.
@@ -36,11 +42,65 @@ file that starts to include it shows up as a changed reach of its own.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+import re
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
+_FUNCTION_KINDS = frozenset({"function", "method"})
+# Type symbols whose body (fields, bases, alias targets) other files' chain
+# hops and heritage read in the declaring file's context.
+_CONTEXT_TYPE_KINDS = frozenset({"class", "struct", "union", "enum", "interface", "type_alias"})
+# Words that never name a repository type, kept out of the name test.
+_BUILTIN_WORDS = frozenset(
+    [
+        "auto",
+        "bool",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "const",
+        "constexpr",
+        "double",
+        "enum",
+        "explicit",
+        "float",
+        "inline",
+        "int",
+        "long",
+        "mutable",
+        "noexcept",
+        "operator",
+        "override",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "short",
+        "signed",
+        "static",
+        "struct",
+        "template",
+        "typename",
+        "union",
+        "unsigned",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+        "class",
+        "final",
+    ]
+)
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_USING_ALIAS = re.compile(r"\busing\s+([A-Za-z_]\w*)\s*=")
+# A ``typedef`` up to its semicolon, one level of braces deep; every word in it
+# counts, since the alias may sit after a struct body or inside ``(*name)``.
+_TYPEDEF = re.compile(r"\btypedef\b(?:[^;{}]|\{[^{}]*\})*;")
+
+TextOf = Callable[[str], "str | None"]
 
 
 def _carries_reach(attrs: Mapping[str, Any]) -> bool:
@@ -108,35 +168,81 @@ def _pairing_moves(parsed: Any, moved: Collection[str], parsed_files: Mapping[st
     )
 
 
-def _bases_move(
-    parsed: Any, moved: Collection[str], parsed_files: Mapping[str, Any], resolved: Collection[str]
-) -> bool:
-    """Can a base of a class in *parsed* bind or be followed differently through *moved*?
+def _context_names(parsed: Any, text: str | None) -> set[str] | None:
+    """The names other files' sites may resolve in *parsed*'s own context.
 
-    *resolved* are the bases its classes resolved to, before and after.
+    ``None`` when they cannot be told: an ``auto`` return reads the trailing
+    type off the text, and a class body needs the text at all.
     """
-    if not parsed.heritage:
-        return False
-    if any(_file_of(base) in moved for base in resolved):
-        return True
+    from repowise.core.ingestion.return_types import declared_return_type
     from repowise.core.ingestion.type_names import bare_type_name
 
-    named = {bare_type_name(r.parent_name) for r in parsed.heritage}
-    return any(s.name in named for path in moved for s in parsed_files[path].symbols)
+    names = {bare_type_name(r.parent_name) for r in parsed.heritage}
+    lines = None if text is None else text.splitlines()
+    for symbol in parsed.symbols:
+        if symbol.is_declaration:
+            continue
+        if symbol.kind in _FUNCTION_KINDS:
+            written = declared_return_type(symbol.signature or "") or ""
+            if written == "auto":
+                return None
+            names.add(written)
+        elif symbol.kind in _CONTEXT_TYPE_KINDS:
+            if lines is None:
+                return None
+            names.update(
+                _IDENTIFIER.findall("\n".join(lines[symbol.start_line - 1 : symbol.end_line]))
+            )
+    return {name for name in names if name.isidentifier() and name not in _BUILTIN_WORDS}
+
+
+def _aliases_in(text: str) -> set[str]:
+    """Every word a ``using X =`` or ``typedef`` in *text* may bind, generously."""
+    found = set(_USING_ALIAS.findall(text))
+    for statement in _TYPEDEF.findall(text):
+        found.update(_IDENTIFIER.findall(statement))
+    return found
+
+
+def _context_moves(
+    path: str,
+    moved: Collection[str],
+    alias_files: Collection[str],
+    parsed_files: Mapping[str, Any],
+    text_of: TextOf,
+) -> bool:
+    """Can a name *path* resolves for other files mean something else now?
+
+    *alias_files* are the files an alias chain from *path* starts in: itself,
+    its direct includes before and after, and the moved files.
+    """
+    names = _context_names(parsed_files[path], text_of(path))
+    if names is None:
+        return True
+    if not names:
+        return False
+    if any(s.name in names for other in moved for s in parsed_files[other].symbols):
+        return True
+    for other in alias_files:
+        text = text_of(other)
+        if text is None or not names.isdisjoint(_aliases_in(text)):
+            return True
+    return False
 
 
 def _refusal_for(
     path: str,
     parsed_files: Mapping[str, Any],
     scans: tuple[tuple[dict[str, set[str]], dict[str, set[str]]], ...],
+    text_of: TextOf,
 ) -> str | None:
     """Why *path*'s changed includes may move another file's resolution, or ``None``."""
     (before, bases_before), (after, bases_after) = scans
     direct_before, direct_after = before.get(path, set()), after.get(path, set())
     if direct_before == direct_after:
         return None
-    moved = (_reach(path, before) ^ _reach(path, after)) | (direct_before ^ direct_after)
-    moved &= parsed_files.keys() - {path}
+    files = parsed_files.keys() - {path}
+    moved = ((_reach(path, before) ^ _reach(path, after)) | (direct_before ^ direct_after)) & files
     if not moved:
         return None
     if _reached_by_another(path, (before, after)):
@@ -145,31 +251,40 @@ def _refusal_for(
     if _pairing_moves(parsed, moved, parsed_files):
         return f"{path}: a file its includes reach declares what it defines"
     resolved = bases_before.get(path, set()) | bases_after.get(path, set())
-    if _bases_move(parsed, moved, parsed_files, resolved):
+    if parsed.heritage and any(_file_of(base) in moved for base in resolved):
         return f"{path}: a file its includes reach can move a base of its classes"
+    alias_files = {path, *moved, *((direct_before | direct_after) & files)}
+    if _context_moves(path, moved, alias_files, parsed_files, text_of):
+        return f"{path}: a file its includes reach can change a type it names for other files"
     return None
 
 
 def include_reach_refusal(
-    graph: Any, seed: Mapping[str, Any], parsed_files: Mapping[str, Any]
+    graph: Any,
+    seed: Mapping[str, Any],
+    parsed_files: Mapping[str, Any],
+    text_of: TextOf,
 ) -> str | None:
     """Why the patched *graph* may differ from a full build, or ``None``.
 
-    *seed* is the snapshot the patch started from. Only C, C++ and
+    *seed* is the snapshot the patch started from; *text_of* gives a file's
+    source, ``None`` when unreadable (which refuses). Only C, C++ and
     Objective-C files are compared: no other resolver follows includes
     transitively (an Objective-C++ definition pairs with a header it reaches). A reach is
     compared over the files that exist now: a deleted file leaves every
     reach, and what it declared is gone by name. A file whose includes moved
-    only directly, its reach the same, still counts: pairing and heritage
-    binding read the direct includes.
+    only directly, its reach the same, still counts: pairing and alias chains
+    read the direct includes.
     """
-    c_files = {path for path, parsed in parsed_files.items() if parsed.file_info.language in _C_LANGUAGES}
+    c_files = {
+        path for path, parsed in parsed_files.items() if parsed.file_info.language in _C_LANGUAGES
+    }
     if not c_files:
         return None
     scans = (_scan(seed.get("edges", ())), _scan(graph.edges(data=True)))
     known = {node for node, _attrs in seed.get("nodes", ())}
     for path in sorted(c_files & known):
-        refusal = _refusal_for(path, parsed_files, scans)
+        refusal = _refusal_for(path, parsed_files, scans, text_of)
         if refusal is not None:
             return refusal
     return None
