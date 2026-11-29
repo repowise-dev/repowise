@@ -257,7 +257,7 @@ async def test_loader_reads_extractions_for_a_finding_without_a_plan(async_sessi
     extraction = {
         "public_id": "refac2_walk", "refactoring_type": "extract_method",
         "file_path": "src/plain.py", "target_symbol": "walk",
-        "evidence": {"slice_nloc": 8, "ccn_removed": 2},
+        "evidence": {"slice_nloc": 8, "ccn_removed": 5},
         "plan": {"span": {"start": 12, "end": 20}, "suggested_name": "step"},
     }
     async_session.add(
