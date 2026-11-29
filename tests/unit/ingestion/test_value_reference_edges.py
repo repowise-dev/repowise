@@ -256,6 +256,60 @@ class TestGoFieldChainReferences:
         assert not _inbound(graph, "handlers/api.go::Api::Create", "references")
         assert not _inbound(graph, "handlers/api.go::Api::Create", "calls")
 
+    @staticmethod
+    def _nested_layout(tmp_path: Path, app_struct: str) -> None:
+        """As ``_layout``, but the chain's type is ``Real`` and a decoy ``Api``
+        with the same method name exists, so a stolen field shows up as the
+        wrong edge."""
+        (tmp_path / "go.mod").write_text("module example.com/app\n\ngo 1.21\n")
+        (tmp_path / "handlers").mkdir()
+        (tmp_path / "handlers" / "api.go").write_text(
+            "package handlers\n\ntype Api struct{}\n\nfunc (a *Api) Create() {}\n"
+        )
+        (tmp_path / "handlers" / "real.go").write_text(
+            "package handlers\n\ntype Real struct{}\n\nfunc (r *Real) Create() {}\n"
+        )
+        (tmp_path / "handlers" / "more.go").write_text(
+            "package handlers\n\n"
+            'import "net/http"\n\n'
+            f"{app_struct}\n\n"
+            "func Mount(mux *http.ServeMux, app *App) {\n"
+            '\tmux.HandleFunc("/create", app.A.Create)\n'
+            "}\n"
+        )
+
+    def test_a_nested_single_line_struct_does_not_steal_the_outer_field(
+        self, tmp_path: Path
+    ) -> None:
+        """``Cfg struct{ A *Api }`` nests its field: ``app.A.Create`` is ``Real.Create``."""
+        self._nested_layout(tmp_path, "type App struct {\n\tA   *Real\n\tCfg struct{ A *Api }\n}")
+        graph = _build(tmp_path)
+        assert _inbound(graph, "handlers/real.go::Real::Create", "references") == {
+            "handlers/more.go::Mount"
+        }
+        assert not _inbound(graph, "handlers/api.go::Api::Create", "references")
+        assert not _inbound(graph, "handlers/api.go::Api::Create", "calls")
+
+    def test_an_embedded_base_still_types_the_chain_past_a_nested_slice_struct(
+        self, tmp_path: Path
+    ) -> None:
+        """``opts []struct{ A *Api }`` must not reroute ``app.A.Create`` to ``Api``.
+
+        The wrong edge is what this pins: on the branch before the fix the
+        nested field typed ``A`` as ``Api`` and the chain resolved there. The
+        promoted hop itself (``app.A`` through embedded ``Base``) does not
+        resolve yet — that is a separate, pre-existing gap in the chain
+        walker, not this fix — so no ``Real.Create`` edge is asserted here.
+        """
+        self._nested_layout(
+            tmp_path,
+            "type Base struct {\n\tA *Real\n}\n\n"
+            "type App struct {\n\tBase\n\topts []struct{ A *Api }\n}",
+        )
+        graph = _build(tmp_path)
+        assert not _inbound(graph, "handlers/api.go::Api::Create", "references")
+        assert not _inbound(graph, "handlers/api.go::Api::Create", "calls")
+
 
 class TestRustFunctionValues:
     def test_callback_argument_is_a_reference(self, tmp_path: Path) -> None:

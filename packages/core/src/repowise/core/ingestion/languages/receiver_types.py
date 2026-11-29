@@ -196,7 +196,10 @@ _GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \
 # follows a comma, and the lookahead leaves the next name unconsumed. A field
 # may also open a single-line struct (``type C struct{ A *Api }``) or follow a
 # semicolon there, so a chain hop through it reads the field like a multi-line
-# one. Both field shapes set ``member`` to their whole match, so they reach
+# one. A field inside a single-line anonymous struct nested in another
+# (``Cfg struct{ A *Api }``) is the inner struct's, not the outer type's:
+# ``scan_declarations`` drops it (see ``_in_nested_go_struct``). Both field
+# shapes set ``member`` to their whole match, so they reach
 # class scope whatever closed them and never type a local: a body line such as
 # ``return err`` matches too, but lies in no struct. That holds while a Go
 # struct span never contains a function body; ``test_a_field_never_types_a_local``
@@ -211,6 +214,19 @@ _GO_FIELD = re.compile(
 # (``type C struct{ Base }``), like a named field.
 _GO_EMBEDDED_FIELD = re.compile(
     rf"(?m)(?:^[ \t]*|[,{{;][ \t]*)\*?(?P<member>(?P<type>(?P<name>{_GO_FIELD_NAME}))){_GO_FIELD_END}"
+)
+
+# The two field shapes above, for the nested-struct skip in ``scan_declarations``.
+_GO_FIELD_PATTERNS = (_GO_FIELD, _GO_EMBEDDED_FIELD)
+
+# A ``struct{`` opener that is not a string or tag literal, and any brace, on
+# one line: the tokens ``_in_nested_go_struct`` counts to tell whether a field
+# sits inside a single-line anonymous struct nested in another.
+_GO_STRUCT_TOKEN = re.compile(r"(?<![\w\"'`])struct[ \t]*\{|[{}]")
+# A type declaration's own opener, ``type C struct{`` (type parameters
+# allowed), which opens the outer struct rather than nesting a field in it.
+_GO_TYPE_HEADER = re.compile(
+    r"[ \t]*type[ \t]+[A-Za-z_]\w*[ \t]*(?:\[[^\]\n]*\][ \t]*)?struct[ \t]*\{"
 )
 
 # ``x := f(..)``, ``x, err := pkg.New(..)``: the head of a call whose return
@@ -1275,6 +1291,36 @@ def _declaration_text(text: str, language: str) -> str:
     return java_code(text) if language == "java" else _without_comments(text, language)
 
 
+def _in_nested_go_struct(cleaned: str, offset: int) -> bool:
+    """Is the Go field at *offset* inside a single-line anonymous struct nested in another?
+
+    ``Cfg struct{ A *Api }`` and ``opts []struct{ A *Api }`` spell the inner
+    fields on the same line as their opener, so the line before the field
+    still holds an unclosed ``struct{``. The outer struct's own opener is the
+    type header (``type C struct{ ...``), which does not nest the field, and
+    a field after the nested struct closes (``... }; D *Real``) is not nested
+    either. A nested struct spelled multi-line opens on its own line, so its
+    fields are not caught here; that spelling already mis-attributes them on
+    main and is out of scope.
+    """
+    line_start = cleaned.rfind("\n", 0, offset) + 1
+    prefix = cleaned[line_start:offset]
+    header = _GO_TYPE_HEADER.match(prefix)
+    if header is not None:
+        prefix = prefix[header.end() :]
+    depth = 0
+    opened: list[int] = []
+    for token in _GO_STRUCT_TOKEN.finditer(prefix):
+        if token.group().startswith("struct"):
+            opened.append(depth)
+            depth += 1
+        elif token.group() == "{":
+            depth += 1
+        elif depth:
+            depth -= 1
+    return any(start < depth for start in opened)
+
+
 def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     """Every declaration *text* makes, in line order."""
     patterns = _LANGUAGE_PATTERNS.get(language)
@@ -1301,6 +1347,8 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if pattern is _KT_CONSTRUCTED_LAMBDA and not _ends_statement(
                 cleaned, _lambda_end(cleaned, match.end()), language
             ):
+                continue
+            if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
             if raw not in resolved:

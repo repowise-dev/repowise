@@ -801,6 +801,26 @@ class TestGoFields:
     def test_a_single_line_package_qualified_type_is_still_refused(self) -> None:
         assert go_fields("type C struct{ fd *sftp.File }") == {}
 
+    def test_a_field_inside_a_nested_single_line_struct_is_not_the_outer_type(self) -> None:
+        """``Cfg struct{ A *Api }`` nests its field: ``A`` stays the outer type's."""
+        source = "type C struct {\n\tA   *Real\n\tCfg struct{ A *Api }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_field_inside_a_nested_single_line_struct_after_an_embedded_type(self) -> None:
+        """An embedded ``Base`` still types ``A``; the slice's anon struct does not."""
+        source = "type C struct {\n\tBase\n\topts []struct{ A *Api }\n}"
+        assert go_fields(source) == {"Base": "Base"}
+
+    def test_an_embedded_field_inside_a_nested_single_line_struct_is_not_the_outer_type(
+        self,
+    ) -> None:
+        source = "type C struct {\n\tA *Real\n\tCfg struct{ Base }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_generic_single_line_struct_still_types_its_field(self) -> None:
+        """The type header's parameters must not read as a nested struct."""
+        assert go_fields("type C[T any] struct{ A *Api }") == {"A": "Api"}
+
 
 class TestKotlinTrailingLambda:
     """A trailing lambda is the call's last argument, not more expression (#3761)."""
