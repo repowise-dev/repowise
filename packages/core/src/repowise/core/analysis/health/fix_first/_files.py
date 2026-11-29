@@ -255,7 +255,10 @@ class _Files:
             return None
         shape = self.shape(field(finding, "file_path"), field(finding, "function_name"))
         ccn = shape.get("ccn", 0)
-        plans = [p for p in self._plans(finding) if _meaningful_step(p, ccn)]
+        lines = (field(finding, "line_start"), field(finding, "line_end"))
+        plans = [
+            p for p in self._plans(finding) if _inside(p, *lines) and _meaningful_step(p, ccn)
+        ]
         return max(plans, key=_extraction_worth, default=None)
 
     def unreachable(self, path: str, symbol: str | None, line: int | None) -> bool:
@@ -323,6 +326,14 @@ class _Files:
         if commits:
             out.append(FixFact("changes in 90 days", str(commits)))
         return out
+
+
+def _inside(plan: Any, start: int | None, end: int | None) -> bool:
+    """Whether a plan's span lies in the lines ``start..end`` of the finding's
+    function: plans are keyed by short name, which a same-named function
+    elsewhere in the file shares. Unknown lines are no constraint."""
+    lo, hi = _span(plan)
+    return not (start and end) or bool(lo and hi and lo <= end and hi >= start)
 
 
 def _finish(

@@ -229,6 +229,12 @@ def test_a_plan_away_from_the_deepest_block_can_be_the_step() -> None:
     assert _queue([_finding()], plans=[_extraction(40, 48, 6)]).lead.action.steps[0].line == 40
 
 
+def test_a_plan_on_a_same_named_function_elsewhere_is_not_the_step() -> None:
+    # run spans lines 10-60; a plan at 70-80 lifts from another `run`.
+    item = _queue([_finding()], plans=[_extraction(70, 80, 6)]).lead
+    assert item.action.steps == () and item.source.plan_ids == ()
+
+
 def test_the_step_is_the_best_plan_that_passes() -> None:
     plans = [_extraction(40, 48, 1), _extraction(22, 34, 3)]
     step = _queue([_finding()], plans=plans).lead.action.steps[0]
