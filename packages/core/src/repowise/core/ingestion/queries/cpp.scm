@@ -479,6 +479,8 @@
       scope: (_) @call.scope
       name: (type_identifier) @call.target)
   ]
+  ; ``new T[n]{..}`` initialises n elements, not one constructor call.
+  !declarator
   arguments: [(argument_list) (initializer_list)] @call.arguments
 ) @call.site
 

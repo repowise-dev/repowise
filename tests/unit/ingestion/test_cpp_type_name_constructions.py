@@ -424,3 +424,22 @@ def test_a_class_with_a_friend_keeps_its_private_constructors(tmp_path: Path) ->
     (tmp_path / "use.cc").write_text('#include "f.h"\nvoid Make() { F f(1L); }\n')
     graph = _build(tmp_path)
     assert _callee_lines(graph, "use.cc::Make") == {("method", 3)}
+
+
+def test_overload_narrowing_never_returns_to_a_deleted_constructor(tmp_path: Path) -> None:
+    # Exact arity would pick the deleted copy; the defaulted constructor is what runs.
+    (tmp_path / "t.h").write_text(
+        "#pragma once\nstruct T {\n  T(const T&) = delete;\n  T(int a, int b = 0) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "t.h"\nvoid Use() { T t{1}; }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 4)}
+
+
+def test_array_new_with_an_initializer_is_not_one_construction(tmp_path: Path) -> None:
+    (tmp_path / "t.h").write_text(
+        "#pragma once\nstruct T {\n  T() {}\n  T(int a) {}\n  T(int a, int b) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "t.h"\nvoid Use() { auto* p = new T[3]{1, 2}; }\n')
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Use") == set()

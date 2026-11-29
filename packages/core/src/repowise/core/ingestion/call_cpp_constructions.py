@@ -47,7 +47,8 @@ _TYPEDEF_CLASS_BODY = re.compile(
 _INLINE_CLASS = "{"
 # A constructor head with its parameter list, and whether ``= delete`` follows it.
 _CONSTRUCTOR_HEAD = re.compile(
-    r"\b(?P<name>\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*(?:noexcept\s*)?(?P<deleted>=\s*delete\b)?"
+    r"\b(?P<name>\w+)\s*\((?:[^()]|\([^()]*\))*\)"
+    r"\s*(?:noexcept\s*(?:\([^()]*\))?\s*)?(?P<deleted>=\s*delete\b)?"
 )
 _FRIEND = re.compile(r"\bfriend\b")
 
@@ -105,6 +106,8 @@ class CppConstructionMixin:
         outside its class: the noncopyable idiom's copy constructor is no rival to
         the one-argument constructor beside it. A class that declares a friend
         keeps its private constructors, since the friend may be the caller.
+        Ceiling: the caller's class is matched by name, so a member of a nested
+        class reads as an outsider and a same-named class elsewhere as inside.
         """
         scopes = set(caller_id.split("::")[1:-1])
         return tuple(

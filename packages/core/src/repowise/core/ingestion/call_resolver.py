@@ -1307,6 +1307,8 @@ class CallResolver(
         hit = self._resolve_free_call(file_path, call, caller_id)
         if hit is not None and call.is_construction and not self._is_constructible(hit.callee_id):
             # ``new X(..)`` builds a type, never calls a method X: ask the type tier.
+            if self._language_of(file_path) != "csharp":
+                return None
             return self._resolve_csharp_constructed_type(file_path, call, caller_id)
         if hit is not None and self._cpp_names_no_repo_member(file_path, call, hit.callee_id):
             return self._cpp_free_rival(file_path, call, caller_id)
