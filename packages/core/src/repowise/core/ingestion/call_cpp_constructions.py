@@ -58,6 +58,25 @@ def _param_text(head: str) -> str:
     return "".join(head[head.find("(") + 1 : head.rfind(")")].split())
 
 
+def _declared_deleted(text: str, constructor: Symbol) -> bool:
+    """Does *text* declare *constructor*, found by its own parameter list, ``= delete``?"""
+    params = _param_text(constructor.signature or "")
+    for match in _CONSTRUCTOR_HEAD.finditer(text):
+        if match.group("name") == constructor.name and _param_text(match.group(0)) == params:
+            return bool(match.group("deleted"))
+    return False
+
+
+def _in_class_with_friend(bodies: list[tuple[int, int, str]], line: int) -> bool:
+    """Does the innermost class body around *line* declare a friend?"""
+    owner = min(
+        (body for body in bodies if body[0] <= line <= body[1]),
+        key=lambda body: body[1] - body[0],
+        default=None,
+    )
+    return owner is not None and bool(_FRIEND.search(owner[2]))
+
+
 _TYPE_QUALIFIERS = re.compile(r"\b(?:typename|const|volatile|struct|class|union)\b")
 # ``(constructor id, admitted argument count range)`` pairs, one class's or file's.
 _Members = tuple[tuple[str, tuple[int, int | None] | None], ...]
@@ -73,12 +92,7 @@ class CppConstructionMixin:
         callee = self._symbols_by_id.get(resolved.callee_id)
         if callee is None or call.receiver_name or call.receiver_call:
             return resolved
-        if (
-            call.is_construction
-            and callee.language in ("c", "cpp")
-            and callee.kind not in _CONSTRUCTIBLE_KINDS
-            and not self._is_cpp_constructor(callee)
-        ):
+        if call.is_construction and self._cpp_builds_no_class(callee):
             # ``new T(..)``, ``T v(..)`` or ``T{..}`` builds a class: a same-named
             # function, variable or alias is not what ran.
             return None
@@ -123,6 +137,14 @@ class CppConstructionMixin:
             )
         )
 
+    def _cpp_builds_no_class(self, callee: Symbol) -> bool:
+        """Is C or C++ *callee* neither a class nor a constructor, so no construction reaches it?"""
+        return (
+            callee.language in ("c", "cpp")
+            and callee.kind not in _CONSTRUCTIBLE_KINDS
+            and not self._is_cpp_constructor(callee)
+        )
+
     def _cpp_mark_unrunnable(self, path: str, constructors: list[Symbol]) -> None:
         """Record which of *path*'s *constructors* are deleted, or private to a friendless class.
 
@@ -136,21 +158,10 @@ class CppConstructionMixin:
             if s.kind in _CONSTRUCTIBLE_KINDS
         ]
         for s in constructors:
-            text = " ".join(lines[s.start_line - 1 : s.end_line])
-            params = _param_text(s.signature or "")
-            for match in _CONSTRUCTOR_HEAD.finditer(text):
-                if match.group("name") == s.name and _param_text(match.group(0)) == params:
-                    if match.group("deleted"):
-                        self._cpp_deleted_constructors.add(s.id)
-                    break
-            if s.visibility == "private":
-                owner = min(
-                    (b for b in bodies if b[0] <= s.start_line <= b[1]),
-                    key=lambda b: b[1] - b[0],
-                    default=None,
-                )
-                if owner is None or not _FRIEND.search(owner[2]):
-                    self._cpp_private_constructors.add(s.id)
+            if _declared_deleted(" ".join(lines[s.start_line - 1 : s.end_line]), s):
+                self._cpp_deleted_constructors.add(s.id)
+            if s.visibility == "private" and not _in_class_with_friend(bodies, s.start_line):
+                self._cpp_private_constructors.add(s.id)
 
     def _cpp_constructor_group(self, resolved: ResolvedCall, callee: Symbol) -> _Members:
         """The constructors a call on class or constructor *callee* may mean, with admitted counts.
