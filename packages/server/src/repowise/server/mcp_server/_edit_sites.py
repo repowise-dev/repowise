@@ -991,6 +991,17 @@ def _file_sites(
     # Read on the graph's call lines too: a call the graph bound by name alone
     # (``mg.Deps(...)`` for ``UI.Deps``) is still another package's.
     go_foreign = go_judge(rel, lines, imports, judge.go, member=judge.member)
+
+    def judged(n: int, text: str, hits: list[re.Match[str]]) -> list[re.Match[str]]:
+        """The hits on line *n* that the import, Go and foreign judges keep."""
+        if n in imports:
+            return _outside_module(text, hits)
+        if go_foreign is not None:
+            hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
+        if foreign is not None and n not in graph_calls:
+            hits = [h for h in hits if not foreign(n, text, h)]
+        return hits
+
     sites: list[dict[str, Any]] = []
     stale = 0
     for n, text in enumerate(lines, 1):
@@ -998,13 +1009,7 @@ def _file_sites(
         if n in graph_calls and not hits:
             stale += 1
             continue
-        if n in imports:
-            hits = _outside_module(text, hits)
-        else:
-            if go_foreign is not None:
-                hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
-            if foreign is not None and n not in graph_calls:
-                hits = [h for h in hits if not foreign(n, text, h)]
+        hits = judged(n, text, hits)
         if not hits:
             continue
         is_def = not def_seen and def_start <= n <= def_end
@@ -2054,40 +2059,23 @@ async def edit_set_block(
     shown = _fit(shown, budget)
     left: dict[str, Any] = {}
     if rename_to:
+        editable = [s for s in sites if s["path"] in shown and _editable(s, prose)]
         edits = await asyncio.to_thread(
-            _rename_edits,
-            Path(repo_root).resolve(),
-            sites,
-            _bare_name(node),
-            rename_to,
-            set(shown),
-            prose,
-            node.file_path,
+            _rename_edits, Path(repo_root).resolve(), editable, node, rename_to
         )
-        # Edits fill the room the served files leave; they never cost a file its lines.
-        used = len(json.dumps(shown, separators=(",", ":")))
-        for path in shown:
-            if path not in edits:
-                continue
-            cost = len(json.dumps({"edits": edits[path]}, separators=(",", ":")))
-            if used + cost > budget:
-                left[path] = edits[path]
-                continue
-            shown[path]["edits"] = edits[path]
-            used += cost
-        if left and collector is not None:
-            collector.add(f"{node.node_id} :: references.edits not shown", left)
-    if len(shown) < len(by_file):
-        rest = {p: k for p, k in by_file.items() if p not in shown}
+        left = _attach_edits(shown, edits, budget)
+        _report_left(collector, node.node_id, "references.edits", left)
+    cut = len(shown) < len(by_file)
+    if cut:
         where = "the rest are under _meta.omitted" if collector is not None else "the rest are not shown"
         reasons.append(f"{len(shown)} of {len(by_file)} files shown to fit the response; {where}")
-        if collector is not None:
-            collector.add(f"{node.node_id} :: references.files not shown", rest)
+        rest = {p: k for p, k in by_file.items() if p not in shown}
+        _report_left(collector, node.node_id, "references.files", rest)
     out: dict[str, Any] = {
         "complete": not reasons,
         "sites_total": sum(len(n) for kinds in by_file.values() for n in kinds.values()),
     }
-    if len(shown) < len(by_file):
+    if cut:
         out["files_total"] = len(by_file)
     if left:
         out["edits_omitted"] = list(left)
@@ -2097,7 +2085,7 @@ async def edit_set_block(
         out["reasons"] = reasons
         # The budget cut names its own way back; any other reason means lines
         # the set may have missed, which a text search lists.
-        if len(reasons) > (len(shown) < len(by_file)):
+        if len(reasons) > cut:
             out["hint"] = incomplete_hint(_bare_name(node))
     out["files"] = shown
     return out
@@ -2107,25 +2095,15 @@ async def edit_set_block(
 _NO_EDIT_KINDS = frozenset({"alias", "same_name", "reexport"})
 
 
-def _rename_edits(
-    root: Path,
-    sites: list[dict[str, Any]],
-    name: str,
-    new: str,
-    paths: set[str],
-    prose: bool,
-    def_path: str,
-) -> dict[str, list[dict[str, Any]]]:
-    """``{path: [{"line", "old", "new"}]}`` for each listed line of *paths*:
-    the raw line, and it with each spelling of *name* replaced by *new*.
+def _editable(site: dict[str, Any], prose: bool) -> bool:
+    """Whether a rename edits *site*'s lines; prose only when *prose* is served."""
+    kind = _block_kind(site)
+    return kind not in _NO_EDIT_KINDS and (prose or kind != "prose")
 
-    A scanned site carries its line and the columns its judges kept; a document
-    row is read again, every whole-word *name* on its lines replaced. Either
-    way a spelling inside *def_path*'s own module path (``pkg.name.x``,
-    ``pkg/name``, ``./name``, ``name.py``, ``name.name``) or inside any
-    import's module stays: the rename does not move a file.
-    """
-    word = _word(name)
+
+def _module_path_re(def_path: str, name: str) -> re.Pattern[str]:
+    """The spellings of *def_path*'s own module path (``pkg.name.x``, ``pkg/name``,
+    ``./name``, ``name.py``, ``name.name``): a rename does not move a file."""
     mod = PurePosixPath(def_path)
     python = mod.suffix in (".py", ".pyi")
     if mod.stem == ("__init__" if python else "index"):
@@ -2143,35 +2121,95 @@ def _rename_edits(
         if parent:
             # Only with a dot after: ``pkg.name(...)`` may call a package re-export.
             paths_of.append(rf"{parent}\.{stem}(?=\.)")
-    module = re.compile("|".join(paths_of))
+    return re.compile("|".join(paths_of))
+
+
+def _site_lines(
+    root: Path, site: dict[str, Any], read: dict[str, list[str]]
+) -> list[tuple[int, str]]:
+    """``(n, raw line)`` for each line *site* lists: its scanned text, else
+    the file's, read once into *read*."""
+    numbers = site.get("lines") or [site["line"]]
+    source = site.get("source")
+    if source is not None:
+        return [(n, source) for n in numbers]
+    path = site["path"]
+    if path not in read:
+        read[path] = _read_lines(root, path) or []
+    lines = read[path]
+    return [(n, lines[n - 1]) for n in numbers if n <= len(lines)]
+
+
+def _kept_cols(
+    old: str, cols: list[int] | None, word: re.Pattern[str], module: re.Pattern[str]
+) -> list[int]:
+    """The columns of *cols* (every whole word when ``None``) outside a module
+    path or an import's module on *old*."""
+    if cols is None:
+        cols = [m.start() for m in word.finditer(old)]
+    spans = [m.span() for m in module.finditer(old)]
+    spans += [m.span(m.lastindex or 0) for m in _IMPORT_SOURCE.finditer(old)]
+    return [c for c in cols if not any(a <= c < b for a, b in spans)]
+
+
+def _replace_at(text: str, cols: list[int], width: int, new: str) -> str:
+    """*text* with *width* characters at each of *cols* replaced by *new*."""
+    for col in reversed(cols):
+        text = text[:col] + new + text[col + width :]
+    return text
+
+
+def _rename_edits(
+    root: Path, sites: list[dict[str, Any]], node: GraphNode, new: str
+) -> dict[str, list[dict[str, Any]]]:
+    """``{path: [{"line", "old", "new"}]}`` for each line of *sites* (already
+    passed by :func:`_editable`): the raw line, and it with each spelling of
+    *node*'s name replaced by *new*.
+
+    A scanned site carries its line and the columns its judges kept; a document
+    row is read again, every whole-word name on its lines replaced. Either way
+    a spelling inside *node*'s own module path (:func:`_module_path_re`) or
+    inside any import's module stays.
+    """
+    name = _bare_name(node)
+    word, module = _word(name), _module_path_re(node.file_path, name)
     read: dict[str, list[str]] = {}
     out: dict[str, list[dict[str, Any]]] = {}
     for site in sites:
-        path = site["path"]
-        kind = _block_kind(site)
-        if path not in paths or kind in _NO_EDIT_KINDS or (kind == "prose" and not prose):
-            continue
-        for n in site.get("lines") or [site["line"]]:
-            old = site.get("source")
-            if old is None:
-                if path not in read:
-                    read[path] = _read_lines(root, path) or []
-                if n > len(read[path]):
-                    continue
-                old = read[path][n - 1]
-            cols = site.get("cols")
-            if cols is None:
-                cols = [m.start() for m in word.finditer(old)]
-            spans = [m.span() for m in module.finditer(old)]
-            spans += [m.span(m.lastindex or 0) for m in _IMPORT_SOURCE.finditer(old)]
-            cols = [c for c in cols if not any(a <= c < b for a, b in spans)]
-            if not cols:
-                continue
-            text = old
-            for col in reversed(cols):
-                text = text[:col] + new + text[col + len(name) :]
-            out.setdefault(path, []).append({"line": n, "old": old, "new": text})
+        for n, old in _site_lines(root, site, read):
+            cols = _kept_cols(old, site.get("cols"), word, module)
+            if cols:
+                edit = {"line": n, "old": old, "new": _replace_at(old, cols, len(name), new)}
+                out.setdefault(site["path"], []).append(edit)
     return {path: sorted(edits, key=lambda e: e["line"]) for path, edits in out.items()}
+
+
+def _attach_edits(
+    shown: dict[str, dict[str, Any]], edits: dict[str, list[dict[str, Any]]], budget: int
+) -> dict[str, list[dict[str, Any]]]:
+    """Give each served file its *edits* while the JSON fits *budget*; the
+    edits left out, by file. Edits fill the room the served files leave; they
+    never cost a file its lines."""
+    left: dict[str, list[dict[str, Any]]] = {}
+    used = len(json.dumps(shown, separators=(",", ":")))
+    for path in shown:
+        if path not in edits:
+            continue
+        cost = len(json.dumps({"edits": edits[path]}, separators=(",", ":")))
+        if used + cost > budget:
+            left[path] = edits[path]
+            continue
+        shown[path]["edits"] = edits[path]
+        used += cost
+    return left
+
+
+def _report_left(
+    collector: OmissionCollector | None, node_id: str, label: str, rest: dict[str, Any]
+) -> None:
+    """Record *rest* under ``_meta.omitted`` when there is any and a collector."""
+    if rest and collector is not None:
+        collector.add(f"{node_id} :: {label} not shown", rest)
 
 
 def _fit(by_file: dict[str, dict[str, Any]], budget: int) -> dict[str, dict[str, Any]]:

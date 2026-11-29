@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func, select
@@ -192,8 +193,9 @@ async def get_context(
     rename_to = _rename_target(rename_to, targets, ignored)
     routes = await route_targets(targets) if repo is None else None
     if needs_routing(routes):
-        grouped = await run_grouped(
+        return await _context_by_repo(
             routes,
+            ignored,
             lambda alias, local: get_context(
                 local,
                 include=include,
@@ -203,17 +205,9 @@ async def get_context(
                 rename_to=rename_to,
             ),
         )
-        if ignored:
-            grouped.setdefault("ignored_arguments", []).extend(ignored)
-        return grouped
     ctx = await _resolve_repo_context(repo)
     collector = OmissionCollector("get_context", repo_root=ctx.path)
-    include_set = _include_set(include, ignored)
-    # A symptom has one reading: rank suspects on it.
-    if symptom and symptom.strip():
-        include_set.add("suspects")
-    if rename_to:
-        include_set.add("references")
+    include_set = _wanted(include, symptom, rename_to, ignored)
     exclude_spec = _get_exclude_spec(ctx.path)
 
     import time as _time
@@ -276,6 +270,34 @@ async def get_context(
     collector.attach(response)
     await asyncio.to_thread(_declare_replaced_reads, response, ctx.path)
     return response
+
+
+async def _context_by_repo(
+    routes: Any,
+    ignored: list[dict[str, Any]],
+    run: Callable[[str, list[str]], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """*run* on each repo's targets of *routes*, with *ignored* added once."""
+    grouped = await run_grouped(routes, run)
+    if ignored:
+        grouped.setdefault("ignored_arguments", []).extend(ignored)
+    return grouped
+
+
+def _wanted(
+    include: list[str] | None,
+    symptom: str | None,
+    rename_to: str | None,
+    ignored: list[dict[str, Any]],
+) -> set[str]:
+    """The sections to build: *include*, plus what *symptom* and *rename_to* imply."""
+    include_set = _include_set(include, ignored)
+    # A symptom has one reading: rank suspects on it.
+    if symptom and symptom.strip():
+        include_set.add("suspects")
+    if rename_to:
+        include_set.add("references")
+    return include_set
 
 
 def _declare_replaced_reads(response: dict[str, Any], repo_root: Any) -> None:

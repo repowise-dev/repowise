@@ -2620,8 +2620,9 @@ def test_rename_edits_keep_only_the_definition_module_path(
     tmp_path, def_path, name, new_name, old, new
 ):
     site = {"path": "x", "line": 1, "kind": "reference", "source": old}
+    node = GraphNode(node_id=f"{def_path}::{name}", name=name, file_path=def_path)
 
-    out = _edit_sites._rename_edits(tmp_path, [site], name, new_name, {"x"}, False, def_path)
+    out = _edit_sites._rename_edits(tmp_path, [site], node, new_name)
 
     assert out["x"] == [{"line": 1, "old": old, "new": new}]
 
