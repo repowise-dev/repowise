@@ -8,9 +8,10 @@
  * checked-out branch) and names it in one compact picker at the top. Picking
  * files by hand stays available as a secondary path, and is the only path for
  * a host that does not list changes. Every result reads the same way: the
- * verdict and change risk with the actions; what to check, in order, and
- * what could not be checked; then the evidence folded: where the change
- * reaches, every file, the details.
+ * verdict and its figures with the actions; what to check, in order, beside
+ * the map of where the change reaches, and what could not be checked; then
+ * the evidence folded: the files that depend on it, every changed file, the
+ * details (the change's size among them).
  *
  * Presentation and orchestration only: the host injects fetching, analysis,
  * file links and the reviewer slot through an {@link ImpactAdapter}, so web
@@ -184,21 +185,6 @@ function FilesForm({
   );
 }
 
-function Section({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="space-y-3 border-t border-[var(--color-border-default)] pt-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="flex items-baseline gap-2 text-[15px] font-medium text-[var(--color-text-primary)]">
-          {title}
-          {hint && <span className="text-xs font-normal tabular-nums text-[var(--color-text-tertiary)]">{hint}</span>}
-        </h3>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function DepthSelect({ value, onChange }: { value: number; onChange: (depth: number) => void }) {
   return (
     <div className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
@@ -244,13 +230,24 @@ function FoldedSection({
   hint,
   action,
   children,
+  open: openProp,
+  onOpenChange,
 }: {
   title: string;
   hint: string;
   action?: ReactNode;
   children: ReactNode;
+  /** Held by the caller when something else on the page opens it. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+  const setOpen = (next: (v: boolean) => boolean) => {
+    const value = next(open);
+    setOpenState(value);
+    onOpenChange?.(value);
+  };
   return (
     <section className="space-y-3 border-t border-[var(--color-border-default)] pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -384,7 +381,7 @@ function DependentsSection({
   const loaded = reach.files.length + reach.tests.length;
   const total = reach.filesTotal + reach.testsTotal;
   return (
-    <Section title="Files that depend on this" hint={formatNumber(reach.filesTotal)}>
+    <div className="space-y-3">
       <AffectedByModule
         reach={reach}
         fileHref={fileHref}
@@ -409,10 +406,10 @@ function DependentsSection({
       )}
       {reach.testsTotal > 0 && (
         <p className="text-xs text-[var(--color-text-tertiary)]">
-          Not counted here: {count(reach.testsTotal, "test file")} that import the change. They are tests to run.
+          +{count(reach.testsTotal, "test file")} (under Run these tests)
         </p>
       )}
-    </Section>
+    </div>
   );
 }
 
@@ -573,7 +570,48 @@ function ReviewBody({
   );
   const pick = useStepSelection(steps, drawing.reach ?? reach);
   const { highlightKey, setHoverPath } = useListHighlight(steps);
+  // Picking a block or a band narrows the list, so the list opens to show it.
+  const [listOpen, setListOpen] = useState(false);
   const reaches = reach.filesTotal > 0;
+  const reachPanel = (
+    <aside aria-label="Where it reaches" className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-default)] pb-2">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+          Where it reaches
+        </span>
+        <DepthSelect value={maxDepth} onChange={onDepth} />
+      </div>
+      {!reaches ? (
+        <NoReach depth={maxDepth} tests={reach.testsTotal} />
+      ) : drawing.reach ? (
+        <>
+          <BlastRadiusSteps
+            map={steps}
+            selectedKey={pick.selectedKey}
+            selectedBand={pick.bandKey}
+            highlightKey={highlightKey}
+            onSelect={(b) => {
+              pick.pickBlock(b);
+              setListOpen(true);
+            }}
+            onSelectBand={(b) => {
+              pick.pickBand(b);
+              setListOpen(true);
+            }}
+            onToggleColumn={columns.toggle}
+            onClear={pick.clear}
+          />
+          {drawing.partial && (
+            <p className="text-xs text-[var(--color-text-tertiary)]">
+              Drawn from the nearest {formatNumber(drawing.partial.drawn)} of {formatNumber(drawing.partial.total)} files.
+            </p>
+          )}
+        </>
+      ) : (
+        <MapPrompt files={reach.filesTotal} loading={drawing.loading} error={drawing.error} onOpen={drawing.open} />
+      )}
+    </aside>
+  );
   return (
     <>
       <BlastRadiusVerdict
@@ -589,38 +627,17 @@ function ReviewBody({
         reviewUnavailable={reviewUnavailable}
         health={health}
         fileHref={fileHref}
+        reachPanel={reachPanel}
       />
       {check && <HealthCheckPanel state={check.state} fileHref={fileHref} />}
-      <FoldedSection
-        title="Where it reaches"
-        hint={formatNumber(reach.filesTotal)}
-        action={<DepthSelect value={maxDepth} onChange={onDepth} />}
-      >
-        {!reaches ? (
-          <NoReach depth={maxDepth} tests={reach.testsTotal} />
-        ) : drawing.reach ? (
-          <>
-            <BlastRadiusSteps
-              map={steps}
-              selectedKey={pick.selectedKey}
-              selectedBand={pick.bandKey}
-              highlightKey={highlightKey}
-              onSelect={pick.pickBlock}
-              onSelectBand={pick.pickBand}
-              onToggleColumn={columns.toggle}
-              onClear={pick.clear}
-            />
-            {drawing.partial && (
-              <p className="text-xs text-[var(--color-text-tertiary)]">
-                Drawn from the nearest {formatNumber(drawing.partial.drawn)} of {formatNumber(drawing.partial.total)} files.
-              </p>
-            )}
-          </>
-        ) : (
-          <MapPrompt files={reach.filesTotal} loading={drawing.loading} error={drawing.error} onOpen={drawing.open} />
-        )}
-        {/* The list is the drawing's keyboard and screen-reader reading, so it folds with it. */}
-        {reaches && (
+      {/* The list is the drawing's keyboard and screen-reader reading: a picked block narrows it and opens it. */}
+      {reaches && (
+        <FoldedSection
+          title="Files that depend on this"
+          hint={formatNumber(reach.filesTotal)}
+          open={listOpen}
+          onOpenChange={setListOpen}
+        >
           <DependentsSection
             reach={reach}
             fileHref={fileHref}
@@ -629,12 +646,12 @@ function ReviewBody({
             onHoverPath={setHoverPath}
             more={pages.more}
           />
-        )}
-      </FoldedSection>
+        </FoldedSection>
+      )}
       <FoldedSection title="Changed files" hint={formatNumber(changedTotal ?? changedFiles.length)}>
         <ChangedFilesList result={result} reach={reach} fileHref={fileHref} />
       </FoldedSection>
-      <ReviewDetails result={result} reach={reach} fileHref={fileHref} />
+      <ReviewDetails result={result} reach={reach} fileHref={fileHref} review={review} />
     </>
   );
 }

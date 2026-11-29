@@ -197,34 +197,23 @@ def _tests_plan(r: ChangeBlastRadiusResponse) -> tuple[bool, int]:
     return False, t.total + (t.broadcast_total or 0) + (t.import_closure_total or 0)
 
 
-def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str, str]:
-    """The page's one-line verdict: a word, the fact behind it, and what to do first."""
+def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str]:
+    """The page's one-line verdict: a word and the fact behind it. The sections
+    under it are the next steps, so it names none of its own."""
     untested = sum(m.untested for m in reach.changed)
     if untested:
-        return (
-            "Needs tests",
-            f"{plural(untested, 'changed file')} with no test found.",
-            "Add or point to a test for it before merging, then read the files under Look at first.",
-        )
+        return "Needs tests", f"{plural(untested, 'changed file')} with no test found."
     reason = _look_reason(r, reach)
     if reason:
-        return "Look first", reason, "Read the files under Look at first, then run the tests."
+        return "Look first", reason
     run_all, tests = _tests_plan(r)
     small = total <= _SMALL_FILES and _reached(r, reach)[0] <= _SMALL_REACH
     word = "Small change" if small else "Contained"
     if run_all:
-        return (
-            word,
-            f"{plural(total, 'file')} changed, the whole test suite to run.",
-            "Run the whole suite and merge when it passes.",
-        )
+        return word, f"{plural(total, 'file')} changed, the whole test suite to run."
     if not tests:
-        return word, f"{plural(total, 'file')} changed, no test found to run.", "Nothing here asks for a closer look."
-    return (
-        word,
-        f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run.",
-        "Run the tests below and merge when they pass.",
-    )
+        return word, f"{plural(total, 'file')} changed, no test found to run."
+    return word, f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run."
 
 
 def _change_name(change_id: str) -> str:
@@ -251,7 +240,7 @@ def _capped(rows: list[str], limit: int, noun: str, total: int | None = None) ->
 
 def _head(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     total = r.changed_files_total
-    word, reason, next_step = _verdict(r, reach, total)
+    word, reason = _verdict(r, reach, total)
     run_all, tests = _tests_plan(r)
     analyzed = len(r.changed_files)
     changed = plural(total, "file")
@@ -267,7 +256,6 @@ def _head(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
         f"# Change review: {_change_name(r.change_id)}",
         "",
         f"**{word}.** {reason}",
-        f"Next: {next_step}",
         "",
         f"- Changed: {changed}",
         f"- Source files that depend on it: {files}, {direct} directly",

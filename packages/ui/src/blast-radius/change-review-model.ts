@@ -8,38 +8,38 @@
  */
 
 import type { ChangeReview, ChangeRiskBlock, ChangeTestsBlock } from "@repowise-dev/types/blast-radius";
-import type { ReviewPriority } from "@repowise-dev/types/git";
 import { describeDriver } from "../commits/risk-driver-breakdown";
 import { formatNumber } from "../lib/format";
 import { count } from "./review-status";
 
 export interface RiskLede {
-  /** Repo-relative priority; null when there was no baseline to rank against. */
-  priority: ReviewPriority | null;
+  /** The rank in a few words, for a folded heading: "larger than 82% of recent commits" or "not ranked". */
+  short: string;
   /** What the score means, in one sentence. */
   sentence: string;
   /** The strongest drivers that raised it, or null. */
   drivers: string | null;
-  /** The scale, for a hover. */
+  /** The scale, with the raw score. */
   detail: string;
 }
 
-const PRIORITIES = new Set<string>(["low", "moderate", "high"]);
-
-/** The score demoted and led by what it means: a rank against this repo's own commits. */
+/**
+ * The change's size, led by what it means: a rank against this repo's own
+ * commits. With too few commits to rank against it says "not ranked", never
+ * the raw 0-10 score in its place; the score stays in `detail`.
+ */
 export function riskLede(risk: ChangeRiskBlock): RiskLede {
-  const priority = PRIORITIES.has(risk.review_priority ?? "") ? (risk.review_priority as ReviewPriority) : null;
   const score = risk.score.toFixed(1);
-  const sentence =
-    risk.risk_percentile != null
-      ? `Larger than ${Math.round(risk.risk_percentile)}% of this repo's recent commits, by size and spread.`
-      : `Change risk ${score} of 10, by size and spread.`;
+  const ranked = risk.risk_percentile != null;
+  const pct = ranked ? Math.round(risk.risk_percentile!) : null;
   const raising = risk.drivers.filter((d) => d.value !== null && d.contribution > 0).slice(0, 2);
   return {
-    priority,
-    sentence,
+    short: ranked ? `larger than ${pct}% of recent commits` : "not ranked",
+    sentence: ranked
+      ? `Larger than ${pct}% of this repo's recent commits, by size and spread.`
+      : `Not ranked: ${count(risk.baseline_sample_size, "scored commit")} in this repo, too few to rank against.`,
     drivers: raising.length > 0 ? `Mostly ${raising.map(describeDriver).join(" and ")}.` : null,
-    detail: `Change risk ${score} of 10 on a fixed scale calibrated across other repositories. It measures the diff's size and spread, not bugs.`,
+    detail: `Change size ${score} of 10 on a fixed scale calibrated across other repositories. It measures the diff's size and spread, not bugs.`,
   };
 }
 
@@ -114,7 +114,7 @@ function riskLanes(risk: ChangeRiskBlock): Lane[] {
   if (risk.risk_percentile == null)
     out.push({
       key: "rank",
-      name: "Change risk",
+      name: "Change size",
       state: "not ranked",
       reason: `${count(risk.baseline_sample_size, "scored commit")} in this repo, too few to rank against`,
     });
@@ -144,14 +144,14 @@ export function notMeasured(f: LaneFacts): Lane[] {
   if (f.review === undefined)
     out.push({
       key: "review",
-      name: "Change risk and test selection",
+      name: "Change size and test selection",
       state: "not measured",
       reason: "a hand-picked file set has no diff to score; pick a change for them",
     });
   else if (f.review === null)
     out.push({
       key: "review",
-      name: "Change risk and test selection",
+      name: "Change size and test selection",
       state: "not measured",
       reason: f.reviewUnavailable?.replace(/\.$/, "") || "the server did not score this change",
     });
