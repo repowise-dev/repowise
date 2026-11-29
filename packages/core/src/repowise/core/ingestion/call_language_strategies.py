@@ -845,22 +845,24 @@ class LanguageStrategiesMixin:
         if chain_type is None:
             return False, None
         type_id, reached, unique = chain_type
-        if found is not None and found[1] != "global" and unique:
-            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
         # *found* was looked up by bare name: with a same-named rival it may be the rival's.
-        target = self._declares(type_id, call.target_name) or (
-            found[0] if found and unique else None
-        )
+        found = found if unique else None
+        if found is not None and found[1] != "global":
+            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
+        member = self._cpp_chain_member(type_id, call, caller_id, found[0] if found else None)
+        if reached and member is not None:
+            return True, self._return_typed_call(caller_id, member, "import", call.line)
         is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
-        inherited = None
-        if target is None and is_class:
-            inherited = self._ancestor_method(type_id, call.target_name, caller_id)
-        if reached and (target or inherited):
-            return True, self._return_typed_call(
-                caller_id, target or inherited, "import", call.line
-            )
-        refused = target is None and is_class and inherited is None
-        return refused and self._lineage_is_in_repo(type_id), None
+        return member is None and is_class and self._lineage_is_in_repo(type_id), None
+
+    def _cpp_chain_member(
+        self, type_id: str, call: CallSite, caller_id: str, found: str | None
+    ) -> str | None:
+        """*type_id*'s own method of *call*'s name, else *found*, else its ancestors' one."""
+        own = self._declares(type_id, call.target_name) or found
+        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
+            return own
+        return self._ancestor_method(type_id, call.target_name, caller_id)
 
     def _is_cpp_class_method(self, sym_id: str) -> bool:
         """A C++ member function, not a constructor, of a class the repository declares."""

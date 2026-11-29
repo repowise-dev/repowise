@@ -455,13 +455,22 @@ class CppFieldOwners:
         path = self._symbol_paths_by_id.get(callee_id)
         if symbol is None or path is None:
             return None
-        if symbol.kind in _TYPE_KINDS:
+        if _builds_its_class(symbol):
             return symbol.name
-        if symbol.kind == "method" and symbol.name == bare_type_name(symbol.parent_name or ""):
-            return symbol.name
+        if self._overloads_disagree(symbol, path, argument_count):
+            return None
+        written = self._cpp_return_written(symbol, path)
+        if not written or self._cpp_template_parameter(symbol, path, written):
+            return None
+        if self._declared_types_named(written):
+            return written
+        return self._cpp_alias_class(path, callee_id, written, 0)
+
+    def _cpp_return_written(self, symbol: Symbol, path: str) -> str | None:
+        """*symbol*'s return type as one plain name, read off its signature or declaration."""
         raw = declared_return_type(symbol.signature or "")
         written = normalize_return_type(raw, "cpp") if raw else ""
-        if written is None or self._overloads_disagree(symbol, path, argument_count):
+        if written is None:
             return None
         written = self._cpp_written_return(symbol, path, written) if written else ""
         # A head macro is kept as the return type, or drops it (``static JPH_INLINE T f()``).
@@ -469,11 +478,7 @@ class CppFieldOwners:
             _HEAD_MACRO.fullmatch(written) and not self._declared_types_named(written)
         ):
             written = self._cpp_head_return(symbol, path) or ""
-        if not written.isidentifier() or self._cpp_template_parameter(symbol, path, written):
-            return None
-        if self._declared_types_named(written):
-            return written
-        return self._cpp_alias_class(path, callee_id, written, 0)
+        return written if written.isidentifier() else None
 
     def _cpp_head_return(self, symbol: Symbol, path: str) -> str | None:
         """The type written right before *symbol*'s name where it is declared.
@@ -632,6 +637,13 @@ class CppFieldOwners:
                 names.update(sym.name for sym in candidates if _is_pure(lines, sym))
             self._pure_virtual_name_set = frozenset(names)
         return self._pure_virtual_name_set
+
+
+def _builds_its_class(symbol: Symbol) -> bool:
+    """Is a call to *symbol* a type conversion or a constructor, yielding the class it names?"""
+    if symbol.kind in _TYPE_KINDS:
+        return True
+    return symbol.kind == "method" and symbol.name == bare_type_name(symbol.parent_name or "")
 
 
 def _one_site(sites: Iterable[tuple[str, str | None]]) -> tuple[str, str] | None:
