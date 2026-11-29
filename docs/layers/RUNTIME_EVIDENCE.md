@@ -714,7 +714,7 @@ is counted there as `unplaced`.
 - **Two signals.** The line must fall in an indexed function, and a second
   signal from the frame must agree: the qualified name for Python, the start
   line for Go, the start line and column for JavaScript, the name in any case
-  for Object Pascal.
+  for Object Pascal, the demangled name and class for C and C++.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
   `unsupported_language`, `bad_line`, `dirty`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
@@ -967,8 +967,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   indexed file its package and class name spell; a .NET frame on the one
   indexed `.cs` file whose namespaces and types spell its type). What does not join is counted by reason, and a value that was not
   measured is unknown, never zero.
-- A profile joins to code for Python, Go, JavaScript, Java, Kotlin, Rust, Object Pascal
-  and C# frames.
+- A profile joins to code for Python, Go, JavaScript, Java, Kotlin, Rust, Object Pascal,
+  C# and C/C++ frames.
   A JVM frame joins by its line to the method holding it, with the method name
   and class checked; without a line, by name only when one method fits.
   Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
@@ -981,6 +981,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   type checked for a method or trait impl; closures and async bodies charge
   the function around them, and code an attribute macro such as
   `#[instrument]` writes joins the function the attribute sits on.
+  A C or C++ frame (pprof with DWARF lines) joins by its line and demangled
+  name, with the class checked for a method; template instantiations share
+  their template's one symbol, a lambda or a local class's method charges the
+  function around it, and a frame on line 0 (optimised code) is placed by its
+  function's declaration line. Collapsed stacks and `perf script` text carry
+  no file, so their C++ frames do not join. C and C++ rows take no next step
+  yet: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame
   writes. Lambdas, local functions and async or iterator state machines
