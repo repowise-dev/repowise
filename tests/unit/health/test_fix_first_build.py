@@ -692,6 +692,9 @@ def test_a_plan_that_does_not_lower_the_function_leaves_the_finding_as_it_was() 
     assert run.title == "Break up run (CCN 44, 50 lines)"
     assert run.source.plan_ids == ()
     assert run.next_call.arguments == {"targets": ["src/core.py"], "include": ["biomarkers"]}
+    # No plan leads it, so it shows no step from that plan either.
+    assert run.action.steps == ()
+    assert "first_step" not in run.compact()
 
 
 def test_a_dismissed_plan_never_gives_a_finding_its_step() -> None:
