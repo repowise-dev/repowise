@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 # Moved helpers stay importable from here.
+from ..code_origin import path_origin
 from .call_barrel_forwarding import (  # noqa: F401
     BarrelForwardingMixin,
     _flattened_wildcard_source,
@@ -356,6 +357,52 @@ def _generator_template(path: str, parsed_files: Mapping[str, object]) -> bool:
     return stem.suffix == ".in" and str(file.with_name(stem.stem + file.suffix)) in parsed_files
 
 
+def is_cpp_header(path: str, language: str | None) -> bool:
+    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
+    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
+
+
+# A header's context is read off at most this many of its units, spread evenly
+# over them in path order. Ceiling: a widely included header's shared reach is
+# taken from the sample, since intersecting every unit's closure for every
+# header grows with units times headers squared.
+_CONTEXT_UNITS = 16
+
+
+def is_test_code(path: str, parsed: ParsedFile | None) -> bool:
+    """Is *path* test code, by its origin or as the traverser read it?"""
+    return path_origin(path) == "test" or bool(parsed and parsed.file_info.is_test)
+
+
+def including_units(
+    header: str, includers: Mapping[str, Iterable[str]], is_test: Callable[[str], bool]
+) -> list[str]:
+    """The C/C++ translation units a header's context is read from, in path order.
+
+    Units that include *header* directly or through other headers, sampled to
+    ``_CONTEXT_UNITS``. Test code is left out, and so is what reaches the
+    header only through it: a test's includes are no context production code
+    is compiled in.
+    """
+    units: set[str] = set()
+    seen, pending = {header}, [header]
+    while pending:
+        for includer in includers.get(pending.pop(), ()):
+            if includer in seen:
+                continue
+            seen.add(includer)
+            lowered = includer.lower()
+            if is_test(includer) or not lowered.endswith(_HEADER_EXTS + _SOURCE_TU_EXTS):
+                continue
+            if lowered.endswith(_HEADER_EXTS):
+                pending.append(includer)
+            else:
+                units.add(includer)
+    ordered = sorted(units)
+    step = max(len(ordered) / _CONTEXT_UNITS, 1)
+    return [ordered[int(i * step)] for i in range(min(len(ordered), _CONTEXT_UNITS))]
+
+
 class CallResolver(
     CobolCallsMixin,
     LanguageStrategiesMixin,
@@ -419,6 +466,9 @@ class CallResolver(
         self._ancestors: dict[str, tuple[str, ...]] = {}
         # C++: {file: files its includes reach}, {class id: template parameter names}.
         self._cpp_include_closures: dict[str, frozenset[str]] = {}
+        # The same for headers, with what every unit including them reaches.
+        self._cpp_context_closures: dict[str, frozenset[str]] = {}
+        self._cpp_includer_map: dict[str, list[str]] | None = None
         self._cpp_included_aliases: dict[tuple[str, str], tuple[str, str] | None] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
@@ -978,6 +1028,44 @@ class CallResolver(
                 reached |= fresh
                 stack.extend(fresh)
         return header in reached
+
+    def _cpp_include_closure(self, file_path: str) -> frozenset[str]:
+        """*file_path* and every repository file its includes reach.
+
+        A header also reaches what every translation unit that includes it
+        does: a precompiled or umbrella header that each unit includes first,
+        or the class header an ``.inl`` is included at the bottom of, supplies
+        names the header itself never includes. Only the header's own reach
+        widens; a file that includes it walks its written includes.
+        Ceiling: what every unit includes after the header counts too.
+        """
+        own = super()._cpp_include_closure(file_path)
+        if not is_cpp_header(file_path, self._language_of(file_path)):
+            return own
+        found = self._cpp_context_closures.get(file_path)
+        if found is None:
+            shared: frozenset[str] | None = None
+            includers = self._cpp_includers()
+            for unit in including_units(file_path, includers, self._is_test_code):
+                # The unit's own declarations follow its includes, out of the header's sight.
+                closure = super()._cpp_include_closure(unit) - {unit}
+                shared = closure if shared is None else shared & closure
+            found = self._cpp_context_closures[file_path] = own | shared if shared else own
+        return found
+
+    def _is_test_code(self, path: str) -> bool:
+        return is_test_code(path, self._parsed_files.get(path))
+
+    def _cpp_includers(self) -> dict[str, list[str]]:
+        """``{file: the repository files whose import targets hold it}``, built once."""
+        if self._cpp_includer_map is None:
+            includers: dict[str, list[str]] = defaultdict(list)
+            for path, targets in self._import_targets.items():
+                for target in targets:
+                    if target != path and target in self._parsed_files:
+                        includers[target].append(path)
+            self._cpp_includer_map = includers
+        return self._cpp_includer_map
 
     @property
     def declaration_definitions(self) -> dict[str, str]:
