@@ -275,6 +275,9 @@ _RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
+# Links of one chain typed at once; a longer chain stops there rather than exhaust the stack.
+_CHAIN_DEPTH = 32
+
 _BOUND_CHAIN_LANGUAGES = frozenset({"java", "csharp", "typescript", "go", "apex"})
 
 
@@ -571,12 +574,13 @@ class CallResolver(
         # {file: {(line, receiver, target): the call it is chained onto}}, and
         # the chain links being typed right now, which a cycle would revisit.
         self._chained_sites: dict[str, dict[tuple[int, str | None, str], CallReceiver]] = {}
-        self._chain_links_in_flight: set[tuple[str, int, str | None, str]] = set()
+        self._chain_links_in_flight: set[tuple[str, int, int, str | None, str]] = set()
         # Each chain link's resolved inner call, for the file being resolved: a
         # self-typed hop walks back down its chain, which would otherwise
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
+        self._cpp_source_bytes: dict[str, bytes] = {}
         self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
@@ -1646,11 +1650,12 @@ class CallResolver(
         language: str,
     ) -> ResolvedCall | None:
         """The inner call of a chain resolved, in any language; None inside a cycle."""
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         memo_key = (*link, inner.argument_count, caller_id)
         if memo_key in self._chain_inner_resolved:
             return self._chain_inner_resolved[memo_key]
-        if link in self._chain_links_in_flight:
+        # Two links on a line share a name, so the key keeps the outer call's position.
+        if link in self._chain_links_in_flight or len(self._chain_links_in_flight) >= _CHAIN_DEPTH:
             self._chain_cycle_hits += 1
             return None
         return self._resolve_chain_link(file_path, call, inner, caller_id, language)
@@ -1700,7 +1705,7 @@ class CallResolver(
         """Resolve a chain's inner call, remembered unless a cycle cut it short."""
         matched = self._nested_receiver_site(file_path, call, inner, language)
         nested = matched.receiver_call if matched is not None else None
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         inner_call = CallSite(
             target_name=inner.target_name,
             receiver_name=inner.receiver_name,
@@ -1783,6 +1788,8 @@ class CallResolver(
         if not matches:
             return None
         candidates = [c for c in matches if c.start_byte < call.start_byte]
+        if language == "cpp":
+            candidates = [c for c in candidates if self._cpp_closes_onto(file_path, c, call)]
         for c in reversed(candidates):
             if inner.argument_count is None or c.argument_count == inner.argument_count:
                 return c

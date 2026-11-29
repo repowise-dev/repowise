@@ -1607,6 +1607,8 @@ def _cpp_files_edges(
     parsed: dict[str, ParsedFile] = {}
     for path, source in files.items():
         parsed.update(_parse(tmp_path, path, "cpp", source))
+        # The parse read these bytes; a text write would add carriage returns on Windows.
+        (tmp_path / path).write_bytes(source.encode())
     caller = list(files)[-1]
     calls = [c for c in parsed[caller].calls if c.target_name == outer and c.receiver_call]
     assert calls
@@ -1742,3 +1744,81 @@ def test_cpp_chain_on_a_library_qualified_return_type_binds_nothing(tmp_path: Pa
     )
 
     assert edges == []
+
+
+_CPP_FACTORIES = {
+    "vec.h": _CPP_VECTORS,
+    "vec_maker.h": '#include "vec.h"\nclass VecMaker {\npublic:\n  static Vec3 make(int n) { return Vec3(n); }\n};\n',
+    "quat_maker.h": '#include "vec.h"\nclass QuatMaker {\npublic:\n  static Quat make(int n) { return Quat(); }\n};\n',
+}
+_CPP_FACTORY_IMPORTS = {
+    "vec.h": set(),
+    "vec_maker.h": {"vec.h"},
+    "quat_maker.h": {"vec.h"},
+    "use.cpp": {"vec_maker.h", "quat_maker.h"},
+}
+_CPP_USE_FACTORIES = '#include "vec_maker.h"\n#include "quat_maker.h"\n'
+
+
+def test_cpp_chains_on_one_line_keep_their_own_heads(tmp_path: Path) -> None:
+    files = {
+        **_CPP_FACTORIES,
+        "use.cpp": _CPP_USE_FACTORIES
+        + "void use()\n{\n  VecMaker::make(1).LengthSq(); QuatMaker::make(1).LengthSq();\n}\n",
+    }
+
+    edges = _cpp_files_edges(tmp_path, files, _CPP_FACTORY_IMPORTS, "LengthSq")
+
+    assert edges == ["vec.h::Vec3::LengthSq", "vec.h::Quat::LengthSq"]
+
+
+def test_cpp_chain_head_is_not_a_call_inside_its_arguments(tmp_path: Path) -> None:
+    files = {
+        **_CPP_FACTORIES,
+        "use.cpp": _CPP_USE_FACTORIES
+        + "void use()\n{\n  VecMaker::make(QuatMaker::make(0).Size()).LengthSq();\n}\n",
+    }
+
+    edges = _cpp_files_edges(tmp_path, files, _CPP_FACTORY_IMPORTS, "LengthSq")
+
+    assert edges == ["vec.h::Vec3::LengthSq"]
+
+
+def test_cpp_chain_takes_the_nearest_base_declaration(tmp_path: Path) -> None:
+    source = (
+        "class Root {\npublic:\n  bool ok() const { return true; }\n};\n"
+        "class Middle : public Root {\npublic:\n  bool ok() const { return false; }\n};\n"
+        "class Leaf : public Middle {\n};\n"
+        "class Store {\npublic:\n  Leaf Get() { return Leaf(); }\n};\n"
+        "void use(Store& store)\n{\n  store.Get().ok();\n}\n"
+    )
+    heritage = {"use.cpp::Leaf": {"use.cpp::Middle"}, "use.cpp::Middle": {"use.cpp::Root"}}
+
+    edges = _cpp_files_edges(tmp_path, {"use.cpp": source}, {"use.cpp": set()}, "ok", heritage)
+
+    assert edges == ["use.cpp::Middle::ok"]
+
+
+def test_cpp_chain_reads_no_return_type_from_a_comment(tmp_path: Path) -> None:
+    body = (
+        "class Matrix {\npublic:\n"
+        "  JPH_INLINE Vec3 /* Quat GetAxisX() */ GetAxisX() const { return Vec3(0); }\n};\n"
+        "void use(const Matrix& mat)\n{\n  mat.GetAxisX().LengthSq();\n}\n"
+    )
+
+    edges = _cpp_files_edges(
+        tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
+    )
+
+    assert edges == ["use.cpp::Vec3::LengthSq"]
+
+
+def test_cpp_chain_of_many_links_ends_without_exhausting_the_stack(tmp_path: Path) -> None:
+    body = (
+        "class Node {\npublic:\n  Node& next() { return *this; }\n};\n"
+        "void use(Node& node)\n{\n  node" + ".next()" * 200 + ".next();\n}\n"
+    )
+    parsed = _parse(tmp_path, "use.cpp", "cpp", body)
+    outer = max(parsed["use.cpp"].calls, key=lambda c: c.start_byte)
+
+    CallResolver(parsed, {}).resolve_file("use.cpp", [outer])

@@ -862,7 +862,8 @@ class LanguageStrategiesMixin:
         own = self._declares(type_id, call.target_name) or found
         if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
             return own
-        return self._ancestor_method(type_id, call.target_name, caller_id)
+        # A base's declaration hides the one further up a single-inheritance chain.
+        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
 
     def _is_cpp_class_method(self, sym_id: str) -> bool:
         """A C++ member function, not a constructor, of a class the repository declares."""

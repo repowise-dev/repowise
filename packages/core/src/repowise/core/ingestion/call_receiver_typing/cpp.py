@@ -11,6 +11,7 @@ from tree_sitter import Node, Parser, Query
 from ..languages.receiver_types import Declaration
 from ..models import CallReceiver, CallSite, Symbol
 from ..return_types import declared_return_type, normalize_return_type
+from ..source_text import source_bytes
 from ..type_names import bare_type_name, scoped_type_segments, strip_type_arguments
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS, _store_capped
 
@@ -23,6 +24,10 @@ _TRAILING_RETURN = re.compile(
     r"(?:\s*(?:const|volatile|noexcept|override|final|&{1,2}))*\s*->\s*(?:const\s+)?"
     r"(?P<type>[A-Za-z_]\w*)\s*[*&]{0,2}\s*(?=[{;=]|$)"
 )
+_LINE_COMMENT = re.compile(r"//.*")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
+# What may sit between a chain link's ``)`` and the next link's name.
+_CHAIN_HOP = re.compile(rb"\s*(?:\.|->)\s*(?:template\s+)?")
 _CV_PREFIX = re.compile(r"^\s*(?:(?:const|volatile|typename|class|struct)\s+)+")
 # A function-head macro the signature took for the return type (``JPH_INLINE``).
 _HEAD_MACRO = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
@@ -463,7 +468,9 @@ class CppFieldOwners:
         written = self._cpp_return_written(symbol, path)
         if not written or self._cpp_template_parameter(symbol, path, written):
             return None
-        if self._declared_types_named(written):
+        # An alias the callee's file writes outranks a same-named class elsewhere.
+        aliased = any(a.name == written for a in self._cpp_type_facts(path).aliases)
+        if self._declared_types_named(written) and not aliased:
             return written
         return self._cpp_alias_class(path, callee_id, written, 0)
 
@@ -484,6 +491,32 @@ class CppFieldOwners:
         ):
             written = self._cpp_head_return(symbol, path) or ""
         return written if written.isidentifier() else None
+
+    def _cpp_closes_onto(self, file_path: str, site: CallSite, call: CallSite) -> bool:
+        """Is *site* the call whose ``)`` the ``.``/``->`` of *call* follows?
+
+        ``A::make(B::make(0)).hit()`` holds two ``make`` sites left of ``hit``;
+        only the outer one's argument list closes right before it. A site whose
+        argument list cannot be found is not ruled out.
+        """
+        data = self._cpp_source_bytes.get(file_path)
+        if data is None:
+            parsed = self._parsed_files.get(file_path)
+            abs_path = parsed.file_info.abs_path if parsed else file_path
+            data = source_bytes(file_path, abs_path, self._source_map)
+            _store_capped(self._cpp_source_bytes, file_path, data, _CPP_FACT_FILES // 64)
+        name = site.target_name.encode("utf-8")
+        opened = data.find(b"(", site.start_byte, call.start_byte)
+        # Offsets that do not land on the site's name were taken from other bytes.
+        if opened < 0 or data[site.start_byte : site.start_byte + len(name)] != name:
+            return True
+        depth, index = 0, opened
+        while index < call.start_byte:
+            depth += {40: 1, 41: -1}.get(data[index], 0)
+            index += 1
+            if depth == 0:
+                break
+        return _CHAIN_HOP.fullmatch(data, index, call.start_byte) is not None
 
     def _cpp_foreign_qualifier(self, written: str) -> bool:
         """Does *written* (``ns::T<..>``) carry a qualifier no repository type or namespace has?"""
@@ -513,9 +546,10 @@ class CppFieldOwners:
         signature kept is skipped. Template arguments, ``const``, ``*`` and
         ``&`` are dropped; another macro-shaped or keyword head gives None.
         """
-        header = " ".join(self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1])
+        lines = self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1]
+        header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
         written = re.search(
-            rf"\b([A-Za-z_]\w*)\s*(?:<[^;{{}}()]*>)?\s*[*&]*\s*"
+            rf"\b([A-Za-z_]\w*)\s*(?:<[^;{{}}()]*>)?\s*(?:const\b\s*)?[*&]*\s*"
             rf"(?:[A-Za-z_]\w*\s*::\s*)*{re.escape(symbol.name)}\s*\(",
             header,
         )
@@ -549,11 +583,11 @@ class CppFieldOwners:
         shares the name. Two reached candidates, or none of several, type nothing.
         """
         types = {identity[0] for _, identity, _ in self._declared_types_named(type_name)}
-        reach = self._cpp_include_closure(file_path)
+        closures = [self._cpp_include_closure(file_path)]
         callee_path = self._symbol_paths_by_id.get(callee_id or "")
         if callee_path is not None:
-            reach |= self._cpp_include_closure(callee_path)
-        reached = {t for t in types if self._symbol_paths_by_id.get(t) in reach}
+            closures.append(self._cpp_include_closure(callee_path))
+        reached = {t for t in types if any(self._symbol_paths_by_id.get(t) in c for c in closures)}
         if len(types) == 1:
             type_id = next(iter(types))
             return type_id, type_id in reached, True
