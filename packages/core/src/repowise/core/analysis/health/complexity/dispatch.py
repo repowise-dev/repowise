@@ -48,6 +48,7 @@ from .cyclomatic import (
     _is_elif_continuation,
     _walk_function_body,
 )
+from .languages import is_call_branch, is_call_switch, is_function_def
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -397,11 +398,13 @@ def _guard_runs(children: list[Node], lmap: LanguageNodeMap) -> list[list[Node]]
 
 def _node_dispatch(node: Node, lmap: LanguageNodeMap) -> Dispatch | None:
     """*node* as a ``switch`` on a subject or the head of a same-subject ``if`` chain."""
-    if node.type in lmap.switch_kinds:
+    if node.type in lmap.switch_kinds or is_call_switch(node, lmap):
         cases = [c for c in _collect_case_children(node, lmap) if c.is_named]
         return _switch_dispatch(node, cases, lmap) if cases and _has_subject(node) else None
-    if node.type not in lmap.branch_kinds or not _is_chain_head(node):
-        return None
+    if (node.type in lmap.branch_kinds or is_call_branch(node, lmap)) and _is_chain_head(node):
+        arms = _chain_arms(node)
+        return _if_dispatch([node], arms, lmap) if _one_subject(arms, lmap) else None
+    return None
     arms = _chain_arms(node)
     return _if_dispatch([node], arms, lmap) if _one_subject(arms, lmap) else None
 
@@ -415,8 +418,6 @@ def _dispatches(children: list[Node], lmap: LanguageNodeMap) -> list[Dispatch]:
 
 def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
     """The largest top-level dispatch on one subject, by decision points."""
-    stop_kinds = lmap.case_kinds | lmap.catch_kinds | lmap.function_kinds
-    descend_past = stop_kinds | lmap.switch_kinds | lmap.branch_kinds
     lambda_kinds = lmap.lambda_kinds
     best = Dispatch()
     stack: list[Node] = [body]
@@ -424,15 +425,29 @@ def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
         children = [c for c in stack.pop().children if c.is_named]
         best = max([best, *_dispatches(children, lmap)])
         # A named arrow is a unit of its own, as the CCN walk reads it, so
-        # its dispatches are its own too.
+        # its dispatches are its own too. A def call is a unit the same way
+        # (the call-node grammars share the type with ordinary calls).
         stack.extend(
             c
             for c in children
-            if c.type not in descend_past
+            if not _is_dispatch_boundary(c, lmap)
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
             and not is_extra_function_unit(c, lmap)
         )
     return best
+
+
+def _is_dispatch_boundary(node: Node, lmap: LanguageNodeMap) -> bool:
+    """The nodes the dispatch scan does not descend into: arms, jumps and
+    function boundaries, switch and branch constructs."""
+    if node.type in lmap.case_kinds or node.type in lmap.catch_kinds or is_function_def(node, lmap):
+        return True
+    return (
+        node.type in lmap.switch_kinds
+        or node.type in lmap.branch_kinds
+        or is_call_switch(node, lmap)
+        or is_call_branch(node, lmap)
+    )
 
 
 # An early exit that only hands an error up: Go ``if err != nil { return err }``,

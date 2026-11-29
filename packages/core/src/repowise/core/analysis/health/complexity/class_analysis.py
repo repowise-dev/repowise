@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from ....ingestion.python_overload import is_python_overload
 from ....test_paths import is_test_related_path
 from .ast_utils import (
+    _count_parameters,
+    _find_function_entry_name,
     _find_name,
     is_extra_function_unit,
     is_function_node,
@@ -39,7 +41,7 @@ from .ast_utils import (
     member_object,
     self_member_name,
 )
-from .languages import LanguageNodeMap, get_language_map
+from .languages import LanguageNodeMap, get_language_map, is_class_def
 from .models import ClassComplexity, CohesionGroup, FunctionComplexity, MemberUse
 from .nloc import CodeLineIndex
 from .signature import is_trait_impl
@@ -110,6 +112,13 @@ def _class_name(node: Node) -> str:
         child = node.child_by_field_name(field_name)
         if child is not None and child.text is not None:
             return child.text.decode("utf-8", errors="replace")
+    if node.type == "call":
+        # Elixir: ``defmodule App.Foo`` -- the name is the first argument,
+        # an ``alias`` leaf whose text is the dotted module path.
+        args = next((c for c in node.children if c.type == "arguments"), None)
+        first = next((c for c in (args.children if args else []) if c.is_named), None)
+        if first is not None and first.text is not None:
+            return first.text.decode("utf-8", errors="replace")
     return _fsharp_type_name(node) or _find_name(node)
 
 
@@ -180,9 +189,9 @@ def _collect_class_body(
     stack: list[Node] = list(class_node.children)
     while stack:
         node = stack.pop()
-        if node.type in lmap.class_kinds and not _is_ruby_enclosing_singleton(node, language, lmap):
+        if is_class_def(node, lmap) and not _is_ruby_enclosing_singleton(node, language, lmap):
             body.nested.append(node)
-        elif node.type in lmap.function_kinds:
+        elif is_function_node(node, lmap):
             if _is_own_method(node, lmap, language, source):
                 body.methods.append(node)
         elif is_extra_function_unit(node, lmap):
@@ -362,7 +371,7 @@ def _self_member_nodes(method_node: Node, lmap: LanguageNodeMap) -> Iterator[tup
     stack: list[Node] = list(method_node.children)
     while stack:
         node = stack.pop()
-        if node.type in lmap.class_kinds:
+        if is_class_def(node, lmap):
             continue  # nested class has its own self
         if node.type in lmap.member_access_kinds:
             name = self_member_name(node, lmap.self_identifiers)
@@ -425,7 +434,7 @@ def _body_nodes(method_node: Node, lmap: LanguageNodeMap) -> Iterator[tuple[Node
     ]
     while stack:
         node, in_signature = stack.pop()
-        if node.type in lmap.class_kinds:
+        if is_class_def(node, lmap):
             continue  # nested class has its own members
         yield node, in_signature
         skip = _foreign_member_id(node, lmap)
@@ -1084,6 +1093,16 @@ def _class_complexity(
     body = _collect_class_body(class_node, lmap, language, source_str)
     partial = "partial" in _decl_words(class_node)
     generated = partial and _generated_part(class_node, lmap)
+    if lmap.group_clauses_by_name and body.methods:
+        # One ``name/arity`` is one method, not one clause.
+        seen: set[tuple[str, int]] = set()
+        methods: list[Node] = []
+        for m in body.methods:
+            key = (_find_function_entry_name(m, lmap), _count_parameters(m))
+            if key not in seen:
+                seen.add(key)
+                methods.append(m)
+        body = body._replace(methods=methods)
     body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]

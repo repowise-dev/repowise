@@ -42,26 +42,26 @@ def _rows(language: str, source: str, suffix: str) -> dict[str, int]:
 # --------------------------------------------------------------------------- #
 
 
-def test_elixir_has_no_complexity_map() -> None:
-    """The absence is load-bearing, so it is asserted rather than assumed.
-
-    tree-sitter-elixir emits ``call`` for ``defmodule``, ``def``, ``defp`` and
-    an ordinary call alike, told apart only by the target's identifier text,
-    which a set of node types cannot express. A map keyed on ``call`` reports
-    the module as the function and hides every real one.
+def test_elixir_maps_through_call_target_texts() -> None:
+    """Definitions and control flow share the ``call`` node type, told apart
+    by the target's identifier text, so the map is target-text gated rather
+    than node-type keyed -- see ``_ELIXIR`` in ``languages.py``.
     """
-    assert get_language_map("elixir") is None
+    assert get_language_map("elixir") is not None
+    assert "call" in get_language_map("elixir").function_kinds  # type: ignore[union-attr]
 
 
-def test_elixir_reports_nothing_rather_than_a_wrong_function() -> None:
-    """No rows is the honest degrade. One row named ``defmodule`` is not.
+def test_elixir_reports_the_defs_not_the_module() -> None:
+    """A ``defmodule`` is a module row, never a function; its ``def``s are the
+    units, however many files or modules one file holds.
 
-    No grammar guard here on purpose: ``walk_file`` returns on the missing-map
-    check before it ever asks for a parser, so this holds either way.
+    No grammar guard here on purpose: the map is present either way, and a
+    missing grammar degrades to no rows rather than a wrong one.
     """
     source = "defmodule A do\n  def one(x), do: x\nend\n\ndefmodule B do\n  def two(y), do: y\nend\n"
     fc = walk_file("sample.ex", "elixir", source.encode("utf-8"))
-    assert fc.functions == []
+    assert {f.name for f in fc.functions} == {"one", "two"}
+    assert {c.name for c in fc.classes} == {"A", "B"}
 
 
 # --------------------------------------------------------------------------- #
