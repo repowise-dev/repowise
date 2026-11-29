@@ -289,7 +289,10 @@ class CppFieldOwners:
                 if s.kind == "module" and s.language == "cpp"
             )
         return tuple(
-            part for start, end, name in blocks if start <= line <= end for part in name.split("::")
+            part
+            for start, end, name in blocks
+            if start <= line <= end
+            for part in scoped_type_segments(name)
         )
 
     def _cpp_qualified_class(
