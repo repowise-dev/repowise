@@ -9,10 +9,13 @@ import networkx as nx
 from repowise.core.pipeline.incremental import include_reach
 
 
-def include_reach_refusal(graph, seed, parsed, texts: dict[str, str] | None = None) -> str | None:
-    return include_reach.include_reach_refusal(
-        graph, seed, parsed, lambda p: (texts or {}).get(p, "")
-    )
+def include_reach_refusal(graph, seed, parsed, scope=()) -> str | None:
+    verdict = include_reach.include_reach_verdict(graph, seed, parsed, scope)
+    assert verdict.refusal is not None or not verdict.widen, verdict
+    return verdict.refusal
+
+
+_BASES_REASON = "a.cpp: a base of its classes can bind or be followed differently"
 
 
 def _parsed(*paths: str, language: str = "cpp") -> dict[str, SimpleNamespace]:
@@ -158,16 +161,19 @@ def test_a_direct_include_of_a_reached_declaring_header_refuses() -> None:
     assert reason == "a.cpp: a file its includes reach declares what it defines"
 
 
-def test_a_new_header_naming_a_base_of_the_units_class_refuses() -> None:
+def test_a_base_that_binds_differently_refuses() -> None:
+    """An inherited-member call elsewhere walks the class's bases, which the patch moved."""
     before = [("a.cpp", "a.h", "imports")]
     after = [*before, ("a.cpp", "base.h", "imports")]
     parsed = _parsed("a.cpp", "a.h", "base.h")
-    parsed["a.cpp"].heritage = [SimpleNamespace(child_name="Impl", parent_name="ns::Base<int>")]
-    parsed["base.h"].symbols = [_symbol("Base", kind="class")]
+    seed = _seed(before)
+    seed["edges"].append(("a.cpp::Impl", "a.h::Base", {"edge_type": "extends"}))
+    graph = _graph(after)
+    graph.add_edge("a.cpp::Impl", "base.h::Base", edge_type="extends")
 
-    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+    reason = include_reach_refusal(graph, seed, parsed)
 
-    assert reason == "a.cpp: a file its includes reach can change a type it names for other files"
+    assert reason == _BASES_REASON
 
 
 def test_a_base_resolved_into_a_dropped_header_refuses() -> None:
@@ -180,9 +186,11 @@ def test_a_base_resolved_into_a_dropped_header_refuses() -> None:
     seed = _seed(before)
     seed["edges"].append(("a.cpp::Impl", "base.h::Base", {"edge_type": "extends"}))
 
+    graph.add_edge("a.cpp::Impl", "base.h::Base", edge_type="extends")
+
     reason = include_reach_refusal(graph, seed, parsed)
 
-    assert reason == "a.cpp: a file its includes reach can move a base of its classes"
+    assert reason == _BASES_REASON
 
 
 def test_a_class_whose_bases_live_elsewhere_keeps_the_patch() -> None:
@@ -193,8 +201,10 @@ def test_a_class_whose_bases_live_elsewhere_keeps_the_patch() -> None:
     parsed["locks.h"].symbols = [_symbol("Lock")]
     graph = _graph(after)
     graph.add_edge("a.cpp::Impl", "a.h::Base", edge_type="extends")
+    seed = _seed(before)
+    seed["edges"].append(("a.cpp::Impl", "a.h::Base", {"edge_type": "extends"}))
 
-    assert include_reach_refusal(graph, _seed(before), parsed) is None
+    assert include_reach_refusal(graph, seed, parsed) is None
 
 
 def test_an_added_file_has_no_earlier_reach_to_compare() -> None:
@@ -260,77 +270,48 @@ def test_every_import_target_edge_type_carries_reach() -> None:
         assert reason == "b.h: the files its includes reach changed", edge_type
 
 
-_TYPE_REASON = "a.cpp: a file its includes reach can change a type it names for other files"
+def _verdict(graph, seed, parsed, scope=()):
+    return include_reach.include_reach_verdict(graph, seed, parsed, scope)
 
 
-def _unit_gains(header: str) -> tuple[nx.DiGraph, dict[str, list]]:
+def test_a_file_that_resolved_into_the_unit_is_re_resolved() -> None:
+    """``auto w = make()`` in main.cpp reads ``make``'s return type where it is defined."""
+    before = [("a.cpp", "a.h", "imports"), ("main.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "main.cpp", "util.cpp")
+    seed = _seed(before)
+    seed["edges"] += [
+        ("main.cpp::run", "a.cpp::make", {"edge_type": "calls"}),
+        ("a.cpp::make", "util.cpp::helper", {"edge_type": "calls"}),
+        ("a.cpp", "a.cpp::make", {"edge_type": "defines"}),
+    ]
+    graph = _graph(after)
+    graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
+
+    verdict = _verdict(graph, seed, parsed)
+
+    assert verdict == include_reach.ReachVerdict(widen=frozenset({"main.cpp"}))
+
+
+def test_a_file_already_in_scope_is_not_widened_again() -> None:
     before = [("a.cpp", "a.h", "imports")]
-    return _graph([*before, ("a.cpp", header, "imports")]), _seed(before)
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "main.cpp")
+    graph = _graph(after)
+    graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
+
+    verdict = _verdict(graph, _seed(before), parsed, scope=("a.cpp", "main.cpp"))
+
+    assert verdict == include_reach.ReachVerdict()
 
 
-def test_a_new_header_declaring_a_return_type_of_the_unit_refuses() -> None:
-    """``auto w = make()`` elsewhere reads ``Widget`` where ``make`` is defined."""
-    graph, seed = _unit_gains("rival.h")
-    parsed = _parsed("a.cpp", "a.h", "rival.h")
-    parsed["a.cpp"].symbols = [_symbol("make", returns="Widget")]
-    parsed["rival.h"].symbols = [_symbol("Widget", kind="struct")]
+def test_file_level_edges_into_the_unit_widen_nothing() -> None:
+    """A co-change or header pair edge names the file, not a symbol a site resolved to."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "bridge.h", "b.cpp")
+    graph = _graph(after)
+    graph.add_edge("b.cpp", "a.cpp", edge_type="co_changes")
+    graph.add_edge("a.h", "a.cpp", edge_type="imports", hint_source="header_source_pair")
 
-    assert include_reach_refusal(graph, seed, parsed) == _TYPE_REASON
-
-
-def test_a_return_type_the_unit_aliases_refuses() -> None:
-    """The alias chain ends in the unit's direct includes, which moved."""
-    graph, seed = _unit_gains("bridge.h")
-    parsed = _parsed("a.cpp", "a.h", "bridge.h")
-    parsed["a.cpp"].symbols = [_symbol("make", returns="Result")]
-    texts = {"a.cpp": "using Result = Widget;\nResult make() { return {}; }\n"}
-
-    assert include_reach_refusal(graph, seed, parsed, texts) == _TYPE_REASON
-
-
-def test_a_return_type_a_direct_include_typedefs_refuses() -> None:
-    graph, seed = _unit_gains("bridge.h")
-    parsed = _parsed("a.cpp", "a.h", "bridge.h")
-    parsed["a.cpp"].symbols = [_symbol("make", returns="Handle")]
-    texts = {"a.h": "typedef struct { int fd; } Handle;\n"}
-
-    assert include_reach_refusal(graph, seed, parsed, texts) == _TYPE_REASON
-
-
-def test_an_auto_return_refuses() -> None:
-    graph, seed = _unit_gains("locks.h")
-    parsed = _parsed("a.cpp", "a.h", "locks.h")
-    parsed["a.cpp"].symbols = [_symbol("make", returns="auto")]
-
-    assert include_reach_refusal(graph, seed, parsed) == _TYPE_REASON
-
-
-def test_a_field_type_of_a_class_the_unit_defines_refuses() -> None:
-    """A chain hop through the class reads its fields' types in the unit."""
-    graph, seed = _unit_gains("rival.h")
-    parsed = _parsed("a.cpp", "a.h", "rival.h")
-    parsed["a.cpp"].symbols = [_symbol("Impl", kind="class", lines=(2, 2))]
-    parsed["rival.h"].symbols = [_symbol("Engine", kind="class")]
-    texts = {"a.cpp": "#include <a.h>\nclass Impl { Engine engine; };\n"}
-
-    assert include_reach_refusal(graph, seed, parsed, texts) == _TYPE_REASON
-
-
-def test_an_unreadable_file_refuses_when_its_class_body_is_needed() -> None:
-    graph, seed = _unit_gains("locks.h")
-    parsed = _parsed("a.cpp", "a.h", "locks.h")
-    parsed["a.cpp"].symbols = [_symbol("Impl", kind="class")]
-
-    reason = include_reach.include_reach_refusal(graph, seed, parsed, lambda _path: None)
-
-    assert reason == _TYPE_REASON
-
-
-def test_return_types_nothing_moved_names_keep_the_patch() -> None:
-    graph, seed = _unit_gains("locks.h")
-    parsed = _parsed("a.cpp", "a.h", "locks.h")
-    parsed["a.cpp"].symbols = [_symbol("make", returns="Status"), _symbol("count", returns="int")]
-    parsed["locks.h"].symbols = [_symbol("Lock", kind="class")]
-    texts = {"locks.h": "typedef int LockId;\nclass Lock {};\n"}
-
-    assert include_reach_refusal(graph, seed, parsed, texts) is None
+    assert _verdict(graph, _seed(before), parsed) == include_reach.ReachVerdict()

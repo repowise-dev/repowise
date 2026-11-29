@@ -1564,7 +1564,7 @@ def test_a_unit_nobody_includes_keeps_the_patch_when_its_reach_moves(
                 '#include "widget.h"\n#include "shape.h"\n'
                 "struct Square : public Shape { int area() const override { return 4; } };\n",
             ),
-            "src/plugin.cpp: a file its includes reach can move a base of its classes",
+            "src/plugin.cpp: a base of its classes can bind or be followed differently",
             id="unit-class-base-in-a-new-header",
         ),
     ],
@@ -1609,38 +1609,67 @@ def test_a_definition_unit_that_starts_including_the_declaration_moves_another_f
     _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
 
 
-def test_a_definition_unit_whose_includes_move_retypes_another_files_auto_local(
-    tmp_path: Path,
-) -> None:
-    """``auto value = make(1)`` reads ``make``'s return type where it is defined.
+_WIDGETS = (
+    "#pragma once\nstruct Widget { int work() { return 1; } };\n"
+    "struct Rival { int work() { return 2; } };\n"
+)
+_AUTO_LOCAL = '#include "api.hpp"\nint run() {\n  auto value = make(1);\n  return value.work();\n}\n'
 
-    There the alias ``Result`` ends on ``Widget`` only while ``widget.hpp`` is
-    a direct include; kept, the patch would leave ``main.cpp``'s typed call.
+
+@pytest.mark.parametrize(
+    ("files", "edit"),
+    [
+        # The alias ``Result`` ends on ``Widget`` only while widget.hpp is a direct include.
+        pytest.param(
+            {
+                "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
+                "factory.cpp": (
+                    '#include "api.hpp"\n#include "widget.hpp"\n'
+                    "using Result = Widget;\nResult make(int n) { return {}; }\n"
+                ),
+                "main.cpp": _AUTO_LOCAL,
+            },
+            ('"widget.hpp"', '"bridge.hpp"'),
+            id="alias-in-the-unit",
+        ),
+        pytest.param(
+            {
+                "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
+                "ali.hpp": '#pragma once\n#include "widget.hpp"\nusing Result /* note */ = Widget;\n',
+                "factory.cpp": (
+                    '#include "api.hpp"\n#include "widget.hpp"\n#include "ali.hpp"\n'
+                    "Result make(int n) { return {}; }\n"
+                ),
+                "main.cpp": _AUTO_LOCAL,
+            },
+            ('#include "widget.hpp"\n#include "ali.hpp"', '#include "bridge.hpp"\n#include "ali.hpp"'),
+            id="alias-in-a-direct-include",
+        ),
+    ],
+)
+def test_a_file_that_resolved_into_a_unit_whose_includes_moved_is_re_resolved(
+    tmp_path: Path, files: dict[str, str], edit: tuple[str, str]
+) -> None:
+    """``auto value = make()`` reads ``make``'s return type where it is defined.
+
+    main.cpp includes nothing that moved, yet its typed call follows the
+    unit's includes: the patch re-resolves it rather than keep its seeded edge.
     """
     tree = tmp_path / "retype"
-    factory = (
-        '#include "api.hpp"\n#include "widget.hpp"\n'
-        "using Result = Widget;\nResult make(int n) { return {}; }\n"
-    )
-    files = {
-        "widget.hpp": (
-            "#pragma once\nstruct Widget { int work() { return 1; } };\n"
-            "struct Rival { int work() { return 2; } };\n"
-        ),
-        "api.hpp": '#pragma once\n#include "widget.hpp"\nWidget make(int n);\n',
-        "bridge.hpp": '#pragma once\n#include "widget.hpp"\n',
-        "factory.cpp": factory,
-        "main.cpp": '#include "api.hpp"\nint run() {\n  auto value = make(1);\n  return value.work();\n}\n',
-    }
-    _write(tree, files)
+    _write(tree, {"widget.hpp": _WIDGETS, "bridge.hpp": '#pragma once\n#include "widget.hpp"\n', **files})
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
-    assert ("main.cpp::run", "widget.hpp::Widget::work") in {(u, v) for u, v, _ in seed["edges"]}
-    (tree / "factory.cpp").write_text(factory.replace('"widget.hpp"', '"bridge.hpp"'))
+    typed = ("main.cpp::run", "widget.hpp::Widget::work")
+    (tree / "factory.cpp").write_text(files["factory.cpp"].replace(*edit))
+    timings = PhaseTimings()
 
-    patched = _patched(tree, seed)
+    patched = build_repo_graph(
+        tree, [], collect_sources=True, seed_edges=seed, patch_requested=True, timings=timings
+    )[2]
 
-    reason = "factory.cpp: a file its includes reach can change a type it names for other files"
-    assert patched.patch_plan.reason == reason
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "main.cpp" in patched.patch_plan.scope
+    assert "rebuild.graph.full" not in timings.totals
+    assert patched.graph().has_edge(*typed) != (typed in {(u, v) for u, v, _ in seed["edges"]})
     _assert_equals_full(tree, patched, tmp_path / "retype-oracle")
 
 

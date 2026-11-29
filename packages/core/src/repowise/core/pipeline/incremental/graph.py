@@ -522,29 +522,20 @@ def _build_graph_with_plan(
         graph_builder.build()
 
 
-def _include_reach_refusal(graph_builder: Any, seed_edges: Any) -> str | None:
-    """Why a patched graph must be rebuilt in full (:mod:`.include_reach`), or ``None``.
+def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> Any:
+    """What a patched graph needs to equal a full build (:mod:`.include_reach`).
 
     A checker failure is a refusal: it costs a full build, not a wrong graph.
     """
-    from .include_reach import include_reach_refusal
-
-    parsed_files, sources = graph_builder._parsed_files, graph_builder._source_map
-
-    def text_of(path: str) -> str | None:
-        data = sources.get(path)
-        if data is not None:
-            return data.decode("utf-8", errors="ignore")
-        try:
-            return Path(parsed_files[path].file_info.abs_path).read_text(encoding="utf-8", errors="ignore")
-        except (KeyError, OSError):
-            return None
+    from .include_reach import ReachVerdict, include_reach_verdict
 
     try:
-        return include_reach_refusal(graph_builder._graph, seed_edges, parsed_files, text_of)
+        return include_reach_verdict(
+            graph_builder._graph, seed_edges, graph_builder._parsed_files, scope
+        )
     except Exception as exc:
         logger.warning("graph_patch_reach_check_failed", error=str(exc))
-        return f"include reach check failed: {exc}"
+        return ReachVerdict(f"include reach check failed: {exc}")
 
 
 def _traverse_repo(
@@ -670,12 +661,14 @@ def _build_update_graph(
     timings: PhaseTimings | None,
     log: LogFn,
     refusal: str | None = None,
-) -> tuple[list[Any], dict[str, bytes], int, str | None]:
+    widen: frozenset[str] = frozenset(),
+) -> tuple[list[Any], dict[str, bytes], int, Any]:
     """Parse/build/resolve one update graph, preserving the patch/full timings.
 
-    *refusal* skips the patch planning and builds in full for that reason.
-    The last value returned is why a patched graph must be rebuilt in full
-    after all (:mod:`.include_reach`), or ``None``.
+    *refusal* skips the patch planning and builds in full for that reason;
+    *widen* adds files to an eligible patch's scope. The last value returned
+    is what a patched graph needs to equal a full build after all
+    (:class:`~.include_reach.ReachVerdict`), or ``None`` for a full build.
     """
     if timings is not None:
         timings.start("rebuild.graph")
@@ -717,6 +710,10 @@ def _build_update_graph(
                 current_inputs=current_inputs,
                 manifest_sources=_manifest_sources(file_bytes, merged),
             )
+            if widen and patch_plan.eligible:
+                from dataclasses import replace
+
+                patch_plan = replace(patch_plan, scope=tuple(sorted({*patch_plan.scope, *widen})))
         else:
             from .surface import PatchPlan
 
@@ -731,10 +728,12 @@ def _build_update_graph(
             timings=timings,
             log=log,
         )
-        reach_refusal = (
-            _include_reach_refusal(graph_builder, seed_edges) if patch_plan.eligible else None
+        verdict = (
+            _include_reach_verdict(graph_builder, seed_edges, patch_plan.scope)
+            if patch_plan.eligible
+            else None
         )
-        return parsed_files, source_map, unparsed, reach_refusal
+        return parsed_files, source_map, unparsed, verdict
     finally:
         if collecting:
             gc.enable()
@@ -832,7 +831,7 @@ pass reads the sources.
         timings=timings,
         log=log,
     )
-    refusal = None
+    refusal, widen = None, frozenset()
     while True:
         # Built after the read, which can still drop a document from file_infos.
         graph_builder = _new_update_graph_builder(
@@ -844,7 +843,7 @@ pass reads the sources.
             traverser=traverser,
             file_infos=file_infos,
         )
-        parsed_files, source_map, unparsed, refusal = _build_update_graph(
+        parsed_files, source_map, unparsed, verdict = _build_update_graph(
             repo_path,
             graph_builder,
             traverser,
@@ -863,10 +862,16 @@ pass reads the sources.
             timings=timings,
             log=log,
             refusal=refusal,
+            widen=widen,
         )
-        # A patch whose include reach moved is redone as a full build, once.
-        if refusal is None:
+        # A moved include reach is answered by one wider patch, else a full build.
+        if verdict is None or (verdict.refusal is None and not verdict.widen):
             break
+        if verdict.refusal is None and not widen:
+            widen = verdict.widen
+            log(f"Re-patching with {len(widen)} file(s) that resolve into a file whose includes moved")
+        else:
+            refusal = verdict.refusal or "include reach moved again after widening the patch"
     skipped = len(file_infos) - len(fi_and_bytes) + unparsed
     if not read_only and cache_resolutions:
         from .resolution_cache import save_resolutions
