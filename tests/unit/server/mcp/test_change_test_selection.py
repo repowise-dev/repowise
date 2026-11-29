@@ -476,7 +476,7 @@ async def test_a_selection_over_its_time_budget_says_so(engine, tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
+async def test_a_path_nothing_knows_is_named_not_deleted_and_backslashes_are_paths(
     engine, tmp_path, monkeypatch
 ) -> None:
     repo, base = _repo(tmp_path, _STATUS)
@@ -490,13 +490,29 @@ async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
         ],
     )
 
-    missing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
-    assert missing["tests_run_all"] is True
-    assert missing["tests_run_all_reasons"][0].startswith("src/nope.py was deleted")
-
     windows = await _risk_directive(monkeypatch, repo, factory, ["src\\status.py"])
     assert windows["tests_run_all"] is False
     assert sorted(windows["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+    assert "unresolved_files" not in windows
+
+    # A path neither the checkout nor the index holds is not a deletion.
+    unknown = await _risk_directive(monkeypatch, repo, factory, ["src/status.py", "src/nope.py"])
+    assert unknown["unresolved_files"] == ["src/nope.py"]
+    assert "1 changed path(s) are in neither this checkout nor its index" in unknown["summary"]
+    assert unknown["tests_run_all"] is False
+    assert sorted(unknown["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+
+    nothing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
+    assert nothing["unresolved_files"] == ["src/nope.py"]
+    assert nothing["tests_run_all_reasons"][0] == (
+        "None of the changed paths is in this checkout or its index."
+    )
+
+    # A file the index knows and the checkout lacks was deleted: its tests still run.
+    (repo / "src" / "status.py").unlink()
+    deleted = await _risk_directive(monkeypatch, repo, factory, ["src/status.py"])
+    assert "unresolved_files" not in deleted
+    assert sorted(deleted["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
 
 
 def test_a_checkout_git_could_not_list_does_not_read_as_no_tests() -> None:

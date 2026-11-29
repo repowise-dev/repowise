@@ -456,6 +456,7 @@ With `changed_files`, the response leads with `directive`:
 |-------|---------|
 | `may_break` | Production files in reverse-import reach: review candidates, not proven breakage |
 | `missing_cochanges` | Co-change partners absent from the change |
+| `unresolved_files` | Changed paths in neither the checkout nor the index, left out of test selection; absent when every path resolves. A path the index knows and the checkout lacks reads as deleted |
 | `tests_to_run` | The `repowise impacted-tests` selection, max 10, in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec) |
 | `tests_to_run_basis` | `measured` (coverage decided a file), `inferred` (graph or rule), `none` |
 | `tests_to_run_why` | Per listed file: changed file and evidence |
