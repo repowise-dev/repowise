@@ -495,6 +495,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 <details>
 <summary>Path-role and dormant-function details</summary>
 
+- Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
+  scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
+  any depth; a lower-case nested `tools/` is often a product package and stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.

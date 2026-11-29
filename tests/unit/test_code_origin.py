@@ -144,6 +144,21 @@ _OWN_HEADER = (
         ("pkg/tools/client.go", "production"),
         ("src/main/java/com/x/tools/HttpUtil.java", "production"),
         ("modal_app/security/tools/gitleaks.py", "production"),
+        ("libs/core/core_lib/tools/base.py", "production"),  # an agent's tools package
+        ("agent/tools/search.sh", "production"),
+        # A script under a capitalised ``Tools/`` at any depth is a developer's.
+        ("Code/Tools/ShaderCompiler/Source/export_keywords.py", "tooling"),
+        ("Plugins/Art/Interface/Tools/DCC/Blender/start.py", "tooling"),
+        ("Engine/Tools/Deploy/run.bat", "tooling"),
+        ("Code/Tools/AssetProcessor/Native/main.cpp", "production"),  # a shipped program
+        ("Source/Tools/Inspector.cs", "production"),
+        # A root ``cmake/`` holds the build's helpers, whatever their language.
+        ("cmake/Tools/Platform/Android/android_support.py", "tooling"),
+        ("cmake/check_include_style.py", "tooling"),
+        ("CMake/install_test_project/test.sh", "tooling"),
+        ("cmake/detect_libcpp_version.cpp", "tooling"),
+        ("internal/grammars/cmake/parser.c", "production"),  # a CMake grammar
+        ("src/cmake/__init__.py", "production"),
         # Dart's ``tool/`` (flutter samples' CI scripts), but not a shipped one.
         ("tool/ci_script.dart", "tooling"),
         ("desktop_photo_search/material/tool/grind.dart", "tooling"),

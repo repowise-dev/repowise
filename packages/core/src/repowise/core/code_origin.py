@@ -958,11 +958,12 @@ _TOOLING_DIR_TOKENS = frozenset(
         "migrations",
     }
 )
-# Build logic kept as its own Gradle build at the repository root. Root only:
-# deeper, a ``build-tools`` package is as likely the product of a repository
-# that ships build tooling.
+# Build logic kept as its own Gradle build at the repository root, and a root
+# ``cmake/`` of CMake modules with the scripts they run. Root only: deeper, a
+# ``build-tools`` package is as likely the product of a repository that ships
+# build tooling, and a nested ``cmake/`` a parser or grammar for the language.
 _TOOLING_ROOT_DIRS = frozenset(
-    {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
+    {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal", "cmake"}
 )
 # Schema migrations: a ``migrations/`` directory (above), or adjacent
 # directories where neither name does alone. Rails keeps them in
@@ -1087,6 +1088,13 @@ _SERVED_SCRIPTS_DIR = "scripts"
 _BENCHMARK_DIR = "benchmark"
 _TOOLS_DIR = "tools"
 _TOOLS_PARENT_DIRS = frozenset({"eng", "hack", "ci", "dev"})
+# Trees that spell folders in PascalCase (C++ and C# engines) keep developer
+# scripts in a ``Tools/`` folder at any depth. Only scripts count: a C++ or C#
+# ``Tools/`` also holds shipped programs (an asset processor, an editor). The
+# lower-case spelling stays out: nested, it is as often a Python package of the
+# product (an agent's tools), and Python packages are named in lower case.
+_PASCAL_TOOLS_DIR = "Tools"
+_DEV_SCRIPT_SUFFIXES = (".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl")
 # ``build/`` and ``devtools/`` inside a ``src/`` tree are modules of the product:
 # Next.js ships its build pipeline from ``packages/next/src/build``, React its
 # DevTools UI from ``react-devtools-shared/src/devtools``. Outside one (a root
@@ -1108,15 +1116,22 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
-def _is_tooling(name: str, dirs: list[str]) -> bool:
+def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
+        or _is_pascal_tools_script(normalized, name)
         or bool(dirs and dirs[0] in _TOOLING_ROOT_DIRS)
         or _is_migration(name, dirs)
         or (not dirs and name in _TOOLING_ROOT_NAMES)
         or bool(_TOOLING_NAME_RE.match(name.lower()))
         or _is_benchmark_file(name)
         or _is_dart_tool(name, dirs)
+    )
+
+
+def _is_pascal_tools_script(normalized: str, name: str) -> bool:
+    return name.lower().endswith(_DEV_SCRIPT_SUFFIXES) and (
+        _PASCAL_TOOLS_DIR in normalized.split("/")[:-1]
     )
 
 
@@ -1294,7 +1309,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(name, dirs):
+    if _is_tooling(normalized, name, dirs):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"
