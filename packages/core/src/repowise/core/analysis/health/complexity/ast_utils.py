@@ -801,6 +801,50 @@ def _receiver_parameter(params: Node) -> Node | None:
         return first
     return None
 
+def _get_first_child_of_type(node, node_type_name):
+    """First direct child of *node* with this type, or None."""
+    for child in node.children:
+        if child.type == node_type_name:
+            return child
+    return None
+
+
+def _count_patterns(nodes) -> int:
+    """Number of real parameter patterns in *nodes* (skips commas, parens, etc.)."""
+    return sum(1 for child in nodes if child.type in VALID_PATTERN_TYPES)
+
+
+def _count_fsharp_let(function_declaration_node):
+    """Curried `let` function: one parameter per child of argument_patterns.
+
+    Returns None when no argument_patterns node is found, so the caller falls
+    through to the old behavior.
+    """
+    args = _get_first_child_of_type(function_declaration_node, "argument_patterns")
+    if args is None:
+        return None
+    return _count_patterns(args.children)
+
+
+def _count_fsharp_tupled_member(paren_node) -> int:
+    """Member with one bracketed group: one parameter per tuple element."""
+    repeat_node = _get_first_child_of_type(paren_node, "repeat_pattern")
+    if _count_patterns(paren_node.children) == 1 and repeat_node is not None:
+        # comma-separated elements live inside a repeat_pattern
+        return _count_patterns(repeat_node.children)
+    return _count_patterns(paren_node.children)
+
+
+def _count_fsharp_member(member_decl) -> int:
+    """Member method: tupled (one bracketed group) or curried (several patterns)."""
+    params = member_decl.children
+    paren_node = _get_first_child_of_type(member_decl, "paren_pattern")
+
+    if _count_patterns(params) == 1 and paren_node is not None:
+        return _count_fsharp_tupled_member(paren_node)
+
+    return _count_patterns(params)
+
 
 def _count_parameters(fn_node: Node) -> int:
     """Best-effort parameter-list size for *fn_node*.
@@ -810,73 +854,18 @@ def _count_parameters(fn_node: Node) -> int:
     Returns 0 when no parameter list is found (apart from Swift's flat list).
     """
 
-    function_declaration_node = None
+    if fn_node.type == "function_or_value_defn":
+        left = _get_first_child_of_type(fn_node, "function_declaration_left")
+        if left is not None:
+            count = _count_fsharp_let(left)
+            if count is not None:
+                return count
 
-    for child in fn_node.children:
-        if child.type == "function_declaration_left":
-            function_declaration_node = child
-            break
-
-    if fn_node.type == "function_or_value_defn" and function_declaration_node is not None :  # when it is 'let' and it is not value binding
-        argument_patterns_node = None
-
-        for child in function_declaration_node.children:
-            if child.type == "argument_patterns":
-                argument_patterns_node = child      # contains the first child of type argument_patterns
-                break
-
-        if argument_patterns_node is not None:
-            argument_patterns = argument_patterns_node.children
-
-            # loops over all the parameters and add one for every parameter, ignoring the punctuation like commas
-            return sum(1 for child in argument_patterns if child.type in VALID_PATTERN_TYPES)
-
-
-    elif fn_node.type == "member_defn":  # member definition for OOP in F#, that can be tupled or curried
-        # it is for sure method not a property, as the walker only extracts the functions
-        member_decl = None
-        params = None
-        for child in fn_node.children:
-            if child.type == "method_or_prop_defn":
-                member_decl = child
-                break
-
+    # F# member method (the walker only extracts methods, not properties)
+    elif fn_node.type == "member_defn":
+        member_decl = _get_first_child_of_type(fn_node, "method_or_prop_defn")
         if member_decl is not None:
-            params = member_decl.children
-
-        if params is not None:
-
-            paren_node = None
-            for child in params:
-                if child.type == "paren_pattern":
-                    paren_node = child
-                    break
-
-            if sum(1 for child in params if child.type in VALID_PATTERN_TYPES) == 1 and paren_node is not None:
-                # then for sure this is tupled format for member methods
-                inside_paren = paren_node.children
-
-                repeat_pattern_node = None
-
-                for child in inside_paren:
-                    if child.type == 'repeat_pattern':
-                        repeat_pattern_node = child
-
-
-                if sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES) == 1 and repeat_pattern_node is not None:
-
-                    # then it is comma-separated multi-parameter format ('repeat_pattern')
-                    return sum(1 for child in repeat_pattern_node.children if child.type in VALID_PATTERN_TYPES)
-
-
-                return sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES)
-
-
-            else:
-                # then for sure this is curried format for member methods
-                # no 'repeat_pattern' in curried form as there is no commas
-                return sum(1 for child in params if child.type in VALID_PATTERN_TYPES)
-
+            return _count_fsharp_member(member_decl)
 
 
     params = _parameter_list(fn_node)   # AST for languages like F# does not have that node "parameter_list"
