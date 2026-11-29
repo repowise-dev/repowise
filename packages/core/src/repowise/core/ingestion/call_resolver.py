@@ -534,6 +534,7 @@ class CallResolver(
         self._include_closure: dict[str, set[str]] = {}
         # {C file: every file its written includes reach}; see ``_c_includes_header_of``.
         self._c_include_closure: dict[str, set[str]] = {}
+        self._c_macro_files: dict[str, list[str]] | None = None
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -2453,24 +2454,39 @@ class CallResolver(
             caller_lang
             and callee_lang
             and caller_lang != callee_lang
-            and not (one_declaration and self._c_includes_header_of(file_path, candidate))
+            and not (
+                one_declaration
+                and self._c_included_header_answers(file_path, target_name, candidate)
+            )
         ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
 
-    def _c_includes_header_of(self, file_path: str, candidate: str) -> bool:
-        """Is *candidate* declared in a header the C file *file_path* includes?
+    def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:
+        """Does *candidate*, in a header the C file *file_path* includes, answer *name*?
 
         A ``.h`` is parsed as C++, so a C caller and its own header look like
         two languages; an include, direct or through other headers, puts the
-        header in the caller's translation unit. Only written ``#include``s
-        count: a type-use edge in the import map is no evidence of one.
+        header in the caller's translation unit. A macro qualifies only when it
+        has one ``#define`` in the repo: the parser keeps one ``#if`` arm, so a
+        single symbol does not prove a single definition.
         """
         header = self._symbol_paths_by_id.get(candidate, "")
         if self._language_of(file_path) != "c" or not header.lower().endswith(_HEADER_EXTS):
             return False
         if symbol_id_language(self._parsed_files, header) != "cpp":
             return False
+        defined_in = self._c_macro_definitions().get(name, [])
+        if defined_in and defined_in != [header]:
+            return False
+        return header in self._c_written_includes(file_path)
+
+    def _c_written_includes(self, file_path: str) -> set[str]:
+        """Every file *file_path*'s ``#include``s reach, directly or through headers.
+
+        Only written includes count: a type-use edge in the import map is no
+        evidence of one.
+        """
         reached = self._c_include_closure.get(file_path)
         if reached is None:
             reached = self._c_include_closure[file_path] = set()
@@ -2481,7 +2497,18 @@ class CallResolver(
                 fresh = {imp.resolved_file for imp in imports if imp.resolved_file} - reached
                 reached |= fresh
                 stack.extend(fresh)
-        return header in reached
+        return reached
+
+    def _c_macro_definitions(self) -> dict[str, list[str]]:
+        """``{macro name: the file of each #define}`` over C and C++ sources, read once."""
+        if self._c_macro_files is None:
+            found: dict[str, list[str]] = defaultdict(list)
+            for path, parsed in self._parsed_files.items():
+                if parsed.file_info.language in ("c", "cpp"):
+                    for match in _C_DEFINE_LINE.finditer(self._text_of(path)):
+                        found[match.group(1)].append(path)
+            self._c_macro_files = found
+        return self._c_macro_files
 
     def _resolve_member_call(
         self,
@@ -3031,6 +3058,8 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     """*name* as a word before its parameters, a type annotation or an assignment."""
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
+
+_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.
