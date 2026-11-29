@@ -259,3 +259,49 @@ def test_many_coverage_reports_are_counted_and_ingested_in_full() -> None:
     assert step.title == f"Add the {NAMED_FILES + 2} coverage reports found on disk"
     assert step.command == "repowise coverage add"
     assert len(step.details) == NAMED_FILES
+
+
+# -- the one onboarding step ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scope", "calls", "stage", "command"),
+    [
+        ({"content_provenance": "template"}, 0, "connect_agent", "repowise agents add"),
+        ({"content_provenance": "model"}, None, "connect_agent", "repowise agents add"),
+        ({"content_provenance": "none"}, 1, "build_docs", "repowise update --full"),
+        (
+            {"content_provenance": "unknown", "run_mode": "fast"},
+            1,
+            "build_docs",
+            "repowise update --full",
+        ),
+        ({"content_provenance": "template"}, 1, "write_docs", "repowise generate --dry-run"),
+        ({"content_provenance": "model"}, 1, "explore", "repowise next"),
+        (None, 4, "explore", "repowise next"),
+    ],
+)
+def test_onboarding_step_is_the_first_layer_not_reached(scope, calls, stage, command):
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    step = onboarding_step(scope, calls)
+    assert (step.stage, step.command) == (stage, command)
+    assert step.title and step.impact
+
+
+def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import repowise.core.index_scope as index_scope
+    import repowise.core.savings.service as service
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    monkeypatch.setattr(service, "load_agent_usage", lambda root: None)
+    assert onboarding_step_at(tmp_path).stage == "connect_agent"
+    monkeypatch.setattr(
+        service, "load_agent_usage", lambda root: {"claude-code": SimpleNamespace(calls=3)}
+    )
+    assert onboarding_step_at(tmp_path).stage == "write_docs"

@@ -1,4 +1,4 @@
-"""The init finish panel: serve first in every mode, with the real port and Node note."""
+"""The init finish panel: the result, one next step by onboarding layer, one Also line."""
 
 from __future__ import annotations
 
@@ -51,20 +51,15 @@ def _render(mode: str, setup=None, files_written=None) -> str:
         pages=None if mode == "fast" else "42 pages",
         spend="$0.12 (40,000 tokens)" if mode == "written_by_model" else None,
     )
-    steps = build_contextual_next_steps(fast_mode=mode == "fast", setup=setup)
     console = Console(record=True, width=100, theme=THEME)
     console.print(
-        build_finish_panel(
-            facts, steps=steps, setup=setup, repo_path=Path("/r"), files_written=files_written
-        )
+        build_finish_panel(facts, setup=setup, repo_path=Path("/r"), files_written=files_written)
     )
     return console.export_text()
 
 
-def _step_commands(text: str) -> list[str]:
-    after = text.split("What's next:", 1)[1]
-    rows = [line.strip("│ ").split("  ")[0] for line in after.splitlines()]
-    return [row for row in rows if row.startswith("repowise ")]
+def _flat(text: str) -> str:
+    return " ".join(text.replace("│", " ").split())
 
 
 @pytest.mark.parametrize("mode", list(_SCOPES))
@@ -77,20 +72,26 @@ def _step_commands(text: str) -> list[str]:
     ],
     ids=["no-setup", "headless", "connected"],
 )
-def test_serve_leads_and_only_what_blocks_use_follows(mode, setup):
-    text = _render(mode, setup)
-    commands = _step_commands(text)
-
+def test_json_steps_lead_with_serve_and_the_panel_shows_one_next_step(mode, setup):
+    """``--progress json`` keeps its command list; the panel names one step and serve."""
+    steps = build_contextual_next_steps(fast_mode=mode == "fast", setup=setup)
+    commands = [command for command, _ in steps]
     assert commands[0] == "repowise serve"
     blocking = []
     if setup is not None and setup.editor_setup_disabled:
         blocking.append("repowise agents add")
     if mode == "fast":
         blocking.append("repowise update --full")
-    assert [c.split("  ")[0] for c in commands[1:]] == blocking
-    assert "keeps running; Ctrl+C stops it" in text
-    assert f"http://localhost:{DEFAULT_UI_PORT} or the next free port" in text
-    assert f"needs Node {_NODE_MIN_MAJOR}+; the first run downloads the UI" in text
+    assert commands[1:] == blocking
+    assert f"http://localhost:{DEFAULT_UI_PORT} or the next free port" in steps[0][1]
+    assert f"needs Node {_NODE_MIN_MAJOR}+; the first run downloads the UI" in steps[0][1]
+
+    text = _render(mode, setup)
+    assert "What's next:" not in text
+    assert sum(1 for line in text.splitlines() if "│   Next " in line) == 1
+    assert "Also repowise serve to open the dashboard (keeps running; Ctrl+C stops it)" in _flat(
+        text
+    )
     assert "—" not in text
 
 
@@ -179,21 +180,20 @@ def test_an_unconnected_agent_gets_its_connect_command_never_mcp_dot():
 def test_panel_asks_one_first_question_and_names_files_added():
     setup = EditorSetupOutcome(claude_code_connected=True, autosync_hook_installed=False)
     text = _render("built_from_code", setup, [Path("/r/.mcp.json")])
-    assert "Then ask your agent" in text
-    flat = " ".join(text.replace("│", " ").split())
-    assert _PROMPT in flat
+    flat = _flat(text)
+    assert f'Next Ask your agent "{_PROMPT}"' in flat
     assert "Files added: .mcp.json" in text
     # Sync, the model, decisions and settings wait in `repowise next`.
-    for gone in ("Auto-sync", "Add a model", "decision discover", "--suggested", "Graph"):
+    for gone in (
+        "Auto-sync",
+        "Add a model",
+        "decision discover",
+        "--suggested",
+        "Graph",
+        "Semantic search is off",
+        "hook rewrite install",
+    ):
         assert gone not in text, gone
-
-
-def test_semantic_search_line_only_when_off():
-    assert "Semantic search is off: repowise reindex turns it on" in _render("built_from_code")
-    assert "Semantic search is off" not in _render("written_by_model")
-    assert "Semantic search is off" not in _render("fast")
-
-
 
 
 @pytest.mark.parametrize(
@@ -222,12 +222,11 @@ def test_a_server_run_prints_no_laptop_next_steps(setup, server):
     )
     out = io.StringIO()
     console = Console(file=out, width=100, theme=THEME)  # a pipe, as a worker's log is
-    steps = build_contextual_next_steps(setup=setup)
-    print_finish_panel(console, facts, steps=steps, setup=setup, repo_path=Path("/r"))
+    print_finish_panel(console, facts, setup=setup, repo_path=Path("/r"))
     text = out.getvalue()
 
     assert "Indexed" in text
-    for laptop in ("What's next:", "repowise serve", "Then ask your agent", "reindex"):
+    for laptop in ("Next", "repowise serve", "Before I change"):
         assert (laptop in text) is not server, laptop
 
 
@@ -266,11 +265,12 @@ def test_bracketed_file_names_render_literally():
         first_prompt="Before I change app/[id].tsx, use Repowise to tell me what depends on it.",
         pages="1 page", stood_out=StoodOut(hotspot_file="app/[id].tsx", hotspot_commits=3),
     )
-    steps = build_contextual_next_steps(setup=setup)
     console = Console(record=True, width=100, theme=THEME)
     console.print(
         build_finish_panel(
-            facts, steps=steps, setup=setup, repo_path=Path("/r"),
+            facts,
+            setup=setup,
+            repo_path=Path("/r"),
             files_written=[Path("/r/app/[slug]/page.md")],
         )
     )
@@ -280,28 +280,65 @@ def test_bracketed_file_names_render_literally():
     assert "app/[slug]/page.md" in text
 
 
-@pytest.mark.parametrize(
-    ("command", "tail", "absent"),
-    [
-        ("repowise reindex --embedder openai", "(uses your OpenAI key)", "Ollama"),
-        ("repowise reindex --embedder ollama", "(runs locally with Ollama, no key)", "your"),
-        ("repowise reindex", "(Ollama needs no key)", "your"),
-    ],
-)
-def test_semantic_search_line_names_who_pays_for_the_embedder(command, tail, absent):
-    scope = {
-        "content_provenance": "template",
-        "search": {"semantic": "unavailable", "next_command": command},
-    }
+# -- The one next step -------------------------------------------------------------
+
+
+def _staged(mode: str, calls: int, setup=None) -> str:
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"search": {"semantic": "available"}, **_SCOPES[mode]}
     facts = FinishFacts(
-        scope=scope, files=1, symbols=1, languages="Python 100%", elapsed="1.0s", pages="1 page",
+        scope=scope,
+        files=1,
+        symbols=1,
+        languages="Python 100%",
+        elapsed="1.0s",
+        first_prompt=_PROMPT,
+        pages=None if mode == "fast" else "42 pages",
+        next_step=onboarding_step(scope, calls),
     )
     console = Console(record=True, width=120, theme=THEME)
-    console.print(build_finish_panel(facts, steps=[serve_step()]))
-    line = next(x for x in console.export_text().splitlines() if "Semantic search is off" in x)
-    assert f"{command} turns it on {tail}" in line
-    assert absent not in line
+    console.print(build_finish_panel(facts, setup=setup, repo_path=Path("/r")))
+    return _flat(console.export_text())
 
+
+@pytest.mark.parametrize(
+    ("mode", "calls", "expected"),
+    [
+        ("built_from_code", 0, "Next repowise agents add connects your coding agent; then ask it"),
+        ("fast", 3, "Next Build the documentation: repowise update --full"),
+        ("built_from_code", 3, "Next Write the docs with a model: repowise generate --dry-run"),
+        ("written_by_model", 3, "Next See what is worth doing: repowise next"),
+    ],
+    ids=["connect", "index-only", "keyless", "written"],
+)
+def test_next_is_the_first_layer_not_reached(mode, calls, expected):
+    text = _staged(mode, calls)
+    assert expected in text
+    assert text.count(" Next ") == 1 and text.count(" Also ") == 1
+    # Layers past the next one stay out of sight.
+    if calls == 0:
+        assert "generate" not in text and "repowise next" not in text
+
+
+def test_a_wired_agent_is_asked_and_an_installed_one_gets_its_exact_command():
+    wired = _staged("built_from_code", 0, EditorSetupOutcome(claude_code_connected=True))
+    assert f'Next Ask your agent "{_PROMPT}"' in wired
+    installed = _staged(
+        "built_from_code", 0, EditorSetupOutcome(unconnected=({"id": "cursor", "name": "Cursor"},))
+    )
+    assert "Next repowise agents add --target=cursor --yes connects your coding agent" in installed
+
+
+@pytest.mark.parametrize(
+    ("mode", "row"),
+    [
+        ("built_from_code", "Documentation 42 pages built from code, not written by a model"),
+        ("written_by_model", "Documentation 42 pages Cost"),
+    ],
+)
+def test_documentation_row_says_who_built_the_pages(mode, row):
+    assert row in _flat(_render(mode))
 
 
 # -- What stood out ---------------------------------------------------------------
@@ -326,7 +363,7 @@ def _panel(stood_out: StoodOut | None = None, mode="built_from_code") -> str:
         elapsed="1.0s", pages="412 pages", stood_out=stood_out or StoodOut(),
     )
     console = Console(record=True, width=100, theme=THEME)
-    console.print(build_finish_panel(facts, steps=build_contextual_next_steps()))
+    console.print(build_finish_panel(facts))
     return console.export_text()
 
 
@@ -364,7 +401,7 @@ def test_health_word_and_colour_follow_the_five_bands(score, word, style):
     facts = FinishFacts(
         scope={}, files=1, symbols=1, languages="Python", elapsed="1s", stood_out=stood,
     )
-    console.print(build_finish_panel(facts, steps=[serve_step()]))
+    console.print(build_finish_panel(facts))
     assert f"/10 {word}" in console.export_text(clear=False)
     from rich.color import Color
 
@@ -392,7 +429,7 @@ def test_new_lines_stay_ascii_for_a_cp1252_console(monkeypatch):
     monkeypatch.setattr(_stdio, "original_stdout_encoding", lambda: "cp1252")
     text = _panel(_FOUND)
     start = text.index("What stood out")
-    block = text[start : text.index("What's next:")]
+    block = text[start : text.index("Next")]
     body = "\n".join(line.strip("│ ") for line in block.splitlines())
     body.encode("ascii")
     assert "Index ready" in text and "open the dashboard (keeps running" in text
@@ -437,13 +474,13 @@ def test_one_footer_line_names_the_repo_report(first_look, line):
     out = io.StringIO()  # a server run: no line for someone at the machine
     console = Console(file=out, width=120, theme=THEME)
     setup = EditorSetupOutcome(editor_setup_disabled=True)
-    print_finish_panel(console, facts, steps=[], setup=setup, repo_path=Path("/r"))
+    print_finish_panel(console, facts, setup=setup, repo_path=Path("/r"))
     assert "Repo report" not in out.getvalue()
 
 
 def _render_line(facts, setup) -> str:
     console = Console(record=True, width=160, theme=THEME)
-    console.print(build_finish_panel(facts, steps=[], setup=setup, repo_path=Path("/r")))
+    console.print(build_finish_panel(facts, setup=setup, repo_path=Path("/r")))
     found = [ln.strip("│ ") for ln in console.export_text().splitlines() if "Repo report" in ln]
     assert len(found) == 1
     return found[0]
