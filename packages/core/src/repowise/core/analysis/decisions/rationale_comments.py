@@ -242,8 +242,9 @@ _LICENSE_RE = re.compile(
         | this\ (file|software|program)\ is\ (free\ software|distributed)
         # zlib and MIT warranty text, which a header can split from its
         # copyright line by a blank line.
-        | provided\ ['"]?as[-\ ]is
+        | provided\ ['"]as[-\ ]is['"]
         | express\ or\ implied\ warranty
+        | must\ not\ be\ misrepresented
     )""",
     re.IGNORECASE | re.VERBOSE,
 )

@@ -158,6 +158,24 @@ def test_mine_keeps_a_comment_naming_a_copyright_below_the_head(tmp_path):
     assert "Keep the copyright notice" in comments
 
 
+def test_mine_ends_the_head_at_an_include_or_a_trailing_comment(tmp_path):
+    _write(
+        tmp_path,
+        "notice.cpp",
+        "#include <string>\n"
+        "// Keep the copyright notice because exported files lose metadata otherwise.\n"
+        "int keep = 1;\n",
+    )
+    _write(
+        tmp_path,
+        "footer.py",
+        "year = 2026  # Keep the copyright year because the generator rewrites the footer.\n",
+    )
+    for name in ("notice.cpp", "footer.py"):
+        out = mine_rationale(str(tmp_path), [name], None)
+        assert any("copyright" in r["comment"] for r in out), name
+
+
 def test_mine_drops_non_rationale_comments_under_query(tmp_path):
     _write(tmp_path, "mod.ts", TS_SOURCE)
     out = mine_rationale(str(tmp_path), ["mod.ts"], "debounce rate limit")
