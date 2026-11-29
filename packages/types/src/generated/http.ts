@@ -4678,15 +4678,14 @@ export interface RiskHistogramBucket {
 }
 
 /**
- * Change-risk report for a live ``base..head`` git range.
+ * Change-risk report for a live ``base..head`` git range, or one commit.
  *
- * Scored on demand from the working tree rather than the indexed commit
- * table, so it works for ranges that haven't been indexed yet (an open PR
- * branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
- * field.
+ * Scored on demand from the checkout rather than the indexed commit table,
+ * so it works for ranges that haven't been indexed yet (an open PR branch).
+ * Mirrors ``repowise risk <base>..<head> --format json`` field for field.
  */
 export interface RiskRangeResponse {
-  base: string;
+  base: string | null;
   head: string;
   fix_history: FixHistoryResponse;
   risk_authority: RiskAuthority;
@@ -4700,6 +4699,10 @@ export interface RiskRangeResponse {
   is_fix: boolean;
   features: ChangeFeaturesResponse;
   drivers: RiskDriverResponse[];
+  baseline_sample_size?: number;
+  exclude_patterns?: string[];
+  history_ref?: string | null;
+  baseline_as_of?: string | null;
 }
 
 export interface RiskScalarSemantics {

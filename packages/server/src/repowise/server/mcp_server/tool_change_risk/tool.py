@@ -14,6 +14,7 @@ from repowise.core.analysis.change_risk import (
     normalize_extensions,
 )
 from repowise.core.analysis.change_risk.features import revspec_head
+from repowise.core.analysis.change_risk.service import scored_revspec
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 
@@ -310,8 +311,7 @@ def _start_in_repo_contracts(
     """
     from repowise.server.mcp_server._repo_contracts import route_breaks
 
-    # A clean tree is scored as HEAD, so the comparison reads HEAD too.
-    spec = None if result.working_tree else (revspec or "HEAD")
+    spec = scored_revspec(result, revspec)
     return start_call_task(
         asyncio.to_thread(route_breaks, getattr(ctx, "path", None), spec, set(changed))
     )
@@ -482,6 +482,10 @@ async def get_change_risk(
     if result.features.nf == 0:
         return _noted(await _nothing_to_score(ctx, payload["ref"], scored, started), range_note)
     payload = {"ref": payload.pop("ref"), "scored_repo": scored, **payload}
+    # The change the score read, named once: with no revspec a clean tree is
+    # HEAD, so the health comparison, changed lines and evidence read HEAD too
+    # rather than the empty working tree.
+    subject = scored_revspec(result, revspec)
     # Changed lines over the SAME file universe the score counted (its
     # extensions, includes, riskignore + request excludes), so nothing downstream
     # disagrees with the score about which files the change touches. Read once
@@ -491,7 +495,7 @@ async def get_change_risk(
     # call pays this read rather than an unindexed repo going blind.
     changed, changed_error = await _changed_in_scope(
         str(ctx.path),
-        revspec,
+        subject,
         normalize_extensions(tuple(extensions or ())),
         result.riskignore_excludes + result.request_excludes,
         includes,
@@ -500,7 +504,7 @@ async def get_change_risk(
     collector = OmissionCollector("get_change_risk", repo_root=ctx.path)
     # The delta is the expensive half and needs nothing the enrichments need,
     # so it runs alongside them rather than after.
-    delta_task = _delta_for(early, ctx, revspec, extensions, result, includes, timings)
+    delta_task = _delta_for(early, ctx, subject, extensions, result, includes, timings)
     # A drill-down returns one finding and nothing else, so the tests,
     # coverage, fix, cross-repo and branch blocks would never reach the caller.
     scan = branches = None
@@ -531,14 +535,14 @@ async def get_change_risk(
     await _attach_health_references(ctx, delta)
     scored_entry = _cache.remember(key, payload["ref"], delta)
     if finding_id is not None:
-        return _drill_down(payload, delta, finding_id, revspec)
+        return _drill_down(payload, delta, finding_id, subject)
     payload["diff_shape"] = _diff_shape_sentence(payload, diagnostics)
     if independent is not None:
         payload["independent_changes"] = independent
     _attach_health(
         payload,
         delta,
-        revspec,
+        subject,
         expand="findings" in include_set,
         diagnostics="diagnostics" in include_set,
     )
@@ -550,7 +554,7 @@ async def get_change_risk(
     if "evidence" in include_set:
         payload["evidence"] = await _evidence_block(
             ctx,
-            revspec,
+            subject,
             result,
             delta,
             tuple(extensions or ()),

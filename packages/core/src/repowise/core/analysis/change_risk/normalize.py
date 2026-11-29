@@ -28,6 +28,10 @@ from ..risk_semantics import (
 # top third of its repo's risk distribution is the review-priority tier.
 _HIGH_PCT = REVIEW_PRIORITY_HIGH_PERCENTILE
 _MODERATE_PCT = REVIEW_PRIORITY_MODERATE_PERCENTILE
+#: Fewest sampled scores a change is ranked against. Below it a percentile says
+#: too little to mean anything, so the change stays unranked.
+MIN_RANK_SAMPLE = 8
+
 _PRIORITY_CLASSIFICATIONS = {
     "low": "Below typical",
     "moderate": "Typical",
@@ -38,6 +42,15 @@ _PRIORITY_CLASSIFICATIONS = {
 def review_priority_classification(priority: str | None) -> str | None:
     """Return the human-facing label for a repo-relative review priority."""
     return _PRIORITY_CLASSIFICATIONS.get(priority) if priority is not None else None
+
+
+def review_priority_band(percentile: float) -> str:
+    """The tercile of a 0-100 repo-relative percentile: ``high`` | ``moderate`` | ``low``."""
+    if percentile >= _HIGH_PCT:
+        return "high"
+    if percentile >= _MODERATE_PCT:
+        return "moderate"
+    return "low"
 
 
 @dataclass
@@ -120,9 +133,20 @@ class RiskNormalizer:
         """
         if score is None or not self.scores:
             return "low"
-        pct = self.percentile(score)
-        if pct >= _HIGH_PCT:
-            return "high"
-        if pct >= _MODERATE_PCT:
-            return "moderate"
-        return "low"
+        return review_priority_band(self.percentile(score))
+
+    def rank(
+        self, score: float | None, *, min_sample: int = MIN_RANK_SAMPLE
+    ) -> tuple[float | None, str | None]:
+        """``(percentile, priority)`` of *score*, or ``(None, None)`` when unranked.
+
+        A change is unranked when it has no score, or when fewer than
+        *min_sample* scores were sampled: an honest "no cohort to rank against"
+        rather than a percentile from too little history. Every surface that
+        ranks one change goes through here, so the same change gets the same
+        priority everywhere; a caller with its own cohort floor passes
+        *min_sample*.
+        """
+        if score is None or self.count < min_sample:
+            return None, None
+        return self.percentile(score), self.priority(score)

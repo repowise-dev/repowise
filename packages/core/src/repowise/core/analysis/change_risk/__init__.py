@@ -30,7 +30,12 @@ from .fix_history import (
     hot_files,
 )
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, RiskDriver, score_change
-from .normalize import RiskNormalizer, review_priority_classification
+from .normalize import (
+    MIN_RANK_SAMPLE,
+    RiskNormalizer,
+    review_priority_band,
+    review_priority_classification,
+)
 from .service import (
     ChangeRiskResult,
     RangeCommits,
@@ -44,6 +49,7 @@ from .service import (
 )
 
 __all__ = [
+    "MIN_RANK_SAMPLE",
     "SCORE_MEASURES",
     "SCORE_UNIT",
     "WORKING_TREE_REF",
@@ -72,6 +78,7 @@ __all__ = [
     "hot_files",
     "normalize_extensions",
     "range_anchor",
+    "review_priority_band",
     "review_priority_classification",
     "riskignore_patterns",
     "score_change",
