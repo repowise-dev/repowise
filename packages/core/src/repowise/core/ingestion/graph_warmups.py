@@ -334,21 +334,33 @@ def _mark_cpp_exported_symbols(
 ) -> None:
     """Mark each symbol whose signature or written head names a project export macro."""
     marker = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(macros))) + r")(?!\w)")
-    for path, parsed in parsed_files.items():
-        if not path.endswith(_CPP_MACRO_SCAN_EXTS):
-            continue
-        lines: list[str] | None = None
-        for sym in parsed.symbols:
-            text = sym.signature or ""
-            if sym.kind in ("function", "method"):
-                if lines is None:
-                    lines = (_read_warmup_source(path, parsed, source_map) or "").splitlines()
-                text += " " + _cpp_written_head(lines, sym)
-            node = graph.nodes.get(sym.id) if marker.search(text) else None
-            if node is not None:
-                node["is_exported_symbol"] = True
-                if node.get("visibility") == "private":
-                    node["visibility"] = "public"
+    marked = [
+        sym_id
+        for path, parsed in parsed_files.items()
+        if path.endswith(_CPP_MACRO_SCAN_EXTS)
+        for sym_id in _cpp_marked_symbols(path, parsed, marker, source_map)
+    ]
+    for node in filter(None, map(graph.nodes.get, marked)):
+        node["is_exported_symbol"] = True
+        if node.get("visibility") == "private":
+            node["visibility"] = "public"
+
+
+def _cpp_marked_symbols(
+    path: str, parsed: Any, marker: re.Pattern[str], source_map: dict[str, bytes] | None
+) -> list[str]:
+    """Ids of *parsed*'s symbols whose signature, or function head as written, *marker* finds."""
+    lines: list[str] | None = None
+    found = []
+    for sym in parsed.symbols:
+        text = sym.signature or ""
+        if sym.kind in ("function", "method"):
+            if lines is None:
+                lines = (_read_warmup_source(path, parsed, source_map) or "").splitlines()
+            text += " " + _cpp_written_head(lines, sym)
+        if marker.search(text):
+            found.append(sym.id)
+    return found
 
 
 def _cpp_written_head(lines: list[str], sym: Any) -> str:
