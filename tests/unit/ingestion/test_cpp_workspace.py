@@ -310,6 +310,61 @@ def test_include_dir_fallback_unchanged_by_source_dir_scan(tmp_path):
     assert "LOCAL_EXPORT" not in index.project_export_macros
 
 
+def test_project_macro_defined_as_a_system_export_macro(tmp_path):
+    _write(tmp_path, "include/coffee/api.h", """
+#if defined(COFFEE_LIBRARY)
+#  define COFFEE_EXPORT Q_DECL_EXPORT
+#else
+#  define COFFEE_EXPORT Q_DECL_IMPORT
+#endif
+#define COFFEE_EXPORTER_NAME Q_DECL_EXPORT_SUFFIX
+""")
+    index = build_cpp_workspace_index(_make_ctx(tmp_path, ["include/coffee/api.h"]))
+    assert "COFFEE_EXPORT" in index.project_export_macros
+    assert "COFFEE_EXPORTER_NAME" not in index.project_export_macros
+
+
+_JNI_SOURCE = """\
+#include <jni.h>
+
+static void read_axis() {}
+
+extern "C" {
+
+JNIEXPORT void JNICALL Java_org_example_NativeLib_joyaxis(JNIEnv *env, jclass clazz, jint axis) {
+\tread_axis();
+}
+
+void after_the_exports(int x) {}
+
+PyMODINIT_FUNC PyInit_spam(void) { return 0; }
+}
+"""
+
+
+def test_system_export_macro_marks_its_function_exported(tmp_path):
+    # ``JNIEXPORT`` comes from the JDK's ``jni.h``, never from the repository,
+    # and the repository here has no build file at all.
+    from repowise.core.ingestion.graph_warmups import _warmup_cpp
+    from repowise.core.ingestion.parser import ASTParser
+    from tests.unit.ingestion.parser._helpers import _make_file_info
+
+    path = "platform/mobile/native_lib_jni.cpp"
+    _write(tmp_path, path, _JNI_SOURCE)
+    parsed = ASTParser().parse_file(_make_file_info(path, "cpp"), _JNI_SOURCE.encode())
+    ctx = _make_ctx(tmp_path, [path])
+    for sym in parsed.symbols:
+        ctx.graph.add_node(sym.id, name=sym.name, visibility=sym.visibility)
+    ctx.parsed_files = {path: parsed}
+
+    _warmup_cpp(ctx)
+
+    exported = {
+        data["name"] for _, data in ctx.graph.nodes(data=True) if data.get("is_exported_symbol")
+    }
+    assert exported == {"Java_org_example_NativeLib_joyaxis", "PyInit_spam"}
+
+
 def test_no_workspace_falls_back_to_stem(tmp_path):
     _write(tmp_path, "src/util.h", "")
     paths = ["src/util.h", "src/main.cc"]

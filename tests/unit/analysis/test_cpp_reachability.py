@@ -550,6 +550,43 @@ class TestCppEndToEnd:
         ]
         assert not unused_export_safe
 
+    def test_implicit_callees_never_reported(self) -> None:
+        # The class head was lost, so its members read as free functions:
+        # destructors, operators and copy/move constructors are still
+        # called by the language (``delete``, ``std::sort``, pass by value).
+        def fn(name: str, signature: str, visibility: str = "public") -> dict:
+            return {
+                "name": name,
+                "kind": "function",
+                "visibility": visibility,
+                "language": "cpp",
+                "signature": signature,
+            }
+
+        implicit = {
+            "~Widget": "def ~Widget()",
+            "operator<": "operator<(const Widget &a, const Widget &b) -> bool",
+            "operator bool": "operator bool() const",
+            "Widget::operator=": "Widget::operator=(const Widget &other) -> Widget &",
+            "Widget": "Widget(const Widget &other)",
+        }
+        symbols = [fn(n, s) for n, s in implicit.items()]
+        symbols.append(fn("Gadget", "def Gadget(Gadget &&other)"))
+        symbols.append(fn("Gizmo::Gizmo", "Gizmo::Gizmo(const Gizmo &o) noexcept(true)"))
+        symbols.append(fn("~Hidden", "~Hidden()", visibility="private"))
+        symbols.append(fn("Hidden::operator()", "Hidden::operator()(int x)", visibility="private"))
+        symbols.append(fn("Sealed", "Sealed(const Sealed &other)", visibility="private"))
+        symbols.append(fn("Tool", "Tool(int size)"))
+        symbols.append(fn("operatorCount", "operatorCount() -> int"))
+        graph = _build_graph({"lib/widget.cc": _cpp_file(symbols=symbols)})
+        report = DeadCodeAnalyzer(graph).analyze({"min_confidence": 0.0})
+        reported = {
+            f.symbol_name
+            for f in report.findings
+            if f.kind in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL)
+        }
+        assert reported == {"Tool", "operatorCount"}
+
     def test_apps_tree_never_flag_short_circuits(self) -> None:
         graph = _build_graph(
             {

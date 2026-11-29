@@ -23,6 +23,7 @@ from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
     _TYPE_DECLARATION_KINDS,
     _UNCALLABLE_TYPE_KINDS,
+    _is_implicit_cpp_callee,
     _non_importable_kinds,
 )
 
@@ -201,7 +202,7 @@ class UnusedInternalPass:
             node_data.get("kind"),
             node_data.get("language", "unknown"),
             modifiers=node_data.get("modifiers"),
-        ):
+        ) or _is_implicit_cpp_callee(node_data, sym_name):
             return False
         if self.ctx._name_matches_dynamic(sym_name, dynamic_patterns):
             return False
