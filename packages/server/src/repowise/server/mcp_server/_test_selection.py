@@ -548,8 +548,13 @@ def _first_reason(selection: Selection) -> str:
     return selection.reasons[0] if selection.reasons else "the selection could not vouch"
 
 
-def _run_all_summary(lead: str, total: int, shown: str) -> str:
-    named = f" Run these {total} first{shown}." if total else ""
+def _run_all_summary(lead: str, listed: int) -> str:
+    """Every test runs; the listed head, when there is one, runs first.
+
+    The count is the listed one: under run-all "these first" can only mean the
+    tests named here, and the selection's total is in ``total``.
+    """
+    named = f" Run these {listed} first." if listed else ""
     return f"Run every test: {lead}{named}"
 
 
@@ -562,9 +567,9 @@ def _summary(
     closure: int = 0,
     share: str | None = None,
 ) -> str:
-    shown = f"; showing {listed}" if 0 < listed < total else ""
     if selection.run_all or share:
-        return _run_all_summary(share or _first_reason(selection), total, shown)
+        return _run_all_summary(share or _first_reason(selection), listed)
+    shown = f"; showing {listed}" if 0 < listed < total else ""
     spread = apart_sentence(broadcast, closure, APART_KEYS)
     if not total:
         return f"No test the change reaches directly.{spread}" if spread else NO_TESTS

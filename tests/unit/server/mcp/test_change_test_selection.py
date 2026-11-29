@@ -693,6 +693,10 @@ def test_a_run_all_list_holding_most_of_the_suite_stores_no_tail(tmp_path) -> No
 
     assert block["status"] == "run_all" and block["truncated"] is True
     assert collector.empty
+    # "First" names the listed head, never the selection's total.
+    listed = len(block["tests_to_run"])
+    assert block["total"] > listed
+    assert block["summary"].endswith(f" Run these {listed} first.")
 
 
 def _spread(*, run_all: bool = False) -> object:
