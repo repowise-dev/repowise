@@ -1508,6 +1508,107 @@ def test_cpp_edits_that_move_include_reach_fall_back(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(
+            _replace("src/main.cpp", '#include "shape.h"\n', '#include "shape.h"\n#include "util.h"\n'),
+            id="unit-includes-a-new-header",
+        ),
+        pytest.param(
+            _replace("src/plugin.cpp", '#include "widget.h"\n', '#include "widget.h"\n#include "shape.h"\n'),
+            id="unit-includes-a-class-header",
+        ),
+        pytest.param(_replace("src/plugin.cpp", '#include "widget.h"\n', ""), id="unit-drops-its-only-include"),
+        pytest.param(_replace("src/cmain.c", '#include "util.h"\n', ""), id="c-unit-drops-the-declaring-header"),
+        pytest.param(
+            _both(
+                _replace("src/main.cpp", '#include "shape.h"\n', '#include "util.h"\n'),
+                _replace("src/cmain.c", '#include "util.h"\n', '#include "util.h"\n#include "widget.h"\n'),
+            ),
+            id="two-units-swap-headers",
+        ),
+    ],
+)
+def test_a_unit_nobody_includes_keeps_the_patch_when_its_reach_moves(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any
+) -> None:
+    """Only the unit reads its own reach here, and the patch re-resolved it."""
+    tree, seed = cpp_indexed
+    edit(tree)
+    timings = PhaseTimings()
+
+    patched = build_repo_graph(
+        tree, [], collect_sources=True, seed_edges=seed, patch_requested=True, timings=timings
+    )[2]
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "rebuild.graph.full" not in timings.totals
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        # util.h's prototypes pair with the definition whose file includes it.
+        pytest.param(
+            _replace("src/util.c", "int c_util(int a)", '#include "util.h"\nint c_util(int a)'),
+            "src/util.c: a file its includes reach declares what it defines",
+            id="definition-unit-includes-its-declarations",
+        ),
+        # A class's bases are kept only where its own file's includes reach.
+        pytest.param(
+            _replace(
+                "src/plugin.cpp",
+                '#include "widget.h"\n',
+                '#include "widget.h"\n#include "shape.h"\n'
+                "struct Square : public Shape { int area() const override { return 4; } };\n",
+            ),
+            "src/plugin.cpp: a file its includes reach can move a base of its classes",
+            id="unit-class-base-in-a-new-header",
+        ),
+    ],
+)
+def test_a_unit_whose_reach_can_move_another_files_resolution_falls_back(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+) -> None:
+    tree, seed = cpp_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert not patched.patch_plan.eligible
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
+def test_a_definition_unit_that_starts_including_the_declaration_moves_another_files_call(
+    tmp_path: Path,
+) -> None:
+    """Two bodies of ``f`` leave the prototype unpaired until one unit includes it.
+
+    Nothing includes ``a.c``, yet ``main.c``'s call moves onto its body: kept,
+    the patch would leave that call on the prototype.
+    """
+    tree = tmp_path / "pair"
+    files = {
+        "f.h": "int f(int a);\n",
+        "a.c": "int f(int a) { return a; }\n",
+        "b.c": "int f(int a) { return a + 1; }\n",
+        "main.c": '#include "f.h"\nint run(void) { return f(1); }\n',
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert ("main.c::run", "f.h::f") in {(u, v) for u, v, _ in seed["edges"]}
+    (tree / "a.c").write_text('#include "f.h"\n' + files["a.c"])
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == "a.c: a file its includes reach declares what it defines"
+    assert patched.graph().has_edge("main.c::run", "a.c::f")
+    _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
+
+
 def test_a_cpp_name_reaches_another_language_through_the_sites_that_name_it(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:

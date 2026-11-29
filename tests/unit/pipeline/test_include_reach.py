@@ -1,4 +1,4 @@
-"""A patched C/C++ graph is kept only when no existing file's include reach moved."""
+"""A patched C/C++ graph is kept unless a moved include reach can change another file."""
 
 from __future__ import annotations
 
@@ -10,7 +10,14 @@ from repowise.core.pipeline.incremental.include_reach import include_reach_refus
 
 
 def _parsed(*paths: str, language: str = "cpp") -> dict[str, SimpleNamespace]:
-    return {p: SimpleNamespace(file_info=SimpleNamespace(language=language)) for p in paths}
+    return {
+        p: SimpleNamespace(file_info=SimpleNamespace(language=language), symbols=[], heritage=[])
+        for p in paths
+    }
+
+
+def _symbol(name: str, *, parent: str | None = None, declaration: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(name=name, parent_name=parent, is_declaration=declaration)
 
 
 def _seed(edges: list[tuple[str, str, str]]) -> dict[str, list]:
@@ -53,11 +60,109 @@ def test_an_inferred_type_use_carries_no_reach() -> None:
 
 def test_a_deleted_header_that_bridged_to_another_refuses() -> None:
     """a.cpp reached c.h only through r.h; with r.h gone it no longer does."""
-    before = [("a.cpp", "r.h", "imports"), ("r.h", "c.h", "imports")]
+    before = [("main.cpp", "a.cpp", "imports"), ("a.cpp", "r.h", "imports"), ("r.h", "c.h", "imports")]
+    after = [("main.cpp", "a.cpp", "imports")]
 
-    reason = include_reach_refusal(_graph([]), _seed(before), _parsed("a.cpp", "c.h"))
+    reason = include_reach_refusal(_graph(after), _seed(before), _parsed("main.cpp", "a.cpp", "c.h"))
 
     assert reason == "a.cpp: the files its includes reach changed"
+
+
+def test_a_translation_unit_nobody_includes_keeps_the_patch_when_it_reaches_a_new_header() -> None:
+    """Only a.cpp reads its own reach, and a.cpp was re-resolved."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "locks.h", "imports"), ("locks.h", "macros.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "locks.h", "macros.h")
+    parsed["a.cpp"].symbols = [_symbol("run", parent="Joint")]
+    parsed["locks.h"].symbols = [_symbol("Lock", parent="Guard")]
+
+    assert include_reach_refusal(_graph(after), _seed(before), parsed) is None
+
+
+def test_a_translation_unit_that_another_file_includes_refuses() -> None:
+    before = [("a.cpp", "a.h", "imports"), ("unity.cpp", "a.cpp", "imports")]
+    after = [*before, ("a.cpp", "locks.h", "imports")]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), _parsed("a.cpp", "a.h", "locks.h", "unity.cpp"))
+
+    assert reason == "a.cpp: the files its includes reach changed"
+
+
+def test_a_new_header_declaring_what_the_unit_defines_refuses() -> None:
+    """The declaration may now pair with this definition, moving calls elsewhere."""
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "api.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "api.h")
+    parsed["a.cpp"].symbols = [_symbol("open", parent="File")]
+    parsed["api.h"].symbols = [_symbol("open", parent="File", declaration=True)]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach declares what it defines"
+
+
+def test_a_dropped_header_declaring_what_the_unit_defines_refuses() -> None:
+    before = [("a.cpp", "a.h", "imports"), ("a.h", "api.h", "imports")]
+    after = [("a.cpp", "b.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "b.h", "api.h")
+    parsed["a.cpp"].symbols = [_symbol("open")]
+    parsed["api.h"].symbols = [_symbol("open", declaration=True)]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach declares what it defines"
+
+
+def test_a_direct_include_of_a_reached_declaring_header_refuses() -> None:
+    """Pairing prefers a definition whose file includes the header directly."""
+    before = [("a.cpp", "b.h", "imports"), ("b.h", "api.h", "imports")]
+    after = [*before, ("a.cpp", "api.h", "imports")]
+    parsed = _parsed("a.cpp", "b.h", "api.h")
+    parsed["a.cpp"].symbols = [_symbol("open")]
+    parsed["api.h"].symbols = [_symbol("open", declaration=True)]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach declares what it defines"
+
+
+def test_a_new_header_naming_a_base_of_the_units_class_refuses() -> None:
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "base.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "base.h")
+    parsed["a.cpp"].heritage = [SimpleNamespace(child_name="Impl", parent_name="ns::Base<int>")]
+    parsed["base.h"].symbols = [_symbol("Base")]
+
+    reason = include_reach_refusal(_graph(after), _seed(before), parsed)
+
+    assert reason == "a.cpp: a file its includes reach can move a base of its classes"
+
+
+def test_a_base_resolved_into_a_dropped_header_refuses() -> None:
+    """The class's bases are filtered by its file's reach, whatever name bound them."""
+    before = [("a.cpp", "a.h", "imports"), ("a.h", "base.h", "imports")]
+    after = [("a.cpp", "b.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "b.h", "base.h")
+    parsed["a.cpp"].heritage = [SimpleNamespace(child_name="Impl", parent_name="Alias")]
+    graph = _graph(after)
+    seed = _seed(before)
+    seed["edges"].append(("a.cpp::Impl", "base.h::Base", {"edge_type": "extends"}))
+
+    reason = include_reach_refusal(graph, seed, parsed)
+
+    assert reason == "a.cpp: a file its includes reach can move a base of its classes"
+
+
+def test_a_class_whose_bases_live_elsewhere_keeps_the_patch() -> None:
+    before = [("a.cpp", "a.h", "imports")]
+    after = [*before, ("a.cpp", "locks.h", "imports")]
+    parsed = _parsed("a.cpp", "a.h", "locks.h")
+    parsed["a.cpp"].heritage = [SimpleNamespace(child_name="Impl", parent_name="Base")]
+    parsed["locks.h"].symbols = [_symbol("Lock")]
+    graph = _graph(after)
+    graph.add_edge("a.cpp::Impl", "a.h::Base", edge_type="extends")
+
+    assert include_reach_refusal(graph, _seed(before), parsed) is None
 
 
 def test_an_added_file_has_no_earlier_reach_to_compare() -> None:
