@@ -184,6 +184,22 @@ def test_a_change_with_no_counted_file_says_so(make_repo):
     assert bundle.lanes["manifest"].state == "unavailable"
 
 
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean", "dirty"])
+def test_no_revspec_reviews_the_change_the_score_read(make_repo, dirty):
+    """A clean tree is scored as HEAD, so the manifest and health read HEAD too."""
+    repo = _two_commit_repo(make_repo)
+    if dirty:
+        repo.write("app/new.py", python_complex("walk", 3))
+
+    bundle = _service(repo).review(ChangeReviewRequest(baseline=0))
+
+    assert bundle.risk is not None and bundle.risk.working_tree is dirty
+    expected = {"app/new.py"} if dirty else {"app/a.py", "docs/readme.md"}
+    assert {e.path for e in bundle.manifest} == expected
+    assert bundle.health is not None and bundle.health.scope.changed == len(expected)
+    assert bundle.request.revspec == (None if dirty else "HEAD")
+
+
 def test_a_deleted_path_keeps_its_base_side_in_the_manifest(make_repo):
     repo: Repo = make_repo("deletion")
     repo.commit("base", {"app/gone.py": python_complex("run", 2)})

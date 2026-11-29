@@ -157,6 +157,17 @@ def history_ref(repo_path: str, revspec: str | None, *, working_tree: bool = Fal
     return f"{target}^"
 
 
+def scored_revspec(result: ChangeRiskResult, revspec: str | None) -> str | None:
+    """The revspec naming the change *result* scored, ``None`` for the working tree.
+
+    With no *revspec* the score decides the subject: uncommitted work when the
+    tree is dirty in a path it counts, else ``HEAD``. Every other read of the
+    same change (health, changed lines, evidence) takes this value, so no block
+    reads the working tree while the score read ``HEAD``.
+    """
+    return None if result.working_tree else (revspec or "HEAD")
+
+
 def normalize_extensions(extensions: tuple[str, ...]) -> tuple[str, ...]:
     """Add a leading dot to requested suffixes, matching the CLI contract."""
     return tuple(ext if ext.startswith(".") else f".{ext}" for ext in extensions)
