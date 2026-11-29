@@ -419,3 +419,26 @@ async def test_patch_coverage_compares_the_ingest_at_the_merge_base(
     )
     assert project["delta_pct"] == -33.33
     assert (project["gate"], project["outside_change"]) == ("not_set", None)
+
+
+@pytest.mark.asyncio
+async def test_risk_range_reads_the_branch_once_its_base_moved(
+    client: AsyncClient, git_repo: Path, tmp_path: Path
+) -> None:
+    """base..head after base moved on scores the branch, not base's later commits."""
+    _git(["branch", "-M", "main"], git_repo)
+    _git(["switch", "-qc", "feat"], git_repo)
+    _commit(git_repo, {"src/feat.py": "f = 1\n"}, "feat: add feat")
+    _git(["switch", "-q", "main"], git_repo)
+    _commit(git_repo, {"src/billing.py": "b = 1\nc = 2\n"}, "feat: billing on main")
+
+    repo = await _register(client, tmp_path)
+    resp = await client.get(
+        f"/api/repos/{repo['id']}/risk/range",
+        params={"base": "main", "head": "feat", "baseline": 0},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["features"]["nf"] == 1
+    assert data["features"]["la"] == 1
+
