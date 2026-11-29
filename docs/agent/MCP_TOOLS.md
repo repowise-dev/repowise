@@ -570,7 +570,7 @@ get_conformance(repo="frontend")
 
 A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo from one process; `repowise mcp --no-workspace` forces single-repo mode for a nested repo. A `repo` parameter takes an alias, path or absolute path from `list_repos`. Omitted, it targets, in order:
 
-1. the repo the streamable-HTTP server URL names with `?repo=<alias>` (an unknown value is refused, never ignored);
+1. the repo the streamable HTTP server URL names with `?repo=<alias>` (an unknown value is refused, never ignored);
 2. the repo the client's MCP roots name; a root in a git worktree is served like `repo=<that path>`;
 3. the default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why (no roots, no root in the workspace, roots unanswered, or roots spanning several repos, where the first wins).
 
