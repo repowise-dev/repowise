@@ -19,7 +19,9 @@ _BASES_REASON = "a.cpp: a base of its classes can bind or be followed differentl
 
 def _parsed(*paths: str, language: str = "cpp") -> dict[str, SimpleNamespace]:
     return {
-        p: SimpleNamespace(file_info=SimpleNamespace(language=language), symbols=[], heritage=[])
+        p: SimpleNamespace(
+            file_info=SimpleNamespace(language=language, is_test=False), symbols=[], heritage=[]
+        )
         for p in paths
     }
 
@@ -411,7 +413,8 @@ def test_a_header_whose_other_unit_already_reached_the_file_is_widened() -> None
 
     verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
 
-    assert verdict.widen == frozenset({"a.h", "frag.inl", "bridge.h", "b.cpp"})
+    # bridge.h reads frag.inl through its own context: both its units reach it.
+    assert verdict.widen == frozenset({"a.h", "frag.inl", "b.cpp", "bridge.h"})
 
 
 def test_a_test_unit_moves_no_context() -> None:

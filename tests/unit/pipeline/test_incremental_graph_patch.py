@@ -1694,6 +1694,33 @@ def test_a_header_that_reads_its_units_context_follows_a_unit_include(
     _assert_equals_full(tree, patched, tmp_path / "unit-context-oracle")
 
 
+def test_an_alias_followed_through_a_header_whose_context_moved_is_re_resolved(
+    tmp_path: Path,
+) -> None:
+    """``R.h`` follows ``Top`` to ``Middle`` in ``B.h``, read in ``B.h``'s units' context.
+
+    ``b.cpp`` starting to include ``C.h`` lets ``B.h`` see ``Deep``; ``R.h``
+    neither reaches ``B.h`` nor resolved into it.
+    """
+    tree = tmp_path / "alias-hop"
+    files = {
+        "R.h": '#pragma once\n#include "A.h"\nint run(Top v) { return v.work(); }\n',
+        "A.h": '#pragma once\n#include "C.h"\nusing Top = Middle;\n',
+        "B.h": "#pragma once\nusing Middle = Deep;\n",
+        "C.h": "#pragma once\nstruct Widget { int work() { return 1; } };\nusing Deep = Widget;\n",
+        "a.cpp": '#include "A.h"\n#include "B.h"\n#include "R.h"\nint a() { return 0; }\n',
+        "b.cpp": '#include "B.h"\nint b() { return 0; }\n',
+        "c.cpp": '#include "C.h"\nint c() { return 0; }\n',
+    }
+    _write(tree, files)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "b.cpp").write_text('#include "C.h"\n' + files["b.cpp"])
+
+    patched = _patched(tree, seed)
+
+    _assert_equals_full(tree, patched, tmp_path / "alias-hop-oracle")
+
+
 _WIDGETS = (
     "#pragma once\nstruct Widget { int work() { return 1; } };\n"
     "struct Rival { int work() { return 2; } };\n"

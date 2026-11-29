@@ -211,16 +211,28 @@ def _reversed(adjacency: Mapping[str, set[str]]) -> dict[str, set[str]]:
     return flipped
 
 
-def _unit_context(
-    header: str, scan: _Scan, includers: Mapping[str, set[str]], reached: dict[str, set[str]]
-) -> set[str]:
-    """What *header* reaches with its units' shared reach, as ``_cpp_include_closure`` reads it."""
-    from repowise.core.ingestion.call_resolver import including_units
+@dataclass
+class _Contexts:
+    """One graph's reach read the way the resolver reads a header's units' context."""
 
+    scan: _Scan
+    includers: dict[str, set[str]]
+    is_test: Callable[[str], bool]
+    reached: dict[str, set[str]]
+
+    def units(self, header: str) -> list[str]:
+        from repowise.core.ingestion.call_resolver import including_units
+
+        return including_units(header, self.includers, self.is_test)
+
+
+def _unit_context(header: str, contexts: _Contexts) -> set[str]:
+    """What *header* reaches with its units' shared reach, as ``_cpp_include_closure`` reads it."""
+    scan, reached = contexts.scan, contexts.reached
     shared: set[str] | None = None
-    for unit in including_units(header, includers):
+    for unit in contexts.units(header):
         if unit not in reached:
-            reached[unit] = {unit} | _reach(unit, scan.reach)
+            reached[unit] = _reach(unit, scan.reach) - {unit}
         shared = set(reached[unit]) if shared is None else shared & reached[unit]
     context = {header} | _reach(header, scan.reach) | (shared or set())
     return {node for node in context if _was_a_file(node)}
@@ -228,7 +240,8 @@ def _unit_context(
 
 def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Scan) -> ReachVerdict:
     """What moved includes ask for the headers whose units' context they change."""
-    from repowise.core.ingestion.call_resolver import is_cpp_header
+    from repowise.core.ingestion.call_resolver import is_cpp_header, is_test_code
+    from repowise.core.ingestion.resolvers.cpp import _SOURCE_TU_EXTS
 
     moved = {
         source
@@ -237,7 +250,21 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
     }
     if not moved:
         return ReachVerdict()
+    gone = sorted(
+        path
+        for path in moved
+        if path not in parsed_files and _was_a_file(path) and path.lower().endswith(_SOURCE_TU_EXTS)
+    )
+    if gone:
+        # Whether the unit was test code, which lends no context, is no longer known.
+        return ReachVerdict(f"{gone[0]}: a deleted unit may have lent a header its context")
+
+    def is_test(path: str) -> bool:
+        return is_test_code(path, parsed_files.get(path))
+
     includers_before, includers_after = _reversed(before.reach), _reversed(after.reach)
+    old_contexts = _Contexts(before, includers_before, is_test, {})
+    new_contexts = _Contexts(after, includers_after, is_test, {})
     # A unit's reach moves when it reaches a moved file; the headers it reaches may follow.
     units = set(moved)
     for path in moved:
@@ -248,19 +275,69 @@ def _context_verdict(parsed_files: Mapping[str, Any], before: _Scan, after: _Sca
         for header in _reach(unit, before.reach) | _reach(unit, after.reach)
         if header in parsed_files and is_cpp_header(header, parsed_files[header].file_info.language)
     }
-    reached_before: dict[str, set[str]] = {}
-    reached_after: dict[str, set[str]] = {}
     widen: set[str] = set()
     for header in sorted(headers):
-        old = _unit_context(header, before, includers_before, reached_before)
-        new = _unit_context(header, after, includers_after, reached_after)
+        old, new = _unit_context(header, old_contexts), _unit_context(header, new_contexts)
         if old == new:
             continue
         if _bases_move(header, old ^ new, before, after):
             return ReachVerdict(f"{header}: a base of its classes can be followed differently")
-        reaching = _reach(header, includers_before) | _reach(header, includers_after)
-        widen |= {header} | reaching | _users_of(header, parsed_files, before, after)
+        found = _context_readers(header, parsed_files, (old_contexts, new_contexts))
+        if found is None:
+            return ReachVerdict(f"{header}: the files that can read its context are too many")
+        widen |= found
     return ReachVerdict(widen=frozenset(widen & parsed_files.keys()))
+
+
+def _context_readers(
+    header: str, parsed_files: Mapping[str, Any], graphs: tuple[_Contexts, _Contexts]
+) -> set[str] | None:
+    """Every file whose resolution can read *header*'s context, or None past the patch's limit.
+
+    A file reaching it reads it for a receiver declared there, a file whose
+    sites resolved into it reads it for a return type, and a header whose
+    every unit reaches it reads it through its own context, for an alias
+    followed there; and the same for each of those in turn.
+    """
+    from .affected import _MAX_SCOPE_SHARE, _SCOPE_FLOOR
+
+    limit = max(_SCOPE_FLOOR, _MAX_SCOPE_SHARE * len(parsed_files))
+    readers, pending = {header}, [header]
+    while pending:
+        node = pending.pop()
+        found: set[str] = set()
+        for contexts in graphs:
+            reaching = _reach(node, contexts.includers)
+            found |= reaching | _sharing_headers(node, reaching, contexts, parsed_files)
+        if node in parsed_files:
+            found |= _users_of(node, parsed_files, graphs[0].scan, graphs[1].scan)
+        fresh = found - readers
+        readers |= fresh
+        pending.extend(fresh)
+        if len(readers & parsed_files.keys()) > limit:
+            return None
+    return readers
+
+
+def _sharing_headers(
+    node: str, reaching: set[str], contexts: _Contexts, parsed_files: Mapping[str, Any]
+) -> set[str]:
+    """The headers whose every unit reaches *node*, so whose context holds it."""
+    from repowise.core.ingestion.call_resolver import is_cpp_header
+
+    candidates = {
+        header
+        for unit in reaching
+        for header in _reach(unit, contexts.scan.reach)
+        if header != node
+        and header in parsed_files
+        and is_cpp_header(header, parsed_files[header].file_info.language)
+    }
+    return {
+        header
+        for header in candidates
+        if (units := contexts.units(header)) and set(units) <= reaching
+    }
 
 
 def include_reach_verdict(

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -362,24 +362,45 @@ def is_cpp_header(path: str, language: str | None) -> bool:
     return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
 
 
-def including_units(header: str, includers: Mapping[str, Iterable[str]]) -> set[str]:
-    """The translation units that include *header*, directly or through other headers.
+# A header's context is read off at most this many of its units, spread evenly
+# over them in path order. Ceiling: a widely included header's shared reach is
+# taken from the sample, since intersecting every unit's closure for every
+# header grows with units times headers squared.
+_CONTEXT_UNITS = 16
 
-    Test code is left out, and so is what reaches the header only through it:
-    a test's includes are no context production code is compiled in.
+
+def is_test_code(path: str, parsed: ParsedFile | None) -> bool:
+    """Is *path* test code, by its origin or as the traverser read it?"""
+    return path_origin(path) == "test" or bool(parsed and parsed.file_info.is_test)
+
+
+def including_units(
+    header: str, includers: Mapping[str, Iterable[str]], is_test: Callable[[str], bool]
+) -> list[str]:
+    """The C/C++ translation units a header's context is read from, in path order.
+
+    Units that include *header* directly or through other headers, sampled to
+    ``_CONTEXT_UNITS``. Test code is left out, and so is what reaches the
+    header only through it: a test's includes are no context production code
+    is compiled in.
     """
     units: set[str] = set()
     seen, pending = {header}, [header]
     while pending:
         for includer in includers.get(pending.pop(), ()):
-            if includer in seen or path_origin(includer) == "test":
+            if includer in seen:
                 continue
             seen.add(includer)
-            if includer.lower().endswith(_HEADER_EXTS):
+            lowered = includer.lower()
+            if is_test(includer) or not lowered.endswith(_HEADER_EXTS + _SOURCE_TU_EXTS):
+                continue
+            if lowered.endswith(_HEADER_EXTS):
                 pending.append(includer)
             else:
                 units.add(includer)
-    return units
+    ordered = sorted(units)
+    step = max(len(ordered) / _CONTEXT_UNITS, 1)
+    return [ordered[int(i * step)] for i in range(min(len(ordered), _CONTEXT_UNITS))]
 
 
 class CallResolver(
@@ -1024,11 +1045,16 @@ class CallResolver(
         found = self._cpp_context_closures.get(file_path)
         if found is None:
             shared: frozenset[str] | None = None
-            for unit in sorted(including_units(file_path, self._cpp_includers())):
-                closure = super()._cpp_include_closure(unit)
+            includers = self._cpp_includers()
+            for unit in including_units(file_path, includers, self._is_test_code):
+                # The unit's own declarations follow its includes, out of the header's sight.
+                closure = super()._cpp_include_closure(unit) - {unit}
                 shared = closure if shared is None else shared & closure
             found = self._cpp_context_closures[file_path] = own | shared if shared else own
         return found
+
+    def _is_test_code(self, path: str) -> bool:
+        return is_test_code(path, self._parsed_files.get(path))
 
     def _cpp_includers(self) -> dict[str, list[str]]:
         """``{file: the repository files whose import targets hold it}``, built once."""

@@ -143,3 +143,23 @@ def test_units_that_share_an_umbrella_lend_it(tmp_path: Path) -> None:
     )
     graph = _build(tmp_path)
     assert _callees(graph, "engine/math/quat.inl::Quat::Angle") == {_ENGINE_DOT}
+
+
+def test_a_file_of_another_language_is_no_unit(tmp_path: Path) -> None:
+    # A script importing the fragment as an asset compiles nothing with it.
+    _engine(tmp_path, **{"web/asset.js": 'import "../engine/math/quat.inl";\n'})
+    graph = _build(tmp_path)
+    assert _callees(graph, "engine/math/quat.inl::Quat::Angle") == {_ENGINE_DOT}
+
+
+def test_a_generated_test_unit_lends_no_context(tmp_path: Path) -> None:
+    _engine(
+        tmp_path,
+        **{
+            "tests/rival.generated.cpp": _unit(
+                "rival", "../shaders/vec3.h", "../engine/math/quat.h"
+            )
+        },
+    )
+    graph = _build(tmp_path)
+    assert _callees(graph, "engine/math/quat.inl::Quat::Angle") == {_ENGINE_DOT}
