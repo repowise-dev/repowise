@@ -1067,8 +1067,8 @@ def _is_generated_path(name: str, dirs: list[str]) -> bool:
 
 
 @lru_cache(maxsize=65536)
-def is_vendored_or_generated_path(path: str) -> bool:
-    """Whether the path alone marks code nobody here maintains by hand.
+def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | None = None) -> bool:
+    """Whether path rules or a library license in the checkout identify unmaintained code.
 
     For callers with no file content, such as the dead-code passes: a copied
     library or a generator's output is never this repository's dead code.
@@ -1081,6 +1081,7 @@ def is_vendored_or_generated_path(path: str) -> bool:
         _is_generated_path(name, dirs)
         or _is_vendored_path(name.lower(), dirs)
         or _on_native_library_shelf(normalized, name.lower())
+        or _in_licensed_library(normalized, name, dirs, repo_root)
     )
 
 

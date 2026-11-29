@@ -972,6 +972,7 @@ class ContextAssembler:
                     # three passes over the node ids of a graph that can reach
                     # 175k nodes.
                     flow_rescues = ReachabilityRescues(
+                        repo_root=self._repo_path,
                         package_files=build_package_file_map(flow_graph) if ranked else None
                     )
                     kept = [
