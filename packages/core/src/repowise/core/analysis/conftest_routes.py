@@ -587,23 +587,27 @@ class EntryNames:
         return self.own.union(*(n for origin, n in self.borrowed.items() if origin != target))
 
 
-def _reexports(source: str, here: tuple[str, ...]) -> dict[str, tuple[tuple[str, ...], str]]:
-    """``{bound name: (module, the name imported)}`` for each name *source* binds once,
+# Keyed on the text like local_names, so an unchanged entry is walked once per
+# process rather than once per selection.
+@lru_cache(maxsize=1024)
+def _reexports(source: str, here: tuple[str, ...]) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """``(bound name, module, the name imported)`` for each name *source* binds once,
     by a top-level ``from`` import."""
     try:
         tree = parse_python(source)
     except (SyntaxError, ValueError):
-        return {}
+        return ()
     counts = Counter(n for node in ast.walk(tree) for n in _bound_names(node))
     if "*" in counts:
-        return {}
-    return {
+        return ()
+    found = {
         alias.asname or alias.name: (_from_module(stmt, here), alias.name)
         for stmt in tree.body
         if isinstance(stmt, ast.ImportFrom)
         for alias in stmt.names
         if counts[alias.asname or alias.name] == 1
     }
+    return tuple((bound, module, name) for bound, (module, name) in found.items())
 
 
 def _module_file(
@@ -639,7 +643,7 @@ def entry_names(path: str, read: Callable[[str], str | None]) -> EntryNames:
     parts = module_parts(path)
     here = parts if PurePosixPath(path).name == "__init__.py" else parts[:-1]
     borrowed: dict[str, set[str]] = {}
-    for bound, (module, name) in _reexports(source, here).items():
+    for bound, module, name in _reexports(source, here):
         origin = _module_file(module, path, read)
         if origin is None or origin == path:
             continue

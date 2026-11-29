@@ -1082,9 +1082,9 @@ def _counted_change_risk(monkeypatch, repo: Path) -> tuple[object, list, list]:
         scores.append(revspec)
         return real_score(path, revspec, **kwargs)
 
-    def _scan(path, files, current):
+    def _scan(path, files, current, branches=None):
         scans.append(current)
-        return real_scan(path, files, current)
+        return real_scan(path, files, current, branches)
 
     async def _context(_: str | None) -> SimpleNamespace:
         return SimpleNamespace(path=str(repo))
@@ -1142,7 +1142,7 @@ async def test_a_failed_branch_rescan_never_vouches_for_a_stored_payload(
     _commit(repo, {"src/app.py": "value = 2\n"}, "feat: two")
     module, scores, _ = _counted_change_risk(monkeypatch, repo)
 
-    def _fails(_path, _files, _current):
+    def _fails(_path, _files, _current, _branches=None):
         raise OSError("git went away")
 
     monkeypatch.setattr(module, "_scan_from_trunk", _fails)
@@ -1368,3 +1368,31 @@ async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edit
         "src/new.py",
     }
     assert second["features"]["nf"] == first["features"]["nf"] + 1
+
+
+async def test_a_range_miss_reads_the_branch_tips_once(tmp_path, monkeypatch) -> None:
+    """The scan keys its kept answer on the tips the call already read."""
+    from repowise.server.mcp_server.tool_change_risk import cache
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q", "-b", "main"], repo)
+    _commit(repo, {"src/app.py": "value = 1\n"}, "chore: seed")
+    _commit(repo, {"src/app.py": "value = 2\n"}, "feat: two")
+    _git(["branch", "side", "HEAD~1"], repo)
+    module, _, scans = _counted_change_risk(monkeypatch, repo)
+    reads: list[str] = []
+    real_inputs = cache.branch_inputs
+
+    def _inputs(root):
+        reads.append(root)
+        return real_inputs(root)
+
+    monkeypatch.setattr(cache, "branch_inputs", _inputs)
+    await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert (len(reads), len(scans)) == (1, 1)
+    # A moved tip is read again and rescanned.
+    _git(["branch", "-f", "side", "HEAD"], repo)
+    cache._SCORED.clear()
+    await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert len(reads) == 2 and len(scans) == 2

@@ -124,9 +124,18 @@ def tracked_paths(repo_path: str) -> frozenset[str]:
 
 
 def deleted_paths(repo_path: str) -> frozenset[str] | None:
-    """Tracked paths missing from the working tree, or ``None`` when git cannot answer."""
+    """Tracked paths missing from the working tree, or ``None`` when git cannot answer.
+
+    Relative to *repo_path* and limited to it, as ``ls-files --deleted`` lists
+    them. Asked as the index-to-tree diff, which checks the files in parallel
+    and trusts the index's stat cache: ``ls-files --deleted`` stats each file
+    on one thread, about a second on 20k files where this takes under 0.1 s.
+    """
     try:
-        listing = _git(["ls-files", "--deleted", "-z"], cwd=repo_path)
+        listing = _git(
+            ["diff", "--name-only", "--diff-filter=D", "--relative", "--no-ext-diff", "-z"],
+            cwd=repo_path,
+        )
     except _GIT_FAILURES:
         return None
     return frozenset(p for p in listing.split("\0") if p)
