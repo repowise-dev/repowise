@@ -424,9 +424,8 @@ async def get_change_risk(
     the tests to run.
 
     Args:
-        revspec: commit or ``base..head`` (read from the fork point once
-            base has moved). Omit for uncommitted work, or ``HEAD`` when the
-            tree is clean.
+        revspec: commit or ``base..head``. Omit for uncommitted work, or
+            ``HEAD`` when the tree is clean.
         per_commit: with a range, one compact row per commit (up to 30).
         include: ``"findings"`` (with changed symbols), ``"diagnostics"``,
             ``"scales"``, ``"tests"`` (why each runs).
