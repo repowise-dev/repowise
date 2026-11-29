@@ -28,7 +28,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -532,7 +532,7 @@ class CallResolver(
         self._decl_to_def: dict[str, str] = {}
         # {file: every file it includes, transitively}, filled on demand.
         self._include_closure: dict[str, set[str]] = {}
-        # {C file: every file its written includes reach}; see ``_c_includes_header_of``.
+        # {C file: every file its written includes reach}; see ``_c_written_includes``.
         self._c_include_closure: dict[str, set[str]] = {}
         self._c_macro_files: dict[str, list[str]] | None = None
 
@@ -2435,8 +2435,9 @@ class CallResolver(
     ) -> ResolvedCall | None:
         """Tier 3's gates, applied to the one symbol the name resolves to.
 
-        *one_declaration*: no other declaration of the name is in reach, so a
-        macro with several ``#define`` arms never qualifies.
+        *one_declaration*: no other declaration of the name is in reach; only
+        then may a C caller bind into an included header
+        (``_c_included_header_answers``).
         """
         language = self._language_of(file_path) or ""
         if language in _LEXICAL_BARE_NAME_LANGUAGES:
@@ -2467,9 +2468,10 @@ class CallResolver(
 
         A ``.h`` is parsed as C++, so a C caller and its own header look like
         two languages; an include, direct or through other headers, puts the
-        header in the caller's translation unit. A macro qualifies only when it
-        has one ``#define`` in the repo: the parser keeps one ``#if`` arm, so a
-        single symbol does not prove a single definition.
+        header in the caller's translation unit. The name may have at most one
+        ``#define`` in the repo, and that one in the candidate's header: the
+        parser keeps one ``#if`` arm, so a single symbol does not prove a
+        single definition.
         """
         header = self._symbol_paths_by_id.get(candidate, "")
         if self._language_of(file_path) != "c" or not header.lower().endswith(_HEADER_EXTS):
@@ -2500,13 +2502,22 @@ class CallResolver(
         return reached
 
     def _c_macro_definitions(self) -> dict[str, list[str]]:
-        """``{macro name: the file of each #define}`` over C and C++ sources, read once."""
+        """``{macro name: the file of each #define}`` over C and C++ sources, read once.
+
+        Read straight from disk: one sweep through the capped source cache would
+        evict what the other tiers still read.
+        """
         if self._c_macro_files is None:
             found: dict[str, list[str]] = defaultdict(list)
             for path, parsed in self._parsed_files.items():
-                if parsed.file_info.language in ("c", "cpp"):
-                    for match in _C_DEFINE_LINE.finditer(self._text_of(path)):
-                        found[match.group(1)].append(path)
+                if parsed.file_info.language not in ("c", "cpp"):
+                    continue
+                try:
+                    text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for match in _C_DEFINE_LINE.finditer(text):
+                    found[match.group(1)].append(path)
             self._c_macro_files = found
         return self._c_macro_files
 
