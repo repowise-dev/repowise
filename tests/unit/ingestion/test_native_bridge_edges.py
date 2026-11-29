@@ -337,3 +337,24 @@ def test_dead_code_reads_a_bound_native_function_as_used(tmp_path: Path) -> None
     report = DeadCodeAnalyzer(graph).analyze({"detect_zombie_packages": False})
     flagged = {(f.file_path, f.symbol_name) for f in report.findings}
     assert not {p for p, _ in flagged} & {"native/audio_openal.cpp", "native/audio_xaudio.cpp"}
+
+
+def test_a_namespaced_function_or_a_malformed_jni_name_binds_nothing(tmp_path: Path) -> None:
+    """Neither stops the pass: the plain C export beside them still binds."""
+    _write(
+        tmp_path,
+        {
+            "managed/Engine.cs": (
+                "using System.Runtime.InteropServices;\n"
+                "static class Engine {\n"
+                '  [DllImport("engine")] public static extern int Tick();\n'
+                "}\n"
+            ),
+            "native/engine.c": "int Tick(void) { return 1; }\n",
+            "native/internal.cpp": "namespace internal {\nint Tick() { return 2; }\n}\n",
+            "native/odd.cpp": 'extern "C" int Java_tool__Lfoo_0oops_2(void) { return 0; }\n',
+            "src/Client.java": "public class Client { void run() {} }\n",
+        },
+    )
+    graph = _build(tmp_path).graph()
+    assert set(_bridges(graph)) == {("managed/Engine.cs::Engine::Tick", "native/engine.c::Tick")}

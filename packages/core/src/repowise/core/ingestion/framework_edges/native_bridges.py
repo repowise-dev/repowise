@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from functools import cache
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from ..resolvers.jvm_gradle import _PACKAGE_RE
@@ -38,6 +38,42 @@ if TYPE_CHECKING:
     from ..resolvers import ResolverContext
 
 _NATIVE_LANGUAGES = frozenset({"c", "cpp"})
+_TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "struct"})
+
+
+class SourceFile:
+    """A parsed file and the per-file facts key functions read, each worked out once."""
+
+    def __init__(self, path: str, parsed: ParsedFile, source_map: dict[str, bytes]) -> None:
+        self.path = path
+        self.parsed = parsed
+        self._source_map = source_map
+
+    @cached_property
+    def text(self) -> str:
+        return source_text(self.path, self.parsed, self._source_map)
+
+    @cached_property
+    def jvm_package(self) -> str:
+        match = _PACKAGE_RE.search(self.text)
+        return match[1] if match else ""
+
+    @cached_property
+    def type_parents(self) -> dict[str, str | None]:
+        """``{type name: enclosing type}`` for the file's own type declarations."""
+        return {s.name: s.parent_name for s in self.parsed.symbols if s.kind in _TYPE_KINDS}
+
+    @cached_property
+    def namespace_spans(self) -> list[tuple[int, int]]:
+        """Line spans of the C++ namespaces the file opens."""
+        if self.parsed.file_info.language != "cpp":
+            return []
+        return [(s.start_line, s.end_line) for s in self.parsed.symbols if s.kind == "module"]
+
+    @cached_property
+    def string_constants(self) -> dict[str, str]:
+        """``const string Name = "value"`` declarations, by name."""
+        return dict(re.findall(r'\bconst\s+string\s+(\w+)\s*=\s*@?"([^"]*)"', self.text))
 
 
 @dataclass(frozen=True)
@@ -47,9 +83,9 @@ class BridgeSpec:
     name: str
     import_languages: frozenset[str]
     export_languages: frozenset[str]
-    # (declaration, its file, the file's text on demand) -> keys, most specific first
-    import_keys: Callable[[Symbol, ParsedFile, Callable[[], str]], tuple[str, ...]]
-    export_keys: Callable[[Symbol], tuple[str, ...]]
+    # (symbol, its file) -> link keys, most specific first; () when it takes no part
+    import_keys: Callable[[Symbol, SourceFile], tuple[str, ...]]
+    export_keys: Callable[[Symbol, SourceFile], tuple[str, ...]]
 
 
 # --- P/Invoke --------------------------------------------------------------
@@ -82,14 +118,13 @@ def _library_stem(literal: str) -> str:
     return stem[3:] if stem.startswith("lib") and len(stem) > 3 else stem
 
 
-def _library_literal(args: str, text: Callable[[], str]) -> str | None:
+def _library_literal(args: str, file: SourceFile) -> str | None:
     """The library a declaration loads: its string literal, or a same-file string constant."""
     match = _LIBRARY_ARG_RE.match(args)
     if match is None or match["lib"] is not None:
         return match["lib"] if match else None
     # Ceiling: a constant declared in another file stays unknown and is matched by name.
-    const = re.search(rf'\bconst\s+string\s+{match["const"]}\s*=\s*@?"([^"]*)"', text())
-    return const[1] if const else None
+    return file.string_constants.get(match["const"])
 
 
 def _is_system_library(literal: str | None) -> bool:
@@ -98,9 +133,7 @@ def _is_system_library(literal: str | None) -> bool:
     )
 
 
-def _pinvoke_import_keys(
-    sym: Symbol, _parsed: ParsedFile, text: Callable[[], str]
-) -> tuple[str, ...]:
+def _pinvoke_import_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
     if sym.kind != "method":
         return ()
     for decorator in sym.decorators:
@@ -108,7 +141,7 @@ def _pinvoke_import_keys(
         if match is None:
             continue
         args = _balanced_args(decorator, match.end())
-        if _is_system_library(_library_literal(args, text)):
+        if _is_system_library(_library_literal(args, file)):
             return ()
         entry = _ENTRY_POINT_RE.search(args)
         if entry is None:
@@ -130,9 +163,13 @@ def _balanced_args(text: str, start: int) -> str:
     return text[start:]
 
 
-def _c_function_keys(sym: Symbol) -> tuple[str, ...]:
-    # A ``static`` function (``private``) has internal linkage: no loader can bind it.
+def _c_function_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
+    # A ``static`` function (``private``) has internal linkage, and one inside a C++
+    # namespace a mangled linker name: no loader binds either by its bare name.
+    # Ceiling: an ``extern "C"`` block inside a namespace is skipped with it.
     if sym.kind != "function" or sym.is_declaration or sym.visibility == "private":
+        return ()
+    if any(start <= sym.start_line <= end for start, end in file.namespace_spans):
         return ()
     return (sym.name,)
 
@@ -182,7 +219,7 @@ def _jni_unmangle(text: str) -> str:
         elif text[i + 1 : i + 2] in ("1", "2", "3"):
             out.append({"1": "_", "2": ";", "3": "["}[text[i + 1]])
             i += 1
-        elif text[i + 1 : i + 2] == "0" and len(text) >= i + 6:
+        elif re.fullmatch(r"0[0-9a-fA-F]{4}", text[i + 1 : i + 6]):
             out.append(chr(int(text[i + 2 : i + 6], 16)))
             i += 5
         else:
@@ -258,13 +295,9 @@ def _param_token(param: str, kotlin: bool) -> str:
     return "[" * dims + _JAVA_PRIMITIVES.get(base, base)
 
 
-def _owner_chain(sym: Symbol, parsed: ParsedFile) -> list[str] | None:
+def _owner_chain(sym: Symbol, file: SourceFile) -> list[str] | None:
     """Enclosing class names, outermost first, from the file's own type symbols."""
-    parents = {
-        s.name: s.parent_name
-        for s in parsed.symbols
-        if s.kind in ("class", "interface", "enum", "record", "object", "struct")
-    }
+    parents = file.type_parents
     chain: list[str] = []
     owner = sym.parent_name
     while owner is not None and owner not in chain:
@@ -273,19 +306,19 @@ def _owner_chain(sym: Symbol, parsed: ParsedFile) -> list[str] | None:
     return chain[::-1] or None
 
 
-def _jni_import_keys(sym: Symbol, parsed: ParsedFile, text: Callable[[], str]) -> tuple[str, ...]:
+def _jni_import_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
     kotlin = sym.language == "kotlin"
     if ("external" if kotlin else "native") not in sym.modifiers:
         return ()
-    chain = _owner_chain(sym, parsed)
+    chain = _owner_chain(sym, file)
     if chain is None:
         if not kotlin:
             return ()
         # A top-level Kotlin function compiles onto the file's ``<Stem>Kt`` class.
-        stem = parsed.file_info.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        stem = file.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         chain = [stem[:1].upper() + stem[1:] + "Kt"]
-    package = _PACKAGE_RE.search(text())
-    owner = (package[1] + "." if package else "") + "$".join(chain)
+    package = file.jvm_package
+    owner = (package + "." if package else "") + "$".join(chain)
     short = f"Java_{_jni_mangle(owner)}_{_jni_mangle(sym.name)}"
     open_paren = sym.signature.find("(")
     params = _balanced_args(sym.signature, open_paren + 1) if open_paren >= 0 else ""
@@ -293,8 +326,8 @@ def _jni_import_keys(sym: Symbol, parsed: ParsedFile, text: Callable[[], str]) -
     return (f"{short}({','.join(tokens)})", short)
 
 
-def _jni_export_keys(sym: Symbol) -> tuple[str, ...]:
-    if not sym.name.startswith("Java_") or not _c_function_keys(sym):
+def _jni_export_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
+    if not sym.name.startswith("Java_") or not _c_function_keys(sym, file):
         return ()
     split = _JNI_SIGNATURE_SPLIT_RE.search(sym.name)
     if split is None:
@@ -336,31 +369,47 @@ def _active(languages: set[str]) -> list[BridgeSpec]:
     ]
 
 
-def _bridge_edges(
-    graph: nx.DiGraph, spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict
-) -> int:
+def _definitions(
+    spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict
+) -> dict[str, list[tuple[str, Symbol]]]:
+    """``{key: [(file, definition), ...]}`` over the export side of *spec*."""
     definitions: dict[str, list[tuple[str, Symbol]]] = defaultdict(list)
     for path, parsed in parsed_files.items():
         if parsed.file_info.language in spec.export_languages:
+            file = SourceFile(path, parsed, source_map)
             for sym in parsed.symbols:
-                for key in spec.export_keys(sym):
+                for key in spec.export_keys(sym, file):
                     definitions[key].append((path, sym))
-    if not definitions:
-        return 0
+    return definitions
 
-    hint = f"native_bridge:{spec.name}"
-    count = 0
-    file_names: dict[tuple[str, str], set[str]] = defaultdict(set)
+
+def _bindings(
+    spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict, definitions: dict
+) -> Iterator[tuple[str, Symbol, str, Symbol]]:
+    """``(decl file, declaration, def file, definition)`` for every binding of *spec*."""
     for path, parsed in parsed_files.items():
         if parsed.file_info.language not in spec.import_languages:
             continue
-        text = cache(lambda path=path, parsed=parsed: source_text(path, parsed, source_map))
+        file = SourceFile(path, parsed, source_map)
         for sym in parsed.symbols:
-            keys = spec.import_keys(sym, parsed, text)
+            keys = spec.import_keys(sym, file)
             targets = next((definitions[k] for k in keys if k in definitions), ())
             for def_path, definition in targets:
-                count += add_symbol_edge(graph, sym.id, definition.id, hint_source=hint)
-                file_names[(path, def_path)].add(definition.name)
+                yield path, sym, def_path, definition
+
+
+def _bridge_edges(
+    graph: nx.DiGraph, spec: BridgeSpec, parsed_files: dict[str, Any], source_map: dict
+) -> int:
+    definitions = _definitions(spec, parsed_files, source_map)
+    if not definitions:
+        return 0
+    hint = f"native_bridge:{spec.name}"
+    count = 0
+    file_names: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for path, sym, def_path, definition in _bindings(spec, parsed_files, source_map, definitions):
+        count += add_symbol_edge(graph, sym.id, definition.id, hint_source=hint)
+        file_names[(path, def_path)].add(definition.name)
     for (source, target), names in file_names.items():
         count += _add_edge_if_new(graph, source, target, sorted(names))
     return count
