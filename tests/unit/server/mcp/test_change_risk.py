@@ -778,6 +778,47 @@ async def test_get_change_risk_keeps_working_tree_without_a_revspec(tmp_path, mo
     assert result["working_tree"] is True
 
 
+@pytest.mark.parametrize(
+    ("dirty", "expected", "working_tree"),
+    [
+        # Clean tree: the score reads HEAD, so the health comparison must too.
+        ({}, {"src/app.py"}, False),
+        # Dirty tree: every block reads the uncommitted work.
+        ({"src/b.py": "b = 2\n"}, {"src/b.py"}, True),
+        # Dirty only in a path the filters drop: still HEAD, for every block.
+        ({"notes.md": "edited\n"}, {"src/app.py"}, False),
+    ],
+    ids=["clean", "dirty", "dirty_outside_filters"],
+)
+@pytest.mark.asyncio
+async def test_every_block_reviews_the_change_the_score_read_without_a_revspec(
+    tmp_path, monkeypatch, dirty, expected, working_tree
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _commit(repo, {"src/app.py": "a = 1\n", "src/b.py": "b = 1\n", "notes.md": "n\n"}, "seed")
+    _commit(repo, {"src/app.py": "a = 1\nc = 3\n"}, "feat: c")
+    for relative_path, content in dirty.items():
+        (repo / relative_path).write_text(content, encoding="utf-8")
+
+    module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    result = await module.get_change_risk(baseline=0, extensions=["py"], include=["diagnostics"])
+
+    assert result["working_tree"] is working_tree
+    assert result["features"]["nf"] == len(expected)
+    delta = result["health_delta"]
+    assert delta["status"] == "available"
+    assert delta["head"]["kind"] == ("working_tree" if working_tree else "commit")
+    assert {row["path"] for row in delta["files"]} == expected
+    assert result["directive"]["status"] != "unknown"
+
+
 @pytest.mark.asyncio
 async def test_get_change_risk_untracked_only_tree_is_one_change(tmp_path, monkeypatch) -> None:
     """Score, manifest and delta read one file set; repowise's own output drops out."""
