@@ -1,0 +1,107 @@
+"""A C++ constructor is chosen from a same-arity set by what its arguments are.
+
+The arguments a math-library construction passes are mostly other
+constructions, array elements and call results, and its parameters are spelled
+through aliases (``using Vec3Arg = const Vec3;``). None of those was read, so
+``Mat44(Vec4(..), Vec4(..), Vec4(..), Vec4(..))`` tied with the constructor
+taking a ``Vec3`` last and drew no edge, and ``Vec3(v)`` with ``v`` a ``Vec3``
+bound a converting constructor instead of the implicit copy.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+_MATH = """#pragma once
+class Vec4;
+class Float3 { public: float x, y, z; };
+class Vec3 {
+public:
+    Vec3(float x, float y, float z);
+    explicit Vec3(const Float3 &f);
+    explicit Vec3(Vec4Arg v);
+    Vec3 Reciprocal() const;
+    static Vec3 sZero();
+};
+class Vec4 {
+public:
+    Vec4(float x, float y, float z, float w);
+    Vec4(Vec3Arg v, float w);
+};
+using Vec3Arg = const Vec3;
+using Vec4Arg = const Vec4;
+class Mat44 {
+public:
+    Mat44(Vec4Arg c1, Vec4Arg c2, Vec4Arg c3, Vec4Arg c4);
+    Mat44(Vec4Arg c1, Vec4Arg c2, Vec4Arg c3, Vec3Arg c4);
+    static Mat44 sScale(float s) { return Mat44(); }
+    static Mat44 sScale(Vec3Arg s) { return Mat44(); }
+    Vec3 Axis() const { return Vec3(mCol[0]); }
+    Vec4 mCol[4];
+};
+"""
+
+
+def _edges(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    for name, text in files.items():
+        (root / name).write_text(text)
+    traverser, parser, builder = FileTraverser(root), ASTParser(), GraphBuilder(repo_path=root)
+    for fi in traverser.traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    graph = builder.build()
+    return {(s, t) for s, t, d in graph.edges(data=True) if d.get("edge_type") == "calls"}
+
+
+def _callees(root: Path, body: str) -> set[str]:
+    run = f'#include "math.h"\n{body}\n'
+    edges = _edges(root, {"math.h": _MATH, "run.cc": run})
+    return {t.split("::", 1)[1] for s, t in edges if s.startswith("run.cc::")}
+
+
+def test_constructions_as_arguments_pick_the_constructor(tmp_path: Path) -> None:
+    callees = _callees(
+        tmp_path,
+        "Mat44 Run() { return Mat44(Vec4(1, 0, 0, 0), Vec4(0, 1, 0, 0), "
+        "Vec4(0, 0, 1, 0), Vec4(0, 0, 0, 1)); }",
+    )
+    assert "Mat44::Mat44#4(Vec4Arg,Vec4Arg,Vec4Arg,Vec4Arg)" in callees
+    assert "Mat44::Mat44#4(Vec4Arg,Vec4Arg,Vec4Arg,Vec3Arg)" not in callees
+
+
+def test_an_array_element_picks_the_constructor(tmp_path: Path) -> None:
+    edges = _edges(tmp_path, {"math.h": _MATH})
+    callees = {t.split("::", 1)[1] for s, t in edges if s == "math.h::Mat44::Axis"}
+    assert callees == {"Vec3::Vec3#1(Vec4Arg)"}
+
+
+def test_a_call_result_picks_the_overload(tmp_path: Path) -> None:
+    callees = _callees(tmp_path, "Mat44 Run(Vec3 d) { return Mat44::sScale(d.Reciprocal()); }")
+    assert "Mat44::sScale#1(Vec3Arg)" in callees
+    assert "Mat44::sScale#1(float)" not in callees
+
+
+def test_a_copy_of_the_class_names_the_class(tmp_path: Path) -> None:
+    callees = _callees(tmp_path, "Vec3 Run(Vec3 v) { return Vec3(v); }")
+    assert callees == {"Vec3"}
+
+
+def test_a_static_call_result_copied_names_the_class(tmp_path: Path) -> None:
+    callees = _callees(tmp_path, "Vec3 Run() { return Vec3(Vec3::sZero()); }")
+    assert "Vec3" in callees
+    assert not {c for c in callees if c.startswith("Vec3::Vec3")}
+
+
+def test_a_declared_copy_constructor_is_chosen_over_the_class(tmp_path: Path) -> None:
+    files = {
+        "p.h": "#pragma once\nclass P {\npublic:\n    P(int a);\n    P(const P &o);\n};\n",
+        "run.cc": '#include "p.h"\nP Run(P p) { return P(p); }\n',
+    }
+    edges = _edges(tmp_path, files)
+    assert {t.split("::", 1)[1] for s, t in edges if s == "run.cc::Run"} == {"P::P#1(P&)"}
+
+
+def test_an_unread_argument_draws_no_constructor_edge(tmp_path: Path) -> None:
+    callees = _callees(tmp_path, "Vec3 Run(int i) { return Vec3(Lookup(i)); }")
+    assert not {c for c in callees if c.startswith("Vec3")}

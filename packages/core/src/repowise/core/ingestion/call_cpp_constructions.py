@@ -32,8 +32,8 @@ from itertools import accumulate
 from .call_receiver_typing._shared import _FUNCTION_KINDS
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
-from .return_types import signature_parameter_range
-from .symbol_identity import id_segment_name, outer_scope
+from .return_types import signature_parameter_range, signature_parameters
+from .symbol_identity import erased_type, id_segment_name, outer_scope
 from .type_names import bare_type_name, strip_type_arguments
 
 # The C++ kinds a function-style cast can construct; an enum cast calls nothing.
@@ -106,12 +106,43 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
+        class_id = (
+            (self._redirect_to_definition(resolved) or resolved).callee_id
+            if callee.kind in _CONSTRUCTIBLE_KINDS
+            else self._cpp_constructed_class(callee)
+        )
+        if self._cpp_implicitly_copied(class_id, members, call):
+            return replace(resolved, callee_id=class_id)
         found = self._deciding_members(
             self._cpp_runnable_constructors(members, resolved.caller_id),
             call.argument_count,
             call.argument_types,
         )
         return replace(resolved, callee_id=found[0]) if len(found) == 1 else None
+
+    def _cpp_implicitly_copied(
+        self, class_id: str | None, members: _Members, call: CallSite
+    ) -> bool:
+        """Does *call* copy or move a value of class *class_id* through an implicit constructor?
+
+        One argument read as the class itself takes the copy or move
+        constructor over any conversion. A class that declares neither has
+        them implicitly, and the class names that construction. A constructor
+        template, which could take the argument as closely, leaves it unread.
+        """
+        if class_id is None or call.argument_count != 1 or not call.argument_types:
+            return False
+        argument = call.argument_types[0] or ""
+        name = self._symbols_by_id[class_id].name
+        if argument.removeprefix("const ").rstrip("&~") != name:
+            return False
+        for member, _ in members:
+            symbol = self._symbols_by_id[member]
+            first = (signature_parameters(symbol.signature or "") or [""])[0]
+            held = erased_type(self._cpp_unaliased(first)).rstrip("&")
+            if symbol.template_parameters or held == name:
+                return False
+        return True
 
     def _cpp_runnable_constructors(self, members: _Members, caller_id: str) -> _Members:
         """*members* less those a construction in *caller_id* can never run.

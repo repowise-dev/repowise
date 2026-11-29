@@ -1450,11 +1450,15 @@ class OverloadSelectionMixin:
         So ``f(start, n)`` is judged as ``f(1L, 2)`` is. Asked only of a call
         to a name an overload set carries.
         """
-        if call.target_name not in self._overloaded_names:
+        cpp = self._language_of(file_path) == "cpp"
+        if call.target_name not in self._overloaded_names and not (
+            # One constructor or none: an implicit copy may still be what runs.
+            cpp and call.target_name in self._cpp_repo_type_names()
+        ):
             return call
         if self._language_of(file_path) == "csharp":
             return replace(call, argument_types=self._csharp_arguments(file_path, call))
-        if self._language_of(file_path) == "cpp":
+        if cpp:
             return replace(call, argument_types=self._cpp_arguments(file_path, call))
         names = call.argument_names
         if not names:
