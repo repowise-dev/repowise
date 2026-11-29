@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import replace
 from typing import NamedTuple
 
 from tree_sitter import Node, Parser, Query
@@ -589,11 +588,21 @@ class CppFieldOwners:
         site = self._nested_receiver_site(file_path, call, inner, "cpp")
         if site is None or self._cpp_arrow_call(file_path, site):
             return None  # ``p->get()`` is the held class's own ``get``
-        if inner.target_name == "lock" and type_name == "weak_ptr":
+        typed = (type_name, scope, typing_file)
+        return self._cpp_std_handle_held(file_path, site, caller_id, typed)
+
+    def _cpp_std_handle_held(
+        self, file_path: str, site: CallSite, caller_id: str, typed: tuple[str, str, str]
+    ) -> str | None:
+        """What ``w.lock()`` on a ``std::weak_ptr`` or ``p.get()`` on a smart pointer holds."""
+        type_name, scope, typing_file = typed
+        receiver = site.receiver_name or ""
+        if site.target_name == "lock" and type_name == "weak_ptr":
             return self._cpp_written_argument(typing_file, receiver, type_name)
-        probe = replace(call, target_name="get", receiver_name=receiver)
-        unwrapped = self._means_the_wrapper(file_path, caller_id, "cpp", probe, receiver, scope)
-        return type_name if inner.target_name == "get" and unwrapped else None
+        if site.target_name != "get":
+            return None
+        unwrapped = self._means_the_wrapper(file_path, caller_id, "cpp", site, receiver, scope)
+        return type_name if unwrapped else None
 
     def _cpp_returned_handle(self, callee_id: str) -> str | None:
         """``Shape`` for a callee declared to return ``Ref<Shape>`` or ``shared_ptr<Shape>``."""
@@ -604,7 +613,8 @@ class CppFieldOwners:
         lines = self._lines_of(path)[symbol.start_line - 1 : symbol.start_line + 1]
         header = _BLOCK_COMMENT.sub(" ", " ".join(_LINE_COMMENT.sub("", line) for line in lines))
         written = re.search(
-            rf"\b((?:\w+\s*::\s*)*)(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*(?:,[^;{{}}()]*)?>"
+            rf"\b((?:\w+\s*::\s*)*)(\w+)\s*<\s*(?:const\s+)?((?:\w+\s*::\s*)*\w+)\s*"
+            rf"(?:,[^;{{}}()]*)?>"
             rf"\s*(?:const\b\s*)?&?\s*(?:\w+\s*::\s*)*{re.escape(symbol.name)}\s*\(",
             header,
         )
