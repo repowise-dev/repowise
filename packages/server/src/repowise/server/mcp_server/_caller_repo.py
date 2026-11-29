@@ -171,7 +171,7 @@ async def _client_roots(session: Any, request_id: Any, registry: Any) -> tuple[_
     return members, True
 
 
-def _worktree(registry: Any, alias: str, match: CheckoutMatch) -> Path | None:
+def _worktree(alias: str, match: CheckoutMatch, registry: Any) -> Path | None:
     """*match*'s worktree of *alias*, None for the member's own checkout.
 
     Matched again per call: a cached worktree may since be removed, or another repo's.
@@ -196,7 +196,7 @@ def _pick(
             reason = None
             if shared and len(members) > 1:
                 reason = f"the client roots span {', '.join(members)} and the first was used"
-            return Binding(members[0], _worktree(registry, members[0], roots[members[0]]), reason)
+            return Binding(members[0], _worktree(members[0], roots[members[0]], registry), reason)
         # One reason for no member and no readable one: a scoped credential must
         # not learn which of its roots are workspace repos.
         reason = "no client root is inside a workspace repo you can read"
