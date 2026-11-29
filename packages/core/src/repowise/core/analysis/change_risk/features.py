@@ -229,6 +229,16 @@ def working_tree_is_dirty(repo_path: str) -> bool:
     managed file (CLAUDE.md, ``.vscode/mcp.json``) whose change is only
     repowise's block or entry: ``init`` writes those too.
     """
+    return dirty_worktree(repo_path) is not None
+
+
+def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
+    """:func:`working_tree_is_dirty`, answered with the managed files it left out.
+
+    ``None`` for a clean tree, else the :func:`generated_worktree_paths`
+    patterns, which a caller scoring the tree excludes too, so it need not
+    read them again.
+    """
     # check=False so a non-repo path answers "not dirty" rather than raising:
     # the caller falls back to scoring a committed ref, which then reports the
     # real git error with its own revspec in the message.
@@ -236,14 +246,15 @@ def working_tree_is_dirty(repo_path: str) -> bool:
     # inside a larger git repo is the one left out.
     status = _git(["status", "--porcelain", "--", ":(exclude).repowise"], repo_path, check=False)
     if not status.strip():
-        return False
-    ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated_worktree_paths(repo_path)]
+        return None
+    generated = generated_worktree_paths(repo_path)
+    ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated]
     if not ours:
-        return True
+        return generated
     status = _git(
         ["status", "--porcelain", "--", ":(exclude).repowise", *ours], repo_path, check=False
     )
-    return bool(status.strip())
+    return generated if status.strip() else None
 
 
 def extract_worktree_features(
