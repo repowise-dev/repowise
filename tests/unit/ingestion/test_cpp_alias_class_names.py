@@ -97,14 +97,13 @@ class TestAliasReceivers:
     def test_an_alias_in_a_header_with_no_includes_reads_the_namespace(
         self, tmp_path: Path, directive: str, expected: set[str]
     ) -> None:
-        """Nothing is in reach, so only the enclosing namespace tells the two ``Vec`` apart."""
+        """Nothing includes the header, so only the namespace tells the two ``Vec`` apart."""
         _math_repo(
             tmp_path,
             {
                 "shader/shader.h": _SHADER_H,
                 "phys/helpers.h": f"#pragma once\nnamespace m {{\n{directive}"
                 "inline float Len(VecArg v) { return v.Dot(v); }\n}\n",
-                "phys/use.cpp": '#include "../core/all.h"\n#include "helpers.h"\n',
             },
         )
         assert _callees(_build(tmp_path), "phys/helpers.h::Len") == expected
