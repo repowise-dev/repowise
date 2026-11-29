@@ -320,6 +320,12 @@ def _meta(reply) -> dict:
     return json.loads(reply.content[0].text).get("_meta") or {}
 
 
+@pytest.mark.parametrize("targets", [["nope.py"], ["src", "frontend:src"]])
+async def test_a_routed_batch_the_default_answers_in_part_is_noted(served, targets):
+    reply = await served("get_context", [], {"targets": targets}, http={})
+    assert "default_repo_note" in _meta(reply), reply.content
+
+
 async def test_roots_spanning_members_are_noted(served, tmp_path):
     reply = await served("get_overview", [tmp_path / "frontend", tmp_path / "backend"], http={})
     assert "Answered about 'frontend' because the client roots span frontend, backend" in (

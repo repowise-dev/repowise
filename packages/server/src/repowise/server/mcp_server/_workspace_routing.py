@@ -100,6 +100,10 @@ async def route_targets(
     if names and len(roots) > 1:
         owners = await _symbol_owners(names, roots, default)
         routes = [_route_name(r, owners, roots, default) if r.name else r for r in routes]
+    # Callers route only repo-less calls, and a routed call names its repo, so a
+    # target the default answers unnamed is marked here for default_repo_note.
+    if any(r.repo == default and not r.routed for r in routes):
+        _checkout.note_default()
     return routes
 
 
@@ -237,13 +241,14 @@ async def run_grouped(
     routes: list[Route],
     call: Callable[[str, list[str]], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Run ``call(alias, local_targets)`` once per repo and merge the ``targets`` maps.
+    """Run ``call(repo_arg(alias), local_targets)`` once per repo; merge the ``targets`` maps.
 
     Cards keep the caller's target order and key; a routed card carries
     ``repo``. Top-level fields come from the default repo's call (else the
     first), with omission refs pooled so nothing dropped is unrecoverable.
     The calls run through :class:`Federation`: a repo that fails or times out
     is named in ``repos_failed`` and its cards say so, while the rest answer.
+    A repo other than the caller's worktree runs in its own call slot.
     Cards carry their own freshness, so no repo-level check runs.
     """
     groups = _group([r for r in routes if r.repo is not None])
@@ -256,7 +261,8 @@ async def run_grouped(
         repo = repo_arg(alias)
         if repo != alias:  # the caller's worktree: its served_checkout is the response's
             return await call(repo, local_targets[alias])
-        # Its own call slot, so it cannot clear the worktree call's running beside it.
+        # Its own call slot: it must not clear the served_checkout the worktree
+        # call running beside it sets.
         token = _checkout.open_call()
         try:
             return await call(repo, local_targets[alias])
