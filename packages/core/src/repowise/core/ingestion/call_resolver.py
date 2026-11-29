@@ -424,6 +424,7 @@ class CallResolver(
         # {C++ class or constructor scope: (constructor id, admitted count range) pairs}.
         self._cpp_constructors: dict[str, tuple[tuple[str, tuple[int, int | None] | None], ...]] = {}
         self._cpp_file_constructors: dict[str, dict[str, list[Symbol]]] = {}
+        self._cpp_deleted_constructors: set[str] = set()
         # {member function name: the C++ classes declaring one}, built on first use.
         self._cpp_member_owners: dict[str, frozenset[str]] | None = None
         self._mros: dict[str, tuple[str, ...] | None] = {}

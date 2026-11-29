@@ -1,7 +1,11 @@
 """C++ calls written through a type name: ``T(x)``, ``T(a, b)``, ``Alias(x)``.
 
 C++ spells a construction and a conversion like a call, so a bare call can
-land on a class, one of its constructors or a type alias. Two rules settle it:
+land on a class, one of its constructors or a type alias. The constructions
+written without a call (``new T(..)``, ``new T{..}``, ``T{..}``, ``T v(..)``,
+``T v{..}``) are call sites too, with the type as target, and bind by the first
+rule; one that lands on anything but a class or its constructor (a function,
+an alias) draws no edge. Two rules settle a call:
 
 - ``T()``, ``T(x)`` and ``T(a, b)`` on a repository class that declares
   constructors call the one whose parameters admit that argument count, chosen
@@ -41,6 +45,8 @@ _TYPEDEF_CLASS_BODY = re.compile(
     r"\s*typedef\s+(?:struct|class|union)\b[^;{]*\{.*\}\s*(?P<name>\w+)\s*;", re.S
 )
 _INLINE_CLASS = "{"
+# ``T(const T&) = delete;``: a constructor no construction can select.
+_DELETED = re.compile(r"\)\s*=\s*delete\b")
 _TYPE_QUALIFIERS = re.compile(r"\b(?:typename|const|volatile|struct|class|union)\b")
 # ``(constructor id, admitted argument count range)`` pairs, one class's or file's.
 _Members = tuple[tuple[str, tuple[int, int | None] | None], ...]
@@ -54,7 +60,18 @@ class CppConstructionMixin:
     def _cpp_type_name_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """*resolved* settled for a receiver-less C++ call that names a type."""
         callee = self._symbols_by_id.get(resolved.callee_id)
-        if callee is None or callee.language != "cpp" or call.receiver_name or call.receiver_call:
+        if callee is None or call.receiver_name or call.receiver_call:
+            return resolved
+        if (
+            call.is_construction
+            and callee.language in ("c", "cpp")
+            and callee.kind not in _CONSTRUCTIBLE_KINDS
+            and not self._is_cpp_constructor(callee)
+        ):
+            # ``new T(..)``, ``T v(..)`` or ``T{..}`` builds a class: a same-named
+            # function, variable or alias is not what ran.
+            return None
+        if callee.language != "cpp":
             return resolved
         if callee.kind == "type_alias":
             return resolved if self._cpp_alias_names_repo_class(callee) else None
@@ -64,8 +81,32 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
-        found = self._deciding_members(members, call.argument_count, call.argument_types)
+        found = self._deciding_members(
+            self._cpp_runnable_constructors(members, resolved.caller_id),
+            call.argument_count,
+            call.argument_types,
+        )
         return replace(resolved, callee_id=found[0]) if len(found) == 1 else None
+
+    def _cpp_runnable_constructors(self, members: _Members, caller_id: str) -> _Members:
+        """*members* less those a construction in *caller_id* can never run.
+
+        Code that compiles never selects a deleted constructor, nor a private one
+        outside its class: the noncopyable idiom's copy constructor is no rival to
+        the one-argument constructor beside it. Ceiling: a friend is treated as an
+        outsider, so its construction may lose the private constructor it meant.
+        """
+        scopes = set(caller_id.split("::")[1:-1])
+        return tuple(
+            member
+            for member in members
+            if member[0] not in self._cpp_deleted_constructors
+            and not (
+                (symbol := self._symbols_by_id.get(member[0])) is not None
+                and symbol.visibility == "private"
+                and id_segment_name(bare_type_name(symbol.parent_name or "")) not in scopes
+            )
+        )
 
     def _cpp_constructor_group(self, resolved: ResolvedCall, callee: Symbol) -> _Members:
         """The constructors a call on class or constructor *callee* may mean, with admitted counts.
@@ -125,6 +166,10 @@ class CppConstructionMixin:
                 for s in getattr(self._parsed_files.get(path), "symbols", ()):
                     if self._is_cpp_constructor(s):
                         by_name[s.name].append(s)
+                        if _DELETED.search(
+                            " ".join(self._lines_of(path)[s.start_line - 1 : s.end_line])
+                        ):
+                            self._cpp_deleted_constructors.add(s.id)
             # An in-class declaration and its inline definition share one id; the
             # declaration comes first and is the one that carries default arguments.
             ranges: dict[str, tuple[int, int | None] | None] = {}
