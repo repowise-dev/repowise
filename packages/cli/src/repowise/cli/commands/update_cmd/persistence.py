@@ -35,6 +35,7 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
@@ -1052,7 +1053,7 @@ async def _persist_full_update_async(
         changed_paths=(
             [parsed.file_info.path for parsed in parsed_files or []]
             if reconcile_full_scope
-            else [fd.path for fd in file_diffs]
+            else persisted_paths(file_diffs, graph_builder)
         ),
         log=console.print,
         degraded=degraded,

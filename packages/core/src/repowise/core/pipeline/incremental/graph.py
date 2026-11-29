@@ -11,6 +11,26 @@ from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 from ._common import LogFn, _noop_log, logger
 
 
+def _with_macro_reparsed(
+    changed_paths: set[str] | None, macro_reparsed: set[str]
+) -> set[str] | None:
+    """*changed_paths* plus the multi-arm files whose parse changed with the facts, not their bytes."""
+    if changed_paths is None or not macro_reparsed:
+        return changed_paths
+    return set(changed_paths) | macro_reparsed
+
+
+def persisted_paths(file_diffs: list, graph_builder: Any) -> list[str]:
+    """The diffed paths, plus each multi-arm file the update re-parsed for new macro facts.
+
+    Such a file's ``#define`` arm can move with an edit to another header or to
+    the compilation database, so its stored symbols are rewritten with the diff's.
+    """
+    paths = [fd.path for fd in file_diffs]
+    moved = getattr(graph_builder, "macro_reparsed_paths", frozenset()) - set(paths)
+    return paths + sorted(moved)
+
+
 def build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:
     """Extract paths from file_diffs, filtering out excluded patterns."""
     paths = [fd.path for fd in file_diffs]
@@ -65,6 +85,7 @@ def _parse_misses(
     parse_cache: Any,
     timings: PhaseTimings | None,
     log: LogFn = _noop_log,
+    macro_facts: Any = None,
 ) -> dict[int, Any]:
     """Parse the parse-cache misses and merge them over the cached hits by index.
 
@@ -81,7 +102,7 @@ def _parse_misses(
     merged: dict[int, Any] = dict(cached_hits)
     _report_unavailable_grammars(to_parse, log)
     with timed(timings, "rebuild.parse"):
-        results = parse_guarded(to_parse)
+        results = parse_guarded(to_parse, macro_facts=macro_facts)
     for (idx, _item, content_hash), parsed in zip(to_parse, results, strict=True):
         if isinstance(parsed, tuple | BaseException):
             continue
@@ -612,13 +633,16 @@ def _read_and_parse_misses(
         _skipped_source_line,
         _split_cached,
         drop_skipped_documents,
+        macro_facts_of,
         write_skipped_files_report,
     )
 
     with timed(timings, "rebuild.read"):
         file_bytes = _read_sources(file_infos, None)
+        # The same facts init computes: a change re-keys exactly the files that read them.
+        macro_facts = macro_facts_of(Path(repo_path), file_bytes)
         parse_cache, cached_hits, to_parse, skipped = _split_cached(
-            Path(repo_path), file_bytes, None, write_cache=not read_only
+            Path(repo_path), file_bytes, None, write_cache=not read_only, macro_facts=macro_facts
         )
     drop_skipped_documents(file_infos, stats, skipped)
     for record in skipped:
@@ -627,8 +651,18 @@ def _read_and_parse_misses(
         parse_cache = None
     else:
         write_skipped_files_report(Path(repo_path), stats)
-    merged = _parse_misses(cached_hits, to_parse, parse_cache, timings, log)
-    return parse_cache, file_bytes, merged, to_parse
+    merged = _parse_misses(
+        cached_hits, to_parse, parse_cache, timings, log, macro_facts=macro_facts
+    )
+    # A multi-arm file that missed the cache (new bytes or new facts) re-picked its arm.
+    facts_files = macro_facts.files if macro_facts is not None else frozenset()
+    macro_reparsed = {
+        fi.path
+        for _idx, (fi, _source), content_hash in to_parse
+        if fi.path in facts_files
+        or (parse_cache is not None and parse_cache.keyed_on_facts_before(fi.path, content_hash))
+    }
+    return parse_cache, file_bytes, merged, to_parse, macro_reparsed
 
 
 def _new_update_graph_builder(
@@ -841,7 +875,7 @@ pass reads the sources.
     # Thread-pool source reads + content-hash parse cache split, shared with
     # the init parse phase: only changed files need a tree-sitter parse.
     # Cache failures degrade to all-miss (full parse), as before.
-    parse_cache, fi_and_bytes, merged, to_parse = _read_and_parse_misses(
+    parse_cache, fi_and_bytes, merged, to_parse, macro_reparsed = _read_and_parse_misses(
         repo_path,
         file_infos,
         traverser.stats,
@@ -849,6 +883,7 @@ pass reads the sources.
         timings=timings,
         log=log,
     )
+    changed_paths = _with_macro_reparsed(changed_paths, macro_reparsed)
     refusal, widen = None, frozenset()
     while True:
         # Built after the read, which can still drop a document from file_infos.
@@ -886,6 +921,8 @@ pass reads the sources.
         if retry is None:
             break
         refusal, widen = retry
+    # The update persists these files' symbols beside the diffed ones.
+    graph_builder.macro_reparsed_paths = frozenset(macro_reparsed)
     skipped = len(file_infos) - len(fi_and_bytes) + unparsed
     if not read_only and cache_resolutions:
         from .resolution_cache import save_resolutions

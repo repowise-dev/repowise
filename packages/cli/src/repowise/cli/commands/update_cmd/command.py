@@ -61,6 +61,7 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.settings.model import flag
 
@@ -2171,7 +2172,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     persisted_changed_paths = (
         [pf.file_info.path for pf in run.parsed_files]
         if config.traversal_changed
-        else [fd.path for fd in run.file_diffs]
+        else persisted_paths(run.file_diffs, run.graph_builder)
     )
     config_vector_store = _config_vector_store(run, pages, template_wiki)
     if template_wiki and pages.renderer_render_ok:

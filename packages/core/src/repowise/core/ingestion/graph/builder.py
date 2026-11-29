@@ -229,6 +229,8 @@ class GraphBuilder(
         # {path: the targets each of its imports resolved to, in order}. A
         # patch compares these to decide which files an edit re-routes.
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
+        # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
+        self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).
         self.resolve_failures: list[Failure] = []
         # ``co_changes`` edges a refreshing patch set aside; see
