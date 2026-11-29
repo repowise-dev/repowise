@@ -147,20 +147,20 @@ def find_checkout(path: str | Path) -> Checkout | None:
         start = Path(path).resolve()
     except (OSError, ValueError):
         return None
-    for candidate in (start, *start.parents):
-        if not (candidate / ".git").exists():
-            continue
-        git_dir = resolve_git_dir(candidate)
-        if git_dir is None or not git_dir.is_dir():
-            return None
-        common = _common_dir(git_dir)
-        linked = (candidate / ".git").is_file() or common != git_dir
-        if linked and not _registered_worktree(git_dir, common, candidate):
-            return None
-        try:
+    try:
+        for candidate in (start, *start.parents):
+            if not (candidate / ".git").exists():
+                continue
+            git_dir = resolve_git_dir(candidate)
+            if git_dir is None or not git_dir.is_dir():
+                return None
+            common = _common_dir(git_dir)
+            linked = (candidate / ".git").is_file() or common != git_dir
+            if linked and not _registered_worktree(git_dir, common, candidate):
+                return None
             return Checkout(candidate, common.resolve())
-        except OSError:
-            return None
+    except OSError:  # e.g. a directory on the way up the server may not read
+        return None
     return None
 
 
