@@ -1399,6 +1399,27 @@ def test_cpp_body_edits_are_patched_and_equal_a_full_rebuild(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+def test_a_patch_that_re_resolves_no_file_builds_no_call_resolver(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snapshot's declaration pairing stands; the resolver would answer no site."""
+    tree, seed = cpp_indexed
+    assert any(attrs.get("defined_by") for _, attrs in seed["nodes"])
+    import repowise.core.ingestion.call_resolver as call_resolver
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("call resolver built for an empty scope")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(call_resolver, "CallResolver", refuse)
+        patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ()
+    assert patched.external_call_sites == {}
+    _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
+
+
 def test_cpp_header_pair_edges_survive_a_patch_of_either_side(
     cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
 ) -> None:

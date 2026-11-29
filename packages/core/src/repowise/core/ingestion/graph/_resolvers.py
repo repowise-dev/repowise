@@ -680,6 +680,11 @@ class ResolveMixin:
         the build already made, so the call resolver does not make another;
         *rails_index* is the Zeitwerk index, on the same terms.
         """
+        idle = scope is not None and not scope and not registrations
+        if idle and self._seeded_pairings is not None:
+            self._skip_call_resolution(scope)
+            return
+
         from ..call_resolver import CallResolver
 
         resolver = CallResolver(
@@ -806,6 +811,23 @@ class ResolveMixin:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
             self._add_registration_edges(resolver)
+
+    def _skip_call_resolution(self, scope: frozenset[str]) -> None:
+        """Finish the call pass of a patch that re-resolves no file, without a resolver.
+
+        The resolver's index over every symbol is the pass's cost, and here it
+        would answer no call site. Its one whole-repo output, the declaration
+        pairing, reads only the parses and the import targets, which an empty
+        scope leaves as the snapshot's: so the snapshot's stamps are the ones
+        it would make. A refreshing patch never comes here.
+        """
+        assert self._seeded_pairings is not None
+        for decl_id, def_id in self._seeded_pairings.items():
+            if decl_id in self._graph:
+                self._graph.nodes[decl_id]["defined_by"] = def_id
+        self.external_call_sites, self.external_call_scope = {}, scope
+        self.external_calls_complete = True
+        log.info("Call edges resolved", total=0, non_invoking=0, resolver="skipped")
 
     def _add_reference_edges(self, resolver: Any, scope: frozenset[str] | None = None) -> None:
         """Emit ``references`` edges for functions named but never called.
