@@ -10,9 +10,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import tree_sitter_cpp
+from tree_sitter import Language, Parser
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
-from repowise.core.ingestion.parser_helpers import _cpp_number_type
+from repowise.core.ingestion.parser_helpers import _cpp_explicit_template_call, _cpp_number_type
 
 
 def _edges(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
@@ -96,6 +98,25 @@ class TestLiteralsAndLocals:
         )
         edges = _edges(tmp_path, {"run.cc": run})
         assert _callees(edges, "run.cc::Run") == {"Scale#1(Vec3Arg)"}
+
+    @pytest.mark.parametrize(
+        "shadow",
+        [
+            "{ auto x = Other(); F(x); }",
+            "auto g = [&](double x) { F(x); };",
+            "auto [x, y] = Pair(); F(x);",
+        ],
+    )
+    def test_a_shadow_of_unread_type_types_nothing(self, tmp_path: Path, shadow: str) -> None:
+        run = f'#include "s.h"\nint Other();\nvoid Run(int x) {{\n  {shadow}\n}}\n'
+        edges = _edges(tmp_path, {"s.h": _SCALARS, "run.cc": run})
+        assert _callees(edges, "run.cc::Run") & {"F#1(short)", "F#1(int)"} == {"F#1(short)"}
+
+    def test_a_temporary_is_not_ranked_on_a_reference_it_may_not_bind(self, tmp_path: Path) -> None:
+        # ``f(int&)`` cannot take ``1``; erased, it reads as ``f(const int&)``, which can.
+        run = "void H(double a);\nvoid H(int& a);\nvoid Run() { H(1); }\n"
+        edges = _edges(tmp_path, {"run.cc": run})
+        assert _callees(edges, "run.cc::Run") == {"H#1(double)"}
 
     def test_an_alias_is_not_ranked_against_another_spelling(self, tmp_path: Path) -> None:
         # ``uint`` may be ``unsigned int`` itself, so neither member is judged better.
@@ -218,3 +239,22 @@ class TestTemplatesAndReferences:
 )
 def test_number_literal_types(literal: str, expected: str | None) -> None:
     assert _cpp_number_type(literal) == expected
+
+
+@pytest.mark.parametrize(
+    ("call", "explicit"),
+    [("f<int>(1)", True), ("s.f<long>(1)", True), ("ns::f<int>(1)", True), ("f(1)", False)],
+)
+def test_explicit_template_arguments_are_seen(call: str, explicit: bool) -> None:
+    # Explicit template arguments choose the member, so argument types are not read.
+    root = (
+        Parser(Language(tree_sitter_cpp.language()))
+        .parse(f"void g() {{ {call}; }}".encode())
+        .root_node
+    )
+    stack, site = [root], None
+    while stack and site is None:
+        node = stack.pop()
+        site = node if node.type == "call_expression" else None
+        stack.extend(node.children)
+    assert _cpp_explicit_template_call(site) is explicit

@@ -14,6 +14,7 @@ from ..parser_helpers import (
     _argument_literal_types,
     _argument_names,
     _count_arguments,
+    _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
     _objc_call_is_block_variable,
@@ -459,6 +460,7 @@ def _call_from_match(
         and _java_object_is_unnamed(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
+    explicit = language == "cpp" and _cpp_explicit_template_call(site_node)
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
@@ -467,8 +469,9 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=_argument_literal_types(arguments, src, language),
-        argument_names=_argument_names(arguments, src),
+        # Explicit template arguments choose among overloads; argument types do not apply.
+        argument_types=None if explicit else _argument_literal_types(arguments, src, language),
+        argument_names=None if explicit else _argument_names(arguments, src),
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else perl_scope,
         edge_type=(
             "references" if site_node.type in config.reference_call_node_types else "calls"

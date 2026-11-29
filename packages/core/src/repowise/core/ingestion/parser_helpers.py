@@ -758,7 +758,7 @@ _CPP_INTEGER_SUFFIXES = {
 
 
 # C++ argument nodes that are temporaries: ``{a, b}``, ``a + 1``, ``new T``,
-# ``T{..}``, ``-x``. An overloaded operator returning a reference is the ceiling.
+# ``T{..}``, ``-x``. Ceiling: an overloaded operator returning a reference.
 _CPP_TEMPORARY_NODES = frozenset(
     {
         "initializer_list",
@@ -770,6 +770,19 @@ _CPP_TEMPORARY_NODES = frozenset(
         "compound_literal_expression",
     }
 )
+
+
+def _cpp_explicit_template_call(site_node: Node) -> bool:
+    """Does C++ call *site_node* name its callee with template arguments (``f<int>(x)``)?"""
+    stack = [site_node.child_by_field_name("function")]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node.type == "template_argument_list":
+            return True
+        stack.extend(node.children)
+    return False
 
 
 def _cpp_argument_type(node: Node, src: str) -> str | None:
@@ -794,7 +807,10 @@ def _cpp_argument_type(node: Node, src: str) -> str | None:
     if node.type in _CPP_LITERAL_NODES:
         return _cpp_literal_type(node, node_text(node, src)) or CPP_NOT_VA_LIST
     if node.type in _CPP_TEMPORARY_NODES:
-        return CPP_TEMPORARY
+        operator = node.child_by_field_name("operator")
+        # A stream's ``<<`` and ``>>`` return the stream by reference.
+        shifts = operator is not None and node_text(operator, src) in ("<<", ">>")
+        return None if shifts else CPP_TEMPORARY
     if node.type == "cast_expression":
         written = node.child_by_field_name("type")
         return CPP_TEMPORARY if written is not None and "&" not in node_text(written, src) else None

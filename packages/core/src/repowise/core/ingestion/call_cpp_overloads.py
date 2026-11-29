@@ -66,12 +66,12 @@ _CPP_PROMOTED_TO_INT = frozenset(
         "wchar_t",
         "char8_t",
         "char16_t",
-        "char32_t",
     }
 )
 
 _CPP_ARITHMETIC = _CPP_PROMOTED_TO_INT | frozenset(
     {
+        "char32_t",
         "int",
         "unsigned_int",
         "long",
@@ -116,6 +116,12 @@ _LATER_DECLARED = (
     + rf"(?:{_MARKS})[A-Za-z_]\w*{_DECLARATOR}(?:,\s*(?:[*&]\s*)*[A-Za-z_]\w*{_DECLARATOR})*"
     + r",\s*(?P<marks>(?:[*&]\s*)*){name}\s*(?P<closer>[=;,\[])"
 )
+
+# A structured binding declaring *name*: ``auto& [a, name] =``.
+_BINDING = r"\bauto\s*&{{0,2}}\s*\[[^\]]*\b{name}\b[^\]]*\]"
+
+# The spelling of a declaration whose type is not read.
+_UNREAD = "?"
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 
@@ -239,6 +245,9 @@ def _cpp_fit(
             rank = 0 if argument.rstrip("&").endswith("*") else 3
     elif held in template.enclosing or argument == CPP_TEMPORARY:
         rank = None
+    elif not named and reference == "&":
+        # Erased, ``const T&`` and ``T&`` read alike; only the first takes a temporary.
+        rank = None
     else:
         rank = _cpp_type_rank(base, argument, known)
     if named:
@@ -313,7 +322,7 @@ class CppOverloadTypesMixin:
                 _cpp_fit(p, a, template, known)
                 for p, a in zip(parameters, argument_types, strict=False)
             ]
-            members[member] = _Member(parameters, fits, bool(own))
+            members[member] = _Member(parameters, fits, bool(symbol.template_parameters))
         best = [
             member
             for member in found
@@ -376,7 +385,7 @@ class CppOverloadTypesMixin:
         shadowing block) type nothing.
         """
         key = (file_path, caller_id, name)
-        cache = self._cpp_value_types_cache()
+        cache = self._cpp_caches()
         if key not in cache:
             spellings = self._cpp_spellings_in(file_path, caller_id, name, body=True)
             if not spellings and not self._declares_name(file_path, caller_id, name):
@@ -385,10 +394,11 @@ class CppOverloadTypesMixin:
             cache[key] = _named(spellings.pop()) if len(spellings) == 1 else None
         return cache[key]
 
-    def _cpp_value_types_cache(self) -> dict[tuple[str, str, str], str | None]:
-        cache = getattr(self, "_cpp_value_types", None)
+    def _cpp_caches(self) -> dict:
+        """One dict for the argument reads; no two kinds of key compare equal."""
+        cache = getattr(self, "_cpp_argument_reads", None)
         if cache is None:
-            cache = self._cpp_value_types = {}
+            cache = self._cpp_argument_reads = {}
         return cache
 
     def _cpp_spellings_in(self, path: str, owner_id: str, name: str, *, body: bool) -> set[str]:
@@ -396,29 +406,54 @@ class CppOverloadTypesMixin:
 
         In a function (*body*), a parameter or a local at the start of a
         statement; in a class, a member outside every function body it holds.
+        A declaration whose type is not read (``auto``, a lambda or ``catch``
+        parameter, a structured binding) adds ``_UNREAD``, so a name it
+        shadows types nothing.
         """
-        span = self._spans_for(path).get(owner_id)
-        if span is None:
-            return set()
-        lines = self._lines_of(path)[span[0] - 1 : span[1]]
-        if not body:
-            for sym_id, (start, end) in self._spans_for(path).items():
-                kind = getattr(self._symbols_by_id.get(sym_id), "kind", None)
-                if kind in _FUNCTION_KINDS and span[0] <= start and end <= span[1]:
-                    lines[start - span[0] : end - span[0] + 1] = [";"] * (end - start + 1)
-        text = _COMMENT.sub(" ", "\n".join(lines))
+        cache = self._cpp_caches()
+        key = (path, owner_id, name, body)
+        if key in cache:
+            return set(cache[key])
+        text = self._cpp_scope_text(path, owner_id, body)
         signature_end = text.find("{") if body else 0
         found = set()
         for pattern in (_DECLARED, _LATER_DECLARED):
+            parameter = pattern is _DECLARED
             for match in re.finditer(pattern.format(name=re.escape(name)), text):
-                type_text = match.group("type")
-                if type_text.split()[0] in _NOT_TYPES:
+                head = match.group("type").split()[0]
+                if head in _NOT_TYPES:
+                    unread = head == "auto"
+                elif (body or match.group("closer") != "(") and _opens_declaration(
+                    text, match, signature_end, parameter
+                ):
+                    erased = erased_type(f"{match.group('type')}{match.group('marks')} {name}")
+                    found.add(erased + ("*" if match.group("closer") == "[" else ""))
                     continue
-                if not _opens_declaration(text, match, signature_end, pattern is _DECLARED):
-                    continue
-                erased = erased_type(f"{type_text}{match.group('marks')} {name}")
-                found.add(erased + ("*" if match.group("closer") == "[" else ""))
+                else:
+                    unread = (
+                        body and parameter and text[: match.start()].rstrip()[-1:] in ("(", ",")
+                    )
+                if unread:
+                    found.add(_UNREAD)
+        if body and re.search(_BINDING.format(name=re.escape(name)), text):
+            found.add(_UNREAD)
+        cache[key] = frozenset(found)
         return found
+
+    def _cpp_scope_text(self, path: str, owner_id: str, body: bool) -> str:
+        """*owner_id*'s span of *path* without comments; a class's without its function bodies."""
+        cache = self._cpp_caches()
+        key = (path, owner_id, body)
+        if key not in cache:
+            span = self._spans_for(path).get(owner_id)
+            lines = self._lines_of(path)[span[0] - 1 : span[1]] if span else []
+            if span and not body:
+                for sym_id, (start, end) in self._spans_for(path).items():
+                    kind = getattr(self._symbols_by_id.get(sym_id), "kind", None)
+                    if kind in _FUNCTION_KINDS and span[0] <= start and end <= span[1]:
+                        lines[start - span[0] : end - span[0] + 1] = [";"] * (end - start + 1)
+            cache[key] = _COMMENT.sub(" ", "\n".join(lines))
+        return cache[key]
 
     def _cpp_expression_type(self, file_path: str, caller_id: str, text: str) -> str | None:
         """The type of ``this``, ``*this``, ``&x``, ``x.f`` or ``x->f``, as ``_cpp_arguments`` spells one."""
@@ -457,7 +492,7 @@ class CppOverloadTypesMixin:
 
 def _named(erased: str) -> str | None:
     """*erased* read as a named value, an lvalue: ``T&``. ``auto`` and the like type nothing."""
-    if not erased or erased.split("_")[0] in _NOT_TYPES:
+    if not erased or erased == _UNREAD or erased.split("_")[0] in _NOT_TYPES:
         return None
     return erased.rstrip("&") + "&"
 
