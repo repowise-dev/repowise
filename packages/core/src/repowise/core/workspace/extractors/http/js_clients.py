@@ -163,8 +163,10 @@ _HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
 _WRAPPER_SKIP = frozenset({"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"})
 # A factory with an HTTP-ish name (`createUsersApi`) is a builder, not a call:
-# with no method option its bare prefix argument is a base, not a GET.
-_FACTORY_NAME_RE = re.compile(r"(?i)^(?:create|make|build)")
+# with no method option its bare prefix argument is a base, not a GET. Only the
+# names that *end* in the built thing (``...api``/``...clients``) are factories
+# --``makeRequest`` is a call that fetches on its own.
+_FACTORY_NAME_RE = re.compile(r"(?i)^(?:create|make|build)\w*(?:api|client)s?$")
 
 
 def _bare_prefix(literal: str) -> bool:
@@ -250,6 +252,11 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
             # the call that wraps it. Read the outer call and, when its own
             # callee is the HTTP signal, attribute the consumer to it.
             outer = _enclosing_paren(content, head.start())
+            if outer > -1 and re.search(r"=>|\bfunction\b", content[outer + 1 : head.start()]):
+                # The inner literal sits in a callback handed to the outer call
+                # (apiRequest(opts, () => track(`${base}/users`))), it is not a
+                # URL argument flowing outward to the wrapper.
+                continue
             head2 = (
                 _CALLEE_BEFORE_RE.search(content, max(0, outer - _CALLEE_WINDOW), outer)
                 if outer > -1

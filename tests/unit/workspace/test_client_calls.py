@@ -613,3 +613,17 @@ class TestWrapperDetectionGates:
         content = "makeRequest<Overview>(`/overview/${userId}?date_range=30`)"
         (row,) = wrapper_calls(content, frozenset())
         assert row.url == "`/overview/${userId}?date_range=30`"
+
+    def test_a_make_call_that_is_not_a_factory_name_still_reads(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        # makeRequest builds nothing: it does not end in api/clients, so the
+        # factory skip must not swallow its bare-prefix call either.
+        (row,) = wrapper_calls("makeRequest('/api/users')", frozenset())
+        assert (row.callee, row.url) == ("makeRequest", "'/api/users'")
+
+    def test_a_literal_inside_a_callback_argument_is_not_read_outward(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "apiRequest(opts, function () { track(`${base}/users`) })"
+        assert list(wrapper_calls(content, frozenset())) == []
