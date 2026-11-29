@@ -401,6 +401,9 @@ _VENDORED_DIR_TOKENS = frozenset(
         # The Dart SDK's embedding headers that Flutter FFI plugins keep a copy
         # of (``src/dart-sdk/include/dart_api_dl.h``).
         "dart-sdk",
+        # "External libraries": copies a C++ project builds against
+        # (``extlibs/headers/stb_image/stb_image.h``).
+        "extlibs",
     }
 )
 # Matched as the first segment, or as a native tree's library shelf
