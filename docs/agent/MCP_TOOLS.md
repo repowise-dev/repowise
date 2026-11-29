@@ -572,7 +572,7 @@ A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo 
 
 1. the repo the streamable HTTP server URL names with `?repo=<alias or path>` (a value that names no repo, or one the credential may not read, is refused, never ignored);
 2. the repo the client's MCP roots name, skipping repos the credential may not read; a root in a git worktree is served like `repo=<that path>`;
-3. the default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why (no roots, no root in the workspace, roots unanswered, or roots spanning several repos, where the first wins).
+3. the default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why (no roots, no root in the workspace or none the credential may read, roots unanswered, or roots spanning several repos, where the first wins).
 
 A stdio server is launched per client, so its default is the repo it was started in; the client's roots still take precedence there, without a note.
 
