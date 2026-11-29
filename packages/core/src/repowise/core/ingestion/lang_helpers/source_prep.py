@@ -229,6 +229,29 @@ _CPP_CTOR_MACRO_RE = re.compile(
 )
 _CPP_CTOR_INIT_RE = re.compile(rb"\s*(?:noexcept\b\s*(?:\([^()]*\))?\s*)?:(?!:)")
 
+# An attribute macro at the head of a function (``JPH_INLINE Vec3 GetAxisX()``,
+# ``static FORCE_INLINE int f()``, ``API_EXPORT std::string Name()``). The
+# grammar takes the macro for the return type and the real type for an error,
+# and an out-of-line ``JPH_INLINE Vec3 Quat::f()`` lands in class ``Vec3``.
+# Group 1 is the macro run. What follows must be a whole typed declarator: a
+# type with a lowercase letter (or a one-letter template parameter), then the
+# function's name and ``(``; or ``explicit`` and a constructor's name. So a
+# macro that is itself the type keeps its place: ``UINT32 Size()``,
+# ``HRESULT WINAPI Run()`` and ``HRESULT __stdcall Run()`` never match.
+_CPP_HEAD_WORDS = rb"(?:static|inline|constexpr|consteval|virtual|explicit|extern|friend)"
+_CPP_FUNCTION_HEAD_MACRO_RE = re.compile(
+    rb"^[ \t]*(?:template[ \t]*<[^;{}()\r\n]*>[ \t]*)?(?:" + _CPP_HEAD_WORDS + rb"[ \t]+)*"
+    rb"((?:[A-Z][A-Z0-9_]+[ \t]+)+)"
+    rb"(?:(?:" + _CPP_HEAD_WORDS + rb"|const|volatile|unsigned|signed|typename)[ \t]+)*"
+    rb"(?:explicit[ \t]+"
+    rb"|(?!(?:return|else|case|goto|throw|new|delete|co_return|const|volatile|operator"
+    rb"|and|or|not|xor|bitand|bitor|compl|and_eq|or_eq|xor_eq|not_eq)\b)"
+    rb"(?:[A-Z]\b|(?!__)(?=\w*[a-z])[A-Za-z_]\w*)(?:::\w+)*(?:<[^;{}()\r\n]*>)?"
+    rb"(?:[ \t]*[*&]+[ \t]*|[ \t]+))"
+    rb"(?:\w+::)*(?:operator[ \t]*(?:\(\)|\[\]|[^\w\s()]+)|~?[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*\(",
+    re.MULTILINE,
+)
+
 # A macro alone on its line (``FMT_BEGIN_NAMESPACE``, ``FMT_EXPORT``, ``Q_OBJECT``,
 # ``FMT_PRAGMA_CLANG(diagnostic push)``) expands to a namespace opener, an
 # attribute or nothing. With no ``;`` the grammar reads it as the type of the
@@ -349,6 +372,27 @@ def _ctor_macro_spans(source: bytes) -> list[tuple[int, int]]:
         close = _close_paren_of(source, m.end() - 1)
         if close >= 0 and _CPP_CTOR_INIT_RE.match(source, close + 1):
             spans.append(m.span(1))
+    return spans
+
+
+def _function_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
+    """Function-head macro runs, outside ``#define`` bodies and comments."""
+    spans = []
+    for m in _CPP_FUNCTION_HEAD_MACRO_RE.finditer(source):
+        line_start = source.rfind(b"\n", 0, m.start(1)) + 1
+        line_end = source.find(b"\n", m.end(1))
+        line = source[line_start : len(source) if line_end < 0 else line_end].rstrip()
+        if line.lstrip().startswith((b"#", b"*", b"/")) or line.endswith(b"\\"):
+            continue
+        # A ``#define`` continued from the line above, or a block comment still open.
+        above = line_start - 2
+        if above >= 0 and source[above] == ord("\r"):
+            above -= 1
+        if above >= 0 and source[above] == ord("\\"):
+            continue
+        if source.rfind(b"/*", 0, line_start) > source.rfind(b"*/", 0, line_start):
+            continue
+        spans.append(m.span(1))
     return spans
 
 
@@ -500,6 +544,7 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += _first_member_macro_spans(headless)
     spans += _member_macro_spans(headless)
     spans += _ctor_macro_spans(source)
+    spans += _function_head_macro_spans(source)
     spans += _macro_line_spans(source)
     spans += _prefix_macro_spans(source)
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
