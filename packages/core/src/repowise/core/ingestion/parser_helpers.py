@@ -757,12 +757,11 @@ _CPP_INTEGER_SUFFIXES = {
 }
 
 
-# C++ argument nodes that are temporaries: ``{a, b}``, ``a + 1``, ``new T``,
-# ``T{..}``, ``-x``. Ceiling: an overloaded operator returning a reference.
+# C++ argument nodes that are temporaries: ``{a, b}``, ``new T``, ``T{..}``,
+# ``-x``. A binary expression is not: an overloaded operator may return a reference.
 _CPP_TEMPORARY_NODES = frozenset(
     {
         "initializer_list",
-        "binary_expression",
         "unary_expression",
         "new_expression",
         "lambda_expression",
@@ -807,10 +806,9 @@ def _cpp_argument_type(node: Node, src: str) -> str | None:
     if node.type in _CPP_LITERAL_NODES:
         return _cpp_literal_type(node, node_text(node, src)) or CPP_NOT_VA_LIST
     if node.type in _CPP_TEMPORARY_NODES:
-        operator = node.child_by_field_name("operator")
-        # A stream's ``<<`` and ``>>`` return the stream by reference.
-        shifts = operator is not None and node_text(operator, src) in ("<<", ">>")
-        return CPP_NOT_VA_LIST if shifts else CPP_TEMPORARY
+        return CPP_TEMPORARY
+    if node.type == "binary_expression":
+        return CPP_NOT_VA_LIST
     if node.type == "cast_expression":
         written = node.child_by_field_name("type")
         return CPP_TEMPORARY if written is not None and "&" not in node_text(written, src) else None

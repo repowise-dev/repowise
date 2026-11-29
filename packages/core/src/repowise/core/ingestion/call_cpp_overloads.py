@@ -258,15 +258,8 @@ def _cpp_fit(
         rank = None
     else:
         rank = _cpp_type_rank(base, argument, known)
-    viable = _binds(
-        reference,
-        base,
-        _CONST_PARAMETER.search(written.split("*")[0]) is not None,
-        named,
-        constant,
-        rank,
-        held in template.enclosing,
-    )
+    held_by = "own" if deduced else "enclosing" if held in template.enclosing else ""
+    viable = _binds(reference, base, written, named, constant, rank, held_by)
     binding = 0 if named or reference != "&" else 1
     return _Fit(viable, rank, binding, deduced)
 
@@ -283,25 +276,32 @@ def _deduced_rank(base: str, argument: str) -> int | None:
 def _binds(
     reference: str,
     base: str,
-    written_const: bool,
+    written: str,
     named: bool,
     constant: bool,
     rank: int | None,
-    enclosing: bool,
+    held_by: str,
 ) -> bool:
-    """Can the argument bind the parameter at all?
+    """Can the argument bind the parameter, *written* as declared, at all?
 
     A non-``const`` ``T&`` takes only a non-``const`` named value of its own
     type, a ``T&&`` a temporary (a converted value is one), and a pointer to
-    non-``const`` no pointer to ``const``. A class template's parameter is
-    taken to be the named value's own type.
+    non-``const`` no pointer to ``const``. A parameter *held_by* the member's
+    ``own`` template deduces any ``const``; one of the ``enclosing`` class
+    template is taken to be the named value's own type.
     """
-    if base.endswith("*") and constant and not written_const:
+    text = written.partition("=")[0]
+    pointee_const = _CONST_PARAMETER.search(text.split("*")[0]) is not None
+    # A reference is to const when what it names is: ``const T&``, ``T* const&``.
+    named_part = text.rsplit("*", 1)[-1] if base.endswith("*") else text
+    reference_const = _CONST_PARAMETER.search(named_part) is not None
+    if held_by != "own" and base.endswith("*") and constant and not pointee_const:
         return False
-    if reference == "&" and not written_const:
-        return named and not constant and rank in (0, None, 3)
+    if reference == "&" and not reference_const:
+        own_type = held_by == "own" or (not constant and rank in (0, None, 3))
+        return named and own_type
     if reference == "&&" and named:
-        return rank in (1, 2, 3) and not enclosing
+        return rank in (1, 2, 3) and held_by != "enclosing"
     return True
 
 

@@ -299,3 +299,28 @@ class TestBindingRules:
         )
         edges = _edges(tmp_path, {"run.cc": run})
         assert _callees(edges, "run.cc::Run") == {"E#2(char*,[])"}
+
+
+@pytest.mark.parametrize(
+    ("declarations", "caller", "member"),
+    [
+        # Deduction takes the argument's const along.
+        (
+            "template <class T> void F(T& r) {}\nvoid F(double d);\n",
+            "void Run(const int x) { F(x); }",
+            "F#1(T&)",
+        ),
+        (
+            "template <class T> void F(T* p) {}\nvoid F(bool b);\n",
+            "void Run(const int* p) { F(p); }",
+            "F#1(T*)",
+        ),
+        # A reference to a const pointer binds an address.
+        ("void F(int* const& p);\nvoid F(bool b);\n", "void Run(int x) { F(&x); }", "F#1(int*&)"),
+    ],
+)
+def test_const_through_deduction_and_pointer_references(
+    tmp_path: Path, declarations: str, caller: str, member: str
+) -> None:
+    edges = _edges(tmp_path, {"run.cc": declarations + caller + "\n"})
+    assert {c.split("<")[0] for c in _callees(edges, "run.cc::Run")} == {member}
