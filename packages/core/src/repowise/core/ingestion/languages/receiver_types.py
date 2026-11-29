@@ -800,24 +800,58 @@ _CS_INVOKABLE = (
     ),
     re.compile(r"(?<![\w.])event\s+[^;{=]*?(?P<name>[A-Za-z_]\w*)\s*[;{=]"),
 )
+# VB.NET reads Event declarations and the first standard delegate declarator
+# before any parameter list or statement break. Ceiling: earlier names sharing
+# an As clause, deeply nested type arguments, and custom delegate types outside
+# Event are missed. RaiseEvent has no call-site capture.
+_VB_MEMBER_START = r"\A[^\n(:]*?(?<![\w.])"
+_VB_INVOKABLE = (
+    re.compile(
+        _VB_MEMBER_START + r"(?P<name>[a-z_]\w*)[ \t]+as[ \t]+"
+        r"(?:(?:global\.)?system\.)?(?:action|func|eventhandler)\b"
+        r"(?:[ \t]*\(\s*of\b(?:[^():=]|\([^():=]*\))*\))?(?![ \t]*[.(?])"
+    ),
+    re.compile(_VB_MEMBER_START + r"event[ \t]+(?P<name>[a-z_]\w*)\b"),
+)
+# Pascal reads known procedural type names and inline procedure of object.
+# Ceiling: custom names and aliases are missed, and known names can be shadowed.
+_PASCAL_INVOKABLE = (
+    re.compile(
+        r"(?<![\w.])property\s+(?P<name>[a-z_]\w*)\s*:\s*(?:\w+\.)*"
+        r"(?:tnotifyevent|tthreadmethod|tproc(?:edure)?|tfunc)\b(?!\.)"
+    ),
+    re.compile(
+        r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"
+    ),
+)
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
     "swift": (_SWIFT_INVOKABLE,),
     "csharp": _CS_INVOKABLE,
+    "vbnet": _VB_INVOKABLE,
+    "pascal": _PASCAL_INVOKABLE,
 }
 
 
 def holds_function(declaration: str, name: str, language: str) -> bool:
-    """Does Kotlin, Swift or C# *declaration* give property *name* a function value?
+    """Does *declaration* give member *name* a function value?
 
     Read with comments and string literals blanked, so text inside them never
     looks like a function type.
     """
-    code = [" "] * len(declaration)
-    quotes = "\"'" if language == "kotlin" else '"'
-    for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
-        code[index] = char
-    masked = "".join(code)
+    if language == "pascal":
+        masked = _PASCAL_NON_CODE.sub(" ", declaration)
+    else:
+        code = [" "] * len(declaration)
+        quotes = "\"'" if language == "kotlin" else '"'
+        for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
+            code[index] = char
+        masked = "".join(code)
+    if language in {"vbnet", "pascal"}:
+        # Bare-name resolution still uses the original spelling at call sites.
+        masked, name = masked.lower(), name.lower()
+    if language == "vbnet":
+        masked = re.sub(r"(?m)(?:'|(?:^|:)[ \t]*rem\b)[^\n]*", "", masked)
     shapes = _INVOKABLE_SHAPES.get(language, ())
     return any(match.group("name") == name for shape in shapes for match in shape.finditer(masked))
 
@@ -1046,6 +1080,12 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "python": _HASH_COMMENT,
     "typescript": _LINE_COMMENT,
 }
+
+# Mask Pascal comments and strings together so quotes inside comments stay inert.
+_PASCAL_NON_CODE = re.compile(
+    rf"(?s:{_LANGUAGE_BLOCK_COMMENTS['pascal'].pattern})|{_LINE_COMMENT.pattern}|"
+    r"'(?:''|[^'\n])*'"
+)
 
 
 def _without_comments(text: str, language: str) -> str:
