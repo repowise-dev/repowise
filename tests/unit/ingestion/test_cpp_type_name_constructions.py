@@ -379,12 +379,22 @@ def test_a_declaration_whose_type_names_a_function_draws_no_edge(tmp_path: Path)
 
 
 def test_a_construction_tie_draws_no_edge(tmp_path: Path) -> None:
+    # The argument's type is unknown, so three one-argument constructors stay tied.
+    (tmp_path / "piece.h").write_text(_PIECE)
+    (tmp_path / "use.cc").write_text(
+        '#include "piece.h"\nvoid Use() { Piece a(Next()); Piece* b = new Piece{Next()}; }\n'
+    )
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Use") == set()
+
+
+def test_a_typed_argument_breaks_a_construction_tie(tmp_path: Path) -> None:
     (tmp_path / "piece.h").write_text(_PIECE)
     (tmp_path / "use.cc").write_text(
         '#include "piece.h"\nvoid Use(const char* p) { Piece a(p); Piece* b = new Piece{p}; }\n'
     )
     graph = _build(tmp_path)
-    assert _callees_of(graph, "use.cc::Use") == set()
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 6)}
 
 
 def test_a_deleted_or_private_copy_constructor_is_no_rival_outside_its_class(
@@ -397,7 +407,7 @@ def test_a_deleted_or_private_copy_constructor_is_no_rival_outside_its_class(
         " public:\n"
         "  explicit Lock(Mutex* mu) : mu_(mu) {}\n"
         "  Lock(Lock&&) = delete;\n"
-        "  static Lock* Again(Mutex* mu) { return new Lock(mu); }\n"
+        "  static Lock* Again() { return new Lock(Pick()); }\n"
         " private:\n"
         "  Lock(const Lock&);\n"
         "  Mutex* mu_;\n"
@@ -412,7 +422,7 @@ def test_a_deleted_or_private_copy_constructor_is_no_rival_outside_its_class(
     graph = _build(tmp_path)
     assert _callee_lines(graph, "use.cc::Guard") == {("method", 5)}
     assert _callee_lines(graph, "use.cc::Make") == {("method", 5)}
-    # A member may run the private copy constructor: still a tie there.
+    # A member may run the private copy constructor: with an untyped argument, a tie.
     assert _callees_of(graph, "lock.h::Lock::Again") == set()
 
 
