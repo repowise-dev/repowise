@@ -1835,3 +1835,108 @@ def test_cpp_chain_never_takes_a_method_of_a_class_the_value_is_not(tmp_path: Pa
     imports = {"vec.h": set(), "other.h": set(), "use.cpp": {"vec.h", "other.h"}}
 
     assert _cpp_files_edges(tmp_path, files, imports, "Seal") == []
+
+
+# A repository handle whose ``operator->`` yields its parameter, and two
+# classes declaring ``Center`` so that no bare-name tier binds it.
+_CPP_HANDLES = (
+    "template <class T> class Ref\n{\npublic:\n"
+    "  inline T * operator -> () const { return mPtr; }\n"
+    "  inline T * GetPtr() const { return mPtr; }\n"
+    "  void Release() {}\n  T * mPtr;\n};\n"
+    "template <class T> class Box\n{\npublic:\n  T Get() const;\n  T * mPtr;\n};\n"
+    "class Shape {\npublic:\n  float Center() const { return 0; }\n  void Release() {}\n};\n"
+    "class Mesh {\npublic:\n  float Center() const { return 0; }\n};\n"
+)
+
+
+def _cpp_handle_edges(tmp_path: Path, body: str, outer: str) -> list[str]:
+    source = _CPP_HANDLES + body
+    parsed = _parse(tmp_path, "use.cpp", "cpp", source)
+    (tmp_path / "use.cpp").write_bytes(source.encode())
+    calls = [c for c in parsed["use.cpp"].calls if c.target_name == outer]
+    calls = [c for c in calls if c.caller_symbol_id and "use.cpp::Ref" not in c.caller_symbol_id]
+    assert calls
+    return [edge.callee_id for edge in CallResolver(parsed, {}).resolve_file("use.cpp", calls)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A field held through the handle.
+        "class Body {\npublic:\n  float f() const { return mShape->Center(); }\n  Ref<Shape> mShape;\n};\n",
+        # A parameter.
+        "float use(const Ref<Shape> &inShape)\n{\n  return inShape->Center();\n}\n",
+        # The handle's own accessor, then the arrow.
+        "float use(Ref<Shape> shape)\n{\n  return shape.GetPtr()->Center();\n}\n",
+        # A call that returns the handle.
+        "class Settings {\npublic:\n  Ref<Shape> Create() const { return Ref<Shape>(); }\n};\n"
+        "float use(const Settings& settings)\n{\n  return settings.Create()->Center();\n}\n",
+        # The standard library's handles.
+        "float use(std::unique_ptr<Shape>& shape)\n{\n  return shape.get()->Center();\n}\n",
+        "class Holder {\npublic:\n  float f() { return mWeak.lock()->Center(); }\n"
+        "  std::weak_ptr<Shape> mWeak;\n};\n",
+        "class Settings {\npublic:\n  std::shared_ptr<Shape> Create() const { return nullptr; }\n};\n"
+        "float use(const Settings& settings)\n{\n  return settings.Create()->Center();\n}\n",
+    ],
+)
+def test_cpp_arrow_through_a_handle_reaches_the_class_it_holds(tmp_path: Path, body: str) -> None:
+    assert _cpp_handle_edges(tmp_path, body, "Center") == ["use.cpp::Shape::Center"]
+
+
+def test_cpp_dot_call_on_a_handle_stays_on_the_handle(tmp_path: Path) -> None:
+    body = "void use(Ref<Shape> shape)\n{\n  shape.Release();\n  shape->Release();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Release") == [
+        "use.cpp::Ref::Release",
+        "use.cpp::Shape::Release",
+    ]
+
+
+def test_cpp_template_without_a_forwarding_arrow_is_no_handle(tmp_path: Path) -> None:
+    body = "float use(Box<Shape>* box)\n{\n  return box->Center();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Center") == []
+
+
+def test_cpp_arrow_on_a_pointer_to_a_handle_reaches_the_handle(tmp_path: Path) -> None:
+    body = (
+        "class Settings {\npublic:\n  Ref<Shape>* Create() const { return nullptr; }\n};\n"
+        "void use(Ref<Shape>* shape, const Settings& settings)\n{\n"
+        "  shape->Release();\n  settings.Create()->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_handle_name_also_declared_as_a_pointer_types_nothing(tmp_path: Path) -> None:
+    body = (
+        "void spare(Ref<Mesh> shape) {}\n"
+        "void use(Ref<Shape>* shape)\n{\n  shape->Release();\n}\n"
+    )
+
+    assert set(_cpp_handle_edges(tmp_path, body, "Release")) <= {"use.cpp::Ref::Release"}
+
+
+def test_cpp_comment_before_a_dot_call_does_not_make_it_an_arrow(tmp_path: Path) -> None:
+    body = "void use(Ref<Shape> shape)\n{\n  shape. // ->\n    Release();\n}\n"
+
+    assert _cpp_handle_edges(tmp_path, body, "Release") == ["use.cpp::Ref::Release"]
+
+
+def test_cpp_arrow_get_is_the_held_class_own_method(tmp_path: Path) -> None:
+    body = (
+        "class Part {\npublic:\n  Mesh* get() { return nullptr; }\n  float Center() { return 0; }\n};\n"
+        "float use(std::shared_ptr<Part> part)\n{\n  return part->get()->Center();\n}\n"
+    )
+
+    assert "use.cpp::Part::Center" not in _cpp_handle_edges(tmp_path, body, "Center")
+
+
+def test_cpp_declaration_scan_stays_linear_on_long_whitespace(tmp_path: Path) -> None:
+    body = (
+        "Ref<Shape>" + " " * 20000 + "different;\n"
+        "float use(Ref<Shape> shape)\n{\n  return shape->Center();\n}\n"
+    )
+
+    assert _cpp_handle_edges(tmp_path, body, "Center") == ["use.cpp::Shape::Center"]
