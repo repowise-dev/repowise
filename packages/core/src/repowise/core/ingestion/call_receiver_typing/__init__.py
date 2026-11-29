@@ -736,7 +736,9 @@ class ReceiverTypingMixin(
         if self._means_the_wrapper(file_path, caller_id, language, call, receiver_name, scope):
             return None
         if language == "cpp":
-            type_name = self._cpp_handle_held(typing_file, file_path, call, receiver_name, type_name)
+            type_name = self._cpp_handle_held(
+                typing_file, file_path, call, receiver_name, type_name
+            )
 
         found = self._member_target(typing_file, call, caller_id, type_name, language)
         if found is None:

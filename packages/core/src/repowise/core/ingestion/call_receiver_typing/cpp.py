@@ -561,13 +561,21 @@ class CppFieldOwners:
         """
         if not self._cpp_arrow_call(file_path, call):
             return None
-        if callee_id is not None:
-            returned = self._cpp_returned_handle(callee_id)
-            if returned is not None:
-                return returned
-        receiver = inner.receiver_name
-        if receiver is None:
-            return None
+        returned = self._cpp_returned_handle(callee_id) if callee_id is not None else None
+        if returned is not None or inner.receiver_name is None:
+            return returned
+        return self._cpp_receiver_held(file_path, call, inner, callee_id, caller_id)
+
+    def _cpp_receiver_held(
+        self,
+        file_path: str,
+        call: CallSite,
+        inner: CallReceiver,
+        callee_id: str | None,
+        caller_id: str,
+    ) -> str | None:
+        """The class ``h.GetPtr()``, ``p.get()`` or ``w.lock()`` yields, read off ``h``'s type."""
+        receiver = inner.receiver_name or ""
         type_name, scope, typing_file = self._receiver_type_and_scope(
             file_path, caller_id, "cpp", receiver, call.line
         )
@@ -584,7 +592,7 @@ class CppFieldOwners:
         return type_name if inner.target_name == "get" and unwrapped else None
 
     def _cpp_returned_handle(self, callee_id: str) -> str | None:
-        """``Shape`` for a callee declared to return ``Ref<Shape>`` or ``std::shared_ptr<Shape>``."""
+        """``Shape`` for a callee declared to return ``Ref<Shape>`` or ``shared_ptr<Shape>``."""
         symbol = self._symbols_by_id.get(callee_id)
         path = self._symbol_paths_by_id.get(callee_id)
         if symbol is None or path is None:
@@ -603,7 +611,7 @@ class CppFieldOwners:
         return bare_type_name(held) if std_handle or self._cpp_is_handle(head) else None
 
     def _cpp_returns_parameter(self, callee_id: str) -> bool:
-        """Does a member of a class template return that class's type parameter (``T* GetPtr()``)?"""
+        """Does a class template's member return the class's type parameter (``T* GetPtr()``)?"""
         from . import _enclosing_id  # the package imports this module
 
         symbol = self._symbols_by_id.get(callee_id)
@@ -614,7 +622,7 @@ class CppFieldOwners:
         return normalize_return_type(raw, "cpp") in parameters
 
     def _cpp_is_handle(self, type_name: str) -> bool:
-        """Is *type_name* the one repository class template whose ``operator->`` yields its parameter?
+        """Is *type_name* the one repo class template whose ``operator->`` yields its parameter?
 
         Ceiling: only a template with one type parameter, whose argument is
         read as the first one written.
@@ -627,7 +635,9 @@ class CppFieldOwners:
         if len(types) == 1:
             class_id = types.pop()
             parameters = self._cpp_template_parameters(class_id)
-            arrow = self._declares(class_id, "operator ->") or self._declares(class_id, "operator->")
+            arrow = self._declares(class_id, "operator ->") or self._declares(
+                class_id, "operator->"
+            )
             symbol = self._symbols_by_id.get(arrow or "")
             if symbol is not None and len(parameters) == 1:
                 raw = declared_return_type(symbol.signature or "")
