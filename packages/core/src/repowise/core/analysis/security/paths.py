@@ -97,7 +97,8 @@ _NATIVE_LANGUAGES = frozenset(
 def _is_native_source(file_path: str) -> bool:
     """Whether *file_path* is written in one of :data:`_NATIVE_LANGUAGES`."""
     suffix = PurePosixPath(file_path.replace("\\", "/")).suffix.lower()
-    return EXTENSION_TO_LANGUAGE.get(suffix) in _NATIVE_LANGUAGES
+    # ``.inc`` is as often a PHP include, which has an eval.
+    return suffix != ".inc" and EXTENSION_TO_LANGUAGE.get(suffix) in _NATIVE_LANGUAGES
 
 
 # Prose is documentation, not executable code. Only secret kinds scan it,

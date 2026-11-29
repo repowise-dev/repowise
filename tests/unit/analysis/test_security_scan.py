@@ -2207,6 +2207,17 @@ class TestCompiledLanguageCalls:
             ("src/py.cpp", "return eval(src);\n", [1]),
             ("src/calc.go", "x := eval(s)\n", [1]),
             ("src/run.cpp", "if (ok && eval(src)) {}\n", [1]),
+            ("src/run.cpp", "double y = 2 * eval(x);\nbool b = a > eval(x);\n", [1, 2]),
+            ("src/run.cpp", "public:\n    std::vector<int> eval(int n);\n", []),
+            ("src/run.cpp", "case 1: eval(x); break;\n", [1]),
+            ("src/run.cpp", "Interp::eval(src);\n", [1]),
+            ("src/lib.rs", "if eval(x) {\nmatch eval(x) {\nlet f = |v| eval(v);\n", [1, 2, 3]),
+            ("src/lib.rs", "Some(v) => eval(v),\n", [1]),
+            ("src/lib.rs", "pub fn eval(src: &str) -> i32 {\n", []),
+            ("src/calc.go", "go eval(s)\ndefer eval(s)\n", [1, 2]),
+            ("src/Run.cs", "var r = await eval(x);\nFoo(arg: eval(x));\n", [1, 2]),
+            # ``.inc`` is as often a PHP include, which has an eval.
+            ("lib/helpers.inc", "<?php\necho eval($code);\n", [2]),
         ],
     )
     def test_eval_is_a_call_only_when_free_or_namespaced(
@@ -2232,6 +2243,7 @@ class TestCompiledLanguageCalls:
             ("core/file.cpp", "ERR_FAIL_COND_V(CryptoCore::md5(d, n, h) != OK, ERR_BUG);\n", [1]),
             ("src/Hash.cs", "using var h = System.Security.Cryptography.MD5.Create();\n", [1]),
             ("src/Hash.cs", "var h = new SHA1Managed();\n", [1]),
+            ("core/file.c", "#include <openssl/md5.h>\nmd5(data, n, out);\n", [2]),
         ],
     )
     def test_a_weak_hash_definition_is_not_a_use(

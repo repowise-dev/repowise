@@ -229,44 +229,70 @@ def _is_python_method_call(masked_source: str, match: re.Match) -> bool:
     return not qualifier and prefix.endswith(".") and not prefix.endswith("...")
 
 
-# A word before a name that is called, not declared: ``return eval(x)``.
-_CALL_KEYWORDS = frozenset(
+# Words that put a name in an expression or a statement, never in a declaration.
+_EXPRESSION_KEYWORDS = frozenset(
     {
-        "return",
-        "co_return",
-        "co_await",
-        "throw",
-        "else",
-        "case",
+        "and",
+        "as",
         "await",
-        "yield",
+        "case",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "defer",
+        "delete",
         "do",
+        "else",
+        "for",
+        "go",
+        "if",
+        "in",
+        "is",
+        "match",
         "new",
         "not",
+        "or",
+        "return",
+        "sizeof",
+        "switch",
+        "throw",
+        "try",
+        "unsafe",
+        "when",
+        "while",
+        "yield",
     }
 )
-_NAMESPACE_TAIL = re.compile(r"(?:[A-Za-z_]\w*\s*::\s*)+$")
-_GO_RECEIVER_TAIL = re.compile(r"\bfunc\s*\([^()]*\)$")
+# Where the statement holding the name starts: ``;``, a brace, a label's or a
+# case's ``:`` (not ``::``), or the end of a preprocessor line.
+_STATEMENT_START = re.compile(r"[;{}]|(?<!:):(?!:)|^[ \t]*#.*$", re.M)
+# Only names, ``::``, template brackets and pointer or reference marks: the
+# return type and qualifiers of a declaration (``static std::vector<T> *``).
+_DECLARATOR_PREFIX = re.compile(r"[A-Za-z_][\w:<>,*&\s]*")
+_QUALIFIER_TAIL = re.compile(r"(?:[A-Za-z_]\w*\s*::\s*)+$")
+_GO_RECEIVER = re.compile(r"\bfunc\s*\([^()]*\)\s*$")
 _LOOKBEHIND = 200  # a return type or receiver sits well within this
 
 
 def _is_native_declaration(before: str) -> bool:
     """Whether a name in compiled-language source is being declared, not called.
 
-    *before* is the masked source up to the name. A definition or prototype has
-    a type, a ``func``/``fn`` keyword or a ``Class::`` before the name
-    (``T eval(float t) const``, ``Variant Bridge::eval(...)``). A free or
-    namespace-qualified call (``ns::eval(src)``, ``return eval(x)``) does not.
+    *before* is the masked source up to the name. A declaration's statement
+    holds only a return type and qualifiers before the name (``T eval(float t)``,
+    ``Variant Bridge::eval(...)``, ``fn eval(``, ``func (c *Calc) eval(``). An
+    operator, a call, an assignment or a control keyword there makes it a call
+    (``x = eval(s)``, ``if eval(x) {``, ``return eval(x)``, ``ns::eval(src)``).
     """
-    head = _NAMESPACE_TAIL.sub("", before[-_LOOKBEHIND:].rstrip()).rstrip()
-    if _GO_RECEIVER_TAIL.search(head):
+    tail = before[-_LOOKBEHIND:]
+    starts = list(_STATEMENT_START.finditer(tail))
+    head = tail[starts[-1].end() :] if starts else tail
+    if _GO_RECEIVER.search(head):
         return True
-    if head.endswith("&&"):
+    # A ``Class::`` right before the name qualifies it; what precedes that decides.
+    head = _QUALIFIER_TAIL.sub("", head.rstrip()).strip()
+    if not _DECLARATOR_PREFIX.fullmatch(head) or head.count(">") > head.count("<"):
         return False
-    word = re.search(r"\w+$", head)
-    if word:
-        return word.group() not in _CALL_KEYWORDS
-    return head.endswith((">", "*", "&"))
+    return _EXPRESSION_KEYWORDS.isdisjoint(re.findall(r"\w+", head))
 
 
 def _is_php_method_call(masked_source: str, match: re.Match[str]) -> bool:
@@ -354,11 +380,10 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
                 continue
             # A compiled language has no eval of its own: a member call is an
             # expression library's (``coeff.eval(t)``), a declaration is no call.
-            before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
-            if is_native and (
-                before.rstrip().endswith((".", "->")) or _is_native_declaration(before)
-            ):
-                continue
+            if is_native and kind == "eval_call":
+                before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
+                if before.rstrip().endswith((".", "->")) or _is_native_declaration(before):
+                    continue
             add(kind, severity, match.start())
 
     if not is_python:
