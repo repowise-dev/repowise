@@ -82,6 +82,7 @@ _OWN_HEADER = (
         ("extlibs/headers/miniaudio/miniaudio.c", "vendored"),
         ("deps/ExtLibs/glad/include/glad/gl.h", "vendored"),
         ("src/extlib/parser.cpp", "production"),  # singular: not the convention
+        ("extlibs/pathlib.go", "production"),  # a Go module's own package
         # cloned reference checkouts in a root .repos/ are someone else's code
         (".repos/foo/src/index.ts", "vendored"),
         (".repos/foo/packages/a/src/x.ts", "vendored"),
