@@ -810,35 +810,72 @@ def _count_parameters(fn_node: Node) -> int:
     Returns 0 when no parameter list is found (apart from Swift's flat list).
     """
 
-    if fn_node.type == "function_or_value_defn" and fn_node.children[1].type == "function_declaration_left":    # when it is 'let' and it is not value binding
-        argument_patterns = fn_node.children[1].children[1].children
+    function_declaration_node = None
 
-        # loops over all the parameters and add one for every parameter, ignoring the punctuation like commas
-        return sum(1 for child in argument_patterns if child.type in VALID_PATTERN_TYPES)
+    for child in fn_node.children:
+        if child.type == "function_declaration_left":
+            function_declaration_node = child
+            break
+
+    if fn_node.type == "function_or_value_defn" and function_declaration_node is not None :  # when it is 'let' and it is not value binding
+        argument_patterns_node = None
+
+        for child in function_declaration_node.children:
+            if child.type == "argument_patterns":
+                argument_patterns_node = child      # contains the first child of type argument_patterns
+                break
+
+        if argument_patterns_node is not None:
+            argument_patterns = argument_patterns_node.children
+
+            # loops over all the parameters and add one for every parameter, ignoring the punctuation like commas
+            return sum(1 for child in argument_patterns if child.type in VALID_PATTERN_TYPES)
 
 
     elif fn_node.type == "member_defn":  # member definition for OOP in F#, that can be tupled or curried
         # it is for sure method not a property, as the walker only extracts the functions
+        member_decl = None
+        params = None
+        for child in fn_node.children:
+            if child.type == "method_or_prop_defn":
+                member_decl = child
+                break
 
-        params = fn_node.children[1].children   # elements next to 'member' keyword
+        if member_decl is not None:
+            params = member_decl.children
 
-        if sum(1 for child in params if child.type in VALID_PATTERN_TYPES) == 1 and params[1].type == 'paren_pattern':
-            # then for sure this is tupled format for member methods
-            inside_paren = params[1].children
+        if params is not None:
 
-            if sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES) == 1 and inside_paren[1].type == 'repeat_pattern':
+            paren_node = None
+            for child in params:
+                if child.type == "paren_pattern":
+                    paren_node = child
+                    break
 
-                # then it is comma-separated multi-parameter format ('repeat_pattern')
-                return sum(1 for child in inside_paren[1].children if child.type in VALID_PATTERN_TYPES)
+            if sum(1 for child in params if child.type in VALID_PATTERN_TYPES) == 1 and paren_node is not None:
+                # then for sure this is tupled format for member methods
+                inside_paren = paren_node.children
+
+                repeat_pattern_node = None
+
+                for child in inside_paren:
+                    if child.type == 'repeat_pattern':
+                        repeat_pattern_node = child
 
 
-            return sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES)
-            
+                if sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES) == 1 and repeat_pattern_node is not None:
 
-        else:
-            # then for sure this is curried format for member methods
-            # no 'repeat_pattern' in curried form as there is no commas
-            return sum(1 for child in params if child.type in VALID_PATTERN_TYPES)
+                    # then it is comma-separated multi-parameter format ('repeat_pattern')
+                    return sum(1 for child in repeat_pattern_node.children if child.type in VALID_PATTERN_TYPES)
+
+
+                return sum(1 for child in inside_paren if child.type in VALID_PATTERN_TYPES)
+
+
+            else:
+                # then for sure this is curried format for member methods
+                # no 'repeat_pattern' in curried form as there is no commas
+                return sum(1 for child in params if child.type in VALID_PATTERN_TYPES)
 
 
 
