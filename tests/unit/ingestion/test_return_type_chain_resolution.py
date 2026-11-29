@@ -1822,3 +1822,16 @@ def test_cpp_chain_of_many_links_ends_without_exhausting_the_stack(tmp_path: Pat
     outer = max(parsed["use.cpp"].calls, key=lambda c: c.start_byte)
 
     CallResolver(parsed, {}).resolve_file("use.cpp", [outer])
+
+
+def test_cpp_chain_never_takes_a_method_of_a_class_the_value_is_not(tmp_path: Path) -> None:
+    files = {
+        "vec.h": "class Vec3 {\npublic:\n  float LengthSq() const { return 0; }\n};\n",
+        "other.h": "class Box {\npublic:\n  void Seal() {}\n};\n",
+        "use.cpp": '#include "vec.h"\n#include "other.h"\n'
+        "class Body {\npublic:\n  Vec3 Pos() const { return Vec3(); }\n};\n"
+        "void use(const Body& body)\n{\n  body.Pos().Seal();\n}\n",
+    }
+    imports = {"vec.h": set(), "other.h": set(), "use.cpp": {"vec.h", "other.h"}}
+
+    assert _cpp_files_edges(tmp_path, files, imports, "Seal") == []

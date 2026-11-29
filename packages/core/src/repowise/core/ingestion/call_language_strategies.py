@@ -849,17 +849,16 @@ class LanguageStrategiesMixin:
         found = found if unique else None
         if found is not None and found[1] != "global":
             return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
-        member = self._cpp_chain_member(type_id, call, caller_id, found[0] if found else None)
+        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
+        member = self._cpp_chain_member(type_id, call, caller_id)
         if reached and member is not None:
             return True, self._return_typed_call(caller_id, member, "import", call.line)
         is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
         return member is None and is_class and self._lineage_is_in_repo(type_id), None
 
-    def _cpp_chain_member(
-        self, type_id: str, call: CallSite, caller_id: str, found: str | None
-    ) -> str | None:
-        """*type_id*'s own method of *call*'s name, else *found*, else its ancestors' one."""
-        own = self._declares(type_id, call.target_name) or found
+    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
+        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
+        own = self._declares(type_id, call.target_name)
         if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
             return own
         # A base's declaration hides the one further up a single-inheritance chain.
