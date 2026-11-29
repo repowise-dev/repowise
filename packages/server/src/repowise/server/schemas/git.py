@@ -242,10 +242,12 @@ class CommitResponse(BaseModel):
     #: Absolute per-commit compatibility band; prefer ``review_priority``.
     change_risk_level: str | None
     # Repo-relative normalization (the portable signal).
-    #: Repo-relative percentile rank, 0-100.
-    risk_percentile: float
+    #: Repo-relative percentile rank, 0-100, among the commits before this
+    #: one. ``None`` when it is unscored or too few scored commits precede it.
+    risk_percentile: float | None
     #: Repo-relative tercile of the diff-size percentile; size, not danger.
-    review_priority: str
+    #: ``None`` exactly when ``risk_percentile`` is.
+    review_priority: str | None
     # The dominant risk driver, surfaced on rows so reviewers don't have to
     # open every detail sheet. Recomputed deterministically from the stored
     # Kamei features; None when the commit was never risk-scored.

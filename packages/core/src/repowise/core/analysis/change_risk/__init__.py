@@ -32,7 +32,9 @@ from .fix_history import (
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, RiskDriver, score_change
 from .normalize import (
     MIN_RANK_SAMPLE,
+    STORED_RANK_WINDOW,
     RiskNormalizer,
+    ranks_before,
     review_priority_band,
     review_priority_classification,
 )
@@ -52,6 +54,7 @@ __all__ = [
     "MIN_RANK_SAMPLE",
     "SCORE_MEASURES",
     "SCORE_UNIT",
+    "STORED_RANK_WINDOW",
     "WORKING_TREE_REF",
     "BaselineSample",
     "ChangeFeatures",
@@ -78,6 +81,7 @@ __all__ = [
     "hot_files",
     "normalize_extensions",
     "range_anchor",
+    "ranks_before",
     "review_priority_band",
     "review_priority_classification",
     "riskignore_patterns",

@@ -12,6 +12,7 @@ import type { HealthDeltaLabels } from "./health-delta-mark";
 import { OverviewSection } from "../overview/section";
 import { formatDateTime } from "../lib/format";
 import {
+  NOT_RANKED,
   SIZE_AND_SPREAD_LABEL,
   TERCILES,
   reconcileSizeAndFixHistory,
@@ -123,7 +124,7 @@ export function CommitDetailCard({
         className="mt-7"
         title="Risk context"
         description={riskSentence(c)}
-        hint={`${Math.round(c.risk_percentile)}th percentile`}
+        hint={c.risk_percentile == null ? NOT_RANKED : `${Math.round(c.risk_percentile)}th percentile`}
         collapsible
         // Open only when health has nothing to say: then it is the only signal.
         defaultOpen={read.kind === null}
@@ -131,9 +132,12 @@ export function CommitDetailCard({
         <div className="space-y-3 text-xs text-[var(--color-text-secondary)]">
           <p className="flex flex-wrap items-center gap-2">
             <span className="tabular-nums">
-              {SIZE_AND_SPREAD_LABEL}: {Math.round(c.risk_percentile)}th percentile in this repo
+              {SIZE_AND_SPREAD_LABEL}:{" "}
+              {c.risk_percentile == null
+                ? `${NOT_RANKED}, too few commits before it`
+                : `${Math.round(c.risk_percentile)}th percentile in this repo`}
             </span>
-            <PriorityBadge priority={c.review_priority} />
+            {c.review_priority && <PriorityBadge priority={c.review_priority} />}
           </p>
           {reconciled && <p>{reconciled}</p>}
           {/* The drivers explain a diff-size statistic that ranks 0.99 against
@@ -221,6 +225,7 @@ function CommitHeader({ commit: c }: { commit: CommitDetail }) {
  * defect probability from the supporting model score.
  */
 function riskSentence(c: CommitDetail): string {
+  if (c.review_priority == null) return "Too few commits came before this one to rank it.";
   let out = `This commit ${TERCILES[c.review_priority] ?? TERCILES.moderate}`;
 
   out += ".";

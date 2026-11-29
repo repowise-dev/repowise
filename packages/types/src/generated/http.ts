@@ -1186,8 +1186,8 @@ export interface CommitDetailResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1303,8 +1303,8 @@ export interface CommitResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;

@@ -76,7 +76,7 @@ async def test_risk_range_happy_path(client: AsyncClient, git_repo: Path, tmp_pa
     assert isinstance(data["drivers"], list) and len(data["drivers"]) > 0
     # The collinear diffusion features stay out of the reported drivers.
     assert {d["feature"] for d in data["drivers"]}.isdisjoint({"nf", "nd", "ns"})
-    # Only two commits sampled, below _MIN_BASELINE, so no percentile — which
+    # Only two commits sampled, below MIN_RANK_SAMPLE, so no percentile — which
     # is exactly when the absolute band is offered, and only then.
     assert data["risk_percentile"] is None
     assert data["review_priority"] is None

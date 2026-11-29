@@ -35,7 +35,7 @@ class HistoryParams:
 
     def commit_filter(self, **feed: Any) -> crud.CommitFilter:
         """The commit filter, plus the caller's own fields (the feed's
-        *authorship* / *kind* / *high_cut*, the current analyzer *stamp*)."""
+        *authorship* / *kind* / *high_shas*, the current analyzer *stamp*)."""
         return crud.CommitFilter(
             **feed,
             author=self.author,
