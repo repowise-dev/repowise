@@ -2351,7 +2351,10 @@ class CallResolver(
         call: CallSite,
         caller_id: str,
     ) -> ResolvedCall | None:
-        """Tier 3: the one declaration of the name repo-wide, only within the same language."""
+        """Tier 3: the one declaration of the name repo-wide, only within the same language.
+
+        A C file and a header it includes count as one language (a ``.h`` parses as C++).
+        """
         target_name = call.target_name
         # Uniqueness is judged before filtering data members, on purpose: filtering
         # them out first would re-uniquify a name a field and a method share. A
@@ -2363,7 +2366,7 @@ class CallResolver(
         ]
         if len(candidates) == 1 and candidates[0] != caller_id:
             return self._global_unique_match(
-                file_path, call, caller_id, target_name, candidates[0]
+                file_path, call, caller_id, target_name, candidates[0], one_declaration=True
             )
 
         # An overload set is several declarations under one id, not an ambiguity.
@@ -2424,8 +2427,14 @@ class CallResolver(
         caller_id: str,
         target_name: str,
         candidate: str,
+        *,
+        one_declaration: bool = False,
     ) -> ResolvedCall | None:
-        """Tier 3's gates, applied to the one symbol the name resolves to."""
+        """Tier 3's gates, applied to the one symbol the name resolves to.
+
+        *one_declaration*: no other declaration of the name is in reach, so a
+        macro with several ``#define`` arms never qualifies.
+        """
         language = self._language_of(file_path) or ""
         if language in _LEXICAL_BARE_NAME_LANGUAGES:
             # Repo-wide uniqueness says nothing about a lexically scoped name.
@@ -2438,9 +2447,28 @@ class CallResolver(
             return None
         caller_lang = symbol_id_language(self._parsed_files, caller_id)
         callee_lang = symbol_id_language(self._parsed_files, candidate)
-        if caller_lang and callee_lang and caller_lang != callee_lang:
+        if (
+            caller_lang
+            and callee_lang
+            and caller_lang != callee_lang
+            and not (one_declaration and self._c_includes_header_of(file_path, candidate))
+        ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
+
+    def _c_includes_header_of(self, file_path: str, candidate: str) -> bool:
+        """Is *candidate* declared in a header the C file *file_path* includes?
+
+        A ``.h`` is parsed as C++, so a C caller and its own header look like
+        two languages; an include, direct or through other headers, puts the
+        header in the caller's translation unit.
+        """
+        if self._language_of(file_path) != "c":
+            return False
+        header = self._symbol_paths_by_id.get(candidate, "")
+        return symbol_id_language(self._parsed_files, header) == "cpp" and self._includes(
+            file_path, header
+        )
 
     def _resolve_member_call(
         self,
