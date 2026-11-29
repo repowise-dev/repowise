@@ -418,7 +418,12 @@ async def test_risk_real_adversarial_wire_recovers_each_directive_lane(
     async def sealed_tests(*_a: Any) -> ChangeTests:
         return ChangeTests(selection=selection)
 
+    async def no_unknown_paths(*_a: Any) -> list[str]:
+        return []
+
     monkeypatch.setattr(get_risk_mod, "_change_tests", sealed_tests)
+    # The changed paths are synthetic; the sealed selection stands for their tests.
+    monkeypatch.setattr(get_risk_mod, "_unknown_paths", no_unknown_paths)
     changed = [f"src/gap_{i}.py" for i in range(6)]
     result = await tool_middleware(get_risk)(
         ["src/auth/service.py"], changed_files=changed, include=["tests", "blast"]
