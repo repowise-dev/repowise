@@ -539,11 +539,9 @@ runs it over growing data).
 - A "Break up" reason says what splitting buys: smaller, easier parts, and less
   duplication when part is a copy. "Due" means `now` or `next`.
 - A function-size finding borrows a stored Extract Method plan as its step only when the
-  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller,
-  and one of its spans (any stage's, for a staged plan) overlaps the lines the finding
-  names: the deepest nested block for a nesting finding, else the finding's own lines
-  (`plan_steps._meaningful_step`). With no such plan the item keeps its place, target
-  and size, and shows no step.
+  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller
+  (a staged plan counts every stage; `plan_steps._meaningful_step`). With no such plan
+  the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
 - An Extract Method step finds its lines by their start and end text (line numbers move
