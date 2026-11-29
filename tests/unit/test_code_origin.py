@@ -229,7 +229,7 @@ _OWN_HEADER = (
         # external/ is vendored at the root or as a native tree's library shelf
         ("src/external/foo.cpp", "production"),
         ("libs/external/x/a.h", "production"),
-        ("a/b/External/Foo.cpp", "production"),
+        ("a/b/External/Foo.cs", "production"),  # a C# wrapper beside the native copy
         ("src/native/external/zlib.cmake", "build"),  # no library directory: a CMake module
         # a bare generated/ only as a build output
         ("app/generated/handlers.py", "production"),
@@ -679,12 +679,6 @@ def _library(root, path: str, license_dir: str | None) -> None:
 @pytest.mark.parametrize(
     ("path", "license_dir"),
     [
-        (
-            "Plugins/Overlay/External/ImGui/v1.82/imgui/imgui.cpp",
-            "Plugins/Overlay/External/ImGui/v1.82/imgui",
-        ),
-        ("Engine/Core/External/TaskDeque/Deque.h", "Engine/Core/External/TaskDeque"),
-        ("Plugins/Hair/External/Code/src/Math/Color.h", "Plugins/Hair/External/Code"),
         ("libs/extern/zstd/lib/zstd.c", "libs/extern/zstd"),
         ("src/contrib/minizip/unzip.c", "src/contrib/minizip"),
         ("contrib/boost/libs/core/x.hpp", "contrib/boost"),
@@ -706,8 +700,8 @@ def test_licensed_library_under_an_external_shelf_is_vendored(
         # A monorepo's own library directory carries no license of its own.
         ("libs/external/x/a.h", None),
         ("contrib/pg_stat_statements/pg_stat_statements.c", None),
-        # A file directly in the shelf is the repository's own glue.
-        ("a/b/External/Foo.cpp", "a/b/External"),
+        # A file directly in a lower-case shelf is the repository's own glue.
+        ("a/b/external/Foo.cpp", "a/b/external"),
         # The repository's license sits above the shelf, not in a library under it.
         ("src/external/api/client.cpp", ""),
         # Only C and C++ trees copy libraries in by hand like this.
@@ -720,6 +714,44 @@ def test_external_shelf_without_a_licensed_library_stays_production(
 ) -> None:
     _library(tmp_path, path, license_dir)
     assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Plugins/Overlay/External/ImGui/v1.82/imgui/imgui.cpp",
+        "Engine/Core/External/TaskDeque/Deque.h",
+        "TestFramework/External/stb_truetype.h",
+        "TestFramework/External/Perlin.cpp",
+        "Demo/Contrib/fastlz/fastlz.c",
+        "Demo/Contrib/stb_truetype.h",
+        "Code/Externals/md5/md5.h",
+        r"Engine\External\zlib\inflate.c",
+    ],
+)
+def test_c_and_cpp_under_a_capitalised_library_shelf_are_vendored(path: str) -> None:
+    # No license file needed: the capitalised shelf name is the evidence.
+    assert code_origin(path) == "vendored"
+    assert is_vendored_or_generated_path(path)
+
+
+def test_generator_output_on_a_library_shelf_stays_generated() -> None:
+    assert code_origin("Plugins/X/External/Lib/moc_window.cpp") == "generated"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/contrib/feature/module.cpp",  # lower case: a project's own module
+        "libs/external/net/client.h",
+        "Game/External/Wrapper.cs",  # other languages keep first-party code there
+        "apps/desktop/src/Contrib/hooks/use.ts",
+        "Engine/External/notes.md",
+        "extlibs/headers/stb_image/stb_image.h",  # a single project's convention
+    ],
+)
+def test_other_shelves_and_languages_stay_production(path: str) -> None:
+    assert code_origin(path) != "vendored"
 
 
 @pytest.mark.parametrize(
