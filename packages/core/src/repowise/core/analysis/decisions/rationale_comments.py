@@ -171,14 +171,14 @@ LINE_PREFIXES: dict[str, tuple[str, ...]] = {
     "cc": ("//",),
     "cpp": ("//",),
     "hpp": ("//",),
-    # The other C and C++ spellings, include fragments and Objective-C(++).
+    # The other C and C++ spellings, include fragments and Objective-C++. Not
+    # ``.m``, which MATLAB shares, nor ``.inc``, which PHP and Pascal share.
     "cxx": ("//",),
     "hh": ("//",),
     "hxx": ("//",),
     "inl": ("//",),
     "ipp": ("//",),
     "tpp": ("//",),
-    "m": ("//",),
     "mm": ("//",),
     "java": ("//",),
     "kt": ("//",),
@@ -218,7 +218,6 @@ C_BLOCK_EXTS: frozenset[str] = frozenset(
         "inl",
         "ipp",
         "tpp",
-        "m",
         "mm",
         "java",
         "kt",
@@ -344,7 +343,7 @@ _DOC_LINE_OPENERS = ("///", "//!")
 # repositories 20 of 57 did, since there the doc comment is where code is
 # explained.
 _DOC_COMMENT_EXTS: frozenset[str] = frozenset(
-    {"c", "h", "cc", "cpp", "hpp", "cxx", "hh", "hxx", "inl", "ipp", "tpp", "m", "mm"}
+    {"c", "h", "cc", "cpp", "hpp", "cxx", "hh", "hxx", "inl", "ipp", "tpp", "mm"}
 )
 
 

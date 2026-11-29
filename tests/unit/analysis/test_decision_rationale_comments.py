@@ -205,7 +205,7 @@ def test_banner_block_is_not_a_doc_block():
 
 def test_cpp_fragment_and_objective_c_files_are_mined():
     src = "// Workaround for the compiler fusing this multiply, otherwise w is not 0.\nx = 1;\n"
-    for ext in ("inl", "ipp", "tpp", "cxx", "hh", "hxx", "m", "mm"):
+    for ext in ("inl", "ipp", "tpp", "cxx", "hh", "hxx", "mm"):
         assert harvest_file_rationale(src, ext), ext
 
 
