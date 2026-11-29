@@ -1024,6 +1024,9 @@ def _file_sites(
             kind = "string"
         site = _site(rel, n, kind, lines)
         _flag(site, word, text, prose(n, hits) if kind == "reference" else False)
+        # Where a rename edits: the name's own spellings that survived the judges.
+        site["cols"] = [h.start() for h in hits if h.re is word]
+        site["source"] = text
         sites.append(site)
     return sites, stale, isinstance(foreign, _Foreign) and foreign.on_object
 
@@ -1830,6 +1833,8 @@ def _served_sites(sites: list[dict[str, Any]], reasons: list[str]) -> dict[str, 
         # Facts the edit-set block reads; a flat row keeps its structural kind.
         site.pop("alias", None)
         site.pop("prose", None)
+        site.pop("cols", None)
+        site.pop("source", None)
     sites.sort(key=_site_order)
     if len(sites) > MAX_SITES:
         reasons.append(f"over {MAX_SITES} sites")
@@ -2010,6 +2015,7 @@ async def edit_set_block(
     *,
     prose: bool = False,
     exclude_spec: Any = None,
+    rename_to: str | None = None,
 ) -> dict[str, Any]:
     """get_context's ``references`` block: the edit set, one entry per file.
 
@@ -2021,7 +2027,8 @@ async def edit_set_block(
     in ``prose_lines`` otherwise). ``sites_total`` counts every listed line.
     Past the block's share of the response budget the leading files are
     served and the rest go to *collector*, with ``files_total`` and
-    ``complete: false``: nothing is left out without its count.
+    ``complete: false``: nothing is left out without its count. With
+    *rename_to* each served file also carries ``edits`` (see :func:`_rename_edits`).
     """
     from repowise.server.mcp_server._line_hits import line_read_memo
 
@@ -2045,6 +2052,31 @@ async def edit_set_block(
     except SQLAlchemyError:
         _log.warning("references: enclosing symbols failed for %s", node.node_id, exc_info=True)
     shown = _fit(shown, budget)
+    left: dict[str, Any] = {}
+    if rename_to:
+        edits = await asyncio.to_thread(
+            _rename_edits,
+            Path(repo_root).resolve(),
+            sites,
+            _bare_name(node),
+            rename_to,
+            set(shown),
+            prose,
+            node.file_path,
+        )
+        # Edits fill the room the served files leave; they never cost a file its lines.
+        used = len(json.dumps(shown, separators=(",", ":")))
+        for path in shown:
+            if path not in edits:
+                continue
+            cost = len(json.dumps({"edits": edits[path]}, separators=(",", ":")))
+            if used + cost > budget:
+                left[path] = edits[path]
+                continue
+            shown[path]["edits"] = edits[path]
+            used += cost
+        if left and collector is not None:
+            collector.add(f"{node.node_id} :: references.edits not shown", left)
     if len(shown) < len(by_file):
         rest = {p: k for p, k in by_file.items() if p not in shown}
         where = "the rest are under _meta.omitted" if collector is not None else "the rest are not shown"
@@ -2057,6 +2089,8 @@ async def edit_set_block(
     }
     if len(shown) < len(by_file):
         out["files_total"] = len(by_file)
+    if left:
+        out["edits_omitted"] = list(left)
     if left_out:
         out["prose_lines"] = left_out
     if reasons:
@@ -2067,6 +2101,77 @@ async def edit_set_block(
             out["hint"] = incomplete_hint(_bare_name(node))
     out["files"] = shown
     return out
+
+
+# Lines that do not spell the name itself: another symbol's, an import alias's, a re-export's.
+_NO_EDIT_KINDS = frozenset({"alias", "same_name", "reexport"})
+
+
+def _rename_edits(
+    root: Path,
+    sites: list[dict[str, Any]],
+    name: str,
+    new: str,
+    paths: set[str],
+    prose: bool,
+    def_path: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """``{path: [{"line", "old", "new"}]}`` for each listed line of *paths*:
+    the raw line, and it with each spelling of *name* replaced by *new*.
+
+    A scanned site carries its line and the columns its judges kept; a document
+    row is read again, every whole-word *name* on its lines replaced. Either
+    way a spelling inside *def_path*'s own module path (``pkg.name.x``,
+    ``pkg/name``, ``./name``, ``name.py``, ``name.name``) or inside any
+    import's module stays: the rename does not move a file.
+    """
+    word = _word(name)
+    mod = PurePosixPath(def_path)
+    python = mod.suffix in (".py", ".pyi")
+    if mod.stem == ("__init__" if python else "index"):
+        mod = mod.parent  # a package's module is its folder
+    stem, parent = re.escape(mod.stem), re.escape(mod.parent.name)
+    paths_of = [rf"(?:{parent}|\.)/{stem}" if parent else rf"\./{stem}"]
+    if mod.suffix:
+        paths_of.append(rf"{stem}{re.escape(mod.suffix)}(?![\w$])")
+    if python:
+        # Dotted paths name Python modules; elsewhere (a Java class is its file) the symbol.
+        paths_of += [
+            rf"(?<![\w.]){stem}(?=\.{re.escape(name)}(?![\w$]))",
+            r"^\s*import\s+\w+(?:\.\w+)+",
+        ]
+        if parent:
+            # Only with a dot after: ``pkg.name(...)`` may call a package re-export.
+            paths_of.append(rf"{parent}\.{stem}(?=\.)")
+    module = re.compile("|".join(paths_of))
+    read: dict[str, list[str]] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for site in sites:
+        path = site["path"]
+        kind = _block_kind(site)
+        if path not in paths or kind in _NO_EDIT_KINDS or (kind == "prose" and not prose):
+            continue
+        for n in site.get("lines") or [site["line"]]:
+            old = site.get("source")
+            if old is None:
+                if path not in read:
+                    read[path] = _read_lines(root, path) or []
+                if n > len(read[path]):
+                    continue
+                old = read[path][n - 1]
+            cols = site.get("cols")
+            if cols is None:
+                cols = [m.start() for m in word.finditer(old)]
+            spans = [m.span() for m in module.finditer(old)]
+            spans += [m.span(m.lastindex or 0) for m in _IMPORT_SOURCE.finditer(old)]
+            cols = [c for c in cols if not any(a <= c < b for a, b in spans)]
+            if not cols:
+                continue
+            text = old
+            for col in reversed(cols):
+                text = text[:col] + new + text[col + len(name) :]
+            out.setdefault(path, []).append({"line": n, "old": old, "new": text})
+    return {path: sorted(edits, key=lambda e: e["line"]) for path, edits in out.items()}
 
 
 def _fit(by_file: dict[str, dict[str, Any]], budget: int) -> dict[str, dict[str, Any]]:

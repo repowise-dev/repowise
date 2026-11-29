@@ -22,6 +22,10 @@ Optional ``include`` parameter widens the response:
                             complete (symbol targets only)
   - include=["references+"]→ the same, plus lines naming it in a comment,
                             docstring or sentence
+  - rename_to="newName"   → adds ``references``, each served file with
+                            ``edits``: every listed line's raw ``old`` text
+                            and its ``new`` text under the new name (a
+                            preview; nothing is written)
   - include=["ownership"] → primary owner, bus factor, contributor count, top
                             committer all time and in 90 days; on a
                             component target, declared owners against recent
@@ -73,6 +77,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from repowise.core.distill.budget import estimate_tokens
+from repowise.core.ingestion.symbol_identity import id_segment_name
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata
 from repowise.core.registry import ToolRecipe
@@ -158,6 +163,7 @@ async def get_context(
     compact: bool = True,
     repo: str | None = None,
     symptom: str | None = None,
+    rename_to: str | None = None,
 ) -> dict:
     """Triage card for files, modules or symbols: relationships, not source bytes.
 
@@ -176,25 +182,38 @@ async def get_context(
             | changes | suspects (pass symptom=).
         compact: False adds structure, imports, docstrings.
         symptom: Issue text or stack trace.
+        rename_to: New name: adds references with old/new text per line.
         repo: Usually omitted.
     """
     if repo == "all":
         return _unsupported_repo_all("get_context")
+    ignored: list[dict[str, Any]] = []
+    # Before routing: split by repo, each group would see one target.
+    rename_to = _rename_target(rename_to, targets, ignored)
     routes = await route_targets(targets) if repo is None else None
     if needs_routing(routes):
-        return await run_grouped(
+        grouped = await run_grouped(
             routes,
             lambda alias, local: get_context(
-                local, include=include, compact=compact, repo=alias, symptom=symptom
+                local,
+                include=include,
+                compact=compact,
+                repo=alias,
+                symptom=symptom,
+                rename_to=rename_to,
             ),
         )
+        if ignored:
+            grouped.setdefault("ignored_arguments", []).extend(ignored)
+        return grouped
     ctx = await _resolve_repo_context(repo)
     collector = OmissionCollector("get_context", repo_root=ctx.path)
-    ignored: list[dict[str, Any]] = []
     include_set = _include_set(include, ignored)
     # A symptom has one reading: rank suspects on it.
     if symptom and symptom.strip():
         include_set.add("suspects")
+    if rename_to:
+        include_set.add("references")
     exclude_spec = _get_exclude_spec(ctx.path)
 
     import time as _time
@@ -203,7 +222,15 @@ async def get_context(
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         raw_results = await _resolve_cards(
-            session, repository, targets, include_set, compact, ctx, exclude_spec, collector
+            session,
+            repository,
+            targets,
+            include_set,
+            compact,
+            ctx,
+            exclude_spec,
+            collector,
+            rename_to=rename_to,
         )
         cards = {r["target"]: r for r in raw_results if isinstance(r, dict)}
         # One batched read on the shared session, not one per target inside the
@@ -265,6 +292,25 @@ def _declare_replaced_reads(response: dict[str, Any], repo_root: Any) -> None:
     declare_replaced(response, tokens)
 
 
+def _rename_target(
+    rename_to: str | None, targets: list[str], ignored: list[dict[str, Any]]
+) -> str | None:
+    """*rename_to* when it can name a symbol, else ``None`` with the reason in *ignored*."""
+    if rename_to is None:
+        return None
+    leaves = {id_segment_name(t.rsplit("::", 1)[-1].rsplit(".", 1)[-1]) for t in targets}
+    if not rename_to or any(c.isspace() for c in rename_to):
+        reason = "it is blank or has whitespace"
+    elif len(targets) != 1:
+        reason = "a rename takes one target"
+    elif rename_to in leaves:
+        reason = "it is the target's own name"
+    else:
+        return rename_to
+    ignored.append({"argument": "rename_to", "values": [rename_to], "reason": reason})
+    return None
+
+
 def _include_set(include: list[str] | None, ignored: list[dict[str, Any]]) -> set[str]:
     """``docs`` and ``freshness`` plus every known ``include`` key.
 
@@ -290,6 +336,7 @@ async def _resolve_cards(
     ctx: Any,
     exclude_spec: Any,
     collector: OmissionCollector,
+    rename_to: str | None = None,
 ) -> list[Any]:
     """One card or exception per target, in target order.
 
@@ -330,6 +377,7 @@ async def _resolve_cards(
                 repo_root=ctx.path,
                 collector=collector,
                 as_of_ts=as_of_ts,
+                rename_to=rename_to,
             )
             for t in targets
             if t not in cards

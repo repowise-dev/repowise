@@ -246,6 +246,8 @@ Every live line naming a symbol target, as `{path, line, kind, text}` with kind 
 
 In get_context each file maps kinds to line numbers, plus, in production files, `in`: the indexed symbol (`Owner.member`) holding each listed line other than a `definition`, `same_name` or `doc` line. Module-level lines are in no symbol and not listed there. Names come from the index, lines from live files.
 
+With `rename_to="newName"` (which adds `references` on its own) each served file also has `edits`, one `{line, old, new}` per listed line: `old` is the whole raw line, indentation kept, and `new` is it with each spelling of the name replaced. A `doc` line has every whole-word match replaced, so where the name is also an English word, read those edits before applying them. Apply an edit only while the line still reads `old`. `alias`, `same_name` and `reexport` lines get none, since they do not spell the symbol's name; `prose` lines get one only under `references+`; files cut by the budget get none, and a served file whose `edits` do not fit the room left gets none: those paths are in `edits_omitted` and their edits under `_meta.omitted`, and `complete` is unchanged. A spelling inside the definition file's own module path (`pkg.name.x`, `pkg/name`, `./name`, `name.py`, `name.name`; a package's folder for `__init__`/`index`), or in any import's module, is kept, since the file is not renamed. repowise does not check that the new name is a legal identifier or free in scope: `complete` and `reasons` speak for the edit set, not for the new name.
+
 Never complete for:
 
 - languages other than Python, TypeScript and JavaScript (same-package use needs no import)
