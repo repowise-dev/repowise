@@ -168,10 +168,7 @@ class _GroupScan:
             gap = self.source[self.pos : match.start()].rstrip()
             if gap:
                 if _ELSE_HEAD_RE.match(gap):
-                    # Every enclosing arm with no code yet opens on this ``else`` too.
-                    for group in self.stack:
-                        arm = group.arms[-1]
-                        arm.splits = arm.splits or self.code_count == arm.code_mark
+                    self._else_opens_arms()
                 self.code(self.pos + len(gap) - 1)
             self.pos = match.end()
         brace = match["brace"]
@@ -182,6 +179,12 @@ class _GroupScan:
             self.directive(match["dir"], *match.span("dir"))
         elif not match["skip"].startswith(b"/"):
             self.code(match.end() - 1)  # a string or character literal
+
+    def _else_opens_arms(self) -> None:
+        """Mark every open arm with no code yet: each one opens on this ``else``."""
+        for group in self.stack:
+            arm = group.arms[-1]
+            arm.splits = arm.splits or self.code_count == arm.code_mark
 
     def code(self, at: int) -> None:
         self.code_count += 1
