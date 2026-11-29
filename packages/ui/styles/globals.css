@@ -91,7 +91,9 @@
   /* Text — plum-near-black on warm paper */
   --color-text-primary: #241b2c;
   --color-text-secondary: #5e5360;
-  --color-text-tertiary: #8c7f88;
+  /* Tertiary sets 10-12px labels, hints and counts: 4.5:1 or more on root,
+     surface, elevated and inset (contrast-check.py). */
+  --color-text-tertiary: #74676f;
   --color-text-inverse: #ffffff;
   --color-text-on-accent: #241b2c;
 
@@ -531,7 +533,7 @@
      was grey-on-grey and read flat at any length. */
   --color-text-primary: #f2f2f3;
   --color-text-secondary: #b4b4b9;
-  --color-text-tertiary: #7c7c82;
+  --color-text-tertiary: #87878d;
   --color-text-inverse: #0e0e0f;
   --color-text-on-accent: #0e0e0f;
 
