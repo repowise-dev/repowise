@@ -207,14 +207,22 @@ def _cpp_type_rank(parameter: str, argument: str, known: frozenset[str]) -> int 
         return 1 if promoted else 2
     if a.endswith("*") and p in ("void*", "bool"):
         return 2
-    p_known = p.rstrip("*") in _CPP_ARITHMETIC or p.rstrip("*") in known
-    a_known = a.rstrip("*") in _CPP_ARITHMETIC or a.rstrip("*") in known
-    if not (p_known and a_known):
+    return _distinct_type_rank(p, a, known)
+
+
+def _distinct_type_rank(p: str, a: str, known: frozenset[str]) -> int | None:
+    """``_cpp_type_rank`` past the standard conversions: 3 for two known types, else None."""
+    if not (_is_known(p, known) and _is_known(a, known)):
         return None
     if p.endswith("*") and a.endswith("*") and p.count("*") == a.count("*") == 1:
         # A class pointer may reach a base class's by a standard conversion.
         return 3 if p.rstrip("*") in _CPP_ARITHMETIC or a.rstrip("*") in _CPP_ARITHMETIC else None
     return 3
+
+
+def _is_known(type_name: str, known: frozenset[str]) -> bool:
+    held = type_name.rstrip("*")
+    return held in _CPP_ARITHMETIC or held in known
 
 
 def _cpp_fit(
@@ -260,19 +268,25 @@ def _compare(mine: _Fit, theirs: _Fit, p_mine: str, p_theirs: str) -> int | None
     if mine.viable != theirs.viable:
         return -1 if mine.viable else 1
     if mine.rank is None or theirs.rank is None:
-        # A type not judged, if it were the argument's too, would make the two
-        # members one signature; a deduced one may still become it.
-        if _spelled(mine) and not theirs.deduced:
-            return -1
-        if _spelled(theirs) and not mine.deduced:
-            return 1
-        if _canonical(p_mine.rstrip("&")) != _canonical(p_theirs.rstrip("&")):
-            return None
+        verdict = _compare_unjudged(mine, theirs, p_mine, p_theirs)
+        if verdict != 0:
+            return verdict
     elif mine.rank != theirs.rank:
         return -1 if mine.rank < theirs.rank else 1
     if mine.binding is None or theirs.binding is None:
         return 0 if _reference(p_mine) == _reference(p_theirs) else None
     return (mine.binding > theirs.binding) - (mine.binding < theirs.binding)
+
+
+def _compare_unjudged(mine: _Fit, theirs: _Fit, p_mine: str, p_theirs: str) -> int | None:
+    """``_compare`` where a type is not judged: 0 sends it on to the binding."""
+    # A type not judged, if it were the argument's too, would make the two
+    # members one signature; a deduced one may still become it.
+    if _spelled(mine) and not theirs.deduced:
+        return -1
+    if _spelled(theirs) and not mine.deduced:
+        return 1
+    return 0 if _canonical(p_mine.rstrip("&")) == _canonical(p_theirs.rstrip("&")) else None
 
 
 def _spelled(fit: _Fit) -> bool:
@@ -416,25 +430,12 @@ class CppOverloadTypesMixin:
             return set(cache[key])
         text = self._cpp_scope_text(path, owner_id, body)
         signature_end = text.find("{") if body else 0
-        found = set()
-        for pattern in (_DECLARED, _LATER_DECLARED):
-            parameter = pattern is _DECLARED
-            for match in re.finditer(pattern.format(name=re.escape(name)), text):
-                head = match.group("type").split()[0]
-                if head in _NOT_TYPES:
-                    unread = head == "auto"
-                elif (body or match.group("closer") != "(") and _opens_declaration(
-                    text, match, signature_end, parameter
-                ):
-                    erased = erased_type(f"{match.group('type')}{match.group('marks')} {name}")
-                    found.add(erased + ("*" if match.group("closer") == "[" else ""))
-                    continue
-                else:
-                    unread = (
-                        body and parameter and text[: match.start()].rstrip()[-1:] in ("(", ",")
-                    )
-                if unread:
-                    found.add(_UNREAD)
+        found = {
+            spelling
+            for pattern in (_DECLARED, _LATER_DECLARED)
+            for match in re.finditer(pattern.format(name=re.escape(name)), text)
+            if (spelling := _spelling(text, match, name, body, pattern is _DECLARED, signature_end))
+        }
         if body and re.search(_BINDING.format(name=re.escape(name)), text):
             found.add(_UNREAD)
         cache[key] = frozenset(found)
@@ -495,6 +496,22 @@ def _named(erased: str) -> str | None:
     if not erased or erased == _UNREAD or erased.split("_")[0] in _NOT_TYPES:
         return None
     return erased.rstrip("&") + "&"
+
+
+def _spelling(
+    text: str, match: re.Match[str], name: str, body: bool, parameter: bool, signature_end: int
+) -> str | None:
+    """The erased type *match* declares *name* with, ``_UNREAD``, or None when it declares nothing."""
+    head = match.group("type").split()[0]
+    if head in _NOT_TYPES:
+        return _UNREAD if head == "auto" else None
+    closer = match.group("closer")
+    if (body or closer != "(") and _opens_declaration(text, match, signature_end, parameter):
+        erased = erased_type(f"{match.group('type')}{match.group('marks')} {name}")
+        return erased + ("*" if closer == "[" else "")
+    # A lambda or ``catch`` parameter in the body: declared, with its type not read.
+    opened = text[: match.start()].rstrip()[-1:] in ("(", ",")
+    return _UNREAD if body and parameter and opened else None
 
 
 def _opens_declaration(

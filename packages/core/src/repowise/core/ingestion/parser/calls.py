@@ -460,7 +460,6 @@ def _call_from_match(
         and _java_object_is_unnamed(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
-    explicit = language == "cpp" and _cpp_explicit_template_call(site_node)
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
@@ -469,9 +468,8 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        # Explicit template arguments choose among overloads; argument types do not apply.
-        argument_types=None if explicit else _argument_literal_types(arguments, src, language),
-        argument_names=None if explicit else _argument_names(arguments, src),
+        argument_types=_argument_literal_types(arguments, src, language),
+        argument_names=_argument_names(arguments, src),
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else perl_scope,
         edge_type=(
             "references" if site_node.type in config.reference_call_node_types else "calls"
@@ -522,10 +520,14 @@ def _call_arguments(
     """A call's argument expressions for overload reading, and how many it passes.
 
     A Kotlin infix call's argument capture is its right operand, the one argument.
+    A C++ call written with template arguments (``f<int>(x)``) names its member
+    by them, so its arguments are not read.
     """
     if language == "kotlin" and site_node.type == "infix_expression":
         return arg_nodes, 1
     count = _count_arguments(arg_nodes[0]) if arg_nodes else None
+    if language == "cpp" and _cpp_explicit_template_call(site_node):
+        return [], count
     return _overload_arguments(language, arg_nodes), count
 
 
