@@ -872,53 +872,33 @@ class _RepowiseMCP(FastMCP):
         from repowise.server.mcp_server import _warmup
 
         _warmup.call_started()
+        principal = self._request_principal()
+        if principal is not None and _state._registry is not None:
+            # Repo checks read ids synchronously; a shared store's are read
+            # here. Unreadable, an id stays unknown and its check refuses.
+            try:
+                await _state._registry.ensure_repo_ids()
+            except (OSError, OperationalError):
+                _log.warning("repowise MCP: could not read repository ids", exc_info=True)
         binding = None
         # Only a repo-less call reads the binding; an explicit repo is auth-checked itself.
         if _state._registry is not None and not arguments.get("repo"):
             with contextlib.suppress(LookupError):  # no request in flight
-                binding = await self._caller_binding()
+                binding = await _caller_repo.caller_binding(
+                    self._mcp_server.request_context, _state._registry, _readable(principal)
+                )
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
         try:
-            return await self._authorized_call(name, arguments)
+            return await self._authorized_call(principal, name, arguments)
         finally:
             _caller_repo.unbind(tokens)
 
-    async def _caller_binding(self) -> _caller_repo.Binding:
-        from repowise.server.auth import authorize_repo, checks_repo_access
-
-        registry = _state._registry
-        principal = self._request_principal()
-        readable = None
-        if principal is not None and checks_repo_access(principal):
-            await self._read_repo_ids()
-
-            # Checked here, whatever the tool, so a ?repo= the credential may not
-            # read is refused like an unknown one even by list_repos.
-            def readable(alias: str) -> bool:
-                return authorize_repo(principal, (registry.repo_id(alias), alias))
-
-        return await _caller_repo.caller_binding(
-            self._mcp_server.request_context, registry, readable
-        )
-
-    async def _read_repo_ids(self) -> None:
-        # Repo checks read ids synchronously; a shared store's are read
-        # here. Unreadable, an id stays unknown and its check refuses.
-        try:
-            await _state._registry.ensure_repo_ids()
-        except (OSError, OperationalError):
-            _log.warning("repowise MCP: could not read repository ids", exc_info=True)
-
-    async def _authorized_call(self, name: str, arguments: dict[str, Any]):
-        principal = self._request_principal()
+    async def _authorized_call(self, principal: Any, name: str, arguments: dict[str, Any]):
         if principal is not None:
             from mcp.server.fastmcp.exceptions import ToolError
 
             from repowise.server.mcp_server._http_auth import call_denial
-
-            if _state._registry is not None:
-                await self._read_repo_ids()
 
             denial = call_denial(principal, name, arguments)
             if denial is not None:
@@ -930,6 +910,21 @@ class _RepowiseMCP(FastMCP):
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)
+
+
+
+def _readable(principal: Any) -> Callable[[str], bool] | None:
+    """Whether a repo-checked *principal* may read an alias, else None (no check).
+
+    The caller's binding applies it whatever the tool, so even list_repos, which
+    skips the repo check, cannot tell which repos a refused ?repo= or root names.
+    """
+    from repowise.server.auth import authorize_repo, checks_repo_access
+
+    if principal is None or not checks_repo_access(principal):
+        return None
+    registry = _state._registry
+    return lambda alias: authorize_repo(principal, (registry.repo_id(alias), alias))
 
 
 mcp = _RepowiseMCP(

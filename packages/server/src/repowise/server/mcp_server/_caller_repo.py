@@ -82,8 +82,9 @@ async def caller_binding(
 ) -> Binding:
     """The binding for the tool call in *request_context*.
 
-    Raises ``ToolError`` for a ``?repo=`` that names no member, or one the
-    caller may not read when *readable* is given: a server URL mistake must not
+    *readable*, when given, says whether the caller may read an alias; a root
+    in a repo it may not read is skipped. Raises ``ToolError`` for a ``?repo=``
+    that names no member, or one it may not read: a server URL mistake must not
     quietly answer about another repo.
     """
     from mcp.server.fastmcp.exceptions import ToolError  # lazy: _meta imports this module
@@ -117,7 +118,9 @@ async def caller_binding(
     cached = _session_bindings.get(session)
     if cached is not None and cached[0] == generation:
         return cached[1]
-    binding, settled = await _roots_binding(session, request_context.request_id, registry, shared)
+    binding, settled = await _roots_binding(
+        session, request_context.request_id, registry, shared, readable
+    )
     # Stored under the generation it started in, so a change during the ask still misses.
     # A failed ask is not stored: the next call asks again.
     if settled:
@@ -126,7 +129,11 @@ async def caller_binding(
 
 
 async def _roots_binding(
-    session: Any, request_id: Any, registry: Any, shared: bool
+    session: Any,
+    request_id: Any,
+    registry: Any,
+    shared: bool,
+    readable: Callable[[str], bool] | None = None,
 ) -> tuple[Binding, bool]:
     """The binding the client's roots name, and False when the client did not answer."""
     from mcp.shared.message import ServerMessageMetadata
@@ -162,10 +169,10 @@ async def _roots_binding(
         # c%3A, which Windows' url2pathname only reads as a drive undecoded.
         uri_path = urlparse(str(root.uri)).path.replace("%3A", ":").replace("%3a", ":")
         matched = registry.match_checkout(url2pathname(uri_path))
-        if matched is not None:
+        if matched is not None and (readable is None or readable(matched[0])):
             members.setdefault(matched[0], matched[1])
     if not members:
-        return fallback("no client root is inside a workspace repo"), True
+        return fallback("no client root is inside a workspace repo you can read"), True
     alias, match = next(iter(members.items()))
     reason = None
     if shared and len(members) > 1:

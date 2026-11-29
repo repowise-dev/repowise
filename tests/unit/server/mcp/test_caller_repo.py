@@ -85,14 +85,14 @@ async def test_a_windows_drive_root_is_read(uri, monkeypatch):
 
 async def test_a_root_at_the_workspace_root_is_not_a_member(registry, tmp_path):
     binding = await _caller_repo.caller_binding(_context(_Session([tmp_path])), registry)
-    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo")
+    assert binding == _caller_repo.Binding(None, reason="no client root is inside a workspace repo you can read")
 
 
 @pytest.mark.parametrize(
     ("session", "reason", "asks"),
     [
         (_Session(capable=False), "the client declares no MCP roots", 0),
-        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo", 1),
+        (_Session(["file:///nowhere/at/all"]), "no client root is inside a workspace repo you can read", 1),
         # A failed ask is not cached: the next call asks again.
         (_Session(fail="error"), "the client did not answer roots/list", 2),
         (_Session(fail="hang"), "the client did not answer roots/list", 2),
@@ -237,6 +237,25 @@ async def test_a_scoped_credential_cannot_tell_an_unknown_url_repo_apart(
     assert not (await served(tool, [], http={"repo": "backend"})).isError
 
 
+@pytest.mark.parametrize(
+    ("roots", "note"),
+    [(["frontend", "backend"], None), (["frontend"], "no client root is inside a workspace repo")],
+)
+async def test_a_root_the_credential_may_not_read_is_skipped(
+    served, tmp_path, monkeypatch, roots, note
+):
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server._server import _RepowiseMCP
+
+    principal = Principal("token:t", "token", frozenset({"backend"}), None)
+    monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
+    reply = await served("get_overview", [tmp_path / r for r in roots], http={})
+    assert "outside this credential's scope" not in reply.content[0].text, reply.content
+    assert note in _meta(reply).get("default_repo_note", "") if note else (
+        "default_repo_note" not in _meta(reply)
+    )
+
+
 async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
     reply = await served("get_overview", [], {"repo": "backend"}, http={"repo": "nope"})
     refusal = "Fix the server URL's ?repo="
@@ -244,18 +263,17 @@ async def test_an_explicit_repo_answers_despite_a_bad_url_repo(served):
     assert refusal in (await served("get_overview", [], http={"repo": "nope"})).content[0].text
 
 
-@pytest.mark.parametrize(("scope", "denied"), [("backend", True), ("frontend", False)])
 async def test_a_scoped_credential_is_checked_against_the_callers_repo(
-    served, tmp_path, monkeypatch, scope, denied
+    served, tmp_path, monkeypatch
 ):
     from repowise.server.auth import Principal
     from repowise.server.mcp_server._server import _RepowiseMCP
 
-    principal = Principal("token:t", "token", frozenset({scope}), None)
+    # Checked against the default (backend), this call would be refused.
+    principal = Principal("token:t", "token", frozenset({"frontend"}), None)
     monkeypatch.setattr(_RepowiseMCP, "_request_principal", lambda self: principal)
     reply = await served("get_overview", [tmp_path / "frontend"])
-    refused = "outside this credential's scope" in reply.content[0].text
-    assert refused is denied, reply.content
+    assert "outside this credential's scope" not in reply.content[0].text, reply.content
 
 
 def _meta(reply) -> dict:
