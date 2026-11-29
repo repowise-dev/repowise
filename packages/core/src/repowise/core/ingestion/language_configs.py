@@ -303,6 +303,9 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         parent_extraction="nesting",
         parent_class_types=frozenset({"class_specifier", "struct_specifier"}),
         declaration_node_types=frozenset({"declaration", "function_declarator"}),
+        construction_call_node_types=frozenset(
+            {"new_expression", "compound_literal_expression", "init_declarator"}
+        ),
     ),
     "c": LanguageConfig(
         symbol_node_types={

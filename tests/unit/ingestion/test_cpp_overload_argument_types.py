@@ -204,7 +204,8 @@ class TestTemplatesAndReferences:
         )
         edges = _edges(tmp_path, {"array.h": array})
         assert _callees(edges, "array.h::Fill") == {"Array::push_back#1(T&)"}
-        assert _callees(edges, "array.h::Grow") == {"Array::push_back#1(T&&)"}
+        # ``Item{}`` is itself a construction of a class with no constructor.
+        assert _callees(edges, "array.h::Grow") == {"Array::push_back#1(T&&)", "Item"}
         assert _callees(edges, "array.h::Hand") == {"Array::push_back#1(T&&)"}
 
     def test_a_call_may_return_a_reference_and_is_not_ranked(self, tmp_path: Path) -> None:

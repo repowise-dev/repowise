@@ -277,3 +277,189 @@ def test_a_class_without_constructors_is_named_by_its_class_node(tmp_path: Path)
     assert _callees_of(graph, "use.cc::Fresh") == {"cfg.h::Config"}
     assert _callees_of(graph, "use.cc::Jobs") == {"cfg.h::Config"}
     assert _callee_lines(graph, "use.cc::Nested") == {("struct", 6)}
+
+
+_LOCK = """#pragma once
+namespace db {
+class Mutex {};
+class Lock {
+ public:
+  explicit Lock(Mutex* mu) : mu_(mu) {}
+  Lock(Mutex* mu, int tries) : mu_(mu) {}
+  Mutex* mu_;
+};
+struct Range {
+  int lo;
+  int hi;
+};
+template <typename T>
+struct Box {
+  explicit Box(T v) : v_(v) {}
+  T v_;
+};
+using Guard = Lock;
+}
+"""
+
+
+def test_new_expressions_bind_the_constructor_that_fits(tmp_path: Path) -> None:
+    (tmp_path / "lock.h").write_text(_LOCK)
+    (tmp_path / "use.cc").write_text(
+        '#include "lock.h"\n'
+        "void One(db::Mutex* m) { auto* l = new db::Lock(m); }\n"
+        "void Two(db::Mutex* m) { auto* l = new db::Lock{m, 3}; }\n"
+        "void Three(db::Mutex* m) { auto* l = new db::Lock(m, 1, 2); }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::One") == {("method", 6)}
+    assert _callee_lines(graph, "use.cc::Two") == {("method", 7)}
+    # No constructor takes three arguments.
+    assert _callees_of(graph, "use.cc::Three") == set()
+
+
+def test_variable_declarations_bind_the_constructor_that_fits(tmp_path: Path) -> None:
+    (tmp_path / "lock.h").write_text(_LOCK)
+    (tmp_path / "use.cc").write_text(
+        '#include "lock.h"\n'
+        "namespace db {\n"
+        "Mutex mu;\n"
+        "void Paren() { Lock l(&mu); }\n"
+        "void Brace() { const Lock l{&mu, 2}; }\n"
+        "void Both() { Lock a(&mu), b(&mu, 4); }\n"
+        "void Declares() { Lock l(); }\n"
+        "void Pointer(Lock* other) { Lock* p(other); }\n"
+        "}\n"
+    )
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Paren") == {("method", 6)}
+    assert _callee_lines(graph, "use.cc::Brace") == {("method", 7)}
+    assert _callee_lines(graph, "use.cc::Both") == {("method", 6), ("method", 7)}
+    # ``Lock l();`` declares a function, and ``Lock* p(x)`` copies a pointer.
+    assert _callees_of(graph, "use.cc::Declares") == set()
+    assert _callees_of(graph, "use.cc::Pointer") == set()
+
+
+def test_brace_construction_of_an_aggregate_names_its_class(tmp_path: Path) -> None:
+    (tmp_path / "lock.h").write_text(_LOCK)
+    (tmp_path / "use.cc").write_text(
+        '#include "lock.h"\n'
+        "int Span() { auto r = db::Range{1, 2}; return r.hi; }\n"
+        "int Local() { db::Range r{1, 2}; return r.lo; }\n"
+        "void Temp(db::Mutex* m) { auto l = db::Lock{m}; }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Span") == {("struct", 10)}
+    assert _callee_lines(graph, "use.cc::Local") == {("struct", 10)}
+    assert _callee_lines(graph, "use.cc::Temp") == {("method", 6)}
+
+
+def test_templates_builtins_auto_and_aliases_draw_no_construction_edge(tmp_path: Path) -> None:
+    (tmp_path / "lock.h").write_text(_LOCK)
+    (tmp_path / "use.cc").write_text(
+        '#include "lock.h"\n'
+        "namespace db {\n"
+        "void Tmpl() { Box<int> b(1); auto* p = new Box<int>(2); }\n"
+        "void Builtin() { int i(3); unsigned u{4}; }\n"
+        "void Deduced(Mutex* m) { auto l(m); }\n"
+        "void Aliased(Mutex* m) { Guard g(m); }\n"
+        "}\n"
+    )
+    graph = _build(tmp_path)
+    for fn in ("Tmpl", "Builtin", "Deduced", "Aliased"):
+        assert _callees_of(graph, f"use.cc::{fn}") == set(), fn
+
+
+def test_a_declaration_whose_type_names_a_function_draws_no_edge(tmp_path: Path) -> None:
+    # Only a class or its constructor is built; a same-named function never runs.
+    (tmp_path / "use.cc").write_text(
+        "int Widget(int v) { return v; }\ntypedef int Widget_t;\nvoid Use() { Widget w(3); }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Use") == set()
+
+
+def test_a_construction_tie_draws_no_edge(tmp_path: Path) -> None:
+    # The argument's type is unknown, so three one-argument constructors stay tied.
+    (tmp_path / "piece.h").write_text(_PIECE)
+    (tmp_path / "use.cc").write_text(
+        '#include "piece.h"\nvoid Use() { Piece a(Next()); Piece* b = new Piece{Next()}; }\n'
+    )
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Use") == set()
+
+
+def test_a_typed_argument_breaks_a_construction_tie(tmp_path: Path) -> None:
+    (tmp_path / "piece.h").write_text(_PIECE)
+    (tmp_path / "use.cc").write_text(
+        '#include "piece.h"\nvoid Use(const char* p) { Piece a(p); Piece* b = new Piece{p}; }\n'
+    )
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 6)}
+
+
+def test_a_deleted_or_private_copy_constructor_is_no_rival_outside_its_class(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "lock.h").write_text(
+        "#pragma once\n"
+        "class Mutex {};\n"
+        "class Lock {\n"
+        " public:\n"
+        "  explicit Lock(Mutex* mu) : mu_(mu) {}\n"
+        "  Lock(Lock&&) = delete;\n"
+        "  static Lock* Again() { return new Lock(Pick()); }\n"
+        " private:\n"
+        "  Lock(const Lock&);\n"
+        "  Mutex* mu_;\n"
+        "};\n"
+    )
+    (tmp_path / "use.cc").write_text(
+        '#include "lock.h"\n'
+        "Mutex mu;\n"
+        "void Guard() { Lock l(&mu); }\n"
+        "Lock* Make() { return new Lock(&mu); }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Guard") == {("method", 5)}
+    assert _callee_lines(graph, "use.cc::Make") == {("method", 5)}
+    # A member may run the private copy constructor: with an untyped argument, a tie.
+    assert _callees_of(graph, "lock.h::Lock::Again") == set()
+
+
+def test_a_neighbours_delete_on_the_same_line_leaves_a_constructor_live(tmp_path: Path) -> None:
+    (tmp_path / "d.h").write_text(
+        "#pragma once\nstruct D {\n  D(int) {} D(const D&) = delete;\n  D& operator=(const D&) = delete;\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "d.h"\nvoid Use() { D d(1); }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 3)}
+
+
+def test_a_class_with_a_friend_keeps_its_private_constructors(tmp_path: Path) -> None:
+    # The friend may build the private one, which fits the count exactly.
+    (tmp_path / "f.h").write_text(
+        "#pragma once\nclass F {\n  F(long v) {}\n  friend void Make();\n"
+        " public:\n  F(int a, int b = 0) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "f.h"\nvoid Make() { F f(1L); }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Make") == {("method", 3)}
+
+
+def test_overload_narrowing_never_returns_to_a_deleted_constructor(tmp_path: Path) -> None:
+    # Exact arity would pick the deleted copy; the defaulted constructor is what runs.
+    (tmp_path / "t.h").write_text(
+        "#pragma once\nstruct T {\n  T(const T&) = delete;\n  T(int a, int b = 0) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "t.h"\nvoid Use() { T t{1}; }\n')
+    graph = _build(tmp_path)
+    assert _callee_lines(graph, "use.cc::Use") == {("method", 4)}
+
+
+def test_array_new_with_an_initializer_is_not_one_construction(tmp_path: Path) -> None:
+    (tmp_path / "t.h").write_text(
+        "#pragma once\nstruct T {\n  T() {}\n  T(int a) {}\n  T(int a, int b) {}\n};\n"
+    )
+    (tmp_path / "use.cc").write_text('#include "t.h"\nvoid Use() { auto* p = new T[3]{1, 2}; }\n')
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "use.cc::Use") == set()

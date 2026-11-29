@@ -622,7 +622,8 @@ def _count_arguments(arg_node: Node) -> int:
     if arg_node.type == "annotated_lambda":
         # Kotlin ``foo { .. }``: the lambda is the only argument.
         return 1
-    skip_types = frozenset({"(", ")", ",", "[", "]"})
+    # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
+    skip_types = frozenset({"(", ")", ",", "[", "]", "{", "}"})
     listed = sum(
         1
         for child in arg_node.children
@@ -676,7 +677,7 @@ def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
         return _kotlin_positional_arguments(arg_nodes)
     if language not in ("java", "apex", "csharp", "cpp") or not arg_nodes:
         return []
-    skip_types = frozenset({"(", ")", ","})
+    skip_types = frozenset({"(", ")", ",", "{", "}"})
     arguments = [
         c for c in arg_nodes[0].children if c.type not in skip_types and "comment" not in c.type
     ]

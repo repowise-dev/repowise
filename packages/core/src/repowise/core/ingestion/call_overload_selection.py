@@ -1064,6 +1064,11 @@ class OverloadSelectionMixin:
         call = self._csharp_receiver_filled(rep, call)
         target = self._overload_target(rep, call.argument_count, call.argument_types)
         target = self._const_twin_target(target, resolved.caller_id, call)
+        if target != resolved.callee_id and not self._cpp_runnable_constructors(
+            ((target, None),), resolved.caller_id
+        ):
+            # A C++ construction already chose past a constructor it can never run.
+            return resolved
         if target == resolved.caller_id and not self._picks_itself(rep, target, call):
             return None
         return resolved if target == resolved.callee_id else replace(resolved, callee_id=target)

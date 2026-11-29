@@ -1703,7 +1703,10 @@ class LanguageStrategiesMixin:
         that name.
         """
         name = call.target_name
+        # A C++ construction never names a C# type, even in a repo holding both.
         if call.receiver_name or name not in self._csharp_type_names:
+            return None
+        if self._language_of(file_path) in ("c", "cpp"):
             return None
         arity = self._constructed_arity(file_path, call)
         found = None if arity is None else self._csharp_type_in_scope(file_path, name, arity)
