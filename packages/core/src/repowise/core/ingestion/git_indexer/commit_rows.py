@@ -93,9 +93,8 @@ def build_commit_rows(
     # Lazy import keeps the module-load graph acyclic (change_risk imports
     # git_indexer._constants) and matches the codebase's hot-path import style.
     from ...analysis.change_risk import features_from_file_changes, score_change
-    from ...analysis.git_cli import path_filter
 
-    counts = path_filter(exclude_patterns=exclude_patterns) if exclude_patterns else None
+    scored_changes = _risk_counted(exclude_patterns)
 
     # Author experience: cumulative prior-commit count over THIS batch only.
     # On the full index that batch is the whole window, so the count lands
@@ -108,9 +107,7 @@ def build_commit_rows(
     for c in parsed_commits:
         sha = c["sha"]
         subject = (c.get("subject") or "")[:_MAX_SUBJECT_LEN]
-        changes = c.get("changes") or []
-        if counts is not None:
-            changes = [ch for ch in changes if counts(ch[0] or "")]
+        changes = scored_changes(c.get("changes") or [])
         exp = exp_by_sha.get(sha, 0)
         feats = features_from_file_changes(
             changes,
@@ -179,6 +176,16 @@ def _file_rows_for(sha: str, changes: list) -> list[dict]:
             }
         )
     return rows
+
+
+def _risk_counted(exclude_patterns: tuple[str, ...]) -> Any:
+    """``changes -> the changes a score counts``, through the live score's path rule."""
+    if not exclude_patterns:
+        return lambda changes: changes
+    from ...analysis.git_cli import path_filter
+
+    counts = path_filter(exclude_patterns=exclude_patterns)
+    return lambda changes: [ch for ch in changes if counts(ch[0] or "")]
 
 
 def build_commit_file_rows(parsed_commits: list[dict], path_prefix: str = "") -> list[dict]:
