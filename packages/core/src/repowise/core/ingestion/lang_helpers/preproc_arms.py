@@ -22,7 +22,9 @@ other arms, and leaves every byte offset and line number where it was.
 Only a group with a second arm to choose from and an arm whose braces do not
 net to zero is touched, plus, in C++, a one-arm group that splits one
 construct: its code does not end a declaration or statement (``;``, ``{``,
-``}`` or a label's ``:``). There the directive sits inside a class head
+``}`` or a label's ``:``), or it starts with the ``else`` of an ``if`` opened
+before the group (``if (a) f();`` / ``#ifdef X`` / ``else if (b) g();`` /
+``#endif``). There the directive sits inside an ``if`` / ``else`` chain, a class head
 (``class`` / ``#ifndef X`` / ``EXPORT alignas(16)`` / ``#endif`` / ``Body``), a
 constructor's initializer list, or between an attribute and its member, and
 the grammar, which places a directive only between whole declarations, loses
@@ -64,6 +66,9 @@ _GROUP_OPEN_RE = re.compile(rb"^[ \t]*#[ \t]*if", re.MULTILINE)
 # one piece of a concatenation the grammar already reads across directives.
 _CONSTRUCT_ENDS = frozenset(b';{}:"')
 _MACRO_ONLY_RE = re.compile(rb"[ \t]*[A-Z][A-Z0-9_]*(?:\(.*\))?")
+# An arm whose code opens on ``else`` continues an ``if`` from before the group.
+# A UTF-8 byte continues an identifier (``elseé``), so ``\b`` alone is not enough.
+_ELSE_HEAD_RE = re.compile(rb"\s*else(?![\w\x80-\xff])")
 
 # One preprocessor logical line: continuation lines, a complete ``/* */``
 # comment and string literals stay inside it, so a brace in ``#define X {`` or
@@ -127,7 +132,7 @@ class _Arm:
     body_end: int = 0
     delta: int = 0  # braces opened minus closed, nested groups included
     code_mark: int = 0  # the scan's code count when the arm opened
-    splits: bool = False  # its code ends inside a construct
+    splits: bool = False  # its code starts or ends inside a construct
 
 
 @dataclass
@@ -162,6 +167,8 @@ class _GroupScan:
         if self.split_constructs:
             gap = self.source[self.pos : match.start()].rstrip()
             if gap:
+                if _ELSE_HEAD_RE.match(gap):
+                    self._else_opens_arms()
                 self.code(self.pos + len(gap) - 1)
             self.pos = match.end()
         brace = match["brace"]
@@ -172,6 +179,12 @@ class _GroupScan:
             self.directive(match["dir"], *match.span("dir"))
         elif not match["skip"].startswith(b"/"):
             self.code(match.end() - 1)  # a string or character literal
+
+    def _else_opens_arms(self) -> None:
+        """Mark every open arm with no code yet: each one opens on this ``else``."""
+        for group in self.stack:
+            arm = group.arms[-1]
+            arm.splits = arm.splits or self.code_count == arm.code_mark
 
     def code(self, at: int) -> None:
         self.code_count += 1
@@ -209,13 +222,17 @@ class _GroupScan:
             at = self.last_code
             line = self.source[self.source.rfind(b"\n", 0, at) + 1 : at + 1]
             open_end = self.source[at] not in _CONSTRUCT_ENDS
-            arm.splits = open_end and _MACRO_ONLY_RE.fullmatch(line) is None
+            arm.splits = arm.splits or (open_end and _MACRO_ONLY_RE.fullmatch(line) is None)
 
     def _settle(self, group: _Group) -> None:
         arms = self._drop_csharp_dead_arms(group.arms) if self.csharp else group.arms
         unbalanced = len(arms) > 1 and any(arm.delta for arm in arms)
         # A split with a rival arm stays: keeping one arm could drop the live one.
-        if unbalanced or (len(arms) == 1 and arms[0].splits):
+        if len(arms) == 1 and arms[0].splits and _DEAD_ARM_RE.match(arms[0].head):
+            # ``#if 0`` around a split: the code never compiles, so it goes too.
+            self._drop_all_but(group, None)
+            contribution = 0
+        elif unbalanced or (len(arms) == 1 and arms[0].splits):
             keep = next((arm for arm in arms if not _DEAD_ARM_RE.match(arm.head)), arms[0])
             self._drop_all_but(group, keep)
             contribution = keep.delta
@@ -233,7 +250,7 @@ class _GroupScan:
                 live.append(arm)
         return live
 
-    def _drop_all_but(self, group: _Group, keep: _Arm) -> None:
+    def _drop_all_but(self, group: _Group, keep: _Arm | None) -> None:
         self.blank.extend(group.directives)
         for arm in group.arms:
             if arm is not keep:
