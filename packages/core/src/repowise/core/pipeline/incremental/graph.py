@@ -538,6 +538,22 @@ def _include_reach_verdict(graph_builder: Any, seed_edges: Any, scope: Any) -> A
         return ReachVerdict(f"include reach check failed: {exc}")
 
 
+def _next_graph_attempt(
+    verdict: Any, widen: frozenset[str], log: LogFn
+) -> tuple[str | None, frozenset[str]] | None:
+    """``(refusal, widen)`` for the next build after *verdict*, or ``None`` when done.
+
+    A moved include reach is answered by one wider patch, else a full build.
+    """
+    if verdict is None or (verdict.refusal is None and not verdict.widen):
+        return None
+    if verdict.refusal is None and not widen:
+        count = len(verdict.widen)
+        log(f"Re-patching with {count} file(s) that resolve into a file whose includes moved")
+        return None, verdict.widen
+    return verdict.refusal or "include reach moved again after widening the patch", widen
+
+
 def _traverse_repo(
     repo_path: Any,
     exclude_patterns: list[str],
@@ -864,14 +880,10 @@ pass reads the sources.
             refusal=refusal,
             widen=widen,
         )
-        # A moved include reach is answered by one wider patch, else a full build.
-        if verdict is None or (verdict.refusal is None and not verdict.widen):
+        retry = _next_graph_attempt(verdict, widen, log)
+        if retry is None:
             break
-        if verdict.refusal is None and not widen:
-            widen = verdict.widen
-            log(f"Re-patching with {len(widen)} file(s) that resolve into a file whose includes moved")
-        else:
-            refusal = verdict.refusal or "include reach moved again after widening the patch"
+        refusal, widen = retry
     skipped = len(file_infos) - len(fi_and_bytes) + unparsed
     if not read_only and cache_resolutions:
         from .resolution_cache import save_resolutions
