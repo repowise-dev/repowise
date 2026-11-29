@@ -194,12 +194,66 @@ def test_a_size_finding_starts_at_the_best_stored_extraction() -> None:
     assert item.action.steps[0].line == 22
 
 
-def test_without_an_extraction_it_starts_at_the_deepest_block() -> None:
-    item = _queue([_finding()]).lead
-    assert item.action.steps[0].text == (
-        "Start with lines 20-30, where it nests 4 deep: return early or move it into a helper"
-    )
-    assert (item.action.steps[0].file_path, item.action.steps[0].line) == ("src/core.py", 20)
+def test_without_a_plan_a_size_finding_shows_its_place_and_no_step() -> None:
+    queue = _queue([_finding()])
+    item = queue.lead
+    assert item is not None and queue.totals.excluded["no_concrete_step"] == 0
+    assert item.action.steps == () and item.action.steps_total == 0
+    assert item.target.file_path == "src/core.py"
+    assert any(f.label == "size" and "CCN 14" in f.value for f in item.facts)
+    assert "first_step" not in item.compact()
+
+
+def test_a_plan_that_removes_too_little_is_no_step() -> None:
+    # CCN 60: the bar is min(10% of 60, 5) = 5 decisions.
+    finding = _finding(ccn=60, nloc=200)
+    for removed, shown in ((4, False), (5, True)):
+        item = _queue([finding], plans=[_extraction(22, 34, removed)]).lead
+        assert bool(item.action.steps) is shown
+        assert bool(item.source.plan_ids) is shown
+
+
+def test_a_small_function_needs_a_tenth_of_its_ccn() -> None:
+    # CCN 14: the bar is 1.4 decisions, under the 5-decision floor.
+    assert _queue([_finding()], plans=[_extraction(22, 34, 1)]).lead.action.steps == ()
+    assert _queue([_finding()], plans=[_extraction(22, 34, 2)]).lead.action.steps
+
+
+def test_a_weak_plan_does_not_lead_the_item() -> None:
+    item = _queue([_finding(ccn=60, nloc=200)], plans=[_extraction(22, 34, 4)]).lead
+    assert item.source.plan_ids == ()
+    assert item.next_call.arguments == {"targets": ["src/core.py"], "include": ["biomarkers"]}
+
+
+def test_a_plan_away_from_the_deepest_block_can_be_the_step() -> None:
+    assert _queue([_finding()], plans=[_extraction(40, 48, 6)]).lead.action.steps[0].line == 40
+
+
+def test_a_plan_on_a_same_named_function_elsewhere_is_not_the_step() -> None:
+    # run spans lines 10-60; a plan at 70-80 lifts from another `run`.
+    item = _queue([_finding()], plans=[_extraction(70, 80, 6)]).lead
+    assert item.action.steps == () and item.source.plan_ids == ()
+
+
+def test_the_step_is_the_best_plan_that_passes() -> None:
+    plans = [_extraction(40, 48, 1), _extraction(22, 34, 3)]
+    step = _queue([_finding()], plans=plans).lead.action.steps[0]
+    assert (step.line, step.text) == (22, "Extract lines 22-34 of run into total_rows(rows)")
+
+
+def test_a_staged_plan_is_judged_on_the_whole_split() -> None:
+    # ccn_removed of a staged plan is every stage's; CCN 60 needs 5.
+    staged = _extraction(40, 48, 5)
+    staged["plan"]["stages"] = [{"span": {"start": 40, "end": 48}},
+                                {"span": {"start": 18, "end": 25}}]
+    assert _queue([_finding(ccn=60, nloc=200)], plans=[staged]).lead.action.steps
+
+
+def test_a_weak_plan_still_makes_a_finding_a_candidate() -> None:
+    bare = _finding()
+    bare["details"] = {k: v for k, v in bare["details"].items() if k != "deepest_block"}
+    weak = _queue([bare], plans=[_extraction(40, 48, 1)])
+    assert weak.lead.action.steps == () and weak.totals.excluded["no_concrete_step"] == 0
 
 
 def test_a_size_finding_with_no_concrete_step_is_no_candidate() -> None:
@@ -534,11 +588,6 @@ def test_only_a_size_finding_is_titled_break_up() -> None:
     wide = {**_finding(ccn=12, nloc=40, max_nesting=8), "biomarker_type": "complex_conditional"}
     item = _queue([wide]).lead
     assert item.title == "Simplify the condition in run"
-
-
-def test_a_one_line_block_reads_as_one_line() -> None:
-    item = _queue([_finding(deepest_block={"start": 42, "end": 42})]).lead
-    assert item.action.steps[0].text.startswith("Start with line 42, where it nests 4 deep")
 
 
 # --- kinds the baseline raters found not worth doing -------------------------------

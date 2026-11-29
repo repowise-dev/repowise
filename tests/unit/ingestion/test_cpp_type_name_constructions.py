@@ -57,9 +57,19 @@ def test_one_argument_construction_binds_the_constructor_that_fits(tmp_path: Pat
 
 def test_a_tie_between_constructors_of_one_arity_draws_no_edge(tmp_path: Path) -> None:
     (tmp_path / "piece.h").write_text(_PIECE)
+    # A call's result is of unread type, so argument types leave the tie.
+    (tmp_path / "graph.cc").write_text(
+        "const char* Name();\nvoid Use() { Piece a = Piece(Name()); }\n"
+    )
+    graph = _build(tmp_path)
+    assert _callees_of(graph, "graph.cc::Use") - {"graph.cc::Name"} == set()
+
+
+def test_argument_types_break_a_constructor_tie(tmp_path: Path) -> None:
+    (tmp_path / "piece.h").write_text(_PIECE)
     (tmp_path / "graph.cc").write_text("void Use(const char* p) { Piece a = Piece(p); }\n")
     graph = _build(tmp_path)
-    assert _callees_of(graph, "graph.cc::Use") == set()
+    assert _callee_lines(graph, "graph.cc::Use") == {("method", 6)}
 
 
 def test_two_argument_construction_binds_the_constructor(tmp_path: Path) -> None:

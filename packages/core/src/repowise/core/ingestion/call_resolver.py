@@ -28,7 +28,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -42,6 +42,7 @@ from .call_barrel_forwarding import (  # noqa: F401
 from .call_cobol import CobolCallsMixin
 from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
+from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
 from .call_inheritance import (  # noqa: F401
     _EXTERNAL_PREFIX,
@@ -110,7 +111,7 @@ from .models import (
     symbol_id_language,
 )
 from .resolved_call import ResolvedCall
-from .resolvers.cpp import _SOURCE_TU_EXTS
+from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
 from .resolvers.jvm_workspace import classify_jvm_import
 from .return_types import (
     declared_return_type,
@@ -275,6 +276,9 @@ _RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "python"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
+# Links of one chain typed at once; a longer chain stops there rather than exhaust the stack.
+_CHAIN_DEPTH = 32
+
 _BOUND_CHAIN_LANGUAGES = frozenset({"java", "csharp", "typescript", "go", "apex"})
 
 
@@ -357,6 +361,7 @@ class CallResolver(
     LanguageStrategiesMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
+    CppOverloadTypesMixin,
     BarrelForwardingMixin,
     InheritanceMixin,
     CppClassScopeMixin,
@@ -535,6 +540,9 @@ class CallResolver(
         self._decl_to_def: dict[str, str] = {}
         # {file: every file it includes, transitively}, filled on demand.
         self._include_closure: dict[str, set[str]] = {}
+        # {C file: every file its written includes reach}; see ``_c_written_includes``.
+        self._c_include_closure: dict[str, set[str]] = {}
+        self._c_macro_files: dict[str, list[str]] | None = None
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -574,12 +582,13 @@ class CallResolver(
         # {file: {(line, receiver, target): the call it is chained onto}}, and
         # the chain links being typed right now, which a cycle would revisit.
         self._chained_sites: dict[str, dict[tuple[int, str | None, str], CallReceiver]] = {}
-        self._chain_links_in_flight: set[tuple[str, int, str | None, str]] = set()
+        self._chain_links_in_flight: set[tuple[str, int, int, str | None, str]] = set()
         # Each chain link's resolved inner call, for the file being resolved: a
         # self-typed hop walks back down its chain, which would otherwise
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
+        self._cpp_source_bytes: dict[str, bytes] = {}
         self._unindexed_extensions: frozenset[str] | None = None
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
@@ -1502,7 +1511,7 @@ class CallResolver(
         if found is None and language == "csharp":
             return self._csharp_chain_member(file_path, call, caller_id, type_name)
         if language == "cpp" and not _admitted_cpp_chain(type_name, call.target_name):
-            return self._cpp_typed_chain(call, caller_id, type_name, found)
+            return self._cpp_typed_chain(file_path, call, caller_id, type_name, found, inner_callee)
         if found is None or (found[1] == "global" and language in _BOUND_CHAIN_LANGUAGES):
             return self._chain_refusal_is_proven(language, type_name, from_table), None
 
@@ -1649,11 +1658,12 @@ class CallResolver(
         language: str,
     ) -> ResolvedCall | None:
         """The inner call of a chain resolved, in any language; None inside a cycle."""
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         memo_key = (*link, inner.argument_count, caller_id)
         if memo_key in self._chain_inner_resolved:
             return self._chain_inner_resolved[memo_key]
-        if link in self._chain_links_in_flight:
+        # Two links on a line share a name, so the key keeps the outer call's position.
+        if link in self._chain_links_in_flight or len(self._chain_links_in_flight) >= _CHAIN_DEPTH:
             self._chain_cycle_hits += 1
             return None
         return self._resolve_chain_link(file_path, call, inner, caller_id, language)
@@ -1703,7 +1713,7 @@ class CallResolver(
         """Resolve a chain's inner call, remembered unless a cycle cut it short."""
         matched = self._nested_receiver_site(file_path, call, inner, language)
         nested = matched.receiver_call if matched is not None else None
-        link = (file_path, call.line, inner.receiver_name, inner.target_name)
+        link = (file_path, call.line, call.start_byte, inner.receiver_name, inner.target_name)
         inner_call = CallSite(
             target_name=inner.target_name,
             receiver_name=inner.receiver_name,
@@ -1712,6 +1722,8 @@ class CallResolver(
             argument_count=inner.argument_count,
             receiver_call=nested,
             start_byte=matched.start_byte if matched is not None else call.start_byte,
+            # A receiver keeps no qualifier, so ``T::make().m()`` reads it off the link's own site.
+            scope_name=matched.scope_name if matched is not None else None,
         )
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
@@ -1719,6 +1731,8 @@ class CallResolver(
             resolved = self._resolve_one(file_path, inner_call)
         finally:
             self._chain_links_in_flight.discard(link)
+        if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):
+            resolved = None
         if self._chain_cycle_hits == cycles:
             self._chain_inner_resolved[(*link, inner.argument_count, caller_id)] = resolved
         return resolved
@@ -1733,7 +1747,7 @@ class CallResolver(
         language: str,
     ) -> str | None:
         if callee_id is None:
-            return None
+            return self._cpp_chain_head_class(file_path, inner) if language == "cpp" else None
         if language == "java" and self._returns_java_self_type(callee_id):
             # A self-bounded ``B`` is the type of whatever the call was made on.
             # Ceiling: only a chained receiver is typed; ``b.name(x).w(1)`` stops.
@@ -1757,8 +1771,10 @@ class CallResolver(
         if sites is None:
             parsed = self._parsed_files.get(file_path)
             sites = {}
+            # A C++ chain's first link is a site of its own, chained or not.
+            every = self._language_of(file_path) == "cpp"
             for c in parsed.calls if parsed else ():
-                if c.receiver_call is not None:
+                if c.receiver_call is not None or every:
                     sites.setdefault((c.line, c.receiver_name, c.target_name), []).append(c)
             _store_capped(self._chained_sites, file_path, sites, _SOURCE_CACHE_FILES)
         return sites
@@ -1772,7 +1788,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "csharp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "csharp", "dart", "go", "java", "kotlin"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -1780,6 +1796,8 @@ class CallResolver(
         if not matches:
             return None
         candidates = [c for c in matches if c.start_byte < call.start_byte]
+        if language == "cpp":
+            candidates = [c for c in candidates if self._cpp_closes_onto(file_path, c, call)]
         for c in reversed(candidates):
             if inner.argument_count is None or c.argument_count == inner.argument_count:
                 return c
@@ -1789,6 +1807,8 @@ class CallResolver(
         self, callee_id: str, argument_count: int | None, language: str
     ) -> str | None:
         """The type a call to *callee_id* yields, unless its overloads disagree."""
+        if language == "cpp":
+            return self._cpp_chain_return_class(callee_id, argument_count)
         symbol = self._symbols_by_id.get(callee_id)
         if symbol is None:
             return None
@@ -2354,7 +2374,10 @@ class CallResolver(
         call: CallSite,
         caller_id: str,
     ) -> ResolvedCall | None:
-        """Tier 3: the one declaration of the name repo-wide, only within the same language."""
+        """Tier 3: the one declaration of the name repo-wide, only within the same language.
+
+        A C file and a header it includes count as one language (a ``.h`` parses as C++).
+        """
         target_name = call.target_name
         # Uniqueness is judged before filtering data members, on purpose: filtering
         # them out first would re-uniquify a name a field and a method share. A
@@ -2366,7 +2389,7 @@ class CallResolver(
         ]
         if len(candidates) == 1 and candidates[0] != caller_id:
             return self._global_unique_match(
-                file_path, call, caller_id, target_name, candidates[0]
+                file_path, call, caller_id, target_name, candidates[0], one_declaration=True
             )
 
         # An overload set is several declarations under one id, not an ambiguity.
@@ -2427,8 +2450,15 @@ class CallResolver(
         caller_id: str,
         target_name: str,
         candidate: str,
+        *,
+        one_declaration: bool = False,
     ) -> ResolvedCall | None:
-        """Tier 3's gates, applied to the one symbol the name resolves to."""
+        """Tier 3's gates, applied to the one symbol the name resolves to.
+
+        *one_declaration*: no other declaration of the name is in reach; only
+        then may a C caller bind into an included header
+        (``_c_included_header_answers``).
+        """
         language = self._language_of(file_path) or ""
         if language in _LEXICAL_BARE_NAME_LANGUAGES:
             # Repo-wide uniqueness says nothing about a lexically scoped name.
@@ -2441,9 +2471,75 @@ class CallResolver(
             return None
         caller_lang = symbol_id_language(self._parsed_files, caller_id)
         callee_lang = symbol_id_language(self._parsed_files, candidate)
-        if caller_lang and callee_lang and caller_lang != callee_lang:
+        if (
+            caller_lang
+            and callee_lang
+            and caller_lang != callee_lang
+            and not (
+                one_declaration
+                and self._c_included_header_answers(file_path, target_name, candidate)
+            )
+        ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
+
+    def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:
+        """Does *candidate*, in a header the C file *file_path* includes, answer *name*?
+
+        A ``.h`` is parsed as C++, so a C caller and its own header look like
+        two languages; an include, direct or through other headers, puts the
+        header in the caller's translation unit. The name may have at most one
+        ``#define`` in the repo, and that one in the candidate's header: the
+        parser keeps one ``#if`` arm, so a single symbol does not prove a
+        single definition.
+        """
+        header = self._symbol_paths_by_id.get(candidate, "")
+        if self._language_of(file_path) != "c" or not header.lower().endswith(_HEADER_EXTS):
+            return False
+        if symbol_id_language(self._parsed_files, header) != "cpp":
+            return False
+        defined_in = self._c_macro_definitions().get(name, [])
+        if defined_in and defined_in != [header]:
+            return False
+        return header in self._c_written_includes(file_path)
+
+    def _c_written_includes(self, file_path: str) -> set[str]:
+        """Every file *file_path*'s ``#include``s reach, directly or through headers.
+
+        Only written includes count: a type-use edge in the import map is no
+        evidence of one.
+        """
+        reached = self._c_include_closure.get(file_path)
+        if reached is None:
+            reached = self._c_include_closure[file_path] = set()
+            stack = [file_path]
+            while stack:
+                parsed = self._parsed_files.get(stack.pop())
+                imports = parsed.imports if parsed else ()
+                fresh = {imp.resolved_file for imp in imports if imp.resolved_file} - reached
+                reached |= fresh
+                stack.extend(fresh)
+        return reached
+
+    def _c_macro_definitions(self) -> dict[str, list[str]]:
+        """``{macro name: the file of each #define}`` over C and C++ sources, read once.
+
+        Read straight from disk: one sweep through the capped source cache would
+        evict what the other tiers still read.
+        """
+        if self._c_macro_files is None:
+            found: dict[str, list[str]] = defaultdict(list)
+            for path, parsed in self._parsed_files.items():
+                if parsed.file_info.language not in ("c", "cpp"):
+                    continue
+                try:
+                    text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for match in _C_DEFINE_LINE.finditer(text):
+                    found[match.group(1)].append(path)
+            self._c_macro_files = found
+        return self._c_macro_files
 
     def _resolve_member_call(
         self,
@@ -2993,6 +3089,8 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     """*name* as a word before its parameters, a type annotation or an assignment."""
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
+
+_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.

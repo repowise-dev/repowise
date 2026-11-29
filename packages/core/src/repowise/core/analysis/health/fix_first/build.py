@@ -244,10 +244,7 @@ def _shape_verdicts(shape: list[Any], files: _Files) -> tuple[dict[int, Verdict]
     """Each code-shape finding's verdict, by ``id``, and the lead of the
     eligible ones: the one rule the queue and the stored judgement share."""
 
-    def first_step(finding: Any) -> bool:
-        return files.first_step(finding) is not None
-
-    verdicts = {id(f): finding_verdict(f, files, first_step) for f in shape}
+    verdicts = {id(f): finding_verdict(f, files, files.concrete) for f in shape}
     return verdicts, primary_finding([f for f in shape if verdicts[id(f)].eligible])
 
 

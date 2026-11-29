@@ -102,6 +102,7 @@ class _ScopedGraphHost(Protocol):
     _graph: Any
     _parsed_files: dict[str, Any]
     _stashed_co_changes: list[tuple[str, str, dict[str, Any]]]
+    _seeded_pairings: dict[str, str] | None
 
 
 class ScopedBuildMixin:
@@ -134,7 +135,12 @@ class ScopedBuildMixin:
         """
         graph = self._graph
         rescoped = set(scope)
-        dropped = _seed_nodes(graph, snapshot.get("nodes", ()), set(drop_paths), rescoped)
+        nodes = list(snapshot.get("nodes", ()))
+        # A dropped file can take a paired definition with it, so its patch pairs afresh.
+        self._seeded_pairings = None if drop_paths else {
+            node: attrs["defined_by"] for node, attrs in nodes if "defined_by" in attrs
+        }
+        dropped = _seed_nodes(graph, nodes, set(drop_paths), rescoped)
         added = 0
         for source, target, attrs in snapshot.get("edges", ()):
             if source in dropped or target in dropped:

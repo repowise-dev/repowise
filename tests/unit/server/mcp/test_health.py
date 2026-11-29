@@ -638,7 +638,9 @@ async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data)
 
     full = await get_health(fix_id=lead["id"])
     assert full["mode"] == "fix_item" and full["found"] is True
-    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["steps"]
+    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["summary"]
+    # No stored plan covers authenticate, so it names the function and shows no step.
+    assert not full["item"]["action"]["steps"]
     missing = await get_health(fix_id="fix1_00000000000000000000")
     assert missing["found"] is False and missing["item"] is None
     assert "fix1_" in missing["next_action"] and "act_" in missing["next_action"]
