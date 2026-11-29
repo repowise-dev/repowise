@@ -335,13 +335,13 @@ function ChangeFindingCard({ finding }: { finding: ChangeFindingRow }) {
 function fileScoreLabel(row: ChangeFileScoreRow): string {
   if (row.head_score === null || row.head_score === undefined) {
     return row.moved_to?.length
-      ? `deleted → ${row.moved_to.join(", ")}`
+      ? `deleted, moved to ${row.moved_to.join(", ")}`
       : "deleted";
   }
   if (row.base_score === null || row.base_score === undefined) {
     return `new, ${row.head_score}`;
   }
-  return `${row.base_score} → ${row.head_score}`;
+  return `${row.base_score} to ${row.head_score}`;
 }
 
 function ChangeRiskCard({ data }: { data: RiskReportArtifactData }) {

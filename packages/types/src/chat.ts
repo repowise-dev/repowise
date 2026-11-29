@@ -398,8 +398,9 @@ export interface ChangeFileScoreRow {
   path: string;
   base_score: number | null;
   head_score: number | null;
-  base_structure: number | null;
-  head_structure: number | null;
+  /** Only on a full row (`include=["diagnostics"]`); `10 - score` otherwise. */
+  base_structure?: number | null;
+  head_structure?: number | null;
   nloc_base: number | null;
   nloc_head: number | null;
   /** A deleted file's code moved to these files. */

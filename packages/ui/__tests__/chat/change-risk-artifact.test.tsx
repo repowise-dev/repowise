@@ -172,8 +172,6 @@ describe("change risk artifact", () => {
                 path: "src/app.py",
                 base_score: 6.2,
                 head_score: 4.9,
-                base_structure: 3.8,
-                head_structure: 5.1,
                 nloc_base: 120,
                 nloc_head: 132,
               },
@@ -181,8 +179,6 @@ describe("change risk artifact", () => {
                 path: "src/old.py",
                 base_score: 7.4,
                 head_score: null,
-                base_structure: 2.6,
-                head_structure: null,
                 nloc_base: 40,
                 nloc_head: null,
                 moved_to: ["src/new.py"],
@@ -191,8 +187,6 @@ describe("change risk artifact", () => {
                 path: "src/new.py",
                 base_score: null,
                 head_score: 7.4,
-                base_structure: null,
-                head_structure: 2.6,
                 nloc_base: null,
                 nloc_head: 40,
               },
@@ -212,12 +206,12 @@ describe("change risk artifact", () => {
     );
 
     expect(screen.getByText("Health")).toBeInTheDocument();
-    expect(screen.getByText("6.2 to 4.9")).toBeInTheDocument();
     expect(screen.getByText("Files by score change")).toBeInTheDocument();
     expect(screen.getByText("src/app.py")).toBeInTheDocument();
-    expect(screen.getByText("6.2 → 4.9")).toBeInTheDocument();
+    // The file row and the context row read the same here.
+    expect(screen.getAllByText("6.2 to 4.9")).toHaveLength(2);
     // A deleted file keeps its base score and says where its code went.
-    expect(screen.getByText("deleted → src/new.py")).toBeInTheDocument();
+    expect(screen.getByText("deleted, moved to src/new.py")).toBeInTheDocument();
     expect(screen.getByText("new, 7.4")).toBeInTheDocument();
   });
 
@@ -233,8 +227,6 @@ describe("change risk artifact", () => {
                 path: "src/app.py",
                 base_score: 6.2,
                 head_score: 4.9,
-                base_structure: 3.8,
-                head_structure: 5.1,
                 nloc_base: 120,
                 nloc_head: 132,
               },
