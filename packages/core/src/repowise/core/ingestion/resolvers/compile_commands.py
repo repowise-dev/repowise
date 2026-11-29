@@ -151,20 +151,17 @@ def expand_response_files(
 def include_dirs_from_tokens(tokens: list[str]) -> list[str]:
     """Include directories named by *tokens*, as written (possibly relative)."""
     msvc = is_msvc_style(tokens)
+    if msvc:
+        tokens = [t.removeprefix("/clang:") for t in tokens]
     opts = (_MSVC_INCLUDE_OPTS + _INCLUDE_OPTS) if msvc else _INCLUDE_OPTS
     dirs: list[str] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if msvc and tok.startswith("/clang:"):
-            tok = tok[len("/clang:") :]
         for opt in opts:
             if tok == opt:
                 if i + 1 < len(tokens):
-                    nxt = tokens[i + 1]
-                    if msvc and nxt.startswith("/clang:"):
-                        nxt = nxt[len("/clang:") :]
-                    dirs.append(nxt)
+                    dirs.append(tokens[i + 1])
                     i += 1
                 break
             if tok.startswith(opt):
