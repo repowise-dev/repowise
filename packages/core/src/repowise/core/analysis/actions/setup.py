@@ -152,13 +152,16 @@ CONNECT_COMMAND = "repowise agents add"
 WRITE_DOCS_COMMAND = "repowise generate --dry-run"
 
 
-def onboarding_step(scope: Mapping[str, Any] | None, agent_calls: int | None) -> OnboardingStep:
+def onboarding_step(
+    scope: Mapping[str, Any] | None, agent_calls: int | None, *, docs_priced: bool = False
+) -> OnboardingStep:
     """The next layer for an index of *scope* that agents have called *agent_calls* times.
 
     No call yet means no agent reads the index, so connecting one comes
     first. Then documentation a model writes, priced before anything runs
-    (an Index only repo builds its pages from code first, with no key).
-    After both, the ranked list.
+    (an Index only repo builds its pages from code first, with no key). Once
+    the price was shown (*docs_priced*), writing them is the person's call
+    and the step moves on: the ranked list.
     """
     from repowise.core.index_scope import model_free, upgrade_command
 
@@ -177,7 +180,7 @@ def onboarding_step(scope: Mapping[str, Any] | None, agent_calls: int | None) ->
             "This index has no pages yet. Building them from code needs no key.",
             build,
         )
-    if model_free(scope):
+    if model_free(scope) and not docs_priced:
         return OnboardingStep(
             "write_docs",
             "Write the docs with a model",
@@ -197,9 +200,11 @@ def onboarding_step_at(root: str | Path) -> OnboardingStep:
     """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
     from repowise.core.index_scope import load_index_scope
     from repowise.core.savings.service import load_agent_usage
+    from repowise.core.setup_state import docs_priced
 
     usage = load_agent_usage(root) or {}
-    return onboarding_step(load_index_scope(root), sum(u.calls for u in usage.values()))
+    calls = sum(u.calls for u in usage.values())
+    return onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
 
 
 __all__ = [

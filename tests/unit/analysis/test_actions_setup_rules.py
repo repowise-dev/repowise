@@ -289,6 +289,16 @@ def test_onboarding_step_is_the_first_layer_not_reached(scope, calls, stage, com
     assert step.title and step.impact
 
 
+def test_priced_docs_move_the_step_on_to_the_ranked_list():
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    assert onboarding_step(scope, 1, docs_priced=True).stage == "explore"
+    # Pricing never skips connecting an agent or building an Index only repo's pages.
+    assert onboarding_step(scope, 0, docs_priced=True).stage == "connect_agent"
+    assert onboarding_step({"content_provenance": "none"}, 1, docs_priced=True).stage == "build_docs"
+
+
 def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -305,3 +315,8 @@ def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
         service, "load_agent_usage", lambda root: {"claude-code": SimpleNamespace(calls=3)}
     )
     assert onboarding_step_at(tmp_path).stage == "write_docs"
+    from repowise.core.setup_state import record_docs_priced
+
+    (tmp_path / ".repowise").mkdir()
+    record_docs_priced(tmp_path)
+    assert onboarding_step_at(tmp_path).stage == "explore"

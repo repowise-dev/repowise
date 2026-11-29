@@ -55,7 +55,8 @@ is built: whether to turn on the hooks that compact what your agent reads
 `init` ends on one **Next** step, the first layer not reached yet: connect
 your coding agent (until an agent has called the index), then have a model
 write the documentation (`repowise generate --dry-run` shows the pages and
-the cost first and spends nothing), then `repowise next`. One **Also** line
+the cost first and spends nothing; after that the choice is yours), then
+`repowise next`. One **Also** line
 names `repowise serve`. `repowise next` opens on the same step.
 
 `repowise init --yes --no-prose` does the free run with no questions. Without

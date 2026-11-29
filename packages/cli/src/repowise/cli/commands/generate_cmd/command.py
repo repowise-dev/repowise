@@ -180,9 +180,12 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
         from repowise.cli.cost_gate import spend_phrase
         from repowise.cli.providers.embedders import resolve_embedding_model
         from repowise.core.cost_estimator import estimate_cost
+        from repowise.core.setup_state import record_docs_priced
 
         from ..decision_lanes import with_lane_plan
 
+        # Seeing the plan settles the onboarding step that asked for it.
+        record_docs_priced(repo_path)
         if provider is None:
             _print_unpriced_plan(cost_plans, decisions, repo_path)
             console.print("[dim]Dry run, nothing generated.[/dim]")

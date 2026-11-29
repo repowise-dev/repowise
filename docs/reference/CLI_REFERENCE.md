@@ -649,8 +649,9 @@ repowise next --horizon quarter --all
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
 - Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
   one has called the index; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
-  for documentation built from code, which shows the pages and the cost before anything runs), else the first
-  **Improve what Repowise can see** row. That row is not listed again below.
+  for documentation built from code, which shows the pages and the cost before anything runs; once the cost was
+  shown, writing them is your call and the step moves on), else the first **Improve what Repowise can see** row.
+  That row is not listed again below.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index

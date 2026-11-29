@@ -147,8 +147,10 @@ def lead_step(view: dict[str, Any], root: Path, horizon: str) -> dict[str, Any] 
     """
     from repowise.core.analysis.actions.setup import onboarding_step
     from repowise.core.index_scope import load_index_scope
+    from repowise.core.setup_state import docs_priced
 
-    step = onboarding_step(load_index_scope(root), (view.get("setup") or {}).get("agent_calls"))
+    calls = (view.get("setup") or {}).get("agent_calls")
+    step = onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
     if step.stage != "explore":
         return {"title": step.title, "impact": step.impact, "command": step.command}
     actions = view["horizons"][horizon]["actions"]
