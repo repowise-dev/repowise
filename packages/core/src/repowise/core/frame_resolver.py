@@ -1586,16 +1586,7 @@ def place_cpp_frames(
     its empty path and stays outside the checkout. *symbols_by_file* holds the
     C and C++ files' types and callables (:func:`load_cpp_symbols`).
     """
-    defs: dict[str, list[IndexedSymbol]] = {}
-    classes: set[str] = set()
-    for rel, symbols in symbols_by_file.items():
-        if path_origin(rel) in ("vendored", "generated"):
-            continue
-        for sym in symbols:
-            if sym.kind in _CLR_TYPE_KINDS:
-                classes.add(sym.name)
-            elif sym.kind in _CALLABLE_KINDS and _cpp_defines(sym, read_lines):
-                defs.setdefault(sym.name.replace(" ", ""), []).append(sym)
+    defs, classes = _cpp_definitions(symbols_by_file, read_lines)
     base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
     out: list[ProfileFrame] = []
     for frame in frames:
@@ -1613,6 +1604,24 @@ def place_cpp_frames(
             replace(frame, path=f"{base}/{found.file_path}", function=name, start_line=found.start_line)
         )
     return tuple(out)
+
+
+def _cpp_definitions(
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None],
+) -> tuple[dict[str, list[IndexedSymbol]], set[str]]:
+    """Maintained definitions by name (operators without spaces), and the type names."""
+    defs: dict[str, list[IndexedSymbol]] = {}
+    classes: set[str] = set()
+    for rel, symbols in symbols_by_file.items():
+        if path_origin(rel) in ("vendored", "generated"):
+            continue
+        for sym in symbols:
+            if sym.kind in _CLR_TYPE_KINDS:
+                classes.add(sym.name)
+            elif sym.kind in _CALLABLE_KINDS and _cpp_defines(sym, read_lines):
+                defs.setdefault(sym.name.replace(" ", ""), []).append(sym)
+    return defs, classes
 
 
 def _cpp_defines(symbol: IndexedSymbol, read_lines: Callable[[str], Sequence[str] | None]) -> bool:
