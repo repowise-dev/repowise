@@ -231,12 +231,14 @@ class RevisionHealthAnalyzer:
 
 
 def _parse_one(info: FileInfo, raw: bytes, cache: ParseCache | None) -> ParsedFile:
+    # No macro facts: these bytes may be another revision's, and the parse is
+    # cached under the plain key the index reads when it has no facts either.
     if cache is None:
-        return parse_file(info, raw)
+        return parse_file(info, raw, None)
     content_hash = compute_content_hash(raw)
     parsed = cache.get(info, content_hash)
     if parsed is None:
-        parsed = parse_file(info, raw)
+        parsed = parse_file(info, raw, None)
         # Before the graph build, which mutates the parse in place.
         cache.put(parsed, content_hash)
     return parsed

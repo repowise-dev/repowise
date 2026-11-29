@@ -28,7 +28,9 @@ Capture-name conventions (shared across ALL .scm files):
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from tree_sitter import Language
 
@@ -57,6 +59,10 @@ from ..python_registrars import registering_functions
 from ..salesforce_soql import apex_schema_refs
 from ..sfc_source import component_call_sites, prepare_source, scan
 from ..special_handlers import SPECIAL_HANDLER_LANGUAGES, parse_special
+
+if TYPE_CHECKING:
+    from ..cpp_active_arms import MacroFacts
+
 from .calls import (
     _DOTTED_PATH,
     _PATH_RECEIVERS,
@@ -136,6 +142,9 @@ from .symbols import (
 # A file with more symbols than this is almost certainly generated; warn, never truncate.
 _SYMBOL_COUNT_WARN_THRESHOLD = 500
 
+# ``parse_file`` was given no macro facts: read the repo's own (``ASTParser._facts_of_repo``).
+_REPO_FACTS: Any = object()
+
 
 class ASTParser:
     """Unified AST parser — works for all languages via .scm query files.
@@ -152,7 +161,32 @@ class ASTParser:
     """
 
     def __init__(self) -> None:
-        pass
+        # {(repo root, its database's stat): MacroFacts}, for a caller that passes none.
+        self._repo_facts: dict[tuple[str, tuple], MacroFacts | None] = {}
+
+    def _macro_facts_for(self, file_info: FileInfo, given: Any) -> Callable[[], Any]:
+        """What the twin pass calls for the facts: *given*, or the repo's when none were."""
+        if given is _REPO_FACTS:
+            return lambda: self._facts_of_repo(file_info)
+        return lambda: given
+
+    def _facts_of_repo(self, file_info: FileInfo) -> MacroFacts | None:
+        """The :class:`MacroFacts` of *file_info*'s repo, read from disk.
+
+        Re-read when the compilation database changes. Ceiling: a long-lived
+        parser keeps the facts it read across an edit to a header that decides
+        an arm; the pipeline passes fresh facts on every run instead.
+        """
+        from ..cpp_active_arms import database_signature, repo_macro_facts
+
+        abs_path = Path(file_info.abs_path).as_posix()
+        if not file_info.path or not abs_path.endswith("/" + file_info.path):
+            return None
+        root = abs_path[: -len(file_info.path) - 1]
+        key = (root, database_signature(Path(root)))
+        if key not in self._repo_facts:
+            self._repo_facts[key] = repo_macro_facts(Path(root)) if key[1] else None
+        return self._repo_facts[key]
 
     def parse_imports(self, file_info: FileInfo, source: bytes) -> list[Import]:
         """Only *source*'s imports: :meth:`parse_file`'s grammar, query and import pass.
@@ -180,8 +214,16 @@ class ASTParser:
         imports = _extract_imports(matches, config, file_info, src)
         return imports + _masked_imports(lang, original_source)
 
-    def parse_file(self, file_info: FileInfo, source: bytes) -> ParsedFile:
-        """Parse *source* bytes and return a fully populated ParsedFile."""
+    def parse_file(
+        self, file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS
+    ) -> ParsedFile:
+        """Parse *source* bytes and return a fully populated ParsedFile.
+
+        *macro_facts* picks the ``#define`` arm a multi-arm macro keeps
+        (:mod:`..cpp_active_arms`): the pipeline passes the facts it computed, or
+        None for today's first live arm. Left out, they are computed once per repo,
+        and only when a file has a multi-arm macro.
+        """
         lang = file_info.language
         content_hash = compute_content_hash(source)
 
@@ -226,7 +268,11 @@ class ASTParser:
         matches = _run_query(query, root) if query is not None else []
 
         extracted, dropped = without_inactive_arm_twins(
-            lang, _extract_symbols(matches, config, file_info, src, original_source), source
+            lang,
+            _extract_symbols(matches, config, file_info, src, original_source),
+            source,
+            original=original_source,
+            macro_facts=self._macro_facts_for(file_info, macro_facts),
         )
         symbols = _finalize_symbols(extracted, root, src, file_info)
         _restore_kotlin_annotations(symbols, recovered_annotations)
@@ -402,9 +448,9 @@ def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str
     )
 
 
-def parse_file(file_info: FileInfo, source: bytes) -> ParsedFile:
+def parse_file(file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS) -> ParsedFile:
     """Module-level convenience: parse a file using the default ASTParser."""
     global _DEFAULT_PARSER
     if _DEFAULT_PARSER is None:
         _DEFAULT_PARSER = ASTParser()
-    return _DEFAULT_PARSER.parse_file(file_info, source)
+    return _DEFAULT_PARSER.parse_file(file_info, source, macro_facts)

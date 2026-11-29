@@ -437,10 +437,10 @@ class TestBuildRepoGraph:
 
         real_parse = ASTParser.parse_file
 
-        def _maybe_raise(self, fi, source):
+        def _maybe_raise(self, fi, source, *facts):
             if fi.path.endswith("bad.py"):
                 raise ValueError("boom")
-            return real_parse(self, fi, source)
+            return real_parse(self, fi, source, *facts)
 
         monkeypatch.setattr(ASTParser, "parse_file", _maybe_raise)
         # The patch above cannot reach a spawned parse worker, so run the
