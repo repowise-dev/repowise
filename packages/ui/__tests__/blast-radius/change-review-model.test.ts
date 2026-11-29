@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { notMeasured, riskLede, testsFigure, testsPlan } from "../../src/blast-radius/change-review-model.js";
+import { notMeasured, reasonHead, riskLede, testsFigure, testsPlan } from "../../src/blast-radius/change-review-model.js";
 import { makeReview } from "./review-fixture.js";
 
 
@@ -49,8 +49,26 @@ describe("testsPlan", () => {
   });
 
   it("says run everything, with the reasons, when the selection could not narrow it", () => {
-    const plan = testsPlan(makeReview({ tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], tests_to_run: [] } }));
-    expect(plan).toEqual({ kind: "run_all", reasons: ["conftest.py changed"], startWith: [] });
+    const plan = testsPlan(
+      makeReview({
+        tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], reasons_total: 4, tests_to_run: ["tests/a.py"], total: 120, tests_to_run_kind: "test_file" },
+      }),
+    );
+    expect(plan).toEqual({
+      kind: "run_all",
+      reasons: ["conftest.py changed"],
+      reasonsTotal: 4,
+      startWith: ["tests/a.py"],
+      startTotal: 120,
+      unit: "test file",
+    });
+  });
+
+  it("cuts a run-all reason to what happened, the why left for the fold", () => {
+    expect(reasonHead("docs/CHANGELOG.md changed: it is named by whats_new.py and 26 more; 2356 test file(s) run for it.")).toBe(
+      "docs/CHANGELOG.md changed",
+    );
+    expect(reasonHead("Timed out.")).toBe("Timed out");
   });
 
   it("treats a selection that never ran as run everything, never as no tests", () => {

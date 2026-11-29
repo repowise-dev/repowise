@@ -166,10 +166,15 @@ def _look_reason(r: ChangeBlastRadiusResponse, reach: _Reach) -> str | None:
     """Why a change asks to be read first, or ``None`` when nothing does."""
     risky = sum(1 for m in reach.changed if m.hotspot or m.weak)
     if risky:
-        return (
+        head = (
             f"{plural(risky, 'changed file')} {_says(risky, 'changes', 'change')} often "
-            f"or {_says(risky, 'has', 'have')} poor health."
+            f"or {_says(risky, 'has', 'have')} poor health"
         )
+        # Look at first lists the marked files one import away too, so the reason counts them.
+        near = sum(1 for f in reach.direct if f.marks.hotspot or f.marks.weak)
+        if not near:
+            return f"{head}."
+        return f"{head}, and {plural(near, 'file')} one import away {_says(near, 'does', 'do')} too."
     wide = _reached(r, reach)[0]
     if r.structural_impact_band == "broad" or wide > _WIDE_REACH:
         return f"{plural(wide, 'source file')} {_says(wide, 'depends', 'depend')} on it."
@@ -285,7 +290,10 @@ def _score(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     out += ["", tests.summary]
     if _tests_plan(r)[0]:
         reasons = [f"- {cell(reason)}" for reason in tests.reasons if reason]
-        out += ["", "Run the whole suite:", *_capped(reasons, REASONS_LIMIT, "reasons")]
+        first = max(tests.total, len(tests.tests_to_run))
+        unit = "test file" if tests.tests_to_run_kind == "test_file" else "test"
+        count = f", starting with {plural(first, unit)}" if first else ""
+        out += ["", f"Run all tests{count}. Why:", *_capped(reasons, REASONS_LIMIT, "reasons")]
         return out
     out += _command(review.test_commands)
     shown = tests.tests_to_run[:TESTS_LIMIT]

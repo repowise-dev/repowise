@@ -4258,6 +4258,7 @@ export interface ReachSummary {
   modules: number;
   max_depth: number;
   imported: string[];
+  by_depth?: number[];
 }
 
 /** What the ``fix_first`` scope leaves out of a page's filtered set. */

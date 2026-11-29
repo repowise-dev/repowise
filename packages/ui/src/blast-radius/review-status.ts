@@ -12,7 +12,7 @@
  * (`repowise/server/review_markdown.py`); change the two together.
  */
 
-import { isWeak, type Reach } from "./blast-map-model";
+import { isWeak, type FileMarks, type Reach } from "./blast-map-model";
 import { formatNumber } from "../lib/format";
 
 export type ReviewTone = "calm" | "look";
@@ -52,8 +52,15 @@ export interface ReviewFacts {
 }
 
 function lookReason(f: ReviewFacts): string | null {
-  const risky = f.reach.changed.filter((m) => m.isHotspot || isWeak(m)).length;
-  if (risky > 0) return `${count(risky, "changed file")} ${risky === 1 ? "changes" : "change"} often or ${risky === 1 ? "has" : "have"} poor health.`;
+  const marked = (m: FileMarks) => m.isHotspot || isWeak(m);
+  const risky = f.reach.changed.filter(marked).length;
+  if (risky > 0) {
+    // Look at first lists the marked files one import away too, so the reason counts them.
+    const near = f.reach.files.filter((m) => m.depth === 1 && marked(m)).length;
+    const head = `${count(risky, "changed file")} ${risky === 1 ? "changes" : "change"} often or ${risky === 1 ? "has" : "have"} poor health`;
+    if (near === 0) return `${head}.`;
+    return `${head}, and ${count(near, "file")} one import away ${near === 1 ? "does" : "do"} too.`;
+  }
   if (f.band === "broad" || f.reach.filesTotal > WIDE_REACH)
     return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file depends" : "files depend"} on it.`;
   if (f.missingPartners > 0)

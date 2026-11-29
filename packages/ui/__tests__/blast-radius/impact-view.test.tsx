@@ -520,7 +520,7 @@ describe("what the page counts", () => {
 });
 
 describe("a server that pages the reached files", () => {
-  const SUMMARY = { files: 3000, tests: 0, direct: 3000, modules: 1, max_depth: 1, imported: ["src/core.ts"] };
+  const SUMMARY = { files: 3000, tests: 0, direct: 2000, modules: 1, max_depth: 2, imported: ["src/core.ts"], by_depth: [2000, 1000] };
 
   function paged(rows: string[], over: Partial<ChangeBlastRadiusResponse> = {}): ChangeBlastRadiusResponse {
     return {
@@ -550,14 +550,16 @@ describe("a server that pages the reached files", () => {
     await openReach();
 
     expect(await screen.findByText(/nearest 1 of 3,000 files/)).toBeInTheDocument();
-    // Too wide to draw on arrival: the map waits for the reader.
+    // Too wide to draw on arrival: the map waits for the reader, and the counts per step stand in for it.
     expect(analyzeChange).toHaveBeenCalledTimes(1);
+    const steps = screen.getByRole("list", { name: "Files that depend on the change, by import step" });
+    expect(within(steps).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["1 step2,000", "2 steps1,000"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Read more files" }));
     await waitFor(() => expect(analyzeChange).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 })));
     expect(await screen.findByText(/nearest 2 of 3,000 files/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Draw the map" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw the full map" }));
     await waitFor(() =>
       expect(analyzeChange).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0, limit: 5000, withGraph: true })),
     );
@@ -565,7 +567,7 @@ describe("a server that pages the reached files", () => {
   });
 
   it("draws the map on arrival for a change of ordinary reach", async () => {
-    const small = { ...SUMMARY, files: 1, direct: 1 };
+    const small = { ...SUMMARY, files: 1, direct: 1, max_depth: 1, by_depth: [1] };
     const analyzeChange = vi.fn(async (input: { withGraph?: boolean }) =>
       paged(["src/a.ts"], {
         transitive_total: 1,
@@ -577,7 +579,7 @@ describe("a server that pages the reached files", () => {
     renderView(<ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })} />);
 
     await waitFor(() => expect(analyzeChange).toHaveBeenCalledWith(expect.objectContaining({ withGraph: true })));
-    expect(screen.queryByRole("button", { name: "Draw the map" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Draw the full map" })).not.toBeInTheDocument();
   });
 });
 
@@ -714,12 +716,21 @@ describe("the change review leads", () => {
   });
 
   it("says the whole suite is to run, with the reason, when the selection could not narrow it", async () => {
-    const review = makeReview({ tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], tests_to_run: [], total: 0 }, commands: [] });
+    const reason = "conftest.py changed: every test under tests/ imports it; 40 test file(s) run for it.";
+    const review = makeReview({
+      tests: { status: "run_all", run_all: true, reasons: [reason], reasons_total: 3, tests_to_run: ["tests/a.py"], total: 40, tests_to_run_kind: "test_file" },
+      commands: [],
+    });
     renderView(<ImpactView adapter={reviewed({ review })} />);
     expect(await screen.findByText("2 files changed, the whole test suite to run.")).toBeInTheDocument();
-    expect(screen.getByText(/Run the whole test suite: nothing narrower/)).toBeInTheDocument();
+    // One count line, each reason as a short line, the full text behind a fold.
+    expect(screen.getByText("Run all tests")).toBeInTheDocument();
+    expect(screen.getByText("40")).toBeInTheDocument();
+    expect(screen.getByText("conftest.py changed")).toHaveAttribute("title", reason);
+    expect(screen.getByText("2 more reasons")).toBeInTheDocument();
+    expect(screen.getByText("Why each one")).toBeInTheDocument();
     expect(screen.getByText("Test selection: could not narrow it")).toBeInTheDocument();
-    expect(screen.getAllByText("(conftest.py changed)").length).toBeGreaterThan(0);
+    expect(screen.getByText("(conftest.py changed)")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Copy test/ })).not.toBeInTheDocument();
   });
 

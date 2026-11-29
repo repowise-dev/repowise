@@ -512,24 +512,73 @@ function useLoadPage(adapter: ImpactAdapter, analysis: Analysis | null): LoadPag
   }, [changeId, depth, adapter]);
 }
 
-/** Where the map would be, for a change too wide to draw before the reader asks. */
-function MapPrompt({ files, loading, error, onOpen }: { files: number; loading: boolean; error: string | null; onOpen: () => void }) {
+/**
+ * How the reach spreads by import step: one bar per step, scaled to the
+ * widest, the figure beside it. Counts only, so it draws for a change of any
+ * size; the full map, folder by folder, stays a click away.
+ */
+export function ReachStepCounts({ byDepth }: { byDepth: number[] }) {
+  if (byDepth.length === 0) return null;
+  const most = Math.max(...byDepth, 1);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
-      {loading ? (
-        <span className="flex items-center gap-2" role="status">
-          <Spinner size="xs" />
-          Reading the map...
-        </span>
-      ) : (
-        <>
-          <span>{formatNumber(files)} files depend on this change.</span>
+    <ul aria-label="Files that depend on the change, by import step" className="space-y-2">
+      {byDepth.map((n, i) => (
+        <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-3 text-xs">
+          <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {stepWords(i + 1)}
+          </span>
+          <span className="h-2 overflow-hidden rounded-sm bg-[var(--color-bg-inset)]" aria-hidden>
+            <span
+              className="block h-full rounded-sm bg-[var(--color-text-secondary)]"
+              style={{ width: `${Math.max(2, (n / most) * 100)}%` }}
+            />
+          </span>
+          <span className="min-w-[3.5rem] text-right font-mono tabular-nums text-[var(--color-text-primary)]">
+            {formatNumber(n)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Where the full map would be, for a change too wide to draw before the
+ * reader asks: the per-step counts as the figure, then the button.
+ */
+function MapPrompt({
+  files,
+  byDepth,
+  loading,
+  error,
+  onOpen,
+}: {
+  files: number;
+  byDepth: number[];
+  loading: boolean;
+  error: string | null;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-[var(--color-text-secondary)]">
+        <span className="font-mono tabular-nums text-[var(--color-text-primary)]">{formatNumber(files)}</span> files depend
+        on this change{byDepth.length > 0 ? ", by import step:" : "."}
+      </p>
+      <ReachStepCounts byDepth={byDepth} />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
+        {loading ? (
+          <span className="flex items-center gap-2" role="status">
+            <Spinner size="xs" />
+            Reading the map...
+          </span>
+        ) : (
           <Button type="button" variant="outline" size="sm" onClick={onOpen}>
-            Draw the map
+            Draw the full map
           </Button>
-        </>
-      )}
-      {error && <span role="alert">{error}</span>}
+        )}
+        {error && <span role="alert">{error}</span>}
+      </div>
     </div>
   );
 }
@@ -608,7 +657,13 @@ function ReviewBody({
           )}
         </>
       ) : (
-        <MapPrompt files={reach.filesTotal} loading={drawing.loading} error={drawing.error} onOpen={drawing.open} />
+        <MapPrompt
+          files={reach.filesTotal}
+          byDepth={reach.byDepth}
+          loading={drawing.loading}
+          error={drawing.error}
+          onOpen={drawing.open}
+        />
       )}
     </aside>
   );

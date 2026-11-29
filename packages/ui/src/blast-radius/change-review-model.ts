@@ -56,16 +56,45 @@ export type TestsPlan =
       apart: number;
       summary: string;
     }
-  | { kind: "run_all"; reasons: string[]; startWith: string[] }
+  | {
+      kind: "run_all";
+      reasons: string[];
+      /** Every reason the selection gave, more than `reasons` when the server cut the list. */
+      reasonsTotal: number;
+      startWith: string[];
+      /** How many to run first, past the ones listed; 0 when the selection named none. */
+      startTotal: number;
+      /** What one of them is: a "test file" or a "test". */
+      unit: string;
+    }
   | { kind: "none"; summary: string };
+
+/**
+ * A run-all reason cut to what happened, for one scannable line: the text
+ * before its first colon ("docs/CHANGELOG.md changed"), the why after it left
+ * for the fold. A reason with no colon is kept whole.
+ */
+export function reasonHead(reason: string): string {
+  const cut = reason.indexOf(": ");
+  return (cut > 0 ? reason.slice(0, cut) : reason).replace(/\.$/, "");
+}
 
 /** Statuses where a selection was made; any other status is a selection that did not run. */
 const SELECTED = new Set(["selected", "degraded", "run_all"]);
 
 export function testsPlan(review: ChangeReview): TestsPlan {
   const t = review.tests;
-  if (t.run_all || !SELECTED.has(t.status))
-    return { kind: "run_all", reasons: t.reasons.filter(Boolean), startWith: t.tests_to_run };
+  if (t.run_all || !SELECTED.has(t.status)) {
+    const reasons = t.reasons.filter(Boolean);
+    return {
+      kind: "run_all",
+      reasons,
+      reasonsTotal: Math.max(t.reasons_total ?? 0, reasons.length),
+      startWith: t.tests_to_run,
+      startTotal: Math.max(t.total, t.tests_to_run.length),
+      unit: t.tests_to_run_kind === "test_file" ? "test file" : "test",
+    };
+  }
   // Counted apart from `total` by the selection, but they still run.
   const apart = (t.broadcast_total ?? 0) + (t.import_closure_total ?? 0);
   if (t.tests_to_run.length === 0 && apart === 0) return { kind: "none", summary: t.summary };
@@ -105,7 +134,7 @@ function testsLane(t: ChangeTestsBlock): Lane | null {
   if (t.status === "selected") return null;
   if (t.status === "degraded") return { key: "tests", name: "Test selection", state: "partly measured", reason: t.summary };
   if (t.status === "run_all")
-    return { key: "tests", name: "Test selection", state: "could not narrow it", reason: t.reasons[0] ?? t.summary };
+    return { key: "tests", name: "Test selection", state: "could not narrow it", reason: reasonHead(t.reasons[0] ?? t.summary) };
   return { key: "tests", name: "Test selection", state: "not measured", reason: t.summary };
 }
 
