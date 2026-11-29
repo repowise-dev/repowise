@@ -90,6 +90,18 @@ def test_mine_ranks_marker_plus_query_overlap_first(tmp_path):
     assert "window" in top["matched_terms"]
 
 
+def test_mine_reports_the_whole_block_a_long_docstring_spans(tmp_path):
+    body = "\n".join(f"* reason {n} for the parser." for n in range(14))
+    source = f'"""\nWe ship our own parser because the stdlib one is lax.\n\n{body}\n\nPreviously we relied on another package.\n"""\n\nX = 1\n'
+    _write(tmp_path, "parse.py", source)
+    out = mine_rationale(str(tmp_path), ["parse.py"], "why ship our own parser instead of stdlib")
+    assert out
+    start, end = out[0]["lines"]
+    shown = source.splitlines()[start - 1 : end]
+    assert any("Previously we relied" in line for line in shown)
+    assert "Previously we relied" in out[0]["comment"]
+
+
 def test_mine_path_mode_returns_marker_comments_without_query(tmp_path):
     _write(tmp_path, "mod.py", PY_SOURCE)
     out = mine_rationale(str(tmp_path), ["mod.py"], None)
@@ -100,6 +112,68 @@ def test_mine_path_mode_returns_marker_comments_without_query(tmp_path):
     assert "attribute access" in comments
     # ...but the bare "TODO: refactor" label (no rationale marker) does not.
     assert "refactor this later" not in comments
+
+
+def test_mine_path_mode_skips_a_license_header(tmp_path):
+    header = (
+        "/*\n"
+        "   Copyright (c) 2009 Example Author\n"
+        "   This software is provided 'as-is', without any express or implied\n"
+        "   warranty. The origin of this software must not be misrepresented.\n"
+        "*/\n"
+    )
+    _write(tmp_path, "mesh.cpp", header + TS_SOURCE.replace("import { x } from 'y';\n", ""))
+    out = mine_rationale(str(tmp_path), ["mesh.cpp"], None)
+    comments = " ".join(r["comment"] for r in out)
+    assert "Copyright" not in comments
+    assert out[0]["comment"].startswith("We debounce at 200ms")
+
+
+def test_mine_skips_a_license_split_by_a_blank_line(tmp_path):
+    src = (
+        "// Copyright (c) 2009 Example Author\n"
+        "\n"
+        "// This software is provided 'as-is', without any express or implied warranty.\n"
+        "// The origin of this software must not be misrepresented.\n"
+        "\n"
+        "// Cached because the lookup walks every tile otherwise.\n"
+        "int cache = 0;\n"
+    )
+    _write(tmp_path, "tile.cpp", src)
+    out = mine_rationale(str(tmp_path), ["tile.cpp"], None)
+    assert [r["comment"] for r in out] == ["Cached because the lookup walks every tile otherwise."]
+
+
+def test_mine_keeps_a_comment_naming_a_copyright_below_the_head(tmp_path):
+    src = (
+        "#!/usr/bin/env python3\n"
+        "# We invoke Python through env because this runs inside virtual environments.\n"
+        "import os\n"
+        "# Keep the copyright notice because exported files lose their metadata.\n"
+        "def export(): pass\n"
+    )
+    _write(tmp_path, "export.py", src)
+    comments = " ".join(r["comment"] for r in mine_rationale(str(tmp_path), ["export.py"], None))
+    assert "virtual environments" in comments
+    assert "Keep the copyright notice" in comments
+
+
+def test_mine_ends_the_head_at_an_include_or_a_trailing_comment(tmp_path):
+    _write(
+        tmp_path,
+        "notice.cpp",
+        "#include <string>\n"
+        "// Keep the copyright notice because exported files lose metadata otherwise.\n"
+        "int keep = 1;\n",
+    )
+    _write(
+        tmp_path,
+        "footer.py",
+        "year = 2026  # Keep the copyright year because the generator rewrites the footer.\n",
+    )
+    for name in ("notice.cpp", "footer.py"):
+        out = mine_rationale(str(tmp_path), [name], None)
+        assert any("copyright" in r["comment"] for r in out), name
 
 
 def test_mine_drops_non_rationale_comments_under_query(tmp_path):
@@ -498,3 +572,66 @@ def test_mine_drops_blocks_far_below_the_best_match(tmp_path):
     paths = {r["path"] for r in out}
     assert "strong.py" in paths
     assert "weak.py" not in paths
+
+
+_REDIRECT_SOURCE = (
+    "def redirect_headers(request, url):\n"
+    "    headers = dict(request.headers)\n"
+    "    if not same_origin(url, request.url):\n"
+    "        # Strip Authorization headers when responses are redirected\n"
+    "        # away from the origin.\n"
+    "        headers.pop('Authorization', None)\n"
+    "    # Use the client cookie store, never the original cookie header.\n"
+    "    headers.pop('Cookie', None)\n"
+    "    return headers\n"
+)
+_REDIRECT_QUESTION = (
+    "why does the redirect handler strip the Authorization header on cross-origin "
+    "redirects but keep it for http to https upgrades"
+)
+
+
+def test_mine_serves_a_plain_comment_stating_the_reason_for_get_why(tmp_path):
+    """An unmarked comment carrying most of a reason question is served to get_why.
+
+    The strict gate (get_answer's) keeps it out: it has no marker and carries
+    less of the question than the record floor asks of a decision.
+    """
+    _write(tmp_path, "client.py", _REDIRECT_SOURCE)
+    strict = mine_rationale(str(tmp_path), ["client.py"], _REDIRECT_QUESTION)
+    plain = mine_rationale(str(tmp_path), ["client.py"], _REDIRECT_QUESTION, for_why=True)
+    assert all(r["lines"][0] != 4 for r in strict)
+    assert plain[0]["lines"] == [4, 5]
+
+
+def test_mine_serves_one_plain_comment_at_most(tmp_path):
+    """Past the best one, plain admits are a long docstring's vocabulary."""
+    src = (
+        "# Strip Authorization headers on cross origin redirect hops.\n"
+        "A = 1\n"
+        "# Keep the header for http to https upgrades on cross origin hops.\n"
+        "B = 2\n"
+        "# Parse the timeout value.\n"
+        "C = 3\n"
+        "# Format a log line.\n"
+        "D = 4\n"
+    )
+    _write(tmp_path, "h.py", src)
+    out = mine_rationale(str(tmp_path), ["h.py"], _REDIRECT_QUESTION, for_why=True)
+    assert len(out) == 1
+
+
+def test_mine_anchors_a_comment_above_a_class_field_the_query_names(tmp_path):
+    """``private _basePath: string`` declares ``_basePath``, so the comment
+    above it answers a question naming the field, words of its own or not."""
+    src = (
+        "class Base {\n"
+        "  // Cannot use `#` because it requires visibility at JavaScript runtime.\n"
+        "  private _basePath: string = '/'\n"
+        "}\n"
+    )
+    _write(tmp_path, "base.ts", src)
+    question = "why does the base declare _basePath with private instead of # private fields"
+    out = mine_rationale(str(tmp_path), ["base.ts"], question, for_why=True)
+    assert [r["lines"] for r in out] == [[2, 2]]
+    assert mine_rationale(str(tmp_path), ["base.ts"], question) == []

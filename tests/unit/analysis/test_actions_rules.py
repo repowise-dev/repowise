@@ -20,6 +20,7 @@ from repowise.core.analysis.actions.facts import (
     FileFacts,
     LeadFinding,
     RecentFinding,
+    RuntimeState,
     SecretFacts,
 )
 from repowise.core.analysis.actions.model import SEVERITY_VALUE, TIER_RANK, Action
@@ -73,15 +74,27 @@ def _text(a: Action) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_fragile_without_coverage_says_add_tests_and_basis_unknown() -> None:
+def test_fragile_without_coverage_states_graph_absence_and_basis_unknown() -> None:
     out = _run(code.fragile_file, _facts([_file("src/a.py")]))
     (a,) = out.actions
-    assert a.title.startswith("Add tests around `src/a.py`")
+    assert a.title == (
+        "No test reaches `src/a.py` in the code graph: "
+        "confirm it is tested before its next change"
+    )
     cov = next(w for w in a.why if w.label == "line coverage")
     assert cov.basis == "unknown"
     assert a.confidence == "medium"
     # Unknown is not zero: nothing may call it untested.
     assert "untested" not in _text(a)
+
+
+def test_fragile_impact_names_the_fix_window_and_what_counts() -> None:
+    (a,) = _run(code.fragile_file, _facts([_file("src/a.py")])).actions
+    # 90-day code fixes, not commit prefixes or get_risk's 6-month fix_count.
+    assert a.impact.startswith(
+        "Changed 10 times in 90 days; 5 of those were bug fixes that changed its code."
+    )
+    assert next(w for w in a.why if w.label == "bug-fix commits in 90 days").value == "5"
 
 
 def test_fragile_below_80_says_raise_coverage() -> None:
@@ -362,8 +375,8 @@ def test_a_folder_names_its_first_step() -> None:
     (a,) = _run(code.fix_concentration, _concentration_facts()).actions
     # Every file here is untested; the most fixed one comes first.
     assert a.title == (
-        "Stabilise `pkg/cli/update/`: first, add tests around `pkg/cli/update/a0.py` "
-        "before its next change"
+        "Stabilise `pkg/cli/update/`: first, no test reaches `pkg/cli/update/a0.py` "
+        "in the code graph: confirm it is tested before its next change"
     )
     assert "10 of the 25 bug-fix commits" in a.impact
 
@@ -517,6 +530,27 @@ def test_secret_ignores_docs_comments_and_quotes() -> None:
     assert _run(hygiene.live_secret, _facts(secrets=quiet)).actions == ()
 
 
+def test_secret_action_carries_location_and_kind_only() -> None:
+    from repowise.core.agent_prompts import render_action
+    from repowise.core.analysis.security.credentials import masked_snippet
+
+    value = "Zq9XjW7vK3pLm2NbQ8tR"  # made up for this test
+    snippet = masked_snippet(f'    API_KEY = "{value}"')
+    assert snippet.startswith('API_KEY = "Zq9X')  # what the store keeps
+    s = SecretFacts("src/config.py", "hardcoded_secret", 4, snippet)
+    (a,) = _run(hygiene.live_secret, _facts(secrets=(s,))).actions
+    wire = a.as_dict()
+    surfaces = [json.dumps(wire), render_action(wire), render_action(wire, "claude-code-mcp")]
+    for text in surfaces:
+        assert "API_KEY" not in text and "****" not in text
+        for at in range(len(value) - 2):
+            assert value[at : at + 3] not in text
+    assert "`src/config.py:4`" in surfaces[1]
+    assert [(d["path"], d["line"], d["marker"], d["reason"]) for d in wire["details"]] == [
+        ("src/config.py", 4, "hardcoded_secret", "")
+    ]
+
+
 # ---------------------------------------------------------------------------
 # broken_doc_refs
 # ---------------------------------------------------------------------------
@@ -644,13 +678,54 @@ def test_coverage_stale_is_improve_signal() -> None:
     )
 
 
-def test_decisions_unreviewed_is_improve_signal() -> None:
-    (a,) = _run(signal.decisions_unreviewed, _facts(proposed_decisions=6)).actions
+def test_coverage_actions_hand_over_the_setup_command() -> None:
+    stale = CoverageState("stale", ANCHOR - timedelta(days=30), 40)
+    for a in (
+        *_run(signal.coverage_missing, _facts(_many_files())).actions,
+        *_run(signal.coverage_stale, _facts(coverage=stale)).actions,
+    ):
+        assert a.command == "repowise coverage setup"
+        (cmd,) = a.as_dict()["commands"]
+        assert cmd["cli"] == "repowise coverage setup --format json"
+        assert cmd["mcp"] is None
+
+
+def test_runtime_missing_fires_only_with_something_to_run() -> None:
+    files = _many_files()
+    found = RuntimeState("unknown", targets=("entry_point", "unit_test"))
+    (a,) = _run(signal.runtime_missing, _facts(files, runtime=found)).actions
+    assert (a.tier, a.surface) == ("improve_signal", "performance")
+    assert a.command == "repowise evidence setup"
+    assert a.commands[0].cli == "repowise evidence setup --format json"
+    why = {w.label: (w.value, w.basis) for w in a.why}
+    assert why["runtime evidence"] == ("None stored", "unknown")
+    assert why["found to run"] == ("entry points, a test suite", "inferred")
+    assert "hot" not in _text(a).split() and "cold" not in _text(a).split()
+
+    nothing = _run(signal.runtime_missing, _facts(files))
+    assert (nothing.status, nothing.actions) == ("not_applicable", ())
+    small = _run(signal.runtime_missing, _facts(_many_files(5), runtime=found))
+    assert small.status == "not_applicable"
+    stored = RuntimeState("measured", ANCHOR, "head", 2)
+    assert _run(signal.runtime_missing, _facts(files, runtime=stored)).actions == ()
+    gone = _run(signal.runtime_missing, _facts(files, unavailable={"runtime": "Not here."}))
+    assert (gone.status, gone.reason) == ("unavailable", "Not here.")
+
+
+def test_runtime_stale_asks_once_the_newest_run_is_old() -> None:
+    old = RuntimeState("stale", ANCHOR - timedelta(days=30), "abc" * 10, 3)
+    (a,) = _run(signal.runtime_stale, _facts(runtime=old)).actions
     assert a.tier == "improve_signal"
-    assert (
-        _run(signal.decisions_unreviewed, _facts(proposed_decisions=6, accepted_decisions=1)).actions
-        == ()
-    )
+    assert a.command == "repowise evidence setup"
+    why = {w.label: w.value for w in a.why}
+    assert why == {"newest run age": "30 days", "measured at": "abcabcabcabc", "runs stored": "3"}
+    recent = replace(old, ingested_at=ANCHOR - timedelta(days=3))
+    outcome = _run(signal.runtime_stale, _facts(runtime=recent))
+    assert outcome.actions == ()
+    assert outcome.reason.startswith("Runtime evidence was measured at an earlier commit;")
+    current = replace(old, status="measured")
+    assert _run(signal.runtime_stale, _facts(runtime=current)).actions == ()
+
 
 
 # ---------------------------------------------------------------------------
@@ -697,7 +772,7 @@ def test_engine_reports_totals_and_every_rule() -> None:
     assert quarter["total"] == len(quarter["actions"]) == 7
     assert quarter["hidden"] == 0
     assert quarter["by_tier"] == {"act_now": 1, "plan": 5, "improve_signal": 1}
-    assert len(view["rules"]) == 12
+    assert len(view["rules"]) == 13
     # The week sees the secret and the coverage prompt, not the quarter's plan work.
     assert view["horizons"]["week"]["total"] == 2
 
@@ -909,9 +984,10 @@ def test_fragile_reached_by_tests_without_a_lead_is_silent() -> None:
     assert out.actions == ()
 
 
-def test_fragile_no_test_reaches_says_add_tests() -> None:
+def test_fragile_no_test_reaches_states_graph_absence_not_untested() -> None:
     (a,) = _run(code.fragile_file, _facts([_file("src/a.py", tests_reaching=0)])).actions
-    assert a.title.startswith("Add tests around `src/a.py`")
+    assert a.title.startswith("No test reaches `src/a.py` in the code graph")
+    assert "Add tests" not in a.title
     reach = next(w for w in a.why if w.label == "tests that reach it")
     assert (reach.value, reach.basis) == ("None in the code graph", "inferred")
 
@@ -931,7 +1007,7 @@ def test_fragile_unknown_reach_is_not_zero() -> None:
     facts = _facts([unknown], unavailable={"test_map": "Not in this index yet."})
     assert _run(code.fragile_file, facts).actions == ()
     (zero,) = _run(code.fragile_file, _facts([replace(unknown, tests_reaching=0)])).actions
-    assert zero.title.startswith("Add tests around")
+    assert zero.title.startswith("No test reaches")
 
 
 def test_an_anonymous_lead_function_is_left_out_of_the_title() -> None:
@@ -984,7 +1060,7 @@ def test_history_at_the_busy_floor_or_uncounted_is_not_flagged() -> None:
 
 def _dead_row(path: str) -> dict:
     return {"id": path, "kind": "unused_export", "file_path": path, "symbol_name": "old",
-            "lines": 5, "safe_to_delete": True, "status": "open"}
+            "lines": 5, "confidence": 0.9, "safe_to_delete": True, "status": "open"}
 
 
 def test_dead_code_actions_skip_tests_by_the_shared_classifier() -> None:

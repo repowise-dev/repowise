@@ -63,8 +63,12 @@ RISK_CAP_CONFIDENCE: float = 0.4
 # Finding kinds that are never deletion-ready, whatever their confidence. A
 # whole file with no importers was measured well below the deletion-ready bar
 # (files read by build scripts, manifests and runtime loaders by path), so it
-# is a review candidate until path mentions and entry-shape evidence exist.
-REVIEW_ONLY_KINDS: frozenset[str] = frozenset({"unreachable_file"})
+# is a review candidate until path mentions and entry-shape evidence exist. A
+# whole package and a private symbol the graph saw no call to are the same kind
+# of claim, so neither may be issued as a deletion.
+REVIEW_ONLY_KINDS: frozenset[str] = frozenset(
+    {"unreachable_file", "zombie_package", "unused_internal"}
+)
 
 # Filename-stem tokens → risk-factor tag. Matched against the basename split on
 # ``. _ -`` so ``environment.db.js`` yields {environment, db, js} → environment
@@ -195,10 +199,7 @@ def path_risk_factors(file_path: str) -> tuple[str, ...]:
         if tag:
             factors.add(tag)
 
-    # A file of a Salesforce Aura bundle (directly inside `aura/<bundle>/`):
-    # the Lightning runtime loads the whole bundle and also reads its
-    # JavaScript for `$Label` and component references, so a function nothing
-    # calls can still be load-bearing.
+    # The Lightning runtime loads a whole Aura bundle, so an uncalled function may be load-bearing.
     if aura_bundle(norm) is not None:
         factors.add("aura")
 

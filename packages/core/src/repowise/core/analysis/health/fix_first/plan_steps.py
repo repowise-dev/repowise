@@ -249,6 +249,25 @@ def _extraction_worth(plan: Any) -> tuple[int, int]:
     return int(evidence.get("ccn_removed") or 0), int(evidence.get("slice_nloc") or 0)
 
 
+#: A stored plan is a finding's first step only when it removes at least this
+#: share of the function's CCN, or ``MIN_STEP_DECISIONS``, whichever is smaller.
+MIN_STEP_SHARE = 0.10
+MIN_STEP_DECISIONS = 5
+
+
+def _meaningful_step(plan: Any, ccn: int) -> bool:
+    """Whether an Extract Method plan is worth naming as a finding's first step.
+
+    Lifting two decisions out of a CCN-90 function reads as a fix and leaves the
+    problem where it was, so the plan must remove a meaningful share of the
+    function's ``ccn`` (``MIN_STEP_SHARE`` / ``MIN_STEP_DECISIONS``; the floor
+    alone when no CCN is measured). A staged plan's ``ccn_removed`` is the whole
+    split, which its step names.
+    """
+    bar = min(MIN_STEP_SHARE * ccn, MIN_STEP_DECISIONS) if ccn else MIN_STEP_DECISIONS
+    return _extraction_worth(plan)[0] >= bar
+
+
 def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:
     """Open Extract Method plans with a span, by (file, function name). A plan
     a step names is read whatever its status, so a dismissed one is skipped."""
