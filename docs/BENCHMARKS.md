@@ -657,8 +657,8 @@ Reports:
   re-exports and type stubs to the real definition. Where clang or Roslyn's index
   cannot tell which overload an unresolved call names, that call is left
   ungraded. On C and C++, each edge is checked against the function scip-clang,
-  clang's own index, records at that call site. Constructing an object counts
-  as a call to its constructor, and scoring is strict: an edge to any other
+  clang's own index, records at that call site. On C++, constructing an object
+  counts as a call to its constructor. Scoring is strict: an edge to any other
   function, a sibling overload included, counts as wrong. A call where clang
   names no function, such as a call through a function-pointer field, is left
   ungraded. Java's reference places Lombok-generated members where javac
