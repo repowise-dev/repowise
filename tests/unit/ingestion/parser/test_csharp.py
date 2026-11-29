@@ -256,3 +256,23 @@ class TestCSharpObjectCreation:
             (11, "Box", "Outer", 0),
             (12, "Box", None, 0),
         ]
+
+    def test_a_construction_nested_in_an_initializer_is_its_own_site(
+        self, parser: ASTParser
+    ) -> None:
+        src = b"""\
+namespace App;
+public class Service {
+    public void Run() {
+        var o = new Outer.Inner { Child = new InnerChild { Value = 1 } };
+    }
+}
+"""
+        fi = _make_file_info("csharp_pkg/Service.cs", "csharp")
+        result = parser.parse_file(fi, src)
+        calls = sorted(
+            (c.target_name, c.receiver_name, c.argument_count)
+            for c in result.calls
+            if c.is_construction
+        )
+        assert calls == [("Inner", "Outer", 0), ("InnerChild", None, 0)]
