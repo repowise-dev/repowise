@@ -28,7 +28,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -111,7 +111,7 @@ from .models import (
     symbol_id_language,
 )
 from .resolved_call import ResolvedCall
-from .resolvers.cpp import _SOURCE_TU_EXTS
+from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
 from .resolvers.jvm_workspace import classify_jvm_import
 from .return_types import (
     declared_return_type,
@@ -537,6 +537,9 @@ class CallResolver(
         self._decl_to_def: dict[str, str] = {}
         # {file: every file it includes, transitively}, filled on demand.
         self._include_closure: dict[str, set[str]] = {}
+        # {C file: every file its written includes reach}; see ``_c_written_includes``.
+        self._c_include_closure: dict[str, set[str]] = {}
+        self._c_macro_files: dict[str, list[str]] | None = None
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -2368,7 +2371,10 @@ class CallResolver(
         call: CallSite,
         caller_id: str,
     ) -> ResolvedCall | None:
-        """Tier 3: the one declaration of the name repo-wide, only within the same language."""
+        """Tier 3: the one declaration of the name repo-wide, only within the same language.
+
+        A C file and a header it includes count as one language (a ``.h`` parses as C++).
+        """
         target_name = call.target_name
         # Uniqueness is judged before filtering data members, on purpose: filtering
         # them out first would re-uniquify a name a field and a method share. A
@@ -2380,7 +2386,7 @@ class CallResolver(
         ]
         if len(candidates) == 1 and candidates[0] != caller_id:
             return self._global_unique_match(
-                file_path, call, caller_id, target_name, candidates[0]
+                file_path, call, caller_id, target_name, candidates[0], one_declaration=True
             )
 
         # An overload set is several declarations under one id, not an ambiguity.
@@ -2441,8 +2447,15 @@ class CallResolver(
         caller_id: str,
         target_name: str,
         candidate: str,
+        *,
+        one_declaration: bool = False,
     ) -> ResolvedCall | None:
-        """Tier 3's gates, applied to the one symbol the name resolves to."""
+        """Tier 3's gates, applied to the one symbol the name resolves to.
+
+        *one_declaration*: no other declaration of the name is in reach; only
+        then may a C caller bind into an included header
+        (``_c_included_header_answers``).
+        """
         language = self._language_of(file_path) or ""
         if language in _LEXICAL_BARE_NAME_LANGUAGES:
             # Repo-wide uniqueness says nothing about a lexically scoped name.
@@ -2455,9 +2468,75 @@ class CallResolver(
             return None
         caller_lang = symbol_id_language(self._parsed_files, caller_id)
         callee_lang = symbol_id_language(self._parsed_files, candidate)
-        if caller_lang and callee_lang and caller_lang != callee_lang:
+        if (
+            caller_lang
+            and callee_lang
+            and caller_lang != callee_lang
+            and not (
+                one_declaration
+                and self._c_included_header_answers(file_path, target_name, candidate)
+            )
+        ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
+
+    def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:
+        """Does *candidate*, in a header the C file *file_path* includes, answer *name*?
+
+        A ``.h`` is parsed as C++, so a C caller and its own header look like
+        two languages; an include, direct or through other headers, puts the
+        header in the caller's translation unit. The name may have at most one
+        ``#define`` in the repo, and that one in the candidate's header: the
+        parser keeps one ``#if`` arm, so a single symbol does not prove a
+        single definition.
+        """
+        header = self._symbol_paths_by_id.get(candidate, "")
+        if self._language_of(file_path) != "c" or not header.lower().endswith(_HEADER_EXTS):
+            return False
+        if symbol_id_language(self._parsed_files, header) != "cpp":
+            return False
+        defined_in = self._c_macro_definitions().get(name, [])
+        if defined_in and defined_in != [header]:
+            return False
+        return header in self._c_written_includes(file_path)
+
+    def _c_written_includes(self, file_path: str) -> set[str]:
+        """Every file *file_path*'s ``#include``s reach, directly or through headers.
+
+        Only written includes count: a type-use edge in the import map is no
+        evidence of one.
+        """
+        reached = self._c_include_closure.get(file_path)
+        if reached is None:
+            reached = self._c_include_closure[file_path] = set()
+            stack = [file_path]
+            while stack:
+                parsed = self._parsed_files.get(stack.pop())
+                imports = parsed.imports if parsed else ()
+                fresh = {imp.resolved_file for imp in imports if imp.resolved_file} - reached
+                reached |= fresh
+                stack.extend(fresh)
+        return reached
+
+    def _c_macro_definitions(self) -> dict[str, list[str]]:
+        """``{macro name: the file of each #define}`` over C and C++ sources, read once.
+
+        Read straight from disk: one sweep through the capped source cache would
+        evict what the other tiers still read.
+        """
+        if self._c_macro_files is None:
+            found: dict[str, list[str]] = defaultdict(list)
+            for path, parsed in self._parsed_files.items():
+                if parsed.file_info.language not in ("c", "cpp"):
+                    continue
+                try:
+                    text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for match in _C_DEFINE_LINE.finditer(text):
+                    found[match.group(1)].append(path)
+            self._c_macro_files = found
+        return self._c_macro_files
 
     def _resolve_member_call(
         self,
@@ -3007,6 +3086,8 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     """*name* as a word before its parameters, a type annotation or an assignment."""
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
+
+_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.
