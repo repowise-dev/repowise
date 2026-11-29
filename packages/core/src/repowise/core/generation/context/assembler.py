@@ -51,6 +51,7 @@ from .graph_intelligence import (
     extract_community_meta,
     extract_heritage,
 )
+from .include_guard import mark_include_guard
 from .module_excerpts import module_excerpts
 from .module_facts import (
     ModuleBudget,
@@ -410,6 +411,9 @@ class ContextAssembler:
         # exhausted memory on large repositories (issue #1394). ``source_text``
         # is local, so it is freed as soon as this function returns.
         source_text = source_bytes.decode("utf-8", errors="replace")
+        # A header's include guard stays a symbol, but it is not what the
+        # header offers; flag it so the API listings leave it out.
+        mark_include_guard(sym_dicts, parsed.file_info.language, source_text)
 
         # Dependency summaries from already-completed pages
         dep_summaries: dict[str, str] = {}
