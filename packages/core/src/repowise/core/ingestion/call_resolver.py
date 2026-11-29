@@ -469,7 +469,8 @@ class CallResolver(
         # The same for headers, with what every unit including them reaches.
         self._cpp_context_closures: dict[str, frozenset[str]] = {}
         self._cpp_includer_map: dict[str, list[str]] | None = None
-        self._cpp_included_aliases: dict[tuple[str, str], tuple[str, str] | None] = {}
+        self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
+        self._cpp_namespace_directives: dict[tuple[str, frozenset[str]], bool] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}

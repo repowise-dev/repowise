@@ -519,14 +519,16 @@ class ReceiverTypingMixin(
         )
         if position is None:
             return None
-        aliased = self._cpp_aliased_type(file_path, type_name, position)
+        # ``Shape::Result r;`` names the member alias of ``Shape``, not a bare ``Result``.
+        scope = None
+        if not self._declared_types_named(type_name):
+            scope = self._cpp_written_scope(file_path, call.receiver_name or "", type_name)
+        aliased = None if scope else self._cpp_aliased_type(file_path, type_name, position)
         found = None
         if aliased is not None:
             found = self._typed_receiver_class_target(file_path, call, caller_id, aliased)
         if found is None and not self._declared_types_named(type_name):
-            # ``Shape::Result r;`` names the member alias of ``Shape``.
-            host = self._cpp_written_qualifier(file_path, call.receiver_name or "", type_name)
-            written = f"{host}::{type_name}" if host else type_name
+            written = f"{scope}::{type_name}" if scope else type_name
             expanded = self._cpp_alias_class(file_path, caller_id, written, position)
             if expanded is not None:
                 found = self._typed_receiver_class_target(file_path, call, caller_id, expanded)

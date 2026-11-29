@@ -229,3 +229,66 @@ def test_an_alias_of_no_repository_class_types_nothing(
     )
     callees = _callees(_build(tmp_path), "phys/use.cpp::Run")
     assert not any(c.startswith("core/vec.h::") for c in callees), callees
+
+
+_PAIR_H = (
+    "#pragma once\nstruct Alpha {\n  int Step() const { return 1; }\n};\n"
+    "struct Beta {\n  int Step() const { return 2; }\n};\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("header", "source", "caller", "expected"),
+    [
+        # A body-local alias outranks the class's member alias of the same name.
+        (
+            "struct Cls {\n  using Thing = Alpha;\n  int Run();\n};\n",
+            "int Cls::Run() {\n  using Thing = Beta;\n  Thing t;\n  return t.Step();\n}\n",
+            "lib/use.cpp::Cls::Run",
+            {"lib/pair.h::Beta::Step"},
+        ),
+        # An inherited field reads the alias of the class that declares it.
+        (
+            "struct Base {\n  using Thing = Alpha;\n  Thing mThing;\n};\n"
+            "struct Derived : Base {\n  using Thing = Beta;\n  int Run();\n};\n",
+            "int Derived::Run() { return mThing.Step(); }\n",
+            "lib/use.cpp::Derived::Run",
+            {"lib/pair.h::Alpha::Step"},
+        ),
+        # ``Outer::Thing`` is the member alias, not a file-level ``Thing``.
+        (
+            "using Thing = Alpha;\nstruct Outer {\n  using Thing = Beta;\n};\n",
+            "int Run() {\n  Outer::Thing t;\n  return t.Step();\n}\n",
+            "lib/use.cpp::Run",
+            {"lib/pair.h::Beta::Step"},
+        ),
+        # A library's ``ext::Thing`` is not the repository's one ``Thing``.
+        (
+            "",
+            "#include <ext.h>\nint Run() {\n  ext::Thing t;\n  return t.Step();\n}\n",
+            "lib/use.cpp::Run",
+            set(),
+        ),
+        # Nor is ``std::chrono::Thing``, though a repository class is named ``chrono``.
+        (
+            "struct chrono {\n  using Thing = Alpha;\n};\n",
+            "int Run(std::chrono::Thing t) { return t.Step(); }\n",
+            "lib/use.cpp::Run",
+            set(),
+        ),
+    ],
+    ids=["body-local", "inherited-field", "member-qualified", "library-ns", "std-ns"],
+)
+def test_an_alias_is_read_in_the_scope_that_declares_it(
+    tmp_path: Path, header: str, source: str, caller: str, expected: set[str]
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "lib/pair.h": _PAIR_H,
+            "lib/thing.h": "#pragma once\nusing Thing = Alpha;\n",
+            "lib/cls.h": '#pragma once\n#include "pair.h"\n' + header,
+            "lib/use.cpp": '#include "cls.h"\n' + source,
+        },
+    )
+    assert _callees(_build(tmp_path), caller) == expected

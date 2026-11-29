@@ -162,10 +162,15 @@ class CppFieldOwners:
         if caller is None or self._cpp_template_parameter(caller, caller_path, head):
             return None
         reach = self._cpp_include_closure(path)
-        # ``Outer::Alias`` as written on the declaration starts at its first hop.
-        target = (path, name) if "::" in name else self._cpp_class_member_alias(path, caller, name)
-        if target is None and "::" not in name:
+        # ``Outer::Alias`` as written starts at its first hop; otherwise an alias
+        # scoped around the declaration, the caller's class, then file or namespace level.
+        if "::" in name:
+            target: tuple[str, str | None] | None = (path, name)
+        elif self._cpp_scoped_alias_at(path, name, position):
             target = self._cpp_visible_alias(path, name, position)
+        else:
+            target = self._cpp_class_member_alias(path, caller, name)
+            target = target or self._cpp_visible_alias(path, name, position)
         if target is None:
             return None
         reader = (caller_path, caller.start_line)
@@ -176,6 +181,13 @@ class CppFieldOwners:
             if found is not None:
                 return found or None
         return None
+
+    def _cpp_scoped_alias_at(self, path: str, name: str, position: int) -> bool:
+        """Does a body or class-body alias *name* of *path* enclose byte *position*?"""
+        return any(
+            a.name == name and a.scope is not None and a.scope[0] <= position < a.scope[1]
+            for a in self._cpp_type_facts(path).aliases
+        )
 
     def _cpp_class_member_alias(
         self, path: str, caller: Symbol, name: str
@@ -222,7 +234,7 @@ class CppFieldOwners:
         if declared:
             meant = self._cpp_classes_meant(declared, reach, reader)
             return (bare if self._cpp_qualified_class(meant, host) else ""), None
-        return None, self._cpp_visible_alias(path, bare, 0)
+        return None, self._cpp_visible_alias(path, bare, 0, repo_wide=not qualifiers)
 
     def _cpp_classes_meant(
         self,
@@ -237,7 +249,9 @@ class CppFieldOwners:
         lookup only climbs outward, so ``shade::Vec`` is no ``Vec`` to code
         outside ``shade``. A ``using namespace`` of a dropped class's namespace
         in the reader's reach keeps them all. Ceiling: a namespace a macro
-        opens is no symbol, so it reads as the global namespace on both sides.
+        opens is no symbol, so it reads as the global namespace on both sides;
+        and an alias target is judged from the reader, not from where the alias
+        was declared.
         """
         if len({identity for _, identity, _ in declared}) <= 1:
             return declared
@@ -254,10 +268,15 @@ class CppFieldOwners:
                 dropped.add(re.escape(chain[-1]))
         if not dropped:
             return kept
-        directive = re.compile(rf"\busing\s+namespace\s+(?:\w+::)*(?:{'|'.join(dropped)})\b")
-        if any(directive.search(self._text_of(f)) for f in self._cpp_include_closure(reader[0])):
-            return declared
-        return kept
+        key = (reader[0], frozenset(dropped))
+        if key not in self._cpp_namespace_directives:
+            directive = re.compile(
+                rf"\busing\s+namespace\s+(?:::\s*)?(?:\w+\s*::\s*)*(?:{'|'.join(dropped)})\s*;"
+            )
+            self._cpp_namespace_directives[key] = any(
+                directive.search(self._text_of(f)) for f in self._cpp_include_closure(reader[0])
+            )
+        return declared if self._cpp_namespace_directives[key] else kept
 
     def _cpp_namespaces_at(self, path: str, line: int) -> tuple[str, ...]:
         """The names of the C++ namespace blocks around *line* of *path*, outermost first."""
@@ -287,17 +306,22 @@ class CppFieldOwners:
         opened = re.compile(rf"\bnamespace\s+(?:\w+::)*{re.escape(host)}\b")
         return any(opened.search(self._text_of(f)) for f in files)
 
-    def _cpp_visible_alias(self, path: str, name: str, position: int) -> tuple[str, str] | None:
-        """``(file, written target)`` of the one alias *name* means at *position* in *path*."""
+    def _cpp_visible_alias(
+        self, path: str, name: str, position: int, *, repo_wide: bool = True
+    ) -> tuple[str, str] | None:
+        """``(file, written target)`` of the one alias *name* means at *position* in *path*.
+
+        *repo_wide* lets an alias no include reaches answer, as a class name would.
+        """
         in_scope = [
             a
             for a in self._cpp_type_facts(path).aliases
             if a.name == name and (a.scope is None or a.scope[0] <= position < a.scope[1])
         ]
         if not in_scope:
-            key = (path, name)
+            key = (path, name, repo_wide)
             if key not in self._cpp_included_aliases:
-                self._cpp_included_aliases[key] = self._cpp_included_alias(path, name)
+                self._cpp_included_aliases[key] = self._cpp_included_alias(path, name, repo_wide)
             return self._cpp_included_aliases[key]
         innermost = max(a.scope[0] if a.scope else -1 for a in in_scope)
         return _one_site(
@@ -306,7 +330,7 @@ class CppFieldOwners:
             if (a.scope[0] if a.scope else -1) == innermost
         )
 
-    def _cpp_included_alias(self, path: str, name: str) -> tuple[str, str] | None:
+    def _cpp_included_alias(self, path: str, name: str, repo_wide: bool) -> tuple[str, str] | None:
         """``(file, written target)`` of the one file- or namespace-level alias
         *name* in a file *path* includes, directly or not."""
         # Ceiling: past the direct includes only a ``using`` is found (it is a
@@ -318,7 +342,7 @@ class CppFieldOwners:
         }
         files.discard(path)
         sites = self._cpp_level_aliases(files & self._cpp_include_closure(path), name)
-        if not sites:
+        if not sites and repo_wide:
             # Read as a class name is: the repository's one alias of that name.
             declared = {
                 self._symbol_paths_by_id.get(sym_id)
@@ -927,6 +951,26 @@ class CppFieldOwners:
         methods = self._global_methods.get((bare, call.target_name), ())
         found = self._collapse_declarations([s for _, s in methods if s.startswith(own)])
         return (found.pop(), "import") if len(found) == 1 else None
+
+    def _cpp_written_scope(self, path: str, receiver: str, bare: str) -> str | None:
+        """Every qualifier *path* writes on *bare* where it declares *receiver* (``a::b``).
+
+        None when the declarations write it bare, disagree or are not found.
+        """
+        if not receiver.isidentifier():
+            return None
+        declared = re.compile(
+            rf"((?:\b\w+\s*::\s*)+)\b{re.escape(bare)}\b(?:\s*<[^;{{}}]*?>)?\s*[*&]*\s*"
+            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
+        )
+        found = set()
+        bare_too = re.search(
+            rf"(?<!::)(?<!:\s)\b{re.escape(bare)}\b\s*[*&]*\s*(?:const\s+)?\b{re.escape(receiver)}\b",
+            self._text_of(path),
+        )
+        for match in declared.finditer(self._text_of(path)):
+            found.add(re.sub(r"\s+", "", match.group(1))[:-2])
+        return found.pop() if len(found) == 1 and bare_too is None else None
 
     def _cpp_written_qualifier(self, path: str, receiver: str, bare: str) -> str | None:
         """The last qualifier *path* writes on *bare* where it declares *receiver*.
