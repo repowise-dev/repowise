@@ -472,15 +472,15 @@ class FixHistoryResponse(BaseModel):
 
 
 class RiskRangeResponse(BaseModel):
-    """Change-risk report for a live ``base..head`` git range.
+    """Change-risk report for a live ``base..head`` git range, or one commit.
 
-    Scored on demand from the working tree rather than the indexed commit
-    table, so it works for ranges that haven't been indexed yet (an open PR
-    branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
-    field.
+    Scored on demand from the checkout rather than the indexed commit table,
+    so it works for ranges that haven't been indexed yet (an open PR branch).
+    Mirrors ``repowise risk <base>..<head> --format json`` field for field.
     """
 
-    base: str
+    #: ``None`` when *head* was scored as a single commit.
+    base: str | None
     head: str
     #: Separate historical evidence about where the change lands; it is not
     #: folded into the diff-size percentile.
@@ -501,6 +501,15 @@ class RiskRangeResponse(BaseModel):
     is_fix: bool
     features: ChangeFeaturesResponse
     drivers: list[RiskDriverResponse]
+    #: Recent commits the percentiles were ranked against.
+    baseline_sample_size: int = 0
+    #: Paths left out of the score: the repository's ``.riskignore``, then the
+    #: request's ``exclude``.
+    exclude_patterns: list[str] = []
+    #: The ref the fix history and baseline sample were read at, before the change.
+    history_ref: str | None = None
+    #: The commit the baseline sample ran back from; ``None`` when none was walked.
+    baseline_as_of: str | None = None
 
 
 class RiskHistogramBucket(BaseModel):

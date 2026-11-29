@@ -12,24 +12,14 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.change_risk import (
-    SCORE_MEASURES,
-    SCORE_UNIT,
-    FixHistoryUnavailableError,
     RiskNormalizer,
-    assess_change,
-    baseline_samples,
     change_features_from_stored,
-    densities_excluding,
-    extract_range_features,
-    fix_pressure,
-    range_anchor,
-    review_priority_classification,
+    change_risk_payload,
     score_change,
-    scores_excluding,
+    score_live_change,
 )
 from repowise.core.analysis.history import DeltaStamp, delta_currency
 from repowise.core.analysis.owners import people_resolver
-from repowise.core.analysis.risk_semantics import change_risk_authority
 from repowise.core.attribution import (
     AGENT,
     COVERAGE_FLOOR,
@@ -58,7 +48,6 @@ from repowise.server.routers.held_origins import HOLD_QUERY, INCLUDE_QUERY
 from repowise.server.schemas import (
     AgentTrendBucket,
     AgentTrendResponse,
-    ChangeFeaturesResponse,
     CoChangeResponse,
     CommitDetailResponse,
     CommitEvolutionBucket,
@@ -68,8 +57,6 @@ from repowise.server.schemas import (
     CommitHealthResponse,
     CommitResponse,
     CommitStatsResponse,
-    FixHistoryFileResponse,
-    FixHistoryResponse,
     GitMetadataResponse,
     GitSummaryResponse,
     HotspotResponse,
@@ -859,91 +846,55 @@ async def get_reviewer_suggestions(
 @router.get("/{repo_id}/risk/range", response_model=RiskRangeResponse)
 def get_risk_range(
     repo_id: str,
-    base: str = Query(..., description="Base revision of the range"),
+    base: str | None = Query(
+        None,
+        description="Base revision of the range; omit to score *head* as one commit",
+    ),
     head: str = Query("HEAD", description="Head revision of the range"),
     baseline: int = Query(
         200,
         ge=0,
         description="Recent commits to sample for the repo-relative percentile (0 skips it)",
     ),
+    exclude: list[str] = Query(
+        [],
+        description="Gitignore-style paths to leave out, on top of the repository's .riskignore",
+    ),
     repo: Repository = Depends(resolve_local_repo),
 ) -> RiskRangeResponse:
-    """Assess a ``base..head`` range from its live diff shape and history.
+    """Assess a ``base..head`` range, or the commit *head* alone, from git.
 
-    Mirrors ``repowise risk <base>..<head> --format json``: same Kamei
-    change-risk model, scored on demand against the working tree instead of
-    the indexed commit table, so it also covers ranges that haven't been
-    indexed yet (an open PR branch). Runs sync so FastAPI dispatches it to
-    the threadpool, since it shells out to git.
+    The same call as ``repowise risk <base>..<head> --format json`` (or
+    ``repowise risk <head>``): scored on demand against the checkout rather
+    than the indexed commit table, so it also covers ranges that haven't been
+    indexed yet (an open PR branch). A commit scored alone needs no parent, so
+    a repository's root commit answers too. Runs sync so FastAPI dispatches it
+    to the threadpool, since it shells out to git.
     """
     local_path = repo.local_path
-    if not revision_exists(local_path, base) or not revision_exists(local_path, head):
-        raise HTTPException(status_code=400, detail=f"Unknown revision in range {base!r}..{head!r}")
+    revs = (head,) if base is None else (base, head)
+    revspec = head if base is None else f"{base}..{head}"
+    if not all(revision_exists(local_path, rev) for rev in revs):
+        raise HTTPException(status_code=400, detail=f"Unknown revision in {revspec!r}")
 
     try:
-        features = extract_range_features(local_path, base, head)
+        result = score_live_change(
+            local_path, revspec, exclude_patterns=tuple(exclude), baseline=baseline
+        )
     except Exception as exc:
-        raise HTTPException(
-            status_code=400, detail=f"Could not read range {base!r}..{head!r}: {exc}"
-        ) from exc
+        raise HTTPException(status_code=400, detail=f"Could not read {revspec!r}: {exc}") from exc
 
-    # The fork point anchors both the baseline cohort and the fix record, so a
-    # range is ranked against the history it forked from and is never credited
-    # with fixes it brought in itself.
-    anchor = range_anchor(local_path, base, head)
-    samples = baseline_samples(local_path, anchor, baseline, ()) if baseline else []
-    try:
-        pressure: dict[str, float] | None = fix_pressure(local_path, anchor)
-    except FixHistoryUnavailableError:
-        pressure = None
-
-    assessed = assess_change(
-        features,
-        fix_pressure=pressure,
-        baseline_scores=scores_excluding(samples, ""),
-        baseline_fix_densities=densities_excluding(samples, "", pressure or {}),
-    )
-    risk, percentile, priority = assessed.risk, assessed.percentile, assessed.priority
-
+    payload = change_risk_payload(result)
+    # ``ref`` and ``working_tree`` restate the request here: a named revspec is
+    # always committed refs.
+    payload.pop("ref")
+    payload.pop("working_tree")
     return RiskRangeResponse(
         base=base,
         head=head,
-        fix_history=FixHistoryResponse(
-            available=assessed.fix_history_available,
-            density=assessed.fix_density,
-            percentile=assessed.fix_percentile,
-            files=[
-                FixHistoryFileResponse(path=path, churn=churn, fix_pressure=p)
-                for path, churn, p in assessed.hot_files
-            ],
-        ),
-        risk_authority=change_risk_authority(),
-        score=risk.score,
-        score_measures=SCORE_MEASURES,
-        score_unit=SCORE_UNIT,
-        risk_percentile=percentile,
-        review_priority=priority,
-        classification=review_priority_classification(priority),
-        fallback_band=risk.level if priority is None else None,
-        is_fix=features.is_fix,
-        features=ChangeFeaturesResponse(
-            la=features.la,
-            ld=features.ld,
-            nf=features.nf,
-            nd=features.nd,
-            ns=features.ns,
-            entropy=features.entropy,
-            exp=features.exp,
-        ),
-        drivers=[
-            RiskDriverResponse(
-                feature=d.feature,
-                value=d.value,  # already None for an unknown feature
-                contribution=d.contribution,
-                label=d.label,
-            )
-            for d in risk.top_drivers
-        ],
+        history_ref=result.history_ref,
+        baseline_as_of=result.baseline_as_of,
+        **payload,
     )
 
 
