@@ -110,7 +110,7 @@ from .models import (
     symbol_id_language,
 )
 from .resolved_call import ResolvedCall
-from .resolvers.cpp import _SOURCE_TU_EXTS
+from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
 from .resolvers.jvm_workspace import classify_jvm_import
 from .return_types import (
     declared_return_type,
@@ -532,6 +532,8 @@ class CallResolver(
         self._decl_to_def: dict[str, str] = {}
         # {file: every file it includes, transitively}, filled on demand.
         self._include_closure: dict[str, set[str]] = {}
+        # {C file: every file its written includes reach}; see ``_c_includes_header_of``.
+        self._c_include_closure: dict[str, set[str]] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -2461,14 +2463,25 @@ class CallResolver(
 
         A ``.h`` is parsed as C++, so a C caller and its own header look like
         two languages; an include, direct or through other headers, puts the
-        header in the caller's translation unit.
+        header in the caller's translation unit. Only written ``#include``s
+        count: a type-use edge in the import map is no evidence of one.
         """
-        if self._language_of(file_path) != "c":
-            return False
         header = self._symbol_paths_by_id.get(candidate, "")
-        return symbol_id_language(self._parsed_files, header) == "cpp" and self._includes(
-            file_path, header
-        )
+        if self._language_of(file_path) != "c" or not header.lower().endswith(_HEADER_EXTS):
+            return False
+        if symbol_id_language(self._parsed_files, header) != "cpp":
+            return False
+        reached = self._c_include_closure.get(file_path)
+        if reached is None:
+            reached = self._c_include_closure[file_path] = set()
+            stack = [file_path]
+            while stack:
+                parsed = self._parsed_files.get(stack.pop())
+                imports = parsed.imports if parsed else ()
+                fresh = {imp.resolved_file for imp in imports if imp.resolved_file} - reached
+                reached |= fresh
+                stack.extend(fresh)
+        return header in reached
 
     def _resolve_member_call(
         self,

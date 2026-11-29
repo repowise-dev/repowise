@@ -114,3 +114,17 @@ def test_per_header_copies_draw_no_edge(tmp_path: Path) -> None:
     graph = _build(tmp_path)
     assert _call_origin(graph, "use.c::f", "a.h::UNUSED") is None
     assert _call_origin(graph, "use.c::f", "b.h::UNUSED") is None
+
+
+def test_a_type_the_middle_header_uses_is_not_an_include(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "thing.h": "typedef struct Thing { int n; } Thing;\n#define thingSize(t) ((t)->n)\n",
+            # Names ``Thing`` without including thing.h.
+            "server.h": "int serve(Thing *t);\n",
+            "use.c": '#include "server.h"\nint size(void *t) { return thingSize(t); }\n',
+        },
+    )
+    graph = _build(tmp_path)
+    assert _call_origin(graph, "use.c::size", "thing.h::thingSize") is None
