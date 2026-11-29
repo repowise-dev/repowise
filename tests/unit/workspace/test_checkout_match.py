@@ -166,3 +166,13 @@ def test_an_unreadable_directory_is_no_checkout(tmp_path: Path) -> None:
         assert find_checkout(locked / "sub") is None
     finally:
         locked.chmod(0o700)
+
+
+def test_a_symlink_loop_is_no_checkout(tmp_path: Path) -> None:
+    try:
+        (tmp_path / "a").symlink_to(tmp_path / "b")
+        (tmp_path / "b").symlink_to(tmp_path / "a")
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    assert find_checkout(tmp_path / "a" / "x") is None
+    assert match_checkout(tmp_path / "a" / "x", tmp_path) is None
