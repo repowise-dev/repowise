@@ -24,7 +24,7 @@ An argument the parser leaves unread is read off the call's source text when
 its shape gives its type: a construction ``T(..)`` or ``T{..}`` is a ``T``
 temporary, an element ``a[i]`` of an array or pointer ``a`` is a named ``T``,
 and a call ``f(..)``, ``A::f(..)``, ``x.f(..)`` whose every candidate returns
-one repository class gives that class, by value or by reference unknown.
+one repository class by value gives a temporary of that class.
 """
 
 from __future__ import annotations
@@ -173,10 +173,6 @@ _NOT_TYPES = frozenset(
 # ``this``, ``*this``, ``&x``, ``x.f``, ``x->f``, ``&x->f``, ``this->f``.
 _EXPRESSION = re.compile(r"(?P<amp>&)?(?P<star>\*)?(?P<head>\w+)(?:(?P<op>\.|->)(?P<field>\w+))?")
 
-# Marks an argument type whose value category is not read (a call's result):
-# it may be a named value or a temporary.
-_EITHER = "~"
-
 # What may stand between a call's name and its argument list: template
 # arguments, and the variable of ``T v(..)``.
 _BEFORE_ARGUMENTS = re.compile(rb"\s*(?:<[^;{}()]*>)?\s*(?:[A-Za-z_]\w*\s*)?[({]")
@@ -284,9 +280,6 @@ def _cpp_fit(
         return _Fit(True, None, None, True)
     constant = argument.startswith(_CONST)
     argument = argument.removeprefix(_CONST)
-    if argument.endswith(_EITHER):
-        # Either value category: it binds where a named value or a temporary would.
-        return _either_fit(parameter, written, argument[:-1], constant, template, known)
     named = argument.endswith("&")
     if deduced:
         rank = _deduced_rank(base, argument)
@@ -298,21 +291,6 @@ def _cpp_fit(
     viable = _binds(reference, base, written, named, constant, rank, held_by)
     binding = 0 if named or reference != "&" else 1
     return _Fit(viable, rank, binding, deduced)
-
-
-def _either_fit(
-    parameter: str,
-    written: str,
-    argument: str,
-    constant: bool,
-    template: _Templates,
-    known: frozenset[str],
-) -> _Fit:
-    """``_cpp_fit`` for an argument of type *argument* whose value category is not read."""
-    prefix = _CONST if constant else ""
-    named = _cpp_fit(parameter, written, f"{prefix}{argument}&", template, known)
-    temporary = _cpp_fit(parameter, written, f"{prefix}{argument}", template, known)
-    return _Fit(named.viable or temporary.viable, named.rank, None, named.deduced)
 
 
 def _deduced_rank(base: str, argument: str) -> int | None:
@@ -420,12 +398,14 @@ class CppOverloadTypesMixin:
         members = {}
         for member in found:
             symbol = self._symbols_by_id[member]
-            written = [
-                self._cpp_unaliased(p) for p in signature_parameters(symbol.signature or "") or []
-            ]
-            parameters = [erased_type(p) for p in written]
             own = frozenset(_TEMPLATE_PARAMETER.findall(symbol.template_parameters or ""))
             template = _Templates(own, self._cpp_template_parameters(outer_scope(member)))
+            shadowed = own | template.enclosing
+            written = [
+                self._cpp_unaliased(p, shadowed)
+                for p in signature_parameters(symbol.signature or "") or []
+            ]
+            parameters = [erased_type(p) for p in written]
             fits = [
                 _cpp_fit(p, w, a, template, known)
                 for p, w, a in zip(parameters, written, argument_types, strict=False)
@@ -517,6 +497,7 @@ class CppOverloadTypesMixin:
             if len(spelled) == 1
             and (target := next(iter(spelled)))
             and not any(mark in target for mark in "<*")
+            and _plain_target(target)
             and not self._declared_types_named(name)
         }
 
@@ -530,17 +511,20 @@ class CppOverloadTypesMixin:
                     return " ".join(match.group("target").split())
         return None
 
-    def _cpp_unaliased(self, written: str) -> str:
-        """The declaration *written* with its type's alias, if one is read through, replaced."""
+    def _cpp_unaliased(self, written: str, shadowed: frozenset[str] = frozenset()) -> str:
+        """The declaration *written* with its type's alias, if one is read through, replaced.
+
+        A name in *shadowed* (a template parameter in scope) is not the alias.
+        """
         aliases = self._cpp_alias_types()
         if not aliases:
             return written
-        return _unalias_head(written, aliases)
+        return _unalias_head(written, {k: v for k, v in aliases.items() if k not in shadowed})
 
     def _cpp_unaliased_argument(self, argument: str) -> str:
         """An argument type (``_cpp_arguments``) whose type is an alias read as its target."""
         rest = argument.removeprefix(_CONST)
-        base = rest.rstrip("*&" + _EITHER)
+        base = rest.rstrip("*&")
         target = self._cpp_alias_types().get(base)
         if target is None:
             return argument
@@ -556,14 +540,15 @@ class CppOverloadTypesMixin:
         start = call.start_byte
         if data[start : start + len(name)] != name:
             return None
-        head = _BEFORE_ARGUMENTS.match(data, start + len(name))
-        parts = _split_arguments(data, head.end() - 1) if head else None
+        # Comments blanked in place first, so none can close or split the list.
+        window = _ARGUMENT_COMMENT.sub(
+            lambda m: b" " * len(m[0]), data[start + len(name) : start + _ARGUMENTS_SCAN]
+        )
+        head = _BEFORE_ARGUMENTS.match(window)
+        parts = _split_arguments(window, head.end() - 1) if head else None
         if parts is None or len(parts) != call.argument_count:
             return None
-        return [
-            " ".join(_ARGUMENT_COMMENT.sub(b" ", part).decode("utf-8", "replace").split())
-            for part in parts
-        ]
+        return [" ".join(part.decode("utf-8", "replace").split()) for part in parts]
 
     def _cpp_text_argument(self, file_path: str, caller_id: str, text: str) -> str | None:
         """The type of an argument written *text*: an element, a construction or a call's result."""
@@ -577,6 +562,8 @@ class CppOverloadTypesMixin:
         if receiver:
             owner = self._cpp_receiver_class(file_path, caller_id, receiver, parts["op"])
             candidates = self._cpp_methods_named(owner, name)
+        elif not scope and self._cpp_value_type(file_path, caller_id, name) is not None:
+            return None
         else:
             built = self._cpp_built_type(name)
             if built is not None:
@@ -586,26 +573,26 @@ class CppOverloadTypesMixin:
             else:
                 candidates = self._cpp_bare_callees(caller_id, name)
         returned = {self._cpp_chain_return_class(sym, count) for sym in candidates}
-        if (
-            len(returned) != 1
-            or None in returned
-            or any(map(self._cpp_returns_pointer, candidates))
-        ):
+        heads = {self._cpp_value_return(sym) for sym in candidates}
+        if len(returned) != 1 or None in returned or heads != {True}:
             return None
-        return f"{returned.pop()}{_EITHER}"
+        return returned.pop()
 
-    def _cpp_returns_pointer(self, sym_id: str) -> bool:
-        """Does *sym_id*'s head, as written before its name, return a pointer?
+    def _cpp_value_return(self, sym_id: str) -> bool:
+        """Does *sym_id*'s head, as written before its name, return by value?
 
-        The returned class is read with ``*`` dropped; a pointer is not that class.
+        The returned class is read with ``*``, ``&`` and ``const`` dropped, so
+        only a plain value is that class, as a temporary.
         Ceiling: a head split over lines is read on the name's line only.
         """
         symbol = self._symbols_by_id[sym_id]
         path = self._symbol_paths_by_id.get(sym_id)
         lines = self._lines_of(path) if path else []
         line = lines[symbol.start_line - 1] if 0 < symbol.start_line <= len(lines) else ""
-        head = line.partition(f"{symbol.name}(")[0] if f"{symbol.name}(" in line else line
-        return "*" in head
+        head, found, _ = line.partition(f"{symbol.name}(")
+        return (
+            bool(found) and not any(mark in head for mark in "*&") and "const" not in head.split()
+        )
 
     def _cpp_methods_named(self, owner: str | None, name: str) -> list[str]:
         return [sym for _, sym in self._global_methods.get((owner, name), ())] if owner else []
@@ -628,17 +615,22 @@ class CppOverloadTypesMixin:
         return name
 
     def _cpp_bare_callees(self, caller_id: str, name: str) -> list[str]:
-        """The free functions a bare call *name* may mean, else its caller's class's members."""
-        free = [
+        """The members of the caller's class a bare call *name* may mean, else the free functions.
+
+        Name lookup finds a member first. Ceiling: a member a base class
+        declares is not looked for, so the free functions answer instead.
+        """
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is not None and caller.parent_name:
+            members = self._cpp_methods_named(bare_type_name(caller.parent_name), name)
+            if members:
+                return members
+        return [
             sym
             for sym in self._global_symbols.get(name, ())
             if self._symbols_by_id[sym].kind == "function"
             and self._symbols_by_id[sym].language == "cpp"
         ]
-        caller = self._symbols_by_id.get(caller_id)
-        if free or caller is None or not caller.parent_name:
-            return free
-        return self._cpp_methods_named(bare_type_name(caller.parent_name), name)
 
     def _cpp_receiver_class(
         self, file_path: str, caller_id: str, receiver: str, op: str
@@ -777,6 +769,15 @@ class CppOverloadTypesMixin:
         return _named(spellings.pop()) if len(spellings) == 1 else None
 
 
+def _plain_target(target: str) -> bool:
+    """Is *target* unqualified, or a ``std::`` builtin? Erasing a namespace equates two types."""
+    if "::" not in target:
+        return True
+    return target.replace(" ", "").removeprefix("const").startswith("std::") and (
+        _canonical(erased_type(target).rstrip("&")) in _CPP_ARITHMETIC
+    )
+
+
 # Words a declaration's type may open with that are no type name.
 _QUALIFIERS = frozenset({"const", "volatile", "struct", "class", "union", "enum", "typename"})
 
@@ -787,11 +788,10 @@ def _unalias_head(written: str, aliases: dict[str, str]) -> str:
         if match[0] in _QUALIFIERS:
             continue
         target = aliases.get(match[0])
-        return (
-            written
-            if target is None
-            else written[: match.start()] + target + written[match.end() :]
-        )
+        if target is None or ("&" in target and "&" in written[match.end() :]):
+            # ``R&&`` with ``R = A&`` collapses to ``A&``; spliced text would read ``A&&&``.
+            return written
+        return written[: match.start()] + target + written[match.end() :]
     return written
 
 
@@ -825,7 +825,11 @@ def _one_call(text: str) -> tuple[re.Match[str], int] | None:
     if opened < 0 or _closing(text, opened) != len(text) - 1:
         return None
     parts = _CALLEE.fullmatch(text[:opened].strip())
-    inner = _split_arguments(text.encode("utf-8"), opened) if parts else None
+    inner = (
+        _split_arguments(text.encode("utf-8"), len(text[:opened].encode("utf-8")))
+        if parts
+        else None
+    )
     if parts is None or inner is None:
         return None
     return parts, len(inner)

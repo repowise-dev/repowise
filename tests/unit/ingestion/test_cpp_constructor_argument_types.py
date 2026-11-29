@@ -129,3 +129,55 @@ def test_an_alias_written_after_const_is_read(tmp_path: Path) -> None:
     }
     edges = _edges(tmp_path, files)
     assert {t.split("::", 1)[1] for s, t in edges if s == "run.cc::Run"} == {"Take#1(VArg&)"}
+
+
+def _run_callees(root: Path, header: str, run: str, caller: str = "run.cc::Run") -> set[str]:
+    edges = _edges(root, {"h.h": "#pragma once\n" + header, "run.cc": '#include "h.h"\n' + run})
+    return {t.split("::", 1)[1] for s, t in edges if s == caller}
+
+
+_F_SET = (
+    "struct X {};\nstruct Good {};\nstruct Bad {};\n"
+    "void F(X a, X b, Bad c, X d);\nvoid F(X a, X b, Good c, X d);\n"
+)
+
+
+def test_a_comment_in_the_argument_list_is_no_argument(tmp_path: Path) -> None:
+    callees = _run_callees(
+        tmp_path, _F_SET, "void Run() { F(X(), /* , Good(), ) */ X(), Bad(), X()); }"
+    )
+    assert "F#4(X,X,Good,X)" not in callees
+
+
+def test_a_returned_reference_is_not_read_as_a_temporary(tmp_path: Path) -> None:
+    header = (
+        "struct A {};\nstruct B { B(const A& a); };\nA& Make();\nvoid F(B b);\nvoid F(A&& a);\n"
+    )
+    callees = _run_callees(tmp_path, header, "void Run() { F(Make()); }")
+    assert "F#1(A&&)" not in callees
+
+
+def test_a_member_is_found_before_a_free_function(tmp_path: Path) -> None:
+    header = (
+        "struct A {};\nstruct B {};\nA make() { return A(); }\n"
+        "void F(A a);\nvoid F(B b);\n"
+        "struct S { B make() { return B(); } void Run() { F(make()); } };\n"
+    )
+    edges = _edges(tmp_path, {"h.h": "#pragma once\n" + header})
+    callees = {t.split("::", 1)[1] for s, t in edges if s == "h.h::S::Run"}
+    assert "F#1(A)" not in callees
+
+
+def test_a_callable_named_like_a_class_is_no_construction(tmp_path: Path) -> None:
+    header = (
+        "struct A {};\nstruct B {};\nstruct Fn { B operator()() const; };\n"
+        "void F(B b);\nvoid F(A a);\n"
+    )
+    callees = _run_callees(tmp_path, header, "void Run(Fn A) { F(A()); }")
+    assert "F#1(A)" not in callees
+
+
+def test_a_template_parameter_is_not_the_alias_it_shadows(tmp_path: Path) -> None:
+    header = "using T = int;\nvoid F(int a);\ntemplate <class T> void F(T a) {}\n"
+    callees = _run_callees(tmp_path, header, "void Run() { F(1.5); }")
+    assert callees != {"F#1(int)"}

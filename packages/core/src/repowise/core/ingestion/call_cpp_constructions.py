@@ -119,11 +119,14 @@ class CppConstructionMixin:
     def _cpp_implicitly_copied(
         self, resolved: ResolvedCall, callee: Symbol, members: _Members, call: CallSite
     ) -> str | None:
-        """The class *call* copies or moves a value of through its implicit constructor, if any.
+        """The class *call* builds from a value of itself with no user constructor, if any.
 
         One argument read as the class itself takes the copy or move
         constructor over any conversion. A class that declares neither has
-        them implicitly, and the class names that construction.
+        them implicitly, and the class names that construction; a temporary
+        of the class initializes the object directly (C++17), whatever it
+        declares. A constructor template could take the argument as closely,
+        and a name two classes share may mean the other one: neither is read.
         """
         if call.argument_count != 1 or not call.argument_types:
             return None
@@ -136,17 +139,25 @@ class CppConstructionMixin:
             return None
         name = self._symbols_by_id[class_id].name
         argument = call.argument_types[0] or ""
-        if argument.removeprefix("const ").rstrip("&~") != name:
+        if argument.removeprefix("const ").rstrip("&") != name:
             return None
-        return None if any(self._cpp_may_copy(m, name) for m, _ in members) else class_id
+        declared = {
+            i for _, i, _ in self._declared_types_named(name) if not self._cpp_function_local(i[0])
+        }
+        if len(declared) != 1:
+            return None
+        temporary = not argument.endswith("&")
+        copies = any(self._cpp_may_copy(m, name, temporary) for m, _ in members)
+        return None if copies else class_id
 
-    def _cpp_may_copy(self, constructor: str, name: str) -> bool:
-        """Can user *constructor* of class *name* take a value of it: a copy, a move, a template?"""
+    def _cpp_may_copy(self, constructor: str, name: str, temporary: bool) -> bool:
+        """Can user *constructor* of class *name* take its value: a template, or a copy or move
+        of a named value?"""
         symbol = self._symbols_by_id[constructor]
+        if symbol.template_parameters:
+            return True
         first = (signature_parameters(symbol.signature or "") or [""])[0]
-        return bool(symbol.template_parameters) or (
-            erased_type(self._cpp_unaliased(first)).rstrip("&") == name
-        )
+        return not temporary and erased_type(self._cpp_unaliased(first)).rstrip("&") == name
 
     def _cpp_runnable_constructors(self, members: _Members, caller_id: str) -> _Members:
         """*members* less those a construction in *caller_id* can never run.
