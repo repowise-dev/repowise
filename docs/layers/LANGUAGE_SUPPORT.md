@@ -160,6 +160,13 @@ reported as unreachable.
 | GDScript | Godot scenes, autoloads, signal connections, `class_name` |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
+Two bridges cross languages: a C# P/Invoke method (`[DllImport]`,
+`[LibraryImport]`) binds to the C or C++ function it names, and a Java `native`
+or Kotlin `external` method binds to its JNI `Java_*` export. Both draw
+`framework_binds` edges, so a native function a managed caller reaches has
+callers and is not reported as dead. Details in
+[GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
 ## Beyond code files
 
 ### SQL / dbt
