@@ -135,8 +135,9 @@ def _origin(root: Path, path: str, text: str) -> str:
     # ``external/`` or ``contrib/`` shelf with its own license file read as
     # vendored, and *project* keeps the repository's own release banner from
     # reading as a copied library's. Ceiling: an entry is keyed by the file's
-    # blob, so a license file added or removed beside an unchanged file keeps
-    # its old verdict until the file or this code changes.
+    # blob, and the name is read once per process, so a license file added or
+    # removed beside an unchanged file, or a renamed origin remote, keeps the
+    # old verdict until the file or this code changes.
     return code_origin(path, text, project=_project(root), repo_root=root)
 
 
