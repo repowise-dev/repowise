@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import networkx as nx
 import pytest
+from structlog.testing import capture_logs
 
 from repowise.core.ingestion import GraphBuilder, graph_warmups
 from repowise.core.pipeline.incremental import build_repo_graph
@@ -37,6 +38,37 @@ def test_a_warmup_two_languages_share_runs_once_per_context(monkeypatch: pytest.
     graph_warmups.run_warmups(parsed, other)
 
     assert calls == [ctx, other]
+
+
+def test_a_failing_warmup_is_logged_and_the_phase_still_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def warmup(ctx: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        graph_warmups,
+        "_WARMUPS",
+        {"typescript": ("graph.ts_index", warmup)},
+    )
+    parsed = {"a.ts": _parsed("typescript")}
+    ctx = SimpleNamespace()
+    phases: list[str] = []
+    progress = SimpleNamespace(
+        on_phase_start=lambda name, total: phases.append(f"start:{name}"),
+        on_phase_done=lambda name: phases.append(f"done:{name}"),
+    )
+
+    with capture_logs() as logs:
+        graph_warmups.run_warmups(parsed, ctx, progress)
+
+    warnings = [rec for rec in logs if rec["log_level"] == "warning"]
+    assert [(rec["event"], rec["phase"]) for rec in warnings] == [
+        ("graph_warmup_failed", "graph.ts_index")
+    ]
+    assert warnings[0]["error"] == "boom"
+    # The build carried on and the phase pair still closed normally.
+    assert phases == ["start:graph.ts_index", "done:graph.ts_index"]
 
 
 @pytest.mark.parametrize(
