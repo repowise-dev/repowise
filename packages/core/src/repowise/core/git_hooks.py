@@ -112,3 +112,57 @@ def sync_hook_installed(repo_path: Path) -> bool | None:
         return False
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def shadowed_sync_hook_reason(
+    repo_path: Path,
+    hook_name: str = "post-commit",
+    marker: str = SYNC_HOOK_MARKER,
+) -> str | None:
+    """Explain if the sync hook is stranded in .git/hooks while core.hooksPath points elsewhere.
+
+    When a project sets ``core.hooksPath`` after ``repowise init`` has already
+    written the hook to ``.git/hooks/post-commit``, git stops executing the
+    hook under ``.git/hooks`` and looks only in the configured directory.
+    """
+    root = git_root(repo_path)
+    if root is None:
+        return None
+    configured = hooks_dir(repo_path)
+    if configured is None:
+        return None
+    default_dir = root / ".git" / "hooks"
+    if not default_dir.is_dir():
+        return None
+    try:
+        if default_dir.resolve() == configured.resolve():
+            return None
+    except OSError:
+        if default_dir == configured:
+            return None
+
+    default_hook = default_dir / hook_name
+    if not default_hook.exists():
+        return None
+
+    active_hook = configured / hook_name
+    try:
+        if active_hook.exists() and marker in active_hook.read_text(encoding="utf-8"):
+            return None
+    except (OSError, UnicodeDecodeError):
+        pass
+
+    try:
+        content = default_hook.read_text(encoding="utf-8")
+        if marker in content:
+            try:
+                display_path = str(configured.relative_to(root))
+            except ValueError:
+                display_path = str(configured)
+            return (
+                f"hook is in .git/hooks but core.hooksPath is {display_path}; "
+                "run 'repowise hook install'"
+            )
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None

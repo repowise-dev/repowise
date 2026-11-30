@@ -52,7 +52,12 @@ def _fired(facts: SetupFacts) -> dict[str, object]:
 
 def test_the_screen_rows_fire_from_their_facts() -> None:
     fired = _fired(FRESH)
-    assert set(fired) == {"sync_hook_missing", "coverage_found", "evidence_found", "decisions_unchecked"}
+    assert set(fired) == {
+        "sync_hook_missing",
+        "coverage_found",
+        "evidence_found",
+        "decisions_unchecked",
+    }
     sync = fired["sync_hook_missing"]
     assert sync.command == "repowise hook install"
     assert [(w.label, w.value) for w in sync.why] == [("commits since last sync", "38")]
@@ -116,7 +121,11 @@ def test_suggested_settings_unlock_on_synced_commits(commits: int, fires: bool) 
 def test_a_model_row_names_the_source_and_asks_before_spending() -> None:
     facts = replace(
         FRESH,
-        model_source=("anthropic", "Uses your Anthropic key", "repowise generate --provider anthropic"),
+        model_source=(
+            "anthropic",
+            "Uses your Anthropic key",
+            "repowise generate --provider anthropic",
+        ),
     )
     action = _fired(facts)["docs_model_ready"]
     assert action.command == "repowise generate --provider anthropic"
@@ -244,7 +253,9 @@ def test_a_snoozed_step_keeps_setup_from_completing() -> None:
         FRESH, sync_hook=False, coverage_ingested=True, runtime_stored=True, background_records=0
     )
     sync = _fired(one_left)["sync_hook_missing"]
-    snoozed = ActionStateRecord("snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC))
+    snoozed = ActionStateRecord(
+        "snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC)
+    )
     block = rank_actions(ruled, {sync.action_id: snoozed}, now=NOW, setup=one_left)["setup"]
     assert block["open"] == 0 and block["completed"] is False
 
@@ -259,3 +270,12 @@ def test_many_coverage_reports_are_counted_and_ingested_in_full() -> None:
     assert step.title == f"Add the {NAMED_FILES + 2} coverage reports found on disk"
     assert step.command == "repowise coverage add"
     assert len(step.details) == NAMED_FILES
+
+
+def test_sync_hook_shadowed_surfaces_explanation() -> None:
+    reason = "hook is in .git/hooks but core.hooksPath is .githooks; run 'repowise hook install'"
+    facts = replace(FRESH, sync_hook_shadowed=reason)
+    fired = _fired(facts)
+    sync = fired["sync_hook_missing"]
+    assert ("hook status", reason) in [(w.label, w.value) for w in sync.why]
+    assert reason in sync.impact

@@ -54,6 +54,7 @@ class SetupFacts:
     #: The checkout these facts describe; where ``.repowise/setup.json`` lives.
     root: str = ""
     sync_hook: bool | None = None
+    sync_hook_shadowed: str | None = None
     #: Commits between the index's commit and HEAD.
     unsynced_commits: int | None = None
     coverage_ingested: bool | None = None

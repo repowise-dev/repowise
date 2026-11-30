@@ -253,3 +253,38 @@ class TestRemovalBlockedReason:
 
         hooks_dir = _hooks_dir(git_repo)
         assert removal_blocked_reason(git_repo, hooks_dir) is None
+
+
+def test_shadowed_core_hooks_path_explains_stranded_hook(git_repo):
+    """When core.hooksPath is set after init, hook status points out the stranded hook in .git/hooks."""
+    from repowise.cli.commands.doctor_cmd._checks.core import _autosync_hook_check, _DoctorPath
+    from repowise.core.git_hooks import shadowed_sync_hook_reason
+
+    # Initially installed to .git/hooks/post-commit
+    assert install(git_repo) == "installed"
+    assert (git_repo / ".git" / "hooks" / "post-commit").exists()
+    assert status(git_repo) == "installed"
+    assert shadowed_sync_hook_reason(git_repo) is None
+
+    # Project later sets core.hooksPath (e.g. .githooks or husky)
+    _git("config", "core.hooksPath", ".githooks", cwd=git_repo)
+    (git_repo / ".githooks").mkdir()
+
+    # Now git looks in .githooks; .git/hooks is ignored
+    st = status(git_repo)
+    assert st.startswith("not installed")
+    assert (
+        "hook is in .git/hooks but core.hooksPath is .githooks; run 'repowise hook install'" in st
+    )
+
+    # Doctor check warns and names the fix
+    check = _autosync_hook_check(_DoctorPath(git_repo))
+    assert check.level == "warn"
+    assert check.fix == "repowise hook install"
+    assert "hook is in .git/hooks but core.hooksPath is .githooks" in check.detail
+
+    # Running install updates .githooks/post-commit and cures the status
+    assert install(git_repo) == "installed"
+    assert (git_repo / ".githooks" / "post-commit").exists()
+    assert status(git_repo) == "installed"
+    assert shadowed_sync_hook_reason(git_repo) is None

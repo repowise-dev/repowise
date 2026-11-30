@@ -22,6 +22,7 @@ from repowise.core.git_hooks import hooks_dir as _hooks_dir
 from repowise.core.git_hooks import (
     husky_user_hook_dir as _husky_user_hook_dir,  # noqa: F401 (tests import it here)
 )
+from repowise.core.git_hooks import shadowed_sync_hook_reason as _shadowed_sync_hook_reason
 
 _HOOK_MARKER_END = "# repowise-hook-end"
 
@@ -592,7 +593,8 @@ def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
         return "not a git repository"
     hook_path = hooks_dir / hook_name
     if not hook_path.exists():
-        return "not installed"
+        shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start)
+        return f"not installed ({shadowed})" if shadowed else "not installed"
 
     try:
         content = hook_path.read_text(encoding="utf-8")
@@ -602,4 +604,6 @@ def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
         pending = husky_pending_reason(hook_path.parent)
         state = "installed" if _is_executable(hook_path) else "installed but not executable"
         return f"{state} ({pending})" if pending else state
-    return "not installed"
+
+    shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start)
+    return f"not installed ({shadowed})" if shadowed else "not installed"
