@@ -739,9 +739,14 @@ is counted there as `unplaced`.
   import, every production call site the index proved is in a function or
   method body, and every production file importing it at its top level holds
   one of those functions. A package called at import time (a module-level
-  logger, a decorator, a class body, a default value), imported by a file
-  that never calls it, or with no proven call site stays silent, and so does
-  every other import row. A call too short to take a sample reads as
+  logger, a decorator, a class body, a default value), read by an importer
+  outside its functions (`Client = dep.Client`, `__all__`, a bare
+  decorator), reached from import-time code through a repo function
+  (`setup()` at the top level), imported by a file that never calls it, or
+  with no proven call site stays silent. So does one whose calling function
+  ran in the same run (a C extension's call has no frame of the package's),
+  or whose run was cut by the row cap, a standard-library module whatever the
+  document says, and every other import row. A call too short to take a sample reads as
   never run. Fix first lists an import row only when it has that step. Go
   package `init`, the CommonJS wrapper and Pascal blocks have no row yet; their self time is reported under
   `self_unattributed` as `module_body`, never dropped. An import row measured

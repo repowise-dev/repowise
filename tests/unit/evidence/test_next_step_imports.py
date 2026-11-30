@@ -16,6 +16,7 @@ from repowise.core.evidence.next_step import (
     never_called,
     next_step,
     package_calls,
+    reads_at_import,
 )
 
 
@@ -134,7 +135,7 @@ def test_a_function_row_ignores_package_facts() -> None:
 
 
 def test_never_called_and_package_calls_shapes() -> None:
-    assert never_called(DATE_IMPORT) == ["dateutil", "secrets"]
+    assert never_called(DATE_IMPORT) == ["dateutil"]
     assert never_called(None) == []
     assert DATE_CALLS == {
         "kind": PACKAGE_CALLS,
@@ -153,3 +154,38 @@ def test_a_file_importing_the_package_without_calling_it_keeps_it_at_startup() -
     kept = package_calls("dateutil", calls, ["pkg/recipes.py", "pkg/startup.py"])
     assert moved["at_import"] is False and kept["at_import"] is True
     assert next_step(_row(DATE_IMPORT), "python", [kept]) is None
+
+
+def test_a_standard_library_import_never_reads_as_never_run() -> None:
+    # A hand-written v1 document can mark ``json`` never called; the standard
+    # library is not judged, whichever path the row came in on.
+    row = _row([_lib("json", 0.6, called=False)])
+    assert never_called(row["inside"]) == []
+    facts = [package_calls("json", [("pkg/io.py::load", "function")])]
+    assert next_step(row, "python", facts) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "reads"),
+    [
+        ("import dep\n\ndef f():\n    dep.run()\n", False),
+        ("from dep.sub import Client as C\n\ndef f(x=None):\n    C()\n", False),
+        ("import dep\n\nclass A:\n    def f(self):\n        dep.run()\n", False),
+        ("import other\nimport dep\nx = other.y\n\ndef f():\n    dep.run()\n", False),
+        ("import dep\n\nClient = dep.Client\n", True),
+        ("from dep import Client\n__all__ = ['Client']\n\ndef f():\n    Client()\n", True),
+        ("import dep\n\n@dep.decorate\ndef f():\n    pass\n", True),
+        ("import dep\n\ndef f(x=dep.DEFAULT):\n    pass\n", True),
+        ("import dep\n\nclass A(dep.Base):\n    pass\n", True),
+        ("import dep as d\n\nclass A:\n    k = d.K\n", True),
+        ("import dep\n\ndef f(x: dep.T):\n    pass\n", True),
+        (
+            "from __future__ import annotations\nimport dep\n\ndef f(x: dep.T):\n    dep.run()\n",
+            False,
+        ),
+        ("from dep import *\n", True),
+        ("def broken(:\n", True),
+    ],
+)
+def test_reads_at_import(source: str, reads: bool) -> None:
+    assert reads_at_import(source, "dep") is reads

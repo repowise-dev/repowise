@@ -523,12 +523,15 @@ class _Tally:
         # Per frame: the installed Python package it runs in (``site-packages``;
         # the standard library, frozen modules and paths elsewhere are never
         # judged: a C accelerator or a second spelling of the package could hide
-        # its use), and whether it is a module body.
+        # its use), and whether it is a module body. An installed function named
+        # like import machinery (``import_module``) is the package's own code.
         self._package = [
             _written_name(package_name(f.path))
-            if lib and py and _INSTALLED_RE.search(f.path.replace("\\", "/"))
+            if (lib or imp) and py and _INSTALLED_RE.search(f.path.replace("\\", "/"))
             else None
-            for f, lib, py in zip(frames, self._library, self._python, strict=True)
+            for f, lib, imp, py in zip(
+                frames, self._library, self._import, self._python, strict=True
+            )
         ]
         self._installed = {p for p in self._package if p is not None}
         self._module_body = [f.function == MODULE_FUNCTION for f in frames]
@@ -637,7 +640,10 @@ class _Tally:
         row of its frames) is code, not import machinery: ``from dateutil import
         parser`` runs ``dateutil.__getattr__`` from the importer, which is loading,
         not use. A call from another module's top level (``log =
-        structlog.get_logger()``) is use: that import needs the package.
+        structlog.get_logger()``) is use: that import needs the package. Machinery
+        is the interpreter's (the standard library, ``importlib``): an installed
+        package's own function that only shares a machinery name
+        (``import_module``) enters the next package as a call.
         """
         loading: set[str] = set()
         above: int | None = None
@@ -655,7 +661,10 @@ class _Tally:
                     loading.add(package)
                 elif package not in loading and (
                     above is None
-                    or (self._package[above] != package and not self._import[above])
+                    or (
+                        self._package[above] != package
+                        and (self._package[above] is not None or not self._import[above])
+                    )
                 ):
                     self._called.add(package)
             above = i
@@ -889,9 +898,7 @@ class _Tally:
 
     def entries(self, *, counted: bool) -> list[dict[str, Any]]:
         """One v1 entry per symbol, costliest first: self, then inclusive."""
-        order = sorted(
-            self._symbols, key=lambda sid: (-self._own[sid], -self._inclusive[sid], sid)
-        )
+        order = sorted(self._symbols, key=lambda sid: (-self._own[sid], -self._inclusive[sid], sid))
         return [
             {
                 "path": self._symbols[sid][0],

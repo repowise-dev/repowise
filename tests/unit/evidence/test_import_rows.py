@@ -297,6 +297,14 @@ def test_the_standard_library_and_repo_reentry_are_never_judged_unused() -> None
     ]
 
 
+def test_a_package_function_named_like_import_machinery_still_calls() -> None:
+    # A plugin package's own ``import_module`` calls into sqlalchemy: a call,
+    # whatever the function's name; only the interpreter's machinery loads.
+    plugin = {"name": "import_module", "file": f"{_SITE}\\plugins\\loader.py", "line": 3}
+    inside = _loaded([([0, 1, 2, 1, 6], 3), ([0, 7, 12, 8], 2)], [*_LOADER, plugin])
+    assert [(item["name"], "called" in item) for item in inside] == [("sqlalchemy", False)]
+
+
 def test_a_cprofile_import_is_the_same_row() -> None:
     main = (_f("pkg\\app.py"), 1, "<module>")
     boot = ("<frozen importlib._bootstrap>", 1, "_find_and_load")

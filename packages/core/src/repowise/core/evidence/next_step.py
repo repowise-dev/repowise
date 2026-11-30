@@ -34,11 +34,13 @@ Silence is the default. No step when:
   repo calls that package only from inside functions, in the files that import
   it (a :func:`package_calls` fact): then the step is to import it inside those
   functions. A package the repo calls at import time (``log =
-  structlog.get_logger()``, a decorator, a class body, a default value) or
-  imports in a file that never calls it is needed at startup by construction,
-  and one with no proven call site may be read some other way, so they stay
-  silent. So does the
-  program's entry script, whose items carry no ``called``;
+  structlog.get_logger()``, a decorator, a class body, a default value), reads
+  outside a function (:func:`reads_at_import`), calls through a function
+  import-time code runs, or imports in a file that never calls it is needed at
+  startup by construction, and one with no proven call site may be read some
+  other way, so they stay silent (the host proves these, ``read_at_import``).
+  So do the standard library and the program's entry script, whose items
+  carry no ``called``;
 - the time sits under ``runtime.cgocall`` and no database call above it says
   what the C code is: a Go profile taken on Windows samples threads inside cgo
   while they wait, so that time is unknown, never a cost claim.
@@ -69,6 +71,7 @@ by whichever leads. Upgrade path: keep the top leaves per callee.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -83,6 +86,7 @@ from repowise.core.analysis.health.perf.dialects.python_lexicon import (
 from repowise.core.analysis.health.perf.loop_lexicon import words
 from repowise.core.frame_resolver import parse_jvm_frame
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
+from repowise.core.ingestion.languages.python_modules import STDLIB_NAMES
 from repowise.core.ingestion.symbol_identity import base_symbol_id, file_of_symbol
 
 from .format_v1 import is_import_row
@@ -106,7 +110,7 @@ IMPORT_LEADS = 0.25
 PACKAGE_CALLS = "package_calls"
 #: Caller kinds that run only when called; any other caller (a module-level
 #: assignment, a class body, the module itself) runs at import time.
-_CALLED_KINDS = frozenset({"function", "method"})
+CALLED_KINDS = frozenset({"function", "method"})
 #: Functions a step names before it counts them instead.
 _NAMED_CALLERS = 3
 
@@ -612,18 +616,89 @@ def eager_default_fact(symbol_id: str, eager_defaults_json: str | None) -> dict[
 
 
 def never_called(inside: Iterable[Any] | None) -> list[str]:
-    """The libraries an import row's *inside* says the run loaded and never ran."""
+    """The libraries an import row's *inside* says the run loaded and never ran.
+
+    Never the standard library, whatever the row says: a C accelerator or a
+    second spelling of the module can hide its use (``profile_convert`` never
+    marks one, and a hand-written v1 document is held to the same rule).
+    """
     return [
         str(item["name"])
         for item in _items(inside)
-        if item.get("kind") == "library" and item.get("called") is False and item.get("name")
+        if item.get("kind") == "library"
+        and item.get("called") is False
+        and item.get("name")
+        and str(item["name"]) not in STDLIB_NAMES
     ]
+
+
+def reads_at_import(source: str, package: str) -> bool:
+    """Whether a Python module's import-time code reads a name it imported from *package*.
+
+    Import time is everything outside function bodies: the top level, class
+    bodies, decorators and default values (annotations too, unless the module
+    defers them). ``Client = dep.Client``, a bare ``@dep.decorate`` and a name
+    ``__all__`` re-exports all read it; a star import or a source that does not
+    parse reads as yes, since what it binds is unknown.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+    lazy_annotations = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(a.name == "annotations" for a in node.names)
+        for node in tree.body
+    )
+    bound: set[str] = set()
+    loads: set[str] = set()
+    exported: set[str] = set()
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == package:
+                    bound.add(alias.asname or package)
+        elif isinstance(node, ast.ImportFrom):
+            if not node.level and (node.module or "").split(".")[0] == package:
+                if any(alias.name == "*" for alias in node.names):
+                    return True
+                bound.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            loads.add(node.id)
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets) and node.value:
+                exported.update(
+                    c.value
+                    for c in ast.walk(node.value)
+                    if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            # The body runs when called; what the definition evaluates runs now.
+            args = node.args
+            pending.extend([*args.defaults, *(d for d in args.kw_defaults if d is not None)])
+            if not isinstance(node, ast.Lambda):
+                pending.extend(node.decorator_list)
+                if not lazy_annotations:
+                    every = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+                    every += [a for a in (args.vararg, args.kwarg) if a is not None]
+                    pending.extend(a.annotation for a in every if a.annotation is not None)
+                    if node.returns is not None:
+                        pending.append(node.returns)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    return bool(bound & (loads | exported))
 
 
 def package_calls(
     package: str,
     callers: Iterable[tuple[str, str | None]],
     importers: Iterable[str] = (),
+    *,
+    read_at_import: bool = False,
 ) -> dict[str, Any]:
     """A package's production call sites as :func:`next_step` reads them.
 
@@ -635,16 +710,20 @@ def package_calls(
     at their top level: one that holds none of the calling functions imports it
     for something the step cannot move (a side effect, a re-export, an
     attribute read), so the package counts as needed at import time.
+    *read_at_import* is the host's proof of another import-time use: an importer
+    reading the package outside its functions (:func:`reads_at_import`), or
+    import-time code that calls one of the calling functions.
     """
     callers = list(callers)
-    functions = sorted({sid for sid, kind in callers if kind in _CALLED_KINDS})
+    functions = sorted({sid for sid, kind in callers if kind in CALLED_KINDS})
     calling_files = {file_of_symbol(sid) for sid in functions}
     return {
         "kind": PACKAGE_CALLS,
         "package": package,
         "callers": functions[:_NAMED_CALLERS],
         "callers_total": len(functions),
-        "at_import": any(kind not in _CALLED_KINDS for _, kind in callers)
+        "at_import": read_at_import
+        or any(kind not in CALLED_KINDS for _, kind in callers)
         or any(path not in calling_files for path in importers),
     }
 
@@ -1646,6 +1725,7 @@ _LEAF_RULES = frozenset({"filesystem", "template_reread", "template_include", "e
 
 
 __all__ = [
+    "CALLED_KINDS",
     "DOMINANT",
     "EAGER_DEFAULT",
     "IMPORT_LEADS",
@@ -1656,6 +1736,7 @@ __all__ = [
     "never_called",
     "next_step",
     "package_calls",
+    "reads_at_import",
     "static_finding",
     "verify_command",
 ]
