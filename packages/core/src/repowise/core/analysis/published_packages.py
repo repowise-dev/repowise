@@ -31,6 +31,9 @@ What counts as published, per ecosystem:
 - TypeScript/JavaScript: a ``package.json`` that is not ``private`` and
   declares a library surface (``exports``, ``module``, ``types``, ``typings``),
   or a ``main`` together with what it uploads (``files``, ``publishConfig``).
+- C/C++: a ``CMakeLists.txt`` declaring a library that an ``install(TARGETS)``
+  in the repository installs. Every function with external linkage there is
+  exported to the library's users, so none is dead for want of a caller here.
 """
 
 from __future__ import annotations
@@ -454,6 +457,57 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
     return out
 
 
+# --- C / C++ ----------------------------------------------------------------
+
+#: Keywords that end the target list of ``install(TARGETS a b ...)``.
+_CMAKE_INSTALL_KEYWORDS = frozenset(
+    {
+        "EXPORT", "RUNTIME", "LIBRARY", "ARCHIVE", "OBJECTS", "FRAMEWORK", "BUNDLE",
+        "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE", "FILE_SET", "CXX_MODULES_BMI",
+        "INCLUDES", "DESTINATION", "COMPONENT", "PERMISSIONS", "CONFIGURATIONS",
+        "OPTIONAL", "EXCLUDE_FROM_ALL", "NAMELINK_ONLY", "NAMELINK_SKIP",
+        "NAMELINK_COMPONENT", "RUNTIME_DEPENDENCIES", "RUNTIME_DEPENDENCY_SET",
+    }
+)
+
+
+def cmake_published(facts: BuildFacts) -> dict[str, str | None]:
+    """Every ``CMakeLists.txt`` dir that declares a target, mapped to its installed library or None.
+
+    A ``CMakeLists.txt`` declaring no target of its own (one that only adds
+    sources or settings) is left out, so its files belong to the enclosing
+    project. Names are matched as written: ``add_library(${LIB})`` pairs with
+    ``install(TARGETS ${LIB})`` but not with the expanded name. Ceiling: CMake
+    only; a Meson, Bazel or Makefile build declares nothing here yet.
+    """
+    # Deferred: the ingestion package imports analysis modules at load time.
+    from repowise.core.ingestion.external_systems.cmake import _scan_commands, _strip_comments
+
+    libraries: dict[str, list[str]] = {}
+    installed: set[str] = set()
+    for rel_dir in _dirs_with(facts, "CMakeLists.txt"):
+        commands = _scan_commands(_strip_comments(facts.read(rel_dir, "CMakeLists.txt") or ""))
+        if any(c.name in ("add_library", "add_executable") for c in commands):
+            libraries[rel_dir] = []
+        for command in commands:
+            args = command.args
+            if not args:
+                continue
+            if command.name == "add_library":
+                # ``add_library(x ALIAS y)`` and ``add_library(x SHARED IMPORTED)`` build nothing.
+                if not {"ALIAS", "IMPORTED"} & {a.upper() for a in args[1:3]}:
+                    libraries[rel_dir].append(args[0])
+            elif command.name == "install" and args[0].upper() == "TARGETS":
+                for arg in args[1:]:
+                    if arg.upper() in _CMAKE_INSTALL_KEYWORDS:
+                        break
+                    installed.add(arg)
+    return {
+        rel_dir: next((name for name in names if name in installed), None)
+        for rel_dir, names in libraries.items()
+    }
+
+
 #: Language -> reader of the build files that declare a published package.
 #: A language without an entry has no published-surface rule yet.
 PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
@@ -466,6 +520,8 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
     "python": python_published,
     "typescript": npm_published,
     "javascript": npm_published,
+    "c": cmake_published,
+    "cpp": cmake_published,
 }
 
 
