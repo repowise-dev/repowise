@@ -330,6 +330,7 @@ async def finding_origins(
 
     files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
     origins = await load_origins(session, repository_id, files) if files else {}
+    # One read per zombie package; a repository has a handful at most.
     for folder in {field(f, "file_path") for f in findings} - files:
         rows = await session.execute(
             select(HealthFileMetric.code_origin).where(
