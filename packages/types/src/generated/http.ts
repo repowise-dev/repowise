@@ -1714,6 +1714,7 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, unknown>;
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
+  outside_production?: Record<string, unknown>;
 }
 
 /**
