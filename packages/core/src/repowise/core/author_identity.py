@@ -43,6 +43,13 @@ _MAX_EMAILS_PER_LOGIN = 3
 _LOCAL_HOST_LABELS = frozenset({"local", "localdomain", "localhost", "lan", "home", "internal"})
 
 
+def clean_git_text(value: str | None) -> str | None:
+    """Replace undecodable bytes from a GitPython string with U+FFFD."""
+    if value is None:
+        return None
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def canonicalize_author_email(email: str | None) -> str | None:
     """Return a stable identity email, folding a forge's noreply variants.
 
@@ -52,6 +59,7 @@ def canonicalize_author_email(email: str | None) -> str | None:
     through unchanged so callers can keep their existing "no email → fall back
     to name" handling.
     """
+    email = clean_git_text(email)
     if not email:
         return email
     return forges.canonical_email(email)
@@ -145,9 +153,9 @@ def _is_person(name: str, email: str) -> bool:
     """A human with a real address: a machine-local one (a container's
     ``user@host.local``) names a box, not who answers for the change."""
     canonical = canonicalize_author_email(email)
-    return bool(canonical) and (
-        identity_kind(name, email) == "human" and not _is_machine_local(canonical)
-    )
+    if not canonical:
+        return False
+    return identity_kind(name, email) == "human" and not _is_machine_local(canonical)
 
 
 def _is_machine_local(canonical_email: str) -> bool:
@@ -309,7 +317,9 @@ def build_identity_resolver(
     agent_votes: dict[str, Counter[str]] = defaultdict(Counter)
     identity_cache: dict[tuple[str | None, str | None], tuple[IdentityKind, str | None]] = {}
     logins: dict[str, str] = {}
-    for name, email in pairs:
+    for raw_name, raw_email in pairs:
+        name = clean_git_text(raw_name)
+        email = clean_git_text(raw_email)
         node = _node(name, email)
         if not node:
             continue
@@ -394,10 +404,12 @@ def build_identity_resolver(
         merged[key] = sum((names[n] for n in nodes), Counter())
         key_of.update(dict.fromkeys(nodes, key))
 
-    for name, email in evidence:
-        key = key_of.get(_node(None, email))
-        if key and _clean_name(name):
-            merged[key][_clean_name(name)] += 1
+    for raw_name, raw_email in evidence:
+        name = clean_git_text(raw_name)
+        email = clean_git_text(raw_email)
+        evidence_key = key_of.get(_node(None, email))
+        if evidence_key and _clean_name(name):
+            merged[evidence_key][_clean_name(name)] += 1
 
     # Bots never merge, so a bot's identity is its own node.
     agents = {
