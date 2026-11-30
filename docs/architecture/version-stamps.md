@@ -60,7 +60,6 @@ row has its own gate and moves alone; the test lists those by name.
 | `ROUTE_TABLE_VERSION` | `core/workspace/repo_routes.py` | Changes the routes fingerprint, so each repo's route rows are rebuilt on the next update | The route module changes what a row holds |
 | `STATEMENT_SITES_VERSION` | `core/workspace/statement_sites.py` | Changes the sites fingerprint, so each repo's statement-site rows are rebuilt on the next update | The statement-site module changes what a row holds |
 | `EXTERNAL_CALL_SITES_VERSION` | `core/ingestion/external_calls.py` | A stored version that no longer matches marks a repo's `external_call_sites` incomplete, so the next update rebuilds them | The external call-site pass changes which calls it records or what a row holds |
-| `ADVISORY_TIERS_VERSION` | `core/inventory/vuln_reach.py` | Nothing in this repository: advisory tiers are computed on read. A consumer that stores tiers compares it to the version it stored and recomputes on a mismatch | The tier fold, the production roots, the package linker or the shown policy changes an outcome |
 | `KG_BUILDER_VERSION` | `core/analysis/knowledge_graph.py` | Part of the knowledge-graph fingerprint, so every store rebuilds its knowledge graph once, on the next update that has work to do | What the builder or its curation pass emits changes, including the edge-type map |
 | `SNAPSHOT_FACTS_VERSION` | `core/events/snapshot.py` | Part of `current_stamp()`, so a stored snapshot run under another stamp is not reused and its facts are recomputed | A snapshot fact's definition changes |
 | `ACTIONS_MODEL_VERSION` | `core/analysis/actions/model.py` | Part of the stored actions snapshot key, so a view built under another version is ignored and rebuilt | A rule's output changes meaning or shape |
@@ -122,6 +121,7 @@ differently say so.
 | `SCHEMA_VERSION` | `core/edit_capture/notes.py` | Versions authorship notes under `refs/notes/ai` | The note format changes |
 | `INDEX_SCOPE_VERSION` | `core/index_scope.py` | Versions `state.json:index_scope` | The projection changes for an existing reader |
 | `INVENTORY_VERSION` | `core/inventory/components.py` | Versions the component inventory payload | The payload changes for an existing reader |
+| `ADVISORY_TIERS_VERSION` | `core/inventory/vuln_reach.py` | Versions what an advisory tier means. Tiers are computed on read here, so nothing recomputes; a reader that stores tiers recomputes them on a mismatch | The tier fold, the production roots, the package linker or the shown policy changes an outcome |
 | `SNAPSHOT_VERSION` | `core/perf_check.py` | Versions the saved exact-metric snapshots under `.repowise/perf/exact/` | The snapshot format changes |
 | `BASELINE_VERSION` | `core/perf_measure.py` | An older `.repowise/perf/<name>.json` baseline is refused rather than misread | A breaking change to the baseline format |
 | `_RECONCILE_LOGIC_VERSION` | `core/persistence/database.py` | Part of the schema reconcile stamp, so stores stamped by older code run the reconcile again | The reconcile learns a repair the model shape alone does not reveal |
