@@ -31,7 +31,7 @@ from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
-from .support_paths import EXAMPLE_DIR_TOKENS
+from .support_paths import EXAMPLE_DIR_TOKENS, is_compound_example_dir, is_example_app_dir
 from .test_paths import is_test_related_path
 
 __all__ = [
@@ -797,7 +797,7 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # shipped code (an example registry, a runner) as a sample.
 _EXAMPLE_TOKENS = (
     EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
-) | {"sample-app", "sample-apps", "test-app", "playground"}
+) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -880,12 +880,15 @@ def _is_docs_site(folder: str, paired: bool) -> bool:
 def _is_docs_example(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    """A docs root or example folder as the first segment, a build tool's example
-    target, or a docs folder deeper beside a docs-site generator's config. A
+    """A docs root or example folder as the first segment, a compound samples
+    folder (``aeron-samples/``) or a test or sample apps folder at any depth, a build tool's example target, or
+    a docs folder deeper beside a docs-site generator's config. A
     nested ``app/docs/`` with no such config is the product's own docs route."""
-    if bool(
-        dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0]))
-    ) or _is_tool_example(normalized, dirs):
+    if (
+        bool(dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0])))
+        or _is_tool_example(normalized, dirs)
+        or any(is_compound_example_dir(d) or is_example_app_dir(d) for d in dirs)
+    ):
         return True
     if repo_root is None:
         return False
