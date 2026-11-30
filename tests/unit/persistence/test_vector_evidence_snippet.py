@@ -30,8 +30,12 @@ async def store(tmp_path):
 
 def _stored_snippet(store: NumpyVectorStore, page_id: str) -> str:
     store._refresh()
-    seg, row = store._refs[store._ids.index(page_id)]
-    return seg.snippet(row)
+    for part in store._parts:
+        for local in range(len(part)):
+            row = part.row(local)
+            if part.seg.meta.page_ids[row] == page_id:
+                return part.seg.snippet(row)
+    raise KeyError(page_id)
 
 
 def _page(content: str) -> dict:

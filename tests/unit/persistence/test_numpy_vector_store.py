@@ -219,21 +219,20 @@ async def test_a_reader_survives_its_segments_being_merged_away(tmp_path):
     assert len(ids) == 20 + 3 * 3 * numpy_store._MAX_SEGMENTS
 
 
-async def test_a_rebuilt_directory_is_not_mistaken_for_the_old_one(tmp_path):
-    """Generation numbers restart in a new directory; the store id does not."""
-    import shutil
-
+async def test_a_rebuilt_store_is_not_mistaken_for_the_old_one(tmp_path):
+    """Generation numbers restart in a rebuilt store; the store id does not."""
     reader = _store(tmp_path / "vectors", dim=8)
     await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(4, 8, prefix="old"))
     assert await reader.list_page_ids() == {f"old{i}" for i in range(4)}
 
-    shutil.rmtree(tmp_path / "vectors")
-    await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(4, 8, prefix="new"))
+    rebuilt = _store(tmp_path / "vectors", dim=8)
+    await rebuilt.reset()
+    await rebuilt.upsert_vectors(_rows(4, 8, prefix="new"))
     assert await reader.list_page_ids() == {f"new{i}" for i in range(4)}
 
 
-async def test_a_reader_holds_no_file_open_so_a_writer_can_replace_everything(tmp_path):
-    """Windows refuses to replace or delete a file another handle has open."""
+async def test_merged_segments_are_swept_once_readers_move_on(tmp_path):
+    """A reader maps its segments; Windows keeps a mapped file until it reloads."""
     reader = _store(tmp_path / "vectors", dim=8)
     writer = _store(tmp_path / "vectors", dim=8)
     await writer.upsert_vectors(_rows(30, 8))
@@ -241,10 +240,12 @@ async def test_a_reader_holds_no_file_open_so_a_writer_can_replace_everything(tm
     old = {p.name for p in (tmp_path / "vectors").glob("seg-*")}
     for i in range(2 * numpy_store._MAX_SEGMENTS):
         await writer.upsert_vectors(_rows(40, 8, seed=50 + i, prefix=f"x{i}-"))
-    # Every file the reader loaded was swept, which Windows would refuse if
-    # the reader still held it.
-    assert old.isdisjoint({p.name for p in (tmp_path / "vectors").glob("seg-*")})
+    # The reader's next search maps the new view and lets the old files go,
+    # so the next write's sweep removes them on every platform.
     assert len(await reader.list_page_ids()) == 30 + 40 * 2 * numpy_store._MAX_SEGMENTS
+    await writer.upsert_vectors(_rows(1, 8, seed=99, prefix="last"))
+    assert old.isdisjoint({p.name for p in (tmp_path / "vectors").glob("seg-*")})
+    assert len(await reader.list_page_ids()) == 30 + 40 * 2 * numpy_store._MAX_SEGMENTS + 1
 
 
 async def test_a_reader_reading_the_manifest_does_not_fail_the_write(tmp_path):
@@ -299,14 +300,14 @@ async def test_a_crash_before_the_manifest_swap_leaves_the_previous_store(tmp_pa
 async def test_a_crash_mid_segment_leaves_the_previous_store(tmp_path, monkeypatch):
     store = _store(tmp_path / "vectors", dim=8)
     await store.upsert_vectors(_rows(5, 8))
-    real = numpy_store._write_file_atomic
+    real = numpy_store._replace_with_retry
 
-    def flaky(path, writer):
-        if path.suffix == ".snip":
+    def flaky(src, dst):
+        if dst.suffix == ".snip":
             raise OSError("disk full")
-        real(path, writer)
+        real(src, dst)
 
-    monkeypatch.setattr(numpy_store, "_write_file_atomic", flaky)
+    monkeypatch.setattr(numpy_store, "_replace_with_retry", flaky)
     with pytest.raises(OSError):
         await store.upsert_vectors(_rows(5, 8, seed=7, prefix="lost"))
     monkeypatch.undo()
@@ -702,3 +703,68 @@ async def test_a_search_never_waits_for_a_reload(tmp_path, monkeypatch):
     release.set()
     t.join()
     assert len(await store.list_page_ids()) == 10
+
+
+# ---------------------------------------------------------------------------
+# A failed commit, and a segment file that went missing
+# ---------------------------------------------------------------------------
+
+
+def _fail_manifest_once(monkeypatch):
+    real = NumpyVectorStore._write_manifest
+    calls = {"n": 0}
+
+    def boom(self, manifest):
+        if calls["n"] == 0:
+            calls["n"] += 1
+            raise PermissionError("simulated: manifest replace refused")
+        return real(self, manifest)
+
+    monkeypatch.setattr(NumpyVectorStore, "_write_manifest", boom)
+
+
+async def test_a_failed_commit_does_not_drop_a_later_delete(tmp_path, monkeypatch):
+    """B's failed commit left metadata for a segment name A then reused."""
+    a = _store(tmp_path / "vectors", dim=8)
+    b = _store(tmp_path / "vectors", dim=8)
+    await a.upsert_vectors(_rows(4, 8))
+    _fail_manifest_once(monkeypatch)
+    with pytest.raises(PermissionError):
+        await b.upsert_vectors(_rows(1, 8, seed=5, prefix="b-only"))
+    await a.upsert_vectors(_rows(1, 8, seed=6, prefix="a-new"))
+    await b.delete_many(["a-new0"])
+    ids = await _store(tmp_path / "vectors", dim=8).list_page_ids()
+    assert "a-new0" not in ids and "b-only0" not in ids
+
+
+async def test_a_failed_commit_never_serves_rows_it_did_not_commit(tmp_path, monkeypatch):
+    """After a failed swap, a later merge must not pair stale ids with new vectors."""
+    a = _store(tmp_path / "vectors", dim=8)
+    b = _store(tmp_path / "vectors", dim=8)
+    await a.upsert_vectors(_rows(40, 8))
+    _fail_manifest_once(monkeypatch)
+    with pytest.raises(PermissionError):
+        await b.upsert_vectors(_rows(1, 8, seed=5, prefix="b-only"))
+    a_new = _rows(1, 8, seed=6, prefix="a-new")
+    await a.upsert_vectors(a_new)
+    for i in range(numpy_store._MAX_SEGMENTS + 1):  # through a tail merge
+        await b.upsert_vectors(_rows(1, 8, seed=100 + i, prefix=f"b{i}-"))
+    fresh = _store(tmp_path / "vectors", dim=8)
+    ids = await fresh.list_page_ids()
+    assert "a-new0" in ids and "b-only0" not in ids
+    hit = (await fresh.search_by_vector(a_new[0][1], limit=1))[0]
+    assert hit.page_id == "a-new0" and hit.score == pytest.approx(1.0, abs=1e-5)
+
+
+async def test_a_missing_segment_file_asks_for_reindex(tmp_path):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(3, 8))
+    next((tmp_path / "vectors").glob("seg-*.snip")).unlink()
+    with pytest.raises(VectorStoreUnreadableError, match="repowise reindex") as caught:
+        await _store(tmp_path / "vectors", dim=8).open()
+    assert "reindex" in store_open_fix_hint(caught.value)
+    # reindex's recovery: reset, then write.
+    fresh = _store(tmp_path / "vectors", dim=8)
+    await fresh.reset()
+    await fresh.upsert_vectors(_rows(2, 8, prefix="r"))
+    assert await fresh.list_page_ids() == {"r0", "r1"}

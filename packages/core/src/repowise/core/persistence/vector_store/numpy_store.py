@@ -8,34 +8,36 @@ Layout of ``.repowise/vectors/`` (see :data:`VECTORS_DIRNAME`):
     number and the ordered list of segments. It is replaced atomically, and a
     segment exists for readers only once the manifest names it, so ids and
     vectors commit together and a crash mid-write leaves the previous store.
-``seg-<generation>.npy`` / ``.json`` / ``.snip``
+``seg-<generation>-<store id>.npy`` / ``.json`` / ``.snip``
     One immutable segment per write: the vectors, the row metadata (page id,
     title, page type, target path, snippet offsets, and the ids this write
     deleted from earlier segments), and the snippets as one UTF-8 blob.
 ``.write.lock``
-    Writer lock (pid + creation token, stale owners recovered). Readers never
-    take it.
+    Writer lock: an operating-system lock on this file, dropped by the kernel
+    when its owner exits. Readers never take it.
 
 Why this shape:
 
 - **Exact search.** Repowise never built a LanceDB index, so LanceDB was
   already a flat scan; ``matrix @ query`` returns the same top-10 (measured
   500/500 stored-vector and 50/50 real queries) in under a millisecond at
-  7.6k rows and under 40 ms p95 at 100k. No ANN backend: past roughly 250k
-  rows the matrix stops fitting a sensible RAM budget, which is the ceiling
-  and the point to revisit.
-- **float32 on disk, loaded into RAM.** float16 halves the disk but changes
+  7.6k rows and about 30 ms at 200k. No ANN backend: a query reads every
+  vector, so past about a million 1,536-wide rows (6 GB) a query is bound by
+  memory bandwidth, which is the ceiling and the point to revisit.
+- **float32 on disk, memory-mapped.** float16 halves the disk but changes
   near-tied ranks (459/500 identical orders), and the stored order is what
-  callers see. Loading with ``np.load`` instead of a memory map means a
-  reader holds no file open after a load, so a writer on Windows can always
-  replace the manifest and sweep old segments.
+  callers see. Readers map segments read-only, so every process searching
+  the store (each MCP server, ``serve``, the CLI) shares one copy in the
+  operating system's page cache, and a reload after a write maps only the
+  new segment. A segment a reader still maps cannot be deleted on Windows;
+  the sweep leaves it and a later write removes it once readers moved on.
 - **Metadata in the store, not ``wiki.db``.** Decision rows have no
   ``wiki_pages`` row, and a snippet read from SQL would describe the page as
-  it is now rather than the text the vector was built from. The snippet blob
-  loads in about 20 ms per 14 MB (JSON took 107 ms) and a hit's snippet is a
-  slice of it.
+  it is now rather than the text the vector was built from. Snippets sit in
+  one mapped UTF-8 blob per segment, and a hit's snippet is a slice of it.
 - **Segments + tombstones.** An upsert or delete writes a segment the size of
-  the change, never the whole store; segments merge once there are more than
+  the change, never the whole store (rows stream to disk, so memory stays
+  flat); segments merge once there are more than
   :data:`_MAX_SEGMENTS` or a quarter of the stored rows are dead, so the cost
   of rewriting is amortised over the writes that caused it.
 - **Readers follow the writer.** Every read stats the manifest and reloads
@@ -263,6 +265,10 @@ def _evidence(stored: str, query: str | None) -> str:
 # Segments
 # ---------------------------------------------------------------------------
 
+#: Rows per chunk when a segment's norms are computed or its rows are copied,
+#: so neither ever holds a second copy of a whole segment in memory.
+_CHUNK_ROWS = 32_768
+
 
 @dataclass
 class _SegmentMeta:
@@ -279,15 +285,21 @@ class _SegmentMeta:
 
 @dataclass
 class _Segment:
+    """A loaded segment. Vectors and snippets are read-only memory maps.
+
+    Mapped, not read: every process searching the store shares the operating
+    system's page cache instead of holding its own copy, and a reload after a
+    write maps only the new segment.
+    """
+
     meta: _SegmentMeta
-    # float32 (rows, dim). A reader drops it once it has built its matrix, so
-    # the vectors are held once, not twice; a later reload reads them again.
-    vectors: np.ndarray | None
-    snippets: bytes
+    vectors: np.ndarray  # float32 (rows, dim), memory-mapped
+    inv_norms: np.ndarray  # float32 (rows,), 1/|v| or 0
+    snippets: Any  # uint8 memory map, or b"" for an empty segment
 
     def snippet(self, row: int) -> str:
         offsets = self.meta.snippet_offsets
-        return self.snippets[offsets[row] : offsets[row + 1]].decode("utf-8", "replace")
+        return bytes(self.snippets[offsets[row] : offsets[row + 1]]).decode("utf-8", "replace")
 
 
 @dataclass
@@ -304,9 +316,13 @@ def _segment_paths(store_dir: Path, name: str) -> tuple[Path, Path, Path]:
     return store_dir / f"{name}.npy", store_dir / f"{name}.json", store_dir / f"{name}.snip"
 
 
+def _tmp_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+
+
 def _write_file_atomic(path: Path, writer) -> None:
     """Write *path* through a temp file, fsynced, then move it into place."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp = _tmp_path(path)
     try:
         with open(tmp, "wb") as fh:
             writer(fh)
@@ -348,41 +364,125 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(0.01)
 
 
-def _write_segment(store_dir: Path, name: str, rows: list[_Row], deleted: list[str], dim: int) -> _SegmentMeta:
+def _fsync_file(path: Path) -> None:
+    with open(path, "rb+") as fh:
+        os.fsync(fh.fileno())
+
+
+class _SegmentWriter:
+    """Writes one segment row by row, never holding its vectors in memory.
+
+    The vectors go straight into a memory-mapped ``.npy`` temp file and the
+    snippets into a temp blob; :meth:`finish` fsyncs both, moves them into
+    place and writes the metadata last.
+    """
+
+    def __init__(self, store_dir: Path, name: str, rows: int, dim: int) -> None:
+        import numpy as np
+
+        self.store_dir, self.name, self.rows, self.dim = store_dir, name, rows, dim
+        npy, _meta, snip = _segment_paths(store_dir, name)
+        self._npy_tmp, self._snip_tmp = _tmp_path(npy), _tmp_path(snip)
+        self._vectors = (
+            np.lib.format.open_memmap(self._npy_tmp, mode="w+", dtype=np.float32, shape=(rows, dim))
+            if rows
+            else None
+        )
+        self._snip = open(self._snip_tmp, "wb")  # noqa: SIM115 - closed in finish/abort
+        self._count = 0
+        self.meta = _SegmentMeta(name, [], [], [], [], [0], [])
+
+    def add(self, page_id: str, vector: Any, title: str, page_type: str, path: str, snippet: bytes) -> None:
+        self._vectors[self._count] = vector
+        self._count += 1
+        self._snip.write(snippet)
+        m = self.meta
+        m.page_ids.append(page_id)
+        m.titles.append(title)
+        m.page_types.append(page_type)
+        m.target_paths.append(path)
+        m.snippet_offsets.append(m.snippet_offsets[-1] + len(snippet))
+
+    def add_block(self, vectors: Any, page_ids, titles, page_types, paths, snippets) -> None:
+        """Many rows at once; *vectors* is a (n, dim) array."""
+        n = len(page_ids)
+        self._vectors[self._count : self._count + n] = vectors
+        self._count += n
+        m = self.meta
+        for page_id, title, page_type, path, snippet in zip(
+            page_ids, titles, page_types, paths, snippets, strict=True
+        ):
+            self._snip.write(snippet)
+            m.page_ids.append(page_id)
+            m.titles.append(title)
+            m.page_types.append(page_type)
+            m.target_paths.append(path)
+            m.snippet_offsets.append(m.snippet_offsets[-1] + len(snippet))
+
+    def finish(self, deleted: list[str]) -> _SegmentMeta:
+        import numpy as np
+
+        if self._count != self.rows:
+            raise ValueError(f"segment {self.name}: wrote {self._count} of {self.rows} rows")
+        npy, meta_path, snip = _segment_paths(self.store_dir, self.name)
+        self._snip.flush()
+        os.fsync(self._snip.fileno())
+        self._snip.close()
+        if self._vectors is not None:
+            self._vectors.flush()
+            self._vectors = None  # unmapped, so Windows lets it be renamed
+            _fsync_file(self._npy_tmp)
+        else:
+            with open(self._npy_tmp, "wb") as fh:
+                np.save(fh, np.empty((0, self.dim), dtype=np.float32), allow_pickle=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+        _replace_with_retry(self._npy_tmp, npy)
+        _replace_with_retry(self._snip_tmp, snip)
+        self.meta.deleted = list(deleted)
+        m = self.meta
+        payload = {
+            "rows": self.rows,
+            "dim": self.dim,
+            "page_ids": m.page_ids,
+            "titles": m.titles,
+            "page_types": m.page_types,
+            "target_paths": m.target_paths,
+            "snippet_offsets": m.snippet_offsets,
+            "deleted": m.deleted,
+        }
+        _write_file_atomic(meta_path, lambda fh: fh.write(json.dumps(payload).encode("utf-8")))
+        return m
+
+    def abort(self) -> None:
+        self._vectors = None
+        with contextlib.suppress(OSError):
+            self._snip.close()
+        for tmp in (self._npy_tmp, self._snip_tmp):
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+
+def _write_segment(
+    store_dir: Path, name: str, rows: list[_Row], deleted: list[str], dim: int
+) -> _SegmentMeta:
     import numpy as np
 
-    vectors = np.empty((len(rows), dim), dtype=np.float32)
-    blobs: list[bytes] = []
-    offsets = [0]
-    for i, row in enumerate(rows):
-        vectors[i] = np.asarray(row.vector, dtype=np.float32)
-        encoded = row.snippet.encode("utf-8")
-        blobs.append(encoded)
-        offsets.append(offsets[-1] + len(encoded))
-    meta = _SegmentMeta(
-        name=name,
-        page_ids=[r.page_id for r in rows],
-        titles=[r.title for r in rows],
-        page_types=[r.page_type for r in rows],
-        target_paths=[r.target_path for r in rows],
-        snippet_offsets=offsets,
-        deleted=list(deleted),
-    )
-    npy, meta_path, snip = _segment_paths(store_dir, name)
-    _write_file_atomic(npy, lambda fh: np.save(fh, vectors, allow_pickle=False))
-    _write_file_atomic(snip, lambda fh: fh.write(b"".join(blobs)))
-    payload = {
-        "rows": len(rows),
-        "dim": dim,
-        "page_ids": meta.page_ids,
-        "titles": meta.titles,
-        "page_types": meta.page_types,
-        "target_paths": meta.target_paths,
-        "snippet_offsets": meta.snippet_offsets,
-        "deleted": meta.deleted,
-    }
-    _write_file_atomic(meta_path, lambda fh: fh.write(json.dumps(payload).encode("utf-8")))
-    return meta
+    writer = _SegmentWriter(store_dir, name, len(rows), dim)
+    try:
+        for row in rows:
+            writer.add(
+                row.page_id,
+                np.asarray(row.vector, dtype=np.float32),
+                row.title,
+                row.page_type,
+                row.target_path,
+                row.snippet.encode("utf-8"),
+            )
+        return writer.finish(deleted)
+    except BaseException:
+        writer.abort()
+        raise
 
 
 def _read_segment_meta(store_dir: Path, name: str) -> _SegmentMeta:
@@ -405,14 +505,21 @@ def _read_segment_meta(store_dir: Path, name: str) -> _SegmentMeta:
     return meta
 
 
-def _read_vectors(store_dir: Path, meta: _SegmentMeta, dim: int) -> np.ndarray:
+def _map_vectors(store_dir: Path, meta: _SegmentMeta, dim: int) -> np.ndarray:
+    """The segment's vectors as a read-only memory map (an empty array for none)."""
     import numpy as np
 
     npy, _meta_path, _snip = _segment_paths(store_dir, meta.name)
-    vectors = np.load(npy, allow_pickle=False)
+    if not npy.is_file():
+        raise FileNotFoundError(npy)
+    if not meta.page_ids:
+        return np.empty((0, dim), dtype=np.float32)
+    vectors = np.load(npy, mmap_mode="r", allow_pickle=False)
     if vectors.dtype != np.float32 or vectors.ndim != 2:
-        raise VectorStoreUnreadableError(f"segment {meta.name} in {store_dir} is not a float32 matrix")
-    if vectors.shape[0] != len(meta.page_ids) or (vectors.shape[0] and vectors.shape[1] != dim):
+        raise VectorStoreUnreadableError(
+            f"segment {meta.name} in {store_dir} is not a float32 matrix"
+        )
+    if vectors.shape != (len(meta.page_ids), dim):
         raise VectorStoreUnreadableError(
             f"segment {meta.name} in {store_dir} holds {vectors.shape}, expected "
             f"({len(meta.page_ids)}, {dim})"
@@ -420,13 +527,33 @@ def _read_vectors(store_dir: Path, meta: _SegmentMeta, dim: int) -> np.ndarray:
     return vectors
 
 
-def _read_segment(store_dir: Path, meta: _SegmentMeta, dim: int) -> _Segment:
+def _inverse_norms(vectors: np.ndarray) -> np.ndarray:
+    """1/|row| per row (0 for a zero row), computed a chunk at a time."""
+    import numpy as np
+
+    out = np.zeros(vectors.shape[0], dtype=np.float32)
+    for start in range(0, vectors.shape[0], _CHUNK_ROWS):
+        chunk = np.asarray(vectors[start : start + _CHUNK_ROWS])
+        norms = np.sqrt(np.einsum("ij,ij->i", chunk, chunk))
+        nonzero = norms > 0
+        out[start : start + len(norms)][nonzero] = 1.0 / norms[nonzero]
+    return out
+
+
+def _read_segment(store_dir: Path, meta: _SegmentMeta, dim: int, *, norms: bool = True) -> _Segment:
+    """Map a segment. *norms* False skips the pass over its vectors (a merge)."""
+    import numpy as np
+
     _npy, _meta_path, snip = _segment_paths(store_dir, meta.name)
-    vectors = _read_vectors(store_dir, meta, dim)
-    snippets = snip.read_bytes()
-    if len(snippets) != meta.snippet_offsets[-1]:
-        raise VectorStoreUnreadableError(f"segment {meta.name} in {store_dir} has a short snippet file")
-    return _Segment(meta=meta, vectors=vectors, snippets=snippets)
+    vectors = _map_vectors(store_dir, meta, dim)
+    size = snip.stat().st_size  # FileNotFoundError when it is gone
+    if size != meta.snippet_offsets[-1]:
+        raise VectorStoreUnreadableError(
+            f"segment {meta.name} in {store_dir} has a short snippet file"
+        )
+    snippets: Any = np.memmap(snip, dtype=np.uint8, mode="r") if size else b""
+    inv = _inverse_norms(vectors) if norms else np.empty(0, dtype=np.float32)
+    return _Segment(meta, vectors, inv, snippets)
 
 
 def _manifest_for(
@@ -459,37 +586,14 @@ def _empty_manifest(*, generation: int) -> dict[str, Any]:
     }
 
 
-def _build_view(
-    ordered: list[_Segment], live: dict[str, tuple[int, int]], dim: int
-) -> tuple[list[str], list[tuple[_Segment, int]], np.ndarray, np.ndarray]:
-    """``(ids, refs, matrix, inverse norms)`` for the live rows of *ordered*.
+def _segment_name(store_id: str, generation: int, suffix: str = "") -> str:
+    """``seg-<generation>-<store id>``: unique across rebuilt directories too.
 
-    Releases each segment's vectors once they are copied into the matrix, so
-    a reader holds them once.
+    A reader may still map a segment of a store that was since replaced, and
+    Windows will not overwrite a mapped file, so a new store never reuses an
+    old store's names.
     """
-    import numpy as np
-
-    ids = list(live)
-    refs = [(ordered[si], row) for si, row in live.values()]
-    if len(ordered) == 1 and len(live) == len(ordered[0].meta.page_ids):
-        # One segment, every row live and in order (a converted or merged
-        # store): search it in place instead of copying it.
-        matrix = ordered[0].vectors
-    else:
-        matrix = np.empty((len(live), dim), dtype=np.float32)
-        by_segment: dict[int, tuple[list[int], list[int]]] = {}
-        for out_row, (si, row) in enumerate(live.values()):
-            dst, src = by_segment.setdefault(si, ([], []))
-            dst.append(out_row)
-            src.append(row)
-        for si, (dst, src) in by_segment.items():
-            matrix[dst] = ordered[si].vectors[src]
-    for seg in ordered:
-        seg.vectors = None
-    norms = np.linalg.norm(matrix, axis=1)
-    with np.errstate(divide="ignore"):
-        inv = np.where(norms > 0, 1.0 / norms, 0.0).astype(np.float32)
-    return ids, refs, matrix, inv
+    return f"seg-{generation:08d}-{store_id[:8]}{suffix}"
 
 
 def _version(manifest: dict[str, Any]) -> tuple[str, int]:
@@ -510,6 +614,43 @@ def _live_rows(metas: list[_SegmentMeta]) -> dict[str, tuple[int, int]]:
         for row, page_id in enumerate(meta.page_ids):
             live[page_id] = (si, row)
     return live
+
+
+@dataclass
+class _Part:
+    """The live rows of one segment, in a reader's view."""
+
+    seg: _Segment
+    rows: np.ndarray | None  # live row numbers, or None when every row is live
+    inv: np.ndarray  # inverse norms of the live rows
+    offset: int  # position of the part's first row in the view
+
+    def __len__(self) -> int:
+        return len(self.inv)
+
+    def row(self, local: int) -> int:
+        return local if self.rows is None else int(self.rows[local])
+
+
+def _build_parts(ordered: list[_Segment], live: dict[str, tuple[int, int]]) -> list[_Part]:
+    import numpy as np
+
+    by_segment: list[list[int]] = [[] for _ in ordered]
+    for si, row in live.values():
+        by_segment[si].append(row)
+    parts: list[_Part] = []
+    offset = 0
+    for seg, rows in zip(ordered, by_segment, strict=True):
+        if not rows:
+            continue
+        if len(rows) == len(seg.meta.page_ids):
+            part = _Part(seg, None, seg.inv_norms, offset)
+        else:
+            idx = np.asarray(sorted(rows), dtype=np.int64)
+            part = _Part(seg, idx, seg.inv_norms[idx], offset)
+        parts.append(part)
+        offset += len(part)
+    return parts
 
 
 # ---------------------------------------------------------------------------
@@ -580,7 +721,9 @@ def _writer_lock(store_dir: Path) -> Iterator[None]:
             deadline = time.monotonic() + _LOCK_WAIT_SECONDS
             while not _try_lock_file(fh):
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"another process is writing the vector store at {store_dir}")
+                    raise TimeoutError(
+                        f"another process is writing the vector store at {store_dir}"
+                    )
                 time.sleep(_LOCK_POLL_SECONDS)
             try:
                 yield
@@ -633,11 +776,10 @@ class NumpyVectorStore(VectorStore):
 
     def _clear_view(self) -> None:
         self._dim: int | None = None
-        self._ids: list[str] = []
-        self._refs: list[tuple[_Segment, int]] = []
-        self._matrix: Any = None
-        self._inv_norms: Any = None
-        self._by_path: dict[str, int] | None = None
+        self._parts: list[_Part] = []
+        self._count = 0
+        self._ids: list[str] | None = None
+        self._by_path: dict[str, tuple[int, int]] | None = None
 
     @property
     def path(self) -> Path:
@@ -691,7 +833,9 @@ class NumpyVectorStore(VectorStore):
             if key == self._manifest_key:
                 return
             # A segment named by the manifest can be merged away and swept
-            # between reading the manifest and loading it; read again.
+            # between reading the manifest and loading it; read again. One
+            # still missing after that is gone for good (a partial copy, a
+            # sync tool), and only a rebuild brings it back.
             for attempt in range(5):
                 manifest = self._read_manifest_strict()
                 if manifest is None:
@@ -702,23 +846,21 @@ class NumpyVectorStore(VectorStore):
                     return
                 try:
                     self._load_view(manifest)
-                except FileNotFoundError:
+                except FileNotFoundError as exc:
                     if attempt == 4:
-                        raise
+                        raise VectorStoreUnreadableError(
+                            f"a segment file of the vector store at {self._dir} is missing "
+                            f"({exc}); run repowise reindex to rebuild the store"
+                        ) from exc
                     time.sleep(0.02)
                     key = self._manifest_stat()
                     continue
                 self._manifest_key = key
                 return
 
-    def _load_segment(self, name: str, cached: _Segment | None, dim: int) -> _Segment:
+    def _load_segment(self, name: str, dim: int) -> _Segment:
         try:
-            if cached is None:
-                return _read_segment(self._dir, _read_segment_meta(self._dir, name), dim)
-            # Metadata and snippets are reused; the vectors were let go.
-            return _Segment(
-                cached.meta, _read_vectors(self._dir, cached.meta, dim), cached.snippets
-            )
+            return _read_segment(self._dir, _read_segment_meta(self._dir, name), dim)
         except (FileNotFoundError, VectorStoreUnreadableError):
             raise
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -731,21 +873,21 @@ class NumpyVectorStore(VectorStore):
         names = [str(s["name"]) for s in manifest["segments"]]
         if names and not (isinstance(dim, int) and dim > 0):
             raise VectorStoreUnreadableError(f"{self._dir} manifest records no vector width")
-        # Segment names restart when the directory is deleted and rebuilt; the
-        # store id tells a cached segment from a new one with the same name.
+        # Segments are immutable, so one already mapped is reused and a
+        # reload after a write maps only what the write added. The store id
+        # keeps a rebuilt directory from matching an old store's segment.
         same_store = _version(manifest)[0] == (self._generation or ("",))[0]
         cache = self._segments if same_store else {}
-        segments = {name: self._load_segment(name, cache.get(name), dim) for name in names}
+        segments = {n: cache.get(n) or self._load_segment(n, dim) for n in names}
         ordered = [segments[n] for n in names]
-        live = _live_rows([s.meta for s in ordered])
+        parts = _build_parts(ordered, _live_rows([s.meta for s in ordered]))
         self._segments = segments
         self._generation = _version(manifest)
-        view = _build_view(ordered, live, dim) if live else None
         with self._state_lock:
             self._clear_view()
-            if view is not None:
-                self._dim = dim
-                self._ids, self._refs, self._matrix, self._inv_norms = view
+            self._dim = dim
+            self._parts = parts
+            self._count = sum(len(p) for p in parts)
 
     async def open(self) -> None:
         """Load the store now (and convert a LanceDB store once), off the loop."""
@@ -753,11 +895,11 @@ class NumpyVectorStore(VectorStore):
 
     # -- search -------------------------------------------------------------
 
-    def _result(self, index: int, score: float, query: str | None) -> SearchResult:
-        seg, row = self._refs[index]
+    def _result(self, part: _Part, local: int, score: float, query: str | None) -> SearchResult:
+        seg, row = part.seg, part.row(local)
         meta = seg.meta
         return SearchResult(
-            page_id=self._ids[index],
+            page_id=meta.page_ids[row],
             title=meta.titles[row],
             page_type=meta.page_types[row],
             target_path=meta.target_paths[row],
@@ -770,30 +912,50 @@ class NumpyVectorStore(VectorStore):
         import numpy as np
 
         with self._state_lock:
-            matrix, inv, n = self._matrix, self._inv_norms, len(self._ids)
-            if matrix is None or n == 0 or limit <= 0:
+            parts, n = self._parts, self._count
+            if n == 0 or limit <= 0:
                 return []
             q = np.asarray(vector, dtype=np.float32).reshape(-1)
-            if q.shape[0] != matrix.shape[1]:
+            if q.shape[0] != self._dim:
                 raise ValueError(
                     f"query vector has {q.shape[0]} dimensions; the store at {self._dir} "
-                    f"holds {matrix.shape[1]}-wide vectors (run repowise reindex after "
+                    f"holds {self._dim}-wide vectors (run repowise reindex after "
                     "switching embedders)"
                 )
-            q_norm = float(np.linalg.norm(q))
-            scores = (matrix @ q) * inv
-            if q_norm > 0:
-                scores /= q_norm
             k = min(limit, n)
-            idx = np.argpartition(-scores, k - 1)[:k] if k < n else np.arange(n)
-            idx = idx[np.argsort(-scores[idx], kind="stable")]
-            return [self._result(int(i), float(scores[i]), query) for i in idx]
+            scores, owners, locals_ = [], [], []
+            for pi, part in enumerate(parts):
+                s = part.seg.vectors @ q
+                if part.rows is not None:
+                    s = s[part.rows]
+                s = s * part.inv
+                take = min(k, len(s))
+                idx = np.argpartition(-s, take - 1)[:take] if take < len(s) else np.arange(len(s))
+                scores.append(s[idx])
+                owners.append(np.full(len(idx), pi))
+                locals_.append(idx)
+            all_scores = np.concatenate(scores)
+            all_owners = np.concatenate(owners)
+            all_locals = np.concatenate(locals_)
+            position = np.asarray([parts[o].offset for o in all_owners]) + all_locals
+            order = np.lexsort((position, -all_scores))[:k]
+            q_norm = float(np.linalg.norm(q))
+            scale = 1.0 / q_norm if q_norm > 0 else 1.0
+            return [
+                self._result(
+                    parts[int(all_owners[i])],
+                    int(all_locals[i]),
+                    float(all_scores[i] * scale),
+                    query,
+                )
+                for i in order
+            ]
 
     async def search(
         self, query: str, limit: int = 10, *, kind: str = "query"
     ) -> list[SearchResult]:
         await self.open()
-        if not self._ids:
+        if not self._count:
             return []
         q_vecs = await self._embedder.embed([query], kind=kind)
         return self._top(q_vecs[0], limit, query)
@@ -809,7 +971,7 @@ class NumpyVectorStore(VectorStore):
         if not queries:
             return []
         await self.open()
-        if not self._ids:
+        if not self._count:
             return [[] for _ in queries]
         q_vecs = await self._embedder.embed(list(queries), kind=kind)
         out: list[list[SearchResult]] = []
@@ -819,6 +981,13 @@ class NumpyVectorStore(VectorStore):
             except Exception:
                 out.append([])
         return out
+
+    def _view_ids(self) -> list[str]:
+        if self._ids is None:
+            self._ids = [
+                part.seg.meta.page_ids[part.row(i)] for part in self._parts for i in range(len(part))
+            ]
+        return self._ids
 
     async def list_page_ids(self) -> set[str]:
         try:
@@ -833,10 +1002,10 @@ class NumpyVectorStore(VectorStore):
             )
             return set()
         with self._state_lock:
-            return set(self._ids)
+            return set(self._view_ids())
 
     def __len__(self) -> int:
-        return len(self._ids)
+        return self._count
 
     async def holds_current_vectors(self) -> bool:
         width = getattr(self._embedder, "dimensions", None)
@@ -866,15 +1035,21 @@ class NumpyVectorStore(VectorStore):
         recorded = manifest.get("embedder")
         return recorded is not None and recorded != current
 
-    def _path_index(self) -> dict[str, int]:
+    def _path_index(self) -> dict[str, tuple[int, int]]:
         if self._by_path is None:
-            by_path: dict[str, int] = {}
-            for i, (seg, row) in enumerate(self._refs):
-                path = seg.meta.target_paths[row]
-                if path and path not in by_path:
-                    by_path[path] = i
+            by_path: dict[str, tuple[int, int]] = {}
+            for pi, part in enumerate(self._parts):
+                paths = part.seg.meta.target_paths
+                for local in range(len(part)):
+                    path = paths[part.row(local)]
+                    if path and path not in by_path:
+                        by_path[path] = (pi, local)
             self._by_path = by_path
         return self._by_path
+
+    def _summary_at(self, where: tuple[int, int]) -> str:
+        part = self._parts[where[0]]
+        return part.seg.snippet(part.row(where[1]))[:_SNIPPET_LEN]
 
     async def get_page_summary_by_path(self, path: str) -> dict | None:
         """``{'summary', 'key_exports'}`` from the first row on *path*, or None.
@@ -888,11 +1063,10 @@ class NumpyVectorStore(VectorStore):
         except Exception:
             return None
         with self._state_lock:
-            index = self._path_index().get(path)
-            if index is None:
+            where = self._path_index().get(path)
+            if where is None:
                 return None
-            seg, row = self._refs[index]
-            return {"summary": seg.snippet(row)[:_SNIPPET_LEN], "key_exports": []}
+            return {"summary": self._summary_at(where), "key_exports": []}
 
     async def get_page_summaries_by_paths(self, paths: list[str]) -> dict[str, dict]:
         if not paths:
@@ -905,17 +1079,16 @@ class NumpyVectorStore(VectorStore):
         with self._state_lock:
             index_of = self._path_index()
             for path in dict.fromkeys(paths):
-                index = index_of.get(path)
-                if index is None:
+                where = index_of.get(path)
+                if where is None:
                     continue
-                seg, row = self._refs[index]
-                summary = seg.snippet(row)[:_SNIPPET_LEN]
+                summary = self._summary_at(where)
                 if summary:
                     out[path] = {"summary": summary, "key_exports": []}
         return out
 
     async def close(self) -> None:
-        """Drop the loaded vectors. The store keeps no file open between calls."""
+        """Drop the loaded view and unmap its segments."""
         with self._refresh_lock:
             self._forget_view()
             self._metas.clear()
@@ -995,9 +1168,9 @@ class NumpyVectorStore(VectorStore):
 
     # -- commit (runs on a worker thread, under the writer lock) -------------
 
-    def _meta(self, name: str) -> _SegmentMeta:
+    def _meta(self, name: str, rows: int | None) -> _SegmentMeta:
         meta = self._metas.get(name)
-        if meta is None:
+        if meta is None or (rows is not None and len(meta.page_ids) != rows):
             meta = self._metas[name] = _read_segment_meta(self._dir, name)
         return meta
 
@@ -1005,36 +1178,49 @@ class NumpyVectorStore(VectorStore):
         if not rows and (not deletes or not self._holds_anything()):
             return  # nothing stored, so nothing to delete: create no store for it
         with _writer_lock(self._dir):
-            manifest = self._manifest_for_write()
-            names = [str(s["name"]) for s in manifest["segments"]]
-            dim = manifest.get("dim") if names else None
-            identity = manifest.get("embedder") if names else None
-            if rows:
-                names, dim, identity = self._plan_upsert(rows, names, dim, identity)
-            metas = [self._meta(n) for n in names]
-            live = _live_rows(metas)
-            effective_deletes = [p for p in dict.fromkeys(deletes) if p in live]
-            if not rows and not effective_deletes:
-                return
-            # Last write of a page wins inside one batch, as it did chunk by chunk.
-            unique_rows = list({r.page_id: r for r in rows}.values())
-            generation = int(manifest.get("generation") or 0) + 1
-            name = f"seg-{generation:08d}"
-            new_meta = _write_segment(self._dir, name, unique_rows, effective_deletes, dim)
-            self._metas[name] = new_meta
-            names.append(name)
-            metas.append(new_meta)
-            names, metas = self._maybe_compact(names, metas, dim, generation)
-            self._write_manifest(
-                {
-                    **_manifest_for(names, metas, dim=dim, generation=generation),
-                    "store_id": manifest.get("store_id") or uuid.uuid4().hex,
-                    "embedder": identity,
-                    **{k: manifest[k] for k in ("converted_from",) if k in manifest},
-                }
-            )
-            _fsync_dir(self._dir)
-            self._sweep_after_commit(set(names))
+            try:
+                self._commit_locked(rows, deletes)
+            except BaseException:
+                # A failed commit can leave metadata cached for a segment the
+                # manifest never named; the next writer may reuse that name.
+                self._metas.clear()
+                raise
+
+    def _commit_locked(self, rows: list[_Row], deletes: list[str]) -> None:
+        manifest = self._manifest_for_write()
+        entries = manifest["segments"]
+        names = [str(s["name"]) for s in entries]
+        dim = manifest.get("dim") if names else None
+        identity = manifest.get("embedder") if names else None
+        metas = [self._meta(str(s["name"]), s.get("rows")) for s in entries]
+        if rows:
+            kept, dim, identity = self._plan_upsert(rows, names, dim, identity)
+            if not kept:
+                names, metas = [], []
+        live = _live_rows(metas)
+        effective_deletes = [p for p in dict.fromkeys(deletes) if p in live]
+        if not rows and not effective_deletes:
+            return
+        # Last write of a page wins inside one batch, as it did chunk by chunk.
+        unique_rows = list({r.page_id: r for r in rows}.values())
+        store_id = manifest.get("store_id") or uuid.uuid4().hex
+        generation = int(manifest.get("generation") or 0) + 1
+        name = _segment_name(store_id, generation)
+        new_meta = _write_segment(self._dir, name, unique_rows, effective_deletes, dim)
+        self._metas[name] = new_meta
+        names.append(name)
+        metas.append(new_meta)
+        names, metas = self._maybe_compact(names, metas, dim, store_id, generation)
+        self._write_manifest(
+            {
+                **_manifest_for(names, metas, dim=dim, generation=generation),
+                "store_id": store_id,
+                "embedder": identity,
+                **{k: manifest[k] for k in ("converted_from",) if k in manifest},
+            }
+        )
+        _fsync_dir(self._dir)
+        self._sweep_after_commit(set(names))
 
     def _holds_anything(self) -> bool:
         """Whether a store exists here, or a LanceDB one this store will convert."""
@@ -1052,7 +1238,6 @@ class NumpyVectorStore(VectorStore):
             self._convert_locked()
         manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
         if manifest.get("store_id") != self._metas_store_id:
-            # Segment names restart in a rebuilt directory.
             self._metas.clear()
             self._metas_store_id = manifest.get("store_id")
         return manifest
@@ -1108,7 +1293,12 @@ class NumpyVectorStore(VectorStore):
             logger.warning("vector_store_sweep_failed path=%s error=%s", self._dir, exc)
 
     def _maybe_compact(
-        self, names: list[str], metas: list[_SegmentMeta], dim: int, generation: int
+        self,
+        names: list[str],
+        metas: list[_SegmentMeta],
+        dim: int,
+        store_id: str,
+        generation: int,
     ) -> tuple[list[str], list[_SegmentMeta]]:
         stored = sum(len(m.page_ids) for m in metas)
         live = _live_rows(metas)
@@ -1121,38 +1311,51 @@ class NumpyVectorStore(VectorStore):
         if not full and tail_rows < base_rows:
             # Merge the small tail only: its cost is the size of the recent
             # writes, not of the whole store.
-            merged = self._merge(metas[1:], dim, f"seg-{generation:08d}-t", keep_deletes=True)
+            name = _segment_name(store_id, generation, "-t")
+            merged = self._merge(metas[1:], dim, name, keep_deletes=True)
             return [names[0], merged.name], [metas[0], merged]
-        merged = self._merge(metas, dim, f"seg-{generation:08d}-m", keep_deletes=False)
+        name = _segment_name(store_id, generation, "-m")
+        merged = self._merge(metas, dim, name, keep_deletes=False)
         return [merged.name], [merged]
 
     def _merge(
         self, metas: list[_SegmentMeta], dim: int, name: str, *, keep_deletes: bool
     ) -> _SegmentMeta:
+        """Write the live rows of *metas* as one segment, a chunk at a time."""
+        import numpy as np
+
         live = _live_rows(metas)
-        loaded: dict[int, _Segment] = {}
-        rows: list[_Row] = []
-        for page_id, (si, row) in live.items():
-            seg = loaded.get(si)
-            if seg is None:
-                seg = loaded[si] = _read_segment(self._dir, metas[si], dim)
-            rows.append(
-                _Row(
-                    page_id=page_id,
-                    vector=seg.vectors[row],
-                    title=seg.meta.titles[row],
-                    page_type=seg.meta.page_types[row],
-                    target_path=seg.meta.target_paths[row],
-                    snippet=seg.snippet(row),
-                )
-            )
+        by_segment: list[list[int]] = [[] for _ in metas]
+        for si, row in live.values():
+            by_segment[si].append(row)
         # A merged tail still has to delete, from the base before it, every
-        # id any of its segments deleted (a re-added id is in ``rows`` too and
+        # id any of its segments deleted (a re-added id is in the rows too and
         # wins, because rows apply after deletes).
         deleted = list(dict.fromkeys(p for m in metas for p in m.deleted)) if keep_deletes else []
-        meta = _write_segment(self._dir, name, rows, deleted, dim)
-        self._metas[name] = meta
-        return meta
+        writer = _SegmentWriter(self._dir, name, len(live), dim)
+        try:
+            for meta, rows in zip(metas, by_segment, strict=True):
+                if not rows:
+                    continue
+                seg = _read_segment(self._dir, meta, dim, norms=False)
+                rows.sort()
+                for start in range(0, len(rows), _CHUNK_ROWS):
+                    chunk = rows[start : start + _CHUNK_ROWS]
+                    writer.add_block(
+                        np.asarray(seg.vectors[np.asarray(chunk, dtype=np.int64)]),
+                        [meta.page_ids[r] for r in chunk],
+                        [meta.titles[r] for r in chunk],
+                        [meta.page_types[r] for r in chunk],
+                        [meta.target_paths[r] for r in chunk],
+                        [seg.snippet(r).encode("utf-8") for r in chunk],
+                    )
+                del seg  # unmapped before the sweep tries to delete its files
+            merged = writer.finish(deleted)
+        except BaseException:
+            writer.abort()
+            raise
+        self._metas[name] = merged
+        return merged
 
     def _write_manifest(self, manifest: dict[str, Any]) -> None:
         # The segments it names must be durable before the manifest is.
@@ -1163,10 +1366,9 @@ class NumpyVectorStore(VectorStore):
     def _sweep(self, keep: set[str]) -> None:
         """Delete segment files the manifest no longer names. Best-effort.
 
-        A reader that read the previous manifest may be loading one of them
-        this instant; Windows then refuses the delete and the next write
-        sweeps it instead. A reader that finds its segment gone rereads the
-        manifest.
+        A reader may still map one of them until its next search reloads the
+        view; Windows then refuses the delete and a later write sweeps it. A
+        reader that finds its segment gone rereads the manifest.
         """
         for path in self._dir.iterdir():
             name = path.name
@@ -1196,12 +1398,12 @@ class NumpyVectorStore(VectorStore):
         await asyncio.to_thread(self._reset_sync)
 
     def _reset_sync(self) -> None:
+        with self._refresh_lock:
+            self._forget_view()  # unmaps this instance's segments before the sweep
         with _writer_lock(self._dir):
             self._metas.clear()
             self._write_manifest(_empty_manifest(generation=1))
             self._sweep_after_commit(set())
-        with self._refresh_lock:
-            self._forget_view()
 
     # -- conversion from LanceDB --------------------------------------------
 
@@ -1214,13 +1416,20 @@ class NumpyVectorStore(VectorStore):
     def _convert_locked(self) -> None:
         from .lancedb_convert import convert_lancedb_store
 
-        names, metas, dim, source = convert_lancedb_store(_legacy_dir(self._dir), self._dir)
+        store_id = uuid.uuid4().hex
+        try:
+            names, metas, dim, source = convert_lancedb_store(
+                _legacy_dir(self._dir), self._dir, _segment_name(store_id, 1)
+            )
+        except BaseException:
+            self._metas.clear()
+            raise
         for meta in metas:
             self._metas[meta.name] = meta
         self._write_manifest(
             {
                 **_manifest_for(names, metas, dim=dim, generation=1),
-                "store_id": uuid.uuid4().hex,
+                "store_id": store_id,
                 "embedder": None,
                 "converted_from": source,
             }
