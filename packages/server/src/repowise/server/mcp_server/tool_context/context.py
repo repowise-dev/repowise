@@ -71,7 +71,9 @@ This module is the orchestrator; single-target resolution lives in
 from __future__ import annotations
 
 import asyncio
+import keyword
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -97,6 +99,7 @@ from repowise.server.mcp_server._helpers import (
     drop_echoed_target,
     resolve_enum_argument,
 )
+from repowise.server.mcp_server._line_hits import _IDENTIFIER
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import completeness_line as _completeness_line
 from repowise.server.mcp_server._meta import served_root
@@ -321,10 +324,18 @@ def _rename_target(
     if rename_to is None:
         return None
     leaves = {id_segment_name(t.rsplit("::", 1)[-1].rsplit(".", 1)[-1]) for t in targets}
-    if not rename_to or any(c.isspace() for c in rename_to):
-        reason = "it is blank or has whitespace"
+    # shortcut: a Ruby ``?``/``!``/``=`` suffix (``valid?``) passes for every language,
+    # gate it on ``.rb`` if agents send it elsewhere
+    if not re.fullmatch(_IDENTIFIER.pattern + "[?!=]?", rename_to):
+        reason = "it is not an identifier"
     elif len(targets) != 1:
         reason = "a rename takes one target"
+    # shortcut: only Python keywords are checked (a bare name may be Python, so it is
+    # checked too), add a per-language table if agents hit this elsewhere
+    elif keyword.iskeyword(rename_to) and (
+        "::" not in targets[0] or targets[0].split("::", 1)[0].endswith((".py", ".pyi"))
+    ):
+        reason = "it is a Python keyword"
     elif rename_to in leaves:
         reason = "it is the target's own name"
     else:

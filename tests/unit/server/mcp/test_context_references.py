@@ -2665,3 +2665,28 @@ def test_rename_target_reads_the_name_past_an_overload_or_generic_mark(target):
 
     assert _rename_target("m", [target], ignored) is None
     assert ignored[0]["reason"] == "it is the target's own name"
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "reason"),
+    [
+        ("a.b", "x.py::foo", "it is not an identifier"),
+        ("1x", "x.ts::foo", "it is not an identifier"),
+        ("", "x.py::foo", "it is not an identifier"),
+        ("class", "x.py::foo", "it is a Python keyword"),
+        ("class", "parse_config", "it is a Python keyword"),
+        ("class", "x.ts::foo", None),  # only Python keywords are checked
+        ("ok?", "user.rb::valid?", None),
+    ],
+)
+def test_rename_target_refuses_a_name_that_is_not_an_identifier(name, target, reason):
+    from repowise.server.mcp_server.tool_context.context import _rename_target
+
+    ignored: list = []
+
+    if reason is None:
+        assert _rename_target(name, [target], ignored) == name
+        assert ignored == []
+    else:
+        assert _rename_target(name, [target], ignored) is None
+        assert ignored[0]["reason"] == reason
