@@ -104,3 +104,7 @@ def _is_native_source(file_path: str) -> bool:
 # Prose is documentation, not executable code. Only secret kinds scan it,
 # because a key pasted into a README is still a leak.
 _PROSE_EXTENSIONS = tuple(DOC_EXTENSIONS)
+
+
+#: Public name for out-of-tree callers; in-tree code uses the private one.
+is_low_severity_path = _is_low_severity_path

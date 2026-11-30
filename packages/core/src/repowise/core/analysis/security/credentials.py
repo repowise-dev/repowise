@@ -344,6 +344,10 @@ def holds_secret(text: str) -> bool:
 #: outside ``SECRET_KINDS`` only because its value is found differently.
 _CREDENTIAL_KINDS = SECRET_KINDS | {"public_env_secret"}
 
+#: Public names for out-of-tree callers; in-tree code uses the private ones.
+CREDENTIAL_KINDS = _CREDENTIAL_KINDS
+is_secret_value = _is_secret_value
+
 
 def shown_snippet(kind: str, snippet: str | None) -> str:
     """What any surface may show of a stored *snippet*: nothing of a secret's.
