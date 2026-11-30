@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **C# generic and explicit-interface twins get their own symbol ids.** A generic method beside a non-generic one of the same erased parameters (`Run<T>(Func<Ctx, Task<T>>)` and `Run(Func<Ctx, Task>)`), and an explicit interface implementation beside a public method of its name (`IEnumerable.GetEnumerator()` and `GetEnumerator()`), used to share one id, so the graph kept one node and dropped the other's calls. Only the member with the trait now appends it: the type-parameter count, as in ``Runner.cs::Runner::Run#2(Func`2,Ctx)`1``, or the interface, as in `Validator.cs::Validator::GetEnumerator#0()@IEnumerable`. Ids that did not collide are unchanged. This changes those C# symbol ids on the next index, so saved references to them (decisions, notes, bookmarks) need the new id.
 - **C++ const twins and `#if` arm twins no longer share one symbol.** A `const` member function beside a non-const one of the same parameters (`getTile(int) const` and `getTile(int)`) used to share one id, so the graph kept one node and every call landed on it. The const twin now appends `@const`, as in `mesh.cpp::Mesh::getTile#1@const`, and the non-const twin keeps its id; a call on a const object, or through `this` in a const member, binds the const twin. A function defined once per `#ifdef`/`#else` arm keeps the definition in the first live arm, and the other arms' copies leave the graph with their calls. Ids that did not collide are unchanged. This changes the ids of those const members on the next index, so saved references to them (decisions, notes, bookmarks) need the new id.
 
+### Fixed
+
+- **Tertiary text meets AA contrast.** The tertiary text colour, used for 10-12px labels, hints and counts, measured about 3.6:1 on the light page. It is now `#74676f` in light and `#87878d` in dark, at least 4.5:1 on the page, card, raised and inset grounds in both themes, and the contrast check holds it there.
+
 ---
 
 ## [0.62.0] - 2026-11-22
