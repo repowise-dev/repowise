@@ -88,6 +88,7 @@ from repowise.core.frame_resolver import parse_jvm_frame
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
 from repowise.core.ingestion.languages.python_modules import STDLIB_NAMES
 from repowise.core.ingestion.symbol_identity import base_symbol_id, file_of_symbol
+from repowise.core.pyparse import parse_python
 
 from .format_v1 import is_import_row
 
@@ -642,10 +643,10 @@ def reads_at_import(source: str, package: str) -> bool:
     parse reads as yes, since what it binds is unknown.
     """
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except (SyntaxError, ValueError):
         return True
-    lazy_annotations = any(
+    lazy = any(
         isinstance(node, ast.ImportFrom)
         and node.module == "__future__"
         and any(a.name == "annotations" for a in node.names)
@@ -657,40 +658,59 @@ def reads_at_import(source: str, package: str) -> bool:
     pending: list[ast.AST] = [tree]
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] == package:
-                    bound.add(alias.asname or package)
-        elif isinstance(node, ast.ImportFrom):
-            if not node.level and (node.module or "").split(".")[0] == package:
-                if any(alias.name == "*" for alias in node.names):
-                    return True
-                bound.update(alias.asname or alias.name for alias in node.names)
+        pending.extend(_evaluated_now(node, lazy))
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = _binds(node, package)
+            if names is None:
+                return True
+            bound |= names
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             loads.add(node.id)
-        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets) and node.value:
-                exported.update(
-                    c.value
-                    for c in ast.walk(node.value)
-                    if isinstance(c, ast.Constant) and isinstance(c.value, str)
-                )
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            # The body runs when called; what the definition evaluates runs now.
-            args = node.args
-            pending.extend([*args.defaults, *(d for d in args.kw_defaults if d is not None)])
-            if not isinstance(node, ast.Lambda):
-                pending.extend(node.decorator_list)
-                if not lazy_annotations:
-                    every = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-                    every += [a for a in (args.vararg, args.kwarg) if a is not None]
-                    pending.extend(a.annotation for a in every if a.annotation is not None)
-                    if node.returns is not None:
-                        pending.append(node.returns)
         else:
-            pending.extend(ast.iter_child_nodes(node))
+            exported |= _all_names(node)
     return bool(bound & (loads | exported))
+
+
+def _evaluated_now(node: ast.AST, lazy_annotations: bool) -> list[ast.AST]:
+    """The child nodes that run when *node* runs: a function's body runs when
+    called, while its defaults, decorators and (unless deferred) annotations
+    run when it is defined."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return list(ast.iter_child_nodes(node))
+    args = node.args
+    now: list[ast.AST] = [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+    if isinstance(node, ast.Lambda):
+        return now
+    now += node.decorator_list
+    if not lazy_annotations:
+        every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        now += [a.annotation for a in every if a is not None and a.annotation is not None]
+        now += [node.returns] if node.returns is not None else []
+    return now
+
+
+def _binds(node: ast.Import | ast.ImportFrom, package: str) -> set[str] | None:
+    """The names an import binds to *package*; None for a star import of it."""
+    if isinstance(node, ast.Import):
+        return {a.asname or package for a in node.names if a.name.split(".")[0] == package}
+    if node.level or (node.module or "").split(".")[0] != package:
+        return set()
+    names = {a.asname or a.name for a in node.names}
+    return None if "*" in names else names
+
+
+def _all_names(node: ast.AST) -> set[str]:
+    """The strings an ``__all__`` assignment lists, else nothing."""
+    if not isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or node.value is None:
+        return set()
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if not any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+        return set()
+    return {
+        c.value
+        for c in ast.walk(node.value)
+        if isinstance(c, ast.Constant) and isinstance(c.value, str)
+    }
 
 
 def package_calls(

@@ -643,7 +643,8 @@ class _Tally:
         structlog.get_logger()``) is use: that import needs the package. Machinery
         is the interpreter's (the standard library, ``importlib``): an installed
         package's own function that only shares a machinery name
-        (``import_module``) enters the next package as a call.
+        (``import_module``) enters the next package as a call
+        (:meth:`_enters_as_call`).
         """
         loading: set[str] = set()
         above: int | None = None
@@ -659,19 +660,22 @@ class _Tally:
             if package is not None:
                 if self._module_body[i]:
                     loading.add(package)
-                elif package not in loading and (
-                    above is None
-                    or (
-                        self._package[above] != package
-                        and (self._package[above] is not None or not self._import[above])
-                    )
-                ):
+                elif package not in loading and self._enters_as_call(package, above):
                     self._called.add(package)
             above = i
         if machinery is not None:
             self._imported_rows.update(
                 sid for sid, at in first.items() if at > machinery and self._symbols[sid][1] is None
             )
+
+    def _enters_as_call(self, package: str, above: int | None) -> bool:
+        """Whether the frame *above* a frame of *package* enters it as a call: it
+        is not the package itself and not the interpreter's import machinery."""
+        if above is None:
+            return True
+        if self._package[above] == package:
+            return False
+        return self._package[above] is not None or not self._import[above]
 
     def _split(
         self, frames: tuple[int, ...], first: dict[str, int], last: dict[str, int], weight: float

@@ -619,7 +619,7 @@ async def _package_calls(
     from ....evidence.ingest import load_origins
     from ....evidence.next_step import CALLED_KINDS, never_called, package_calls
     from ....evidence.payloads import json_list
-    from ..external_call_sites import external_call_sites_complete, list_external_call_sites
+    from ..external_call_sites import external_call_sites_complete
     from .refactoring_recommendations import repository_checkout
 
     runs_of: dict[str, set[str | None]] = {}
@@ -627,25 +627,9 @@ async def _package_calls(
         if is_import_row(row.symbol_id):
             for package in never_called(json_list(getattr(row, "inside_json", None))):
                 runs_of.setdefault(package, set()).add(getattr(row, "run_id", None))
-    packages = sorted(runs_of)
-    if not packages or not await external_call_sites_complete(session, repository_id):
+    if not runs_of or not await external_call_sites_complete(session, repository_id):
         return []
-    sites = []
-    for i in range(0, len(packages), _BATCH_SIZE // 2):  # two bound values per package
-        sites += await list_external_call_sites(
-            session,
-            repository_id,
-            packages=[("pypi", p) for p in packages[i : i + _BATCH_SIZE // 2]],
-        )
-    origins = await load_origins(session, repository_id, {s.file_path for s in sites})
-    sites = [s for s in sites if origins.get(s.file_path) == "production"]
-    spans = await _caller_spans(session, repository_id, {s.caller_symbol_id for s in sites})
-    by_package: dict[str, list[tuple[str, str | None]]] = {}
-    for site in sites:
-        kind, start, head_end = spans.get(site.caller_symbol_id, (None, 0, 0))
-        if start <= site.line <= head_end:
-            kind = None  # in the signature: runs when the function is defined
-        by_package.setdefault(site.package, []).append((site.caller_symbol_id, kind))
+    by_package = await _package_callers(session, repository_id, sorted(runs_of))
     importers = await _top_level_importers(session, repository_id, sorted(by_package))
     origins = await load_origins(
         session, repository_id, {p for found in importers.values() for p in found}
@@ -670,6 +654,33 @@ async def _package_calls(
         )
         out.append(package_calls(p, found, files, read_at_import=read))
     return out
+
+
+async def _package_callers(
+    session: AsyncSession, repository_id: str, packages: list[str]
+) -> dict[str, list[tuple[str, str | None]]]:
+    """Per package, its production call sites as ``(caller symbol, kind)``; a
+    call on a function's signature lines reads as kind None (import time)."""
+    from ....evidence.ingest import load_origins
+    from ..external_call_sites import list_external_call_sites
+
+    sites = []
+    for i in range(0, len(packages), _BATCH_SIZE // 2):  # two bound values per package
+        sites += await list_external_call_sites(
+            session,
+            repository_id,
+            packages=[("pypi", p) for p in packages[i : i + _BATCH_SIZE // 2]],
+        )
+    origins = await load_origins(session, repository_id, {s.file_path for s in sites})
+    sites = [s for s in sites if origins.get(s.file_path) == "production"]
+    spans = await _caller_spans(session, repository_id, {s.caller_symbol_id for s in sites})
+    by_package: dict[str, list[tuple[str, str | None]]] = {}
+    for site in sites:
+        kind, start, head_end = spans.get(site.caller_symbol_id, (None, 0, 0))
+        if start <= site.line <= head_end:
+            kind = None  # in the signature: runs when the function is defined
+        by_package.setdefault(site.package, []).append((site.caller_symbol_id, kind))
+    return by_package
 
 
 async def _ran_in_runs(
