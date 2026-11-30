@@ -5,8 +5,8 @@ from __future__ import annotations
 from repowise.core.entry_candidacy import (
     GLUE_STEMS,
     boots_application,
-    declares_java_main,
     conventional_entry_stems,
+    declares_java_main,
     entry_point_depth,
     is_glue_leaf,
     not_an_execution_start,
