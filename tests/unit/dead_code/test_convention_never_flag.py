@@ -172,6 +172,8 @@ def test_migration_and_declaration_near_misses_stay_flaggable(path):
         "Package@swift-6.0.swift",
         "Package@swift-5.10.swift",
         "build/out.js",
+        "buildSrc/src/main/java/io/aeron/build/GitShaService.java",
+        "tools/gradle/buildSrc/src/main/kotlin/Conventions.kt",
     ],
 )
 def test_build_files_are_never_flagged(path):
@@ -184,6 +186,8 @@ def test_build_files_are_never_flagged(path):
     [
         "src/build.rs",  # a ``mod build;`` module
         "src/build/x.ts",
+        "src/main/java/io/aeron/build/Version.java",
+        "mybuildSrc/Tool.java",
         "packages/next/src/build/index.ts",
         "src/main/kotlin/io/ktor/Settings.kt",
         "lib/webpack.js",
