@@ -114,6 +114,10 @@ MANIFEST_NAME = "manifest.json"
 LOCK_NAME = ".write.lock"
 _DTYPE = "float32"
 
+#: The manifest's embedder once rows from two models of one width share the
+#: store. No model is current for it; ``reindex`` replaces it.
+MIXED_EMBEDDERS = "mixed"
+
 #: Segments past this count are merged on the next write.
 _MAX_SEGMENTS = 8
 #: Share of stored rows that may be superseded or deleted before a full merge.
@@ -849,6 +853,19 @@ class NumpyVectorStore(VectorStore):
         current = embedder_identity(self._embedder)
         return recorded is None or current is None or recorded == current
 
+    async def holds_other_model(self) -> bool:
+        """Whether the store holds vectors from a model other than this embedder's.
+
+        True for a store marked mixed, or one recorded for another model.
+        False when either side names no model (a converted store, a mock).
+        """
+        manifest = read_vector_manifest(self._dir)
+        current = embedder_identity(self._embedder)
+        if not manifest or not manifest.get("segments") or current is None:
+            return False
+        recorded = manifest.get("embedder")
+        return recorded is not None and recorded != current
+
     def _path_index(self) -> dict[str, int]:
         if self._by_path is None:
             by_path: dict[str, int] = {}
@@ -1056,13 +1073,16 @@ class NumpyVectorStore(VectorStore):
                 current,
             )
             names, identity = [], None
-        # The manifest names the model of the latest write. A store written by
-        # another model of the same width is kept, not dropped: one scoped
-        # write (a serve job, a doctor repair) must not take every other page
-        # out of search. The changed name makes holds_current_vectors false for
-        # the old model, so its next generation embeds pages again instead of
-        # reusing vectors from a model they cannot be compared with.
-        return names, width, current if current is not None else identity
+        # A store written by another model of the same width is kept, not
+        # dropped: one scoped write (a serve job, a doctor repair) must not take
+        # every other page out of search. It is marked mixed instead, so
+        # holds_current_vectors is false for both models and neither reuses a
+        # vector the other wrote; reindex replaces it.
+        if not names or identity is None:
+            return names, width, current
+        if current is None or identity == current:
+            return names, width, identity
+        return names, width, MIXED_EMBEDDERS
 
     def _write_width(self, rows: list[_Row], dim: int | None) -> int:
         """The width *rows* write, refusing mock vectors over a real store."""

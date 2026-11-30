@@ -198,9 +198,9 @@ float32 matrix, its page metadata and its snippets. Search is an exact cosine sc
   long-running MCP server or `repowise serve` sees an `update`'s vectors on its next
   query.
 - **Embedder check.** The manifest records the embedder's width and model. A write
-  of a different width rebuilds the store. A different model of the same width is
-  recorded, so the next generation embeds its pages again instead of reusing vectors
-  from the other model.
+  of a different width rebuilds the store. A write from a different model of the same
+  width keeps the existing rows and marks the store mixed, so no model reuses a vector
+  another one wrote; `repowise reindex` replaces it with a clean store.
 
 A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
 The first command that opens the store converts it into `.repowise/vectors/` once,

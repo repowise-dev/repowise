@@ -99,14 +99,20 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
     from repowise.core.persistence.vector_store import numpy_store
 
-    try:
-        if isinstance(vector_store, numpy_store.NumpyVectorStore):
+    if isinstance(vector_store, numpy_store.NumpyVectorStore):
+        # Every row is written again below. A store that cannot be read would
+        # fail each of those writes, and one holding another model's vectors
+        # would keep them beside the new ones, so either is replaced first.
+        try:
             await vector_store.open()
-    except numpy_store.VectorStoreUnreadableError as exc:
-        # Every row is written again below; a store that cannot be read would
-        # fail each of those writes, so it is replaced with an empty one.
-        console.print(f"[yellow]Replacing an unreadable vector store ({exc}).[/yellow]")
-        await vector_store.reset()
+            other_model = await vector_store.holds_other_model()
+        except numpy_store.VectorStoreUnreadableError as exc:
+            console.print(f"[yellow]Replacing an unreadable vector store ({exc}).[/yellow]")
+            await vector_store.reset()
+        else:
+            if other_model:
+                console.print("[yellow]Replacing vectors written by another model.[/yellow]")
+                await vector_store.reset()
 
     # --- Open database ---
     db_url = get_db_url_for_repo(repo_path)

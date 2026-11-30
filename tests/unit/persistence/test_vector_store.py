@@ -412,9 +412,9 @@ async def test_numpy_reindex_recreates_store_on_dimension_change(tmp_path, mock_
 async def test_numpy_tells_same_width_models_apart_without_dropping_rows(tmp_path):
     """Two models of one width are told apart by the recorded embedder.
 
-    The other model's rows are kept: one scoped write must not take every
-    other page out of search. The old model is told its vectors are no longer
-    current, so its next generation embeds again.
+    The other model's rows are kept (one scoped write must not take every other
+    page out of search) and the store is marked mixed, so neither model reuses
+    a vector the other wrote. A reset (what reindex does) starts it clean.
     """
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
 
@@ -427,9 +427,16 @@ async def test_numpy_tells_same_width_models_apart_without_dropping_rows(tmp_pat
     assert await other.holds_current_vectors() is False
     await other.embed_and_upsert("p2", "b", {"target_path": "b.py"})
     assert await other.list_page_ids() == {"p1", "p2"}
+    assert read_vector_manifest(tmp_path / "vectors")["embedder"] == "mixed"
+    assert await other.holds_current_vectors() is False
+    assert await store.holds_current_vectors() is False
+    assert await other.holds_other_model() is True
+
+    await other.reset()
+    await other.embed_and_upsert("p2", "b", {"target_path": "b.py"})
     assert read_vector_manifest(tmp_path / "vectors")["embedder"] == "_FixedDimEmbedder:model-b"
     assert await other.holds_current_vectors() is True
-    assert await store.holds_current_vectors() is False
+    assert await other.holds_other_model() is False
 
 
 @pytest.mark.asyncio
