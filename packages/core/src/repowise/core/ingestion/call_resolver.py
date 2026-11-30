@@ -2909,9 +2909,10 @@ class CallResolver(
             crate_root = f"{crate_src}/{root_file}"
             root_syms = self._file_symbols.get(crate_root, {})
             if call.target_name in root_syms:
-                return self._resolved_callable(
-                    caller_id, root_syms[call.target_name], 0.88, call.line, "crate_root"
-                )
+                target = root_syms[call.target_name]
+                if target in self._non_callable_ids:
+                    return None
+                return ResolvedCall(caller_id, target, 0.88, call.line, "crate_root")
         return None
 
     def _receiver_class_call(
