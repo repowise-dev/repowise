@@ -590,6 +590,13 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   cross-file model index and a lazy relation the query does not eager-load. Its weight
   comes from `details.orm` (`_PERFORMANCE_ORM_WEIGHT`): Django 0.7 (29/32, 90.6% held
   out), SQLAlchemy 0.4 (under 30 labels).
+  A Django manager read that filters, excludes, orders or `get`s per row names
+  `prefetch_related(Prefetch(..., to_attr=...))`, since a plain prefetch cache does not
+  serve it. No finding when no eager load serves the read or would break the query: a
+  filter on the row or a name the loop binds, a per-row `values`, `values_list` or
+  `iterator()`, a key read on rows loaded with `only`/`defer`, a manager read on rows
+  from `iterator()` without `chunk_size`, or one row (a one-row slice, a filter on the
+  primary key).
 - **Dialects.** `perf/dialects/` has 12 dialects over 19 language tags (TS/JS also cover
   Vue, Svelte and Astro scripts; C# covers Razor); C shares the C++ grammar but has no
   dialect, so it emits nothing.

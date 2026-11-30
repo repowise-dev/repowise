@@ -773,8 +773,13 @@ is counted there as `unplaced`.
   write, a database write per request, or `runtime.cgocall` time with no
   database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
-  driver; a static finding on the function itself becomes the `why` when its
-  boundary agrees with the callee. In Python, a value built as a `setdefault`
+  driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
+  function itself over model rows and the measured database time matches its
+  access kind (a forward foreign key read for `select_related`, a related
+  manager frame for `prefetch_related`): the step then names
+  that eager load; a lone foreign key read with no such loop stays silent. A
+  static finding on the function itself becomes the `why` when its boundary
+  agrees with the callee. In Python, a value built as a `setdefault`
   default (`d.setdefault(key, Tracker())` builds one on every call, even when
   the key is there) gets "build it only when the key is missing" when that
   build holds at least half of the function's time, or, on the constructor's

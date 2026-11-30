@@ -44,8 +44,16 @@ constructor's own row, a driver holding that much of its time
 
 A database call says "batch" only when a static loop sits on the driver chain:
 an ``io_in_loop`` finding whose loop calls the function, or calls a driver
-that holds most of its time. A static finding on the function itself becomes
-the "why" only when its boundary agrees with the dominant callee family.
+that holds most of its time. A Django read says "per row (N+1)" when a
+``lazy_load_in_loop`` finding types a loop of the function itself over model
+rows (a queryset, never ``get``, ``first`` or a one-row slice) and the measured
+database time agrees with its access kind: a forward foreign key or one-to-one
+read (``ForwardManyToOneDescriptor.__get__``) for ``select_related``, a related
+manager frame for ``prefetch_related``; the step names the
+finding's eager load. Those descriptor and manager frames count as database
+only then, so a lone ``obj.fk`` read stays silent. A static finding on the
+function itself becomes the "why" only when its boundary agrees with the
+dominant callee family.
 
 Ceiling: one leaf per callee (``profile_convert`` keeps the heaviest), so a
 template engine whose leaves split between file reads and path checks is read
@@ -424,6 +432,15 @@ _PY_DB_VERBS = PY_DB_UNAMBIGUOUS | PY_DB_NEEDS_EVIDENCE | {"all", "first", "one"
 # row says which (ceiling; upgrade path: read them once the static loop analysis
 # sees Django ORM calls and the statement kind).
 _DJANGO_EVALUATE = frozenset({"__iter__", "__len__", "__bool__", "iterator"})
+# Django's lazy related reads as py-spy names them: a forward foreign key or
+# one-to-one (``ForwardOneToOneDescriptor`` inherits this ``__get__``), the
+# reverse one-to-one, and the managers built per relation (``<locals>``).
+_DJANGO_RELATED_OBJECT = frozenset(
+    {"ForwardManyToOneDescriptor.__get__", "ReverseOneToOneDescriptor.__get__"}
+)
+_DJANGO_RELATED_MANAGERS = frozenset({"RelatedManager", "ManyRelatedManager"})
+# The biomarker of a lazy relation read once per row of a loop over model rows.
+_LAZY_LOAD = "lazy_load_in_loop"
 _JS_DB_READS = frozenset(
     {
         "findOne",
@@ -546,6 +563,9 @@ def static_finding(
         "owner": details.get("role_owner"),
         "path": list(details.get("path") or ()),
         "sink": details.get("sink_call"),
+        "relationship": details.get("relationship"),
+        "eager_load": details.get("eager_load"),
+        "orm": details.get("orm"),
     }
 
 
@@ -610,8 +630,9 @@ def next_step(
     )
     if family in _SILENT:
         return None
+    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     lead = _lead(group)
-    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop))
+    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
     static = _agreeing(own_static, family)
     leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else None
     return NextStep(
@@ -882,6 +903,8 @@ class _Callee:
     lang: str
     #: A static finding on the function says it spawns a process.
     spawns: bool
+    #: A Django ``lazy_load_in_loop`` finding sits on the function.
+    lazy_rows: bool
 
 
 def _read_callee(
@@ -900,6 +923,7 @@ def _read_callee(
         leaf_leads=bool(leaf_name) and (leaf.get("share") or 0.0) >= LEAF_LEADS * share,
         lang=lang,
         spawns=any(f.get("boundary") == "subprocess" for f in own_static),
+        lazy_rows=lang == "python" and any(_django_lazy(f) for f in own_static),
     )
 
 
@@ -1006,6 +1030,8 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     ("spine", lambda c: bool(c.names & _SPINE)),
     ("response_write", lambda c: bool(c.names & _RESPONSE_WRITE)),
     ("database", lambda c: _database(c.name, c.lang)),
+    # A lazy related read counts only where a typed loop over model rows makes it.
+    ("database", lambda c: c.lazy_rows and _django_related(c.name) is not None),
     ("template_reread", lambda c: bool(c.names & _TEMPLATE_LOAD)),
     (
         "template_include",
@@ -1057,6 +1083,46 @@ def _database(name: str, lang: str) -> bool:
             last in _JVM_DB_VERBS or last in _DB_WRITE_VERBS
         )
     return False
+
+
+def _django_related(name: str) -> str | None:
+    """``object`` for a Django forward or one-to-one related read, ``collection``
+    for a related manager's frame, else ``None``."""
+    segs = _short(name).split(".")
+    if ".".join(segs[-2:]) in _DJANGO_RELATED_OBJECT:
+        return "object"
+    if "<locals>" in segs and _receiver(name) in _DJANGO_RELATED_MANAGERS:
+        return "collection"
+    return None
+
+
+def _django_lazy(finding: Mapping[str, Any]) -> bool:
+    return (
+        finding.get("kind") == _LAZY_LOAD
+        and finding.get("orm") == "django"
+        and bool(finding.get("relationship"))
+        and bool(finding.get("eager_load"))
+    )
+
+
+def _lazy_rows(
+    group: Sequence[Mapping[str, Any]], own_static: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """A Django ``lazy_load_in_loop`` finding on the function whose access kind
+    the measured database callees agree with: a forward or one-to-one read for
+    ``select_related``; a related manager's frame for ``prefetch_related`` (a
+    bare queryset evaluation may be the rows' own query). The finding typed the
+    loop over model rows, so the read repeats per row."""
+    kinds = {_django_related(str(c.get("name") or "")) for c in group}
+    for finding in own_static:
+        if not _django_lazy(finding):
+            continue
+        wants = (
+            "object" if str(finding["eager_load"]).startswith("select_related") else "collection"
+        )
+        if wants in kinds:
+            return finding
+    return None
 
 
 def _sink_may_be(sink: Any, call: str) -> bool:
@@ -1188,6 +1254,8 @@ class _Ctx:
     lead: Mapping[str, Any]
     drivers: Sequence[Mapping[str, Any]]
     loop: str | None
+    #: A Django lazy relation read per row of the function's own loop.
+    lazy: Mapping[str, Any] | None = None
 
     @property
     def pct(self) -> str:
@@ -1330,6 +1398,11 @@ def _db_read(ctx: _Ctx) -> tuple[str, str]:
 
 
 def _db_read_next(ctx: _Ctx) -> str:
+    if ctx.lazy:
+        return (
+            f"it loads {ctx.lazy['relationship']} once per row of its loop (N+1): on the query "
+            f"that loads the rows, add {ctx.lazy['eager_load']}"
+        )
     if ctx.loop:
         return (
             f"it runs once per item of a loop in {_fn(ctx.loop)} (N+1): load the rows for all "
