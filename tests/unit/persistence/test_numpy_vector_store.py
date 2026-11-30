@@ -844,3 +844,49 @@ async def test_a_mock_lancedb_store_is_dropped_without_copying_it(tmp_path):
     _make_lance(repowise_dir, mock_rows)
     await NumpyVectorStore(repowise_dir / "vectors", MockEmbedder()).open()
     assert not list((repowise_dir / "vectors").glob("seg-*"))
+
+
+async def test_a_merge_keeps_the_path_summary_and_tie_order(tmp_path):
+    store = _store(tmp_path / "vectors", dim=4)
+    await store.upsert_vectors(
+        [
+            ("A", [1.0, 0, 0, 0], {"target_path": "x.py", "content": "from A"}),
+            ("B", [1.0, 0, 0, 0], {"target_path": "x.py", "content": "from B"}),
+        ]
+    )
+    await store.upsert_vectors([("A", [1.0, 0, 0, 0], {"target_path": "x.py", "content": "A again"})])
+    for i in range(numpy_store._MAX_SEGMENTS + 2):  # through merges
+        await store.upsert_vectors([(f"n{i}", [0, 0, 1.0, 0], {})])
+    assert (await store.get_page_summary_by_path("x.py"))["summary"] == "A again"
+    assert (await store.search_by_vector([1.0, 0, 0, 0], limit=1))[0].page_id == "A"
+
+
+async def test_a_non_finite_vector_does_not_hide_other_hits(tmp_path):
+    store = _store(tmp_path / "vectors", dim=4)
+    nan = float("nan")
+    await store.upsert_vectors(
+        [
+            ("ok1", [1.0, 0, 0, 0], {}),
+            ("ok2", [0.5, 0.5, 0, 0], {}),
+            ("bad1", [nan, 0, 0, 0], {}),
+            ("bad2", [nan, nan, 0, 0], {}),
+        ]
+    )
+    hits = await store.search_by_vector([1.0, 0, 0, 0], limit=3)
+    assert [h.page_id for h in hits][:2] == ["ok1", "ok2"]
+
+
+async def test_a_failed_conversion_leaves_no_copy_behind(tmp_path, monkeypatch):
+    from repowise.core.persistence.vector_store import lancedb_convert
+
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(20, 16))
+
+    def broken(*args, **kwargs):
+        raise VectorStoreUnreadableError("parity check failed")
+
+    monkeypatch.setattr(lancedb_convert, "_check_parity", broken)
+    for _ in range(3):
+        with pytest.raises(VectorStoreUnreadableError):
+            await _store(repowise_dir / "vectors").open()
+    assert not list((repowise_dir / "vectors").glob("seg-*"))

@@ -941,6 +941,9 @@ class NumpyVectorStore(VectorStore):
                 if part.rows is not None:
                     s = s[part.rows]
                 s = s * part.inv
+                # A non-finite vector scores NaN; it ranks last instead of
+                # poisoning the cut-off below.
+                s[~np.isfinite(s)] = -np.inf
                 take = min(k, len(s))
                 if take < len(s):
                     # Every row tied with the part's k-th score goes on, so the
@@ -1343,35 +1346,40 @@ class NumpyVectorStore(VectorStore):
         """Write the live rows of *metas* as one segment, a chunk at a time."""
         import numpy as np
 
-        live = _live_rows(metas)
-        by_segment: list[list[int]] = [[] for _ in metas]
-        for si, row in live.values():
-            by_segment[si].append(row)
+        live = list(_live_rows(metas).values())
         # A merged tail still has to delete, from the base before it, every
         # id any of its segments deleted (a re-added id is in the rows too and
         # wins, because rows apply after deletes).
         deleted = list(dict.fromkeys(p for m in metas for p in m.deleted)) if keep_deletes else []
         writer = _SegmentWriter(self._dir, name, len(live), dim)
+        segs: dict[int, _Segment] = {}
         try:
-            for meta, rows in zip(metas, by_segment, strict=True):
-                if not rows:
-                    continue
-                seg = _read_segment(self._dir, meta, dim, norms=False)
-                rows.sort()
-                for start in range(0, len(rows), _CHUNK_ROWS):
-                    chunk = rows[start : start + _CHUNK_ROWS]
-                    writer.add_block(
-                        np.asarray(seg.vectors[np.asarray(chunk, dtype=np.int64)]),
-                        [meta.page_ids[r] for r in chunk],
-                        [meta.titles[r] for r in chunk],
-                        [meta.page_types[r] for r in chunk],
-                        [meta.target_paths[r] for r in chunk],
-                        [seg.snippet(r).encode("utf-8") for r in chunk],
-                    )
-                del seg  # unmapped before the sweep tries to delete its files
+            # Rows keep the order pages were first written, so a merge changes
+            # neither which page a path summary comes from nor how ties break.
+            for start in range(0, len(live), _CHUNK_ROWS):
+                chunk = live[start : start + _CHUNK_ROWS]
+                vectors = np.empty((len(chunk), dim), dtype=np.float32)
+                by_segment: dict[int, tuple[list[int], list[int]]] = {}
+                for pos, (si, row) in enumerate(chunk):
+                    dst, src = by_segment.setdefault(si, ([], []))
+                    dst.append(pos)
+                    src.append(row)
+                for si, (dst, src) in by_segment.items():
+                    if si not in segs:
+                        segs[si] = _read_segment(self._dir, metas[si], dim, norms=False)
+                    vectors[dst] = segs[si].vectors[np.asarray(src, dtype=np.int64)]
+                writer.add_block(
+                    vectors,
+                    [metas[si].page_ids[r] for si, r in chunk],
+                    [metas[si].titles[r] for si, r in chunk],
+                    [metas[si].page_types[r] for si, r in chunk],
+                    [metas[si].target_paths[r] for si, r in chunk],
+                    [segs[si].snippet(r).encode("utf-8") for si, r in chunk],
+                )
+            segs.clear()  # unmapped before the sweep tries to delete their files
             merged = writer.finish(deleted)
         except BaseException:
-            seg = None  # noqa: F841 - the traceback keeps this frame, not the map
+            segs.clear()  # the traceback keeps this frame; it must not keep the maps
             writer.abort()
             raise
         self._metas[name] = merged
@@ -1428,12 +1436,16 @@ class NumpyVectorStore(VectorStore):
         return await asyncio.to_thread(self._reset_sync)
 
     def _reset_sync(self) -> list[Path]:
+        # The refresh lock is held throughout (taken before the writer lock,
+        # the order a converting refresh uses), so this instance cannot map the
+        # old view again before the sweep.
         with self._refresh_lock:
-            self._forget_view()  # unmaps this instance's segments before the sweep
-        with _writer_lock(self._dir):
-            self._metas.clear()
-            self._write_manifest(_empty_manifest(generation=1))
-            return self._sweep_after_commit(set())
+            self._forget_view()
+            with _writer_lock(self._dir):
+                self._metas.clear()
+                self._write_manifest(_empty_manifest(generation=1))
+                _fsync_dir(self._dir)
+                return self._sweep_after_commit(set())
 
     # -- conversion from LanceDB --------------------------------------------
 
@@ -1447,6 +1459,9 @@ class NumpyVectorStore(VectorStore):
         from .lancedb_convert import convert_lancedb_store
 
         store_id = uuid.uuid4().hex
+        # No manifest yet, so any segment here is left from a conversion that
+        # failed or was killed; without this each retry would add a copy.
+        self._sweep_after_commit(set())
         try:
             names, metas, dim, source = convert_lancedb_store(
                 _legacy_dir(self._dir), self._dir, _segment_name(store_id, 1)

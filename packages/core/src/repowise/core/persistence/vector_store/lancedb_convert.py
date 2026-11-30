@@ -85,8 +85,10 @@ def convert_lancedb_store(
         store_dir.mkdir(parents=True, exist_ok=True)
         meta = _copy_table(table, store_dir, name, source_rows, dim, lance_dir)
     except (VectorStoreUnreadableError, OSError, MemoryError):
+        _remove_segment(store_dir, name)  # a failed parity check leaves no copy behind
         raise
     except Exception as exc:
+        _remove_segment(store_dir, name)
         raise VectorStoreUnreadableError(
             f"the LanceDB store at {lance_dir} could not be read ({type(exc).__name__}: {exc})"
         ) from exc
@@ -114,6 +116,8 @@ def _all_non_negative(table: Any) -> bool:
     import numpy as np
 
     for batch in _batches(table, ["vector"]):
+        if batch.column("vector").null_count:
+            return False  # not a mock store; the copy reports the missing vector
         flat = batch.column("vector").flatten().to_numpy(zero_copy_only=False)
         if not bool((np.asarray(flat) >= 0).all()):
             return False
