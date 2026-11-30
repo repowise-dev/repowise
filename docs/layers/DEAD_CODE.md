@@ -179,7 +179,8 @@ The cases where a finding is most likely wrong:
   that deploys (not a war, Spring Boot or `application` module); a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules); a `package.json` that is not `private` and names an
-  entry. Apps in any of these ecosystems keep their findings.
+  entry; a C/C++ library a CMake `install(TARGETS)` installs. Apps in any of
+  these ecosystems keep their findings.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported. There is no "used only in tests" classification.
 
