@@ -256,6 +256,7 @@ def _check_parity(
     from .numpy_store import VectorStoreUnreadableError, _read_segment
 
     seg = _read_segment(store_dir, meta, dim)
+    q = None
     page_ids = meta.page_ids
     n = len(page_ids)
     k = min(_PARITY_K, n)
@@ -284,4 +285,5 @@ def _check_parity(
                         f"from LanceDB's ({sorted(ours ^ theirs)[:4]})"
                     )
     finally:
-        del seg  # unmapped before the sweep runs
+        # A traceback keeps this frame; neither name may keep the file mapped.
+        seg = q = None

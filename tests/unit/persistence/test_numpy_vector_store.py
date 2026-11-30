@@ -890,3 +890,15 @@ async def test_a_failed_conversion_leaves_no_copy_behind(tmp_path, monkeypatch):
         with pytest.raises(VectorStoreUnreadableError):
             await _store(repowise_dir / "vectors").open()
     assert not list((repowise_dir / "vectors").glob("seg-*"))
+
+
+async def test_ties_break_the_same_way_before_and_after_a_merge(tmp_path):
+    store = _store(tmp_path / "vectors", dim=4)
+    e = [1.0, 0, 0, 0]
+    await store.upsert_vectors([("A", e, {}), ("B", e, {})])
+    await store.upsert_vectors([("A", e, {})])
+    before = (await store.search_by_vector(e, limit=1))[0].page_id
+    for i in range(numpy_store._MAX_SEGMENTS + 2):
+        await store.upsert_vectors([(f"n{i}", [0, 0, 1.0, 0], {})])
+    after = (await store.search_by_vector(e, limit=1))[0].page_id
+    assert before == after == "A"

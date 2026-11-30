@@ -623,7 +623,9 @@ class _Part:
     seg: _Segment
     rows: np.ndarray | None  # live row numbers, or None when every row is live
     inv: np.ndarray  # inverse norms of the live rows
-    offset: int  # position of the part's first row in the view
+    # Each live row's place in the order pages were first written, which
+    # breaks ties the same way before and after a merge.
+    order: np.ndarray
 
     def __len__(self) -> int:
         return len(self.inv)
@@ -635,21 +637,20 @@ class _Part:
 def _build_parts(ordered: list[_Segment], live: dict[str, tuple[int, int]]) -> list[_Part]:
     import numpy as np
 
-    by_segment: list[list[int]] = [[] for _ in ordered]
-    for si, row in live.values():
-        by_segment[si].append(row)
+    by_segment: list[list[tuple[int, int]]] = [[] for _ in ordered]
+    for position, (si, row) in enumerate(live.values()):
+        by_segment[si].append((row, position))
     parts: list[_Part] = []
-    offset = 0
-    for seg, rows in zip(ordered, by_segment, strict=True):
-        if not rows:
+    for seg, entries in zip(ordered, by_segment, strict=True):
+        if not entries:
             continue
-        if len(rows) == len(seg.meta.page_ids):
-            part = _Part(seg, None, seg.inv_norms, offset)
+        entries.sort()
+        order = np.asarray([p for _, p in entries], dtype=np.int64)
+        if len(entries) == len(seg.meta.page_ids):
+            parts.append(_Part(seg, None, seg.inv_norms, order))
         else:
-            idx = np.asarray(sorted(rows), dtype=np.int64)
-            part = _Part(seg, idx, seg.inv_norms[idx], offset)
-        parts.append(part)
-        offset += len(part)
+            idx = np.asarray([r for r, _ in entries], dtype=np.int64)
+            parts.append(_Part(seg, idx, seg.inv_norms[idx], order))
     return parts
 
 
@@ -958,7 +959,9 @@ class NumpyVectorStore(VectorStore):
             all_scores = np.concatenate(scores)
             all_owners = np.concatenate(owners)
             all_locals = np.concatenate(locals_)
-            position = np.asarray([parts[o].offset for o in all_owners]) + all_locals
+            position = np.asarray(
+                [parts[o].order[i] for o, i in zip(all_owners, all_locals, strict=True)]
+            )
             order = np.lexsort((position, -all_scores))[:k]
             q_norm = float(np.linalg.norm(q))
             scale = 1.0 / q_norm if q_norm > 0 else 1.0
@@ -1459,9 +1462,12 @@ class NumpyVectorStore(VectorStore):
         from .lancedb_convert import convert_lancedb_store
 
         store_id = uuid.uuid4().hex
-        # No manifest yet, so any segment here is left from a conversion that
-        # failed or was killed; without this each retry would add a copy.
-        self._sweep_after_commit(set())
+        # No manifest yet, so a first-generation segment here is left from a
+        # conversion that failed or was killed; without this each retry would
+        # add a copy. Later generations are left alone.
+        for path in self._dir.glob("seg-00000001-*"):
+            with contextlib.suppress(OSError):
+                path.unlink()
         try:
             names, metas, dim, source = convert_lancedb_store(
                 _legacy_dir(self._dir), self._dir, _segment_name(store_id, 1)
