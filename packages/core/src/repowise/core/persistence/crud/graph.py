@@ -1188,6 +1188,20 @@ async def get_node_degree_by_edge_type(
     return counts
 
 
+def _node_is_excluded_cached(
+    node_id: str,
+    exclude_spec: Any,
+    cache: dict[str, bool],
+) -> bool:
+    cached = cache.get(node_id)
+    if cached is None:
+        from repowise.core.exclusion import node_is_excluded
+
+        cached = node_is_excluded(node_id, exclude_spec)
+        cache[node_id] = cached
+    return cached
+
+
 async def _count_bulk_degrees_excluding(
     session: AsyncSession,
     repository_id: str,
@@ -1196,20 +1210,11 @@ async def _count_bulk_degrees_excluding(
     edge_types: list[str] | None,
     exclude_spec: Any,
 ) -> dict[str, dict[str, int]]:
-    from repowise.core.exclusion import node_is_excluded
-
     excluded_cache: dict[str, bool] = {}
 
-    def _is_excluded(node_id: str) -> bool:
-        cached = excluded_cache.get(node_id)
-        if cached is None:
-            cached = node_is_excluded(node_id, exclude_spec)
-            excluded_cache[node_id] = cached
-        return cached
-
-    for column, key in (
-        (GraphEdge.target_node_id, "in_degree"),
-        (GraphEdge.source_node_id, "out_degree"),
+    for column, key, end_idx in (
+        (GraphEdge.target_node_id, "in_degree", 1),
+        (GraphEdge.source_node_id, "out_degree", 0),
     ):
         for i in range(0, len(present), _BATCH_SIZE):
             q = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
@@ -1218,9 +1223,17 @@ async def _count_bulk_degrees_excluding(
             )
             if edge_types:
                 q = q.where(GraphEdge.edge_type.in_(edge_types))
-            for src, dst in (await session.execute(q)).all():
-                if not (_is_excluded(src) or _is_excluded(dst)):
-                    counts[dst if key == "in_degree" else src][key] += 1
+            rows = (await session.execute(q)).all()
+            allowed = (
+                row[end_idx]
+                for row in rows
+                if not (
+                    _node_is_excluded_cached(row[0], exclude_spec, excluded_cache)
+                    or _node_is_excluded_cached(row[1], exclude_spec, excluded_cache)
+                )
+            )
+            for node_id in allowed:
+                counts[node_id][key] += 1
     return counts
 
 
