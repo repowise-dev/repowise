@@ -602,6 +602,10 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "module-info.java",
     "*/package-info.java",
     "package-info.java",
+    # Gradle's build-logic project: its classes are used by name from
+    # ``.gradle`` / ``.gradle.kts`` scripts, which the graph does not read.
+    "buildSrc/**",
+    "*/buildSrc/**",
     # Gradle / Maven test source sets. ``*Test`` / ``*Tests`` catch
     # project-specific source-set names without an allowlist.
     "*/src/test/java/*",
