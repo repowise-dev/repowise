@@ -390,6 +390,23 @@ async def _drop_repo_routing(app_state: Any, repo_id: str) -> None:
         logger.debug("registry_row_delete_failed", extra={"repo_id": repo_id})
 
 
+async def _clear_repo_vectors(app_state: Any, repo_id: str) -> None:
+    from repowise.server.search_helpers import resolve_repo_vector_store
+
+    try:
+        # create=True: a keyless server opens the store too. Its search
+        # resolver skips keyless stores, and a later keyed open would serve
+        # the deleted rows.
+        store = await resolve_repo_vector_store(app_state, repo_id, create=True)
+        if store is None:
+            return
+        stored = await store.list_page_ids()
+        if stored:
+            await store.delete_many(sorted(stored))
+    except Exception:
+        logger.warning("repo_vector_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
+
+
 @router.delete("/{repo_id}", response_model=RepoDeletedResponse)
 async def delete_repo(
     repo_id: str,
@@ -412,6 +429,11 @@ async def delete_repo(
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
         await repo_fts.delete_many(page_ids)
+
+    # Clear the repo's vector rows too (pages and decisions alike: the store
+    # belongs to this repository). Left in place, semantic search kept
+    # returning pages the database no longer has.
+    await _clear_repo_vectors(app_state, repo_id)
 
     # Delete repository — CASCADE handles all child ORM tables
     await crud.delete_repository(session, repo_id)

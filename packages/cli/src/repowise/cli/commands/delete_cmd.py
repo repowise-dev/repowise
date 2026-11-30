@@ -33,6 +33,39 @@ def _same_local_path(stored: str | None, repo_path: Path) -> bool:
         return stored == str(repo_path)
 
 
+async def _remove_vector_stores(local_path: str | None) -> None:
+    """Empty the deleted repository's vector store and remove an older LanceDB one.
+
+    The store holds only this repository's page and decision vectors, so once
+    its rows are gone every vector in it is an orphan. It is emptied through
+    the store, under its writer lock, so a running writer is never cut off
+    mid-commit; the empty manifest that leaves behind also stops a reader from
+    converting the LanceDB store back while that folder is being removed (or
+    when an older repowise still holds it open and it stays).
+    """
+    import shutil
+
+    from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    if not local_path:
+        return
+    repowise_dir = Path(local_path) / ".repowise"
+    store_dir = repowise_dir / VECTORS_DIRNAME
+    legacy = repowise_dir / LANCEDB_DIRNAME
+    if store_dir.is_dir() or legacy.is_dir():
+        try:
+            await NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False).reset()
+        except (OSError, TimeoutError) as exc:
+            console.print(f"[yellow]Could not empty {store_dir}: {exc}[/yellow]")
+    if legacy.is_dir():
+        try:
+            shutil.rmtree(legacy)
+        except OSError as exc:
+            console.print(f"[yellow]Could not remove {legacy}: {exc}[/yellow]")
+
+
 @click.command("delete")
 @click.argument("repo_id", required=False, default=None)
 @click.option("--force", "-f", is_flag=True, default=False, help="Skip confirmation prompt.")
@@ -179,5 +212,6 @@ def delete_command(repo_id: str | None, force: bool, path: str | None) -> None:
         console.print(f"[bold green]Deleted[/bold green] {name} — {len(page_ids)} pages removed.")
 
         await engine.dispose()
+        await _remove_vector_stores(lpath)
 
     run_async(_run())

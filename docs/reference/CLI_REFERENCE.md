@@ -207,7 +207,7 @@ and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then de
 
 - `0` ready; `130` interrupted (`repowise init --resume`); other non-zero: failure.
 - `2`: gaps, all saved; the last line names the gap and fix (e.g. docs from code as the cost prompt needed a terminal: re-run with `--yes`). Also usage errors, before running.
-- Real-embedder vector-write failure (e.g. broken LanceDB): pages and full-text kept, index scope gets `search.semantic:
+- Real-embedder vector-write failure (e.g. an unreadable vector store): pages and full-text kept, index scope gets `search.semantic:
   unavailable`, exit `2` names the fix (reinstall, `repowise reindex`). Keyless `mock` never fails so.
 - Workspace `init` exits `2` after saving every repo, naming those with gaps. `update` exits `1` on a failed embed.
 
@@ -2480,7 +2480,7 @@ Support matrix: [Agent integrations](../agent/INTEGRATIONS.md).
 
 ### `repowise reindex [PATH]`
 
-Re-embed all wiki pages; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record.
+Re-embed all wiki pages into `.repowise/vectors`; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record. It is also the fix when a vector store from an earlier version cannot be converted (conversion itself runs on first use and makes no calls).
 
 ```bash
 repowise reindex --embedder gemini --batch-size 50
@@ -2538,7 +2538,8 @@ repowise doctor --workspace --repair
   `.repowise/wiki.db` is free pages (left by deletes; SQLite reuses them but never shrinks the file). It warns with
   the one-line `VACUUM` to run as its fix. Doctor never runs it: a VACUUM rewrites the whole file, needs free disk the
   size of the file, and blocks every other writer, so close MCP sessions, `serve` and any update first.
-- **Vector store** fails when `.repowise/lancedb` won't open, naming the error. An open store with no indexable pages
+- **Vector store** fails when `.repowise/vectors` won't open, naming the error. A `.repowise/lancedb` folder left from an
+  earlier version is reported once its vectors are converted; `--repair` removes it. An open store with no indexable pages
   reports all missing; `--repair` won't re-embed it with a paid embedder, it prints the count and points to `repowise
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,

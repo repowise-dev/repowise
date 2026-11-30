@@ -1,0 +1,704 @@
+"""NumpyVectorStore: persistence, readers following writers, locking, conversion.
+
+The search contract shared with the other stores is in ``test_vector_store.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from repowise.core.persistence.vector_store import numpy_store
+from repowise.core.persistence.vector_store.numpy_store import (
+    LOCK_NAME,
+    MANIFEST_NAME,
+    NumpyVectorStore,
+    VectorStoreUnreadableError,
+    read_vector_manifest,
+    store_open_fix_hint,
+)
+from repowise.core.providers.embedding.base import MockEmbedder
+
+
+class _VecEmbedder:
+    """Returns a vector chosen by the test for each text (``"v:<i>"``)."""
+
+    def __init__(self, table: dict[str, list[float]], model: str = "test-model") -> None:
+        self._table = table
+        self.dimensions = len(next(iter(table.values())))
+        self._model = model
+
+    async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        del kind
+        return [self._table[t] for t in texts]
+
+
+def _rows(n: int, dim: int, seed: int = 0, prefix: str = "p") -> list[tuple[str, list[float], dict]]:
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        vec = rng.normal(size=dim).astype(np.float32)
+        out.append(
+            (
+                f"{prefix}{i}",
+                vec.tolist(),
+                {
+                    "title": f"T{i}",
+                    "page_type": "file_page",
+                    "target_path": f"src/{prefix}{i}.py",
+                    "content": f"content of {prefix}{i}",
+                },
+            )
+        )
+    return out
+
+
+def _store(path: Path, dim: int = 16) -> NumpyVectorStore:
+    return NumpyVectorStore(path, _VecEmbedder({"q": [1.0] + [0.0] * (dim - 1)}))
+
+
+def _brute_top(rows: dict[str, list[float]], q: list[float], k: int) -> list[tuple[str, float]]:
+    ids = list(rows)
+    mat = np.asarray([rows[i] for i in ids], dtype=np.float64)
+    qv = np.asarray(q, dtype=np.float64)
+    scores = mat @ qv / (np.linalg.norm(mat, axis=1) * np.linalg.norm(qv))
+    order = np.argsort(-scores, kind="stable")[:k]
+    return [(ids[i], float(scores[i])) for i in order]
+
+
+# ---------------------------------------------------------------------------
+# Layout and manifest
+# ---------------------------------------------------------------------------
+
+
+async def test_nothing_is_created_until_the_first_write(tmp_path):
+    store = _store(tmp_path / "vectors")
+    assert await store.search_by_vector([1.0] * 16) == []
+    assert await store.list_page_ids() == set()
+    await store.delete_many(["p1"])
+    assert not (tmp_path / "vectors").exists()
+
+
+async def test_manifest_records_what_the_store_holds(tmp_path):
+    store = _store(tmp_path / "vectors")
+    await store.upsert_vectors(_rows(5, 16))
+    manifest = read_vector_manifest(tmp_path / "vectors")
+    assert manifest["format"] == numpy_store.FORMAT_VERSION
+    assert manifest["dim"] == 16
+    assert manifest["dtype"] == "float32"
+    assert manifest["embedder"] == "_VecEmbedder:test-model"
+    assert manifest["rows"] == 5
+    assert manifest["generation"] == 1
+    assert manifest["store_id"]
+    seg = manifest["segments"][0]["name"]
+    stored = np.load(tmp_path / "vectors" / f"{seg}.npy")
+    assert stored.dtype == np.float32 and stored.shape == (5, 16)
+
+
+async def test_a_newer_format_is_refused_with_a_reindex_hint(tmp_path):
+    store = _store(tmp_path / "vectors")
+    await store.upsert_vectors(_rows(2, 16))
+    path = tmp_path / "vectors" / MANIFEST_NAME
+    manifest = json.loads(path.read_text())
+    manifest["format"] = numpy_store.FORMAT_VERSION + 1
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(VectorStoreUnreadableError) as caught:
+        await _store(tmp_path / "vectors").open()
+    assert "reindex" in store_open_fix_hint(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# Exact search
+# ---------------------------------------------------------------------------
+
+
+async def test_search_matches_brute_force_cosine(tmp_path):
+    rows = _rows(500, 32, seed=3)
+    # Not unit length on purpose: cosine, not the raw dot product.
+    rows = [(pid, [v * (1 + i % 7) for v in vec], meta) for i, (pid, vec, meta) in enumerate(rows)]
+    store = _store(tmp_path / "vectors", dim=32)
+    await store.upsert_vectors(rows)
+    model = {pid: vec for pid, vec, _ in rows}
+    rng = np.random.default_rng(9)
+    for _ in range(25):
+        q = rng.normal(size=32).tolist()
+        ours = await store.search_by_vector(q, limit=10)
+        expected = _brute_top(model, q, 10)
+        assert [r.page_id for r in ours] == [pid for pid, _ in expected]
+        for r, (_, score) in zip(ours, expected, strict=True):
+            assert abs(r.score - score) < 1e-6
+
+
+async def test_search_by_vector_of_the_wrong_width_names_reindex(tmp_path):
+    store = _store(tmp_path / "vectors")
+    await store.upsert_vectors(_rows(3, 16))
+    with pytest.raises(ValueError, match="reindex"):
+        await store.search_by_vector([1.0] * 8)
+
+
+# ---------------------------------------------------------------------------
+# Segments, tombstones, compaction
+# ---------------------------------------------------------------------------
+
+
+async def test_random_writes_and_deletes_match_a_dict_model(tmp_path):
+    """Many small writes and deletes, through tail and full merges."""
+    rnd = random.Random(5)
+    store = _store(tmp_path / "vectors", dim=8)
+    model: dict[str, tuple[list[float], str]] = {}
+    for step in range(120):
+        if model and rnd.random() < 0.3:
+            victims = rnd.sample(sorted(model), k=min(len(model), rnd.randint(1, 20)))
+            await store.delete_many([*victims, "never-stored"])
+            for v in victims:
+                model.pop(v)
+        else:
+            batch = []
+            for _ in range(rnd.randint(1, 25)):
+                pid = f"p{rnd.randint(0, 300)}"
+                vec = [rnd.uniform(-1, 1) for _ in range(8)]
+                path = f"src/{pid}-{step}.py"
+                batch.append((pid, vec, {"target_path": path, "content": path}))
+                model[pid] = (vec, path)
+            await store.upsert_vectors(batch)
+        manifest = read_vector_manifest(tmp_path / "vectors")
+        assert len(manifest["segments"]) <= numpy_store._MAX_SEGMENTS + 1
+        assert manifest["rows"] == len(model)
+
+    fresh = _store(tmp_path / "vectors", dim=8)
+    assert await fresh.list_page_ids() == set(model)
+    for vec, path in model.values():
+        top = await fresh.search_by_vector(vec, limit=1)
+        assert top[0].score == pytest.approx(1.0, abs=1e-5)
+        assert await fresh.get_page_summary_by_path(path) is not None
+    # Only the segments the manifest names are left on disk.
+    names = {s["name"] for s in read_vector_manifest(tmp_path / "vectors")["segments"]}
+    on_disk = {p.name.split(".", 1)[0] for p in (tmp_path / "vectors").glob("seg-*")}
+    assert on_disk == names
+
+
+# ---------------------------------------------------------------------------
+# Readers follow writers
+# ---------------------------------------------------------------------------
+
+
+async def test_an_open_reader_sees_the_next_generation_on_its_next_search(tmp_path):
+    reader = _store(tmp_path / "vectors", dim=8)
+    writer = _store(tmp_path / "vectors", dim=8)
+    first = _rows(10, 8, seed=1)
+    await writer.upsert_vectors(first)
+    assert len(await reader.list_page_ids()) == 10
+
+    later = _rows(5, 8, seed=2, prefix="n")
+    await writer.upsert_vectors(later)
+    await writer.delete_many(["p0"])
+    hits = await reader.search_by_vector(later[0][1], limit=1)
+    assert hits[0].page_id == "n0"
+    assert "p0" not in await reader.list_page_ids()
+
+
+async def test_a_reader_survives_its_segments_being_merged_away(tmp_path):
+    reader = _store(tmp_path / "vectors", dim=8)
+    writer = _store(tmp_path / "vectors", dim=8)
+    await writer.upsert_vectors(_rows(20, 8))
+    await reader.open()
+    for i in range(3 * numpy_store._MAX_SEGMENTS):
+        await writer.upsert_vectors(_rows(3, 8, seed=100 + i, prefix=f"w{i}-"))
+    ids = await reader.list_page_ids()
+    assert len(ids) == 20 + 3 * 3 * numpy_store._MAX_SEGMENTS
+
+
+async def test_a_rebuilt_directory_is_not_mistaken_for_the_old_one(tmp_path):
+    """Generation numbers restart in a new directory; the store id does not."""
+    import shutil
+
+    reader = _store(tmp_path / "vectors", dim=8)
+    await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(4, 8, prefix="old"))
+    assert await reader.list_page_ids() == {f"old{i}" for i in range(4)}
+
+    shutil.rmtree(tmp_path / "vectors")
+    await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(4, 8, prefix="new"))
+    assert await reader.list_page_ids() == {f"new{i}" for i in range(4)}
+
+
+async def test_a_reader_holds_no_file_open_so_a_writer_can_replace_everything(tmp_path):
+    """Windows refuses to replace or delete a file another handle has open."""
+    reader = _store(tmp_path / "vectors", dim=8)
+    writer = _store(tmp_path / "vectors", dim=8)
+    await writer.upsert_vectors(_rows(30, 8))
+    await reader.open()
+    old = {p.name for p in (tmp_path / "vectors").glob("seg-*")}
+    for i in range(2 * numpy_store._MAX_SEGMENTS):
+        await writer.upsert_vectors(_rows(40, 8, seed=50 + i, prefix=f"x{i}-"))
+    # Every file the reader loaded was swept, which Windows would refuse if
+    # the reader still held it.
+    assert old.isdisjoint({p.name for p in (tmp_path / "vectors").glob("seg-*")})
+    assert len(await reader.list_page_ids()) == 30 + 40 * 2 * numpy_store._MAX_SEGMENTS
+
+
+async def test_a_reader_reading_the_manifest_does_not_fail_the_write(tmp_path):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(3, 8))
+    manifest = tmp_path / "vectors" / MANIFEST_NAME
+    held = threading.Event()
+
+    def hold() -> None:
+        with open(manifest, "rb"):
+            held.set()
+            time.sleep(0.3)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait()
+    await store.upsert_vectors(_rows(3, 8, seed=4, prefix="q"))
+    t.join()
+    assert len(await store.list_page_ids()) == 6
+
+
+# ---------------------------------------------------------------------------
+# Crash consistency
+# ---------------------------------------------------------------------------
+
+
+async def test_a_crash_before_the_manifest_swap_leaves_the_previous_store(tmp_path, monkeypatch):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(5, 8))
+    before = read_vector_manifest(tmp_path / "vectors")
+
+    def crash(self, manifest):
+        raise OSError("power cut")
+
+    monkeypatch.setattr(NumpyVectorStore, "_write_manifest", crash)
+    with pytest.raises(OSError):
+        await store.upsert_vectors(_rows(5, 8, seed=7, prefix="lost"))
+    with pytest.raises(OSError):
+        await store.delete_many(["p0"])
+    monkeypatch.undo()
+
+    assert read_vector_manifest(tmp_path / "vectors") == before
+    fresh = _store(tmp_path / "vectors", dim=8)
+    assert await fresh.list_page_ids() == {f"p{i}" for i in range(5)}
+    # The next write commits and sweeps the orphaned segment.
+    await fresh.upsert_vectors(_rows(1, 8, seed=8, prefix="ok"))
+    names = {s["name"] for s in read_vector_manifest(tmp_path / "vectors")["segments"]}
+    assert {p.name.split(".", 1)[0] for p in (tmp_path / "vectors").glob("seg-*")} == names
+    assert not list((tmp_path / "vectors").glob("*.tmp"))
+
+
+async def test_a_crash_mid_segment_leaves_the_previous_store(tmp_path, monkeypatch):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(5, 8))
+    real = numpy_store._write_file_atomic
+
+    def flaky(path, writer):
+        if path.suffix == ".snip":
+            raise OSError("disk full")
+        real(path, writer)
+
+    monkeypatch.setattr(numpy_store, "_write_file_atomic", flaky)
+    with pytest.raises(OSError):
+        await store.upsert_vectors(_rows(5, 8, seed=7, prefix="lost"))
+    monkeypatch.undo()
+    assert await _store(tmp_path / "vectors", dim=8).list_page_ids() == {
+        f"p{i}" for i in range(5)
+    }
+
+
+# ---------------------------------------------------------------------------
+# Writer lock
+# ---------------------------------------------------------------------------
+
+
+async def test_concurrent_writers_in_threads_lose_nothing(tmp_path):
+    def write(prefix: str) -> None:
+        store = _store(tmp_path / "vectors", dim=8)
+        for i in range(10):
+            asyncio.run(store.upsert_vectors(_rows(3, 8, seed=i, prefix=f"{prefix}{i}-")))
+
+    threads = [threading.Thread(target=write, args=(f"t{n}",)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(await _store(tmp_path / "vectors", dim=8).list_page_ids()) == 4 * 10 * 3
+
+
+def test_concurrent_writer_processes_lose_nothing(tmp_path):
+    script = textwrap.dedent(
+        """
+        import asyncio, sys
+        from pathlib import Path
+        from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+
+        class E:
+            dimensions = 4
+            async def embed(self, texts, kind="document"):
+                return [[1.0, 0, 0, 0] for _ in texts]
+
+        async def main():
+            store = NumpyVectorStore(Path(sys.argv[1]), E())
+            for i in range(15):
+                await store.upsert_vectors(
+                    [(f"{sys.argv[2]}-{i}", [1.0, float(i), 0.0, 1.0], {})]
+                )
+        asyncio.run(main())
+        """
+    )
+    procs = [
+        subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "vectors"), f"proc{n}"])
+        for n in range(3)
+    ]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0, 0]
+    ids = asyncio.run(_store(tmp_path / "vectors", dim=4).list_page_ids())
+    assert len(ids) == 45
+
+
+def test_a_killed_writer_leaves_no_lock_behind(tmp_path):
+    """The lock is the OS's lock on the file, which dies with its process."""
+    script = textwrap.dedent(
+        """
+        import os, sys
+        from pathlib import Path
+        from repowise.core.persistence.vector_store import numpy_store
+
+        with numpy_store._writer_lock(Path(sys.argv[1])):
+            print("locked", flush=True)
+            os._exit(1)  # killed while holding it
+        """
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "vectors")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "locked" in out.stdout, out.stderr
+    assert (tmp_path / "vectors" / LOCK_NAME).exists()
+    store = _store(tmp_path / "vectors", dim=8)
+    start = time.monotonic()
+    asyncio.run(store.upsert_vectors(_rows(2, 8)))
+    assert time.monotonic() - start < 5
+    assert len(asyncio.run(store.list_page_ids())) == 2
+
+
+def test_a_second_process_waits_for_the_writer_lock(tmp_path):
+    script = textwrap.dedent(
+        """
+        import sys, time
+        from pathlib import Path
+        from repowise.core.persistence.vector_store import numpy_store
+
+        with numpy_store._writer_lock(Path(sys.argv[1])):
+            print("locked", flush=True)
+            time.sleep(1.5)
+        """
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path / "vectors")],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout.readline().strip() == "locked"
+    start = time.monotonic()
+    asyncio.run(_store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(1, 8)))
+    waited = time.monotonic() - start
+    holder.wait(timeout=30)
+    assert waited > 0.5
+
+
+# ---------------------------------------------------------------------------
+# Conversion from LanceDB
+# ---------------------------------------------------------------------------
+
+
+def _make_lance(repowise_dir: Path, rows: list[tuple[str, list[float], str]]) -> Path:
+    lancedb = pytest.importorskip("lancedb")
+    import pyarrow as pa
+
+    dim = len(rows[0][1])
+    schema = pa.schema(
+        [
+            pa.field("page_id", pa.string()),
+            pa.field("vector", pa.list_(pa.float32(), dim)),
+            pa.field("title", pa.string()),
+            pa.field("page_type", pa.string()),
+            pa.field("target_path", pa.string()),
+            pa.field("content_snippet", pa.string()),
+        ]
+    )
+    data = pa.Table.from_pylist(
+        [
+            {
+                "page_id": pid,
+                "vector": vec,
+                "title": f"title {pid}",
+                "page_type": "file_page",
+                "target_path": path,
+                "content_snippet": f"snippet of {pid}",
+            }
+            for pid, vec, path in rows
+        ],
+        schema=schema,
+    )
+    lance_dir = repowise_dir / "lancedb"
+    db = lancedb.connect(str(lance_dir))
+    db.create_table("wiki_pages", data=data)
+    (lance_dir / "wiki_pages.vector_dim").write_text(str(dim))
+    return lance_dir
+
+
+def _lance_rows(n: int, dim: int, seed: int = 0) -> list[tuple[str, list[float], str]]:
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        vec = rng.normal(size=dim)
+        vec = (vec / np.linalg.norm(vec)).astype(np.float32).tolist()
+        out.append((f"page{i}", vec, f"src/m{i}.py"))
+    return out
+
+
+def _tree(path: Path) -> dict[str, int]:
+    return {str(p.relative_to(path)): p.stat().st_size for p in path.rglob("*") if p.is_file()}
+
+
+async def test_a_lancedb_store_is_converted_once_with_no_embedding(tmp_path):
+    repowise_dir = tmp_path / ".repowise"
+    rows = _lance_rows(200, 32)
+    lance_dir = _make_lance(repowise_dir, rows)
+    before = _tree(lance_dir)
+
+    class NoCalls:
+        dimensions = 32
+
+        async def embed(self, texts, kind="document"):
+            raise AssertionError("conversion must not embed")
+
+    store = NumpyVectorStore(repowise_dir / "vectors", NoCalls())
+    assert await store.list_page_ids() == {pid for pid, _, _ in rows}
+    manifest = read_vector_manifest(repowise_dir / "vectors")
+    assert manifest["converted_from"] == "lancedb"
+    assert manifest["rows"] == 200 and manifest["dim"] == 32
+    assert _tree(lance_dir) == before  # the old store is left untouched
+
+    model = {pid: vec for pid, vec, _ in rows}
+    for pid, vec, path in rows[:20]:
+        hits = await store.search_by_vector(vec, limit=10)
+        assert [h.page_id for h in hits] == [p for p, _ in _brute_top(model, vec, 10)]
+        assert hits[0].target_path == path
+        assert hits[0].title == f"title {pid}"
+    summary = await store.get_page_summary_by_path("src/m3.py")
+    assert summary["summary"] == "snippet of page3"
+    assert await store.holds_current_vectors() is True
+
+
+async def test_conversion_matches_lancedb_search(tmp_path):
+    lancedb = pytest.importorskip("lancedb")
+    repowise_dir = tmp_path / ".repowise"
+    rows = _lance_rows(300, 24, seed=4)
+    lance_dir = _make_lance(repowise_dir, rows)
+    store = _store(repowise_dir / "vectors", dim=24)
+    table = lancedb.connect(str(lance_dir)).open_table("wiki_pages")
+    for _pid, vec, _ in rows[::15]:
+        ours = await store.search_by_vector(vec, limit=10)
+        theirs = table.search(vec).distance_type("cosine").limit(10).to_list()
+        assert [r.page_id for r in ours] == [r["page_id"] for r in theirs]
+        for a, b in zip(ours, theirs, strict=True):
+            assert abs(a.score - (1.0 - b["_distance"])) < 1e-6
+
+
+async def test_conversion_keeps_the_last_row_of_a_page_written_twice(tmp_path):
+    repowise_dir = tmp_path / ".repowise"
+    rows = _lance_rows(10, 16)
+    rows.append(("page3", rows[3][1], "src/moved.py"))
+    _make_lance(repowise_dir, rows)
+    store = _store(repowise_dir / "vectors")
+    assert len(await store.list_page_ids()) == 10
+    assert await store.get_page_summary_by_path("src/moved.py") is not None
+    assert await store.get_page_summary_by_path("src/m3.py") is None
+
+
+async def test_a_mock_lancedb_store_is_dropped_not_converted(tmp_path, monkeypatch):
+    repowise_dir = tmp_path / ".repowise"
+    mock_rows = [(pid, [abs(v) for v in vec], path) for pid, vec, path in _lance_rows(5, 8)]
+    _make_lance(repowise_dir, mock_rows)
+    store = NumpyVectorStore(repowise_dir / "vectors", MockEmbedder())
+    assert await store.list_page_ids() == set()
+    manifest = read_vector_manifest(repowise_dir / "vectors")
+    assert manifest["segments"] == [] and "mock" in manifest["converted_from"]
+
+    # Recorded once: a later open does not go back to LanceDB.
+    monkeypatch.setitem(sys.modules, "lancedb", None)
+    assert await NumpyVectorStore(repowise_dir / "vectors", MockEmbedder()).list_page_ids() == set()
+
+
+async def test_an_unreadable_lancedb_store_asks_for_reindex_and_writes_nothing(tmp_path):
+    repowise_dir = tmp_path / ".repowise"
+    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
+    table_dir.mkdir(parents=True)
+    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
+    store = _store(repowise_dir / "vectors")
+    with pytest.raises(VectorStoreUnreadableError) as caught:
+        await store.search_by_vector([1.0] * 16)
+    assert "reindex" in store_open_fix_hint(caught.value)
+    assert not (repowise_dir / "vectors" / MANIFEST_NAME).exists()
+    assert await store.list_page_ids() == set()
+
+
+async def test_without_lancedb_the_store_asks_for_reindex(tmp_path, monkeypatch):
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(5, 16))
+    monkeypatch.setitem(sys.modules, "lancedb", None)
+    with pytest.raises(VectorStoreUnreadableError, match="lancedb could not be imported") as caught:
+        await _store(repowise_dir / "vectors").open()
+    assert "reindex" in store_open_fix_hint(caught.value)
+
+
+async def test_reindex_skips_conversion_and_builds_a_fresh_store(tmp_path, monkeypatch):
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(5, 16))
+    monkeypatch.setitem(sys.modules, "lancedb", None)
+    store = NumpyVectorStore(
+        repowise_dir / "vectors",
+        _VecEmbedder({"q": [1.0] + [0.0] * 15}),
+        convert_legacy=False,
+    )
+    assert await store.list_page_ids() == set()
+    await store.upsert_vectors(_rows(3, 16, prefix="fresh"))
+    assert await store.list_page_ids() == {"fresh0", "fresh1", "fresh2"}
+    # Once a store exists, no later open converts over it.
+    monkeypatch.undo()
+    assert await _store(repowise_dir / "vectors").list_page_ids() == {
+        "fresh0",
+        "fresh1",
+        "fresh2",
+    }
+
+
+async def test_an_interrupted_conversion_is_restarted(tmp_path, monkeypatch):
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(40, 16))
+    real = numpy_store._write_file_atomic
+
+    def crash(path, writer):
+        if path.suffix == ".json":
+            raise OSError("killed")
+        real(path, writer)
+
+    monkeypatch.setattr(numpy_store, "_write_file_atomic", crash)
+    with pytest.raises(OSError):
+        await _store(repowise_dir / "vectors").open()
+    assert not (repowise_dir / "vectors" / MANIFEST_NAME).exists()
+    monkeypatch.undo()
+
+    assert len(await _store(repowise_dir / "vectors").list_page_ids()) == 40
+    names = {s["name"] for s in read_vector_manifest(repowise_dir / "vectors")["segments"]}
+    on_disk = {p.name.split(".", 1)[0] for p in (repowise_dir / "vectors").glob("seg-*")}
+    assert on_disk == names
+
+
+async def test_a_write_to_an_unconverted_store_converts_first(tmp_path):
+    """Deletes and upserts land on the converted rows, never beside them."""
+    repowise_dir = tmp_path / ".repowise"
+    rows = _lance_rows(10, 16)
+    _make_lance(repowise_dir, rows)
+    store = _store(repowise_dir / "vectors")
+    await store.delete_many(["page0"])
+    assert await _store(repowise_dir / "vectors").list_page_ids() == {
+        f"page{i}" for i in range(1, 10)
+    }
+
+
+def test_a_converted_store_is_read_without_lancedb(tmp_path):
+    """The conversion imports lancedb; every later process never does."""
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(10, 16))
+    asyncio.run(_store(repowise_dir / "vectors").open())
+    script = textwrap.dedent(
+        """
+        import asyncio, sys
+        from pathlib import Path
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        store = NumpyVectorStore(Path(sys.argv[1]), MockEmbedder())
+        hits = asyncio.run(store.search_by_vector([1.0] * 16, limit=3))
+        assert len(hits) == 3, hits
+        assert "lancedb" not in sys.modules and "pyarrow" not in sys.modules, sorted(
+            m for m in sys.modules if m.startswith(("lance", "pyarrow"))
+        )
+        """
+    )
+    env = dict(os.environ)
+    subprocess.run(
+        [sys.executable, "-c", script, str(repowise_dir / "vectors")], check=True, env=env
+    )
+
+
+async def test_real_eight_wide_vectors_are_converted_not_dropped(tmp_path):
+    """Only non-negative 8-wide hash vectors are mock; a real 8-d model has signs."""
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(12, 8, seed=2))
+    store = _store(repowise_dir / "vectors", dim=8)
+    assert len(await store.list_page_ids()) == 12
+
+
+async def test_reset_replaces_an_unreadable_store(tmp_path):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(4, 8))
+    (tmp_path / "vectors" / MANIFEST_NAME).write_text("{broken", encoding="utf-8")
+    with pytest.raises(VectorStoreUnreadableError):
+        await store.upsert_vectors(_rows(1, 8, prefix="x"))
+    await store.reset()
+    await store.upsert_vectors(_rows(2, 8, prefix="y"))
+    assert await store.list_page_ids() == {"y0", "y1"}
+    assert len(list((tmp_path / "vectors").glob("seg-*.npy"))) == 1
+
+
+async def test_a_long_lived_writer_follows_a_rebuilt_directory(tmp_path):
+    """Writer metadata is cached per store id, like the reader's."""
+    import shutil
+
+    writer = _store(tmp_path / "vectors", dim=8)
+    await writer.upsert_vectors(_rows(3, 8, prefix="old"))
+    shutil.rmtree(tmp_path / "vectors")
+    await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(3, 8, prefix="new"))
+    await writer.delete_many(["new0"])
+    assert await _store(tmp_path / "vectors", dim=8).list_page_ids() == {"new1", "new2"}
+
+
+async def test_a_search_never_waits_for_a_reload(tmp_path, monkeypatch):
+    """The view lock is not held while files are read."""
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(5, 8))
+    await store.open()
+    await _store(tmp_path / "vectors", dim=8).upsert_vectors(_rows(5, 8, seed=3, prefix="n"))
+    real = numpy_store._read_segment
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.set()
+        release.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(numpy_store, "_read_segment", slow)
+    t = threading.Thread(target=store._refresh)
+    t.start()
+    assert entered.wait(5)
+    start = time.monotonic()
+    hits = store._top([1.0] * 8, 3, None)  # the old view, without waiting
+    assert time.monotonic() - start < 1 and len(hits) == 3
+    release.set()
+    t.join()
+    assert len(await store.list_page_ids()) == 10

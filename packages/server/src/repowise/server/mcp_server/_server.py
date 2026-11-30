@@ -369,7 +369,7 @@ async def _abort_startup(*tasks: asyncio.Task) -> None:
     """
     for task in tasks:
         await _cancel_task(task)
-    _state._lancedb_ready = None
+    _state._converter_import_ready = None
 
 
 async def _open_store(db_url: str) -> Any:
@@ -439,36 +439,48 @@ async def _serve_no_index(store_error: StoreUnavailableError, *tasks: asyncio.Ta
     return engine
 
 
-async def _warm_lancedb() -> None:
-    """Import lancedb once, off the event loop, and signal when it is done.
+def _needs_store_conversion(repo_paths: Iterable[str]) -> bool:
+    """Whether any of *repo_paths* still has only a LanceDB store, so opening it converts."""
+    from repowise.core.persistence.vector_store.numpy_store import (
+        needs_conversion,
+        vectors_dir,
+    )
 
-    The import pulls in numpy/pyarrow and their native extensions, which costs
-    seconds on a cold filesystem. Running it on a worker thread keeps the loop
-    answering, but a worker-thread import holds Python's import locks, and tool
-    bodies lazily import as they run. When the two overlap they block each
-    other and the event loop stops making progress entirely — at which point
-    the timeouts that would cap the call cannot fire either, because firing
-    them needs the loop.
+    return any(needs_conversion(vectors_dir(repo_path)) for repo_path in repo_paths)
+
+
+async def _warm_store_converter(repo_paths: Iterable[str]) -> None:
+    """Import lancedb off the loop when a served repo's store still needs converting.
+
+    The vector store opens a LanceDB store from an earlier version once, to
+    convert it, and that imports lancedb (pyarrow and native extensions,
+    seconds on a cold filesystem). An import on a worker thread holds Python's
+    import locks, and tool bodies lazily import as they run: when the two
+    overlap they block each other and the event loop stops making progress,
+    at which point the timeouts that would cap the call cannot fire either.
 
     Tool dispatch waits on this event before running any handler body (see
-    ``_failure_shield``), so the two never overlap.
+    ``_failure_shield``), so the two never overlap. A repo whose store is
+    already converted imports nothing here, and the event is set at once.
 
-    A keyless embedder never runs the vector leg, so nothing reads LanceDB and
-    the import is skipped: no tool call waits on it. That includes a keyed
-    embedder with no key, which :func:`_resolve_embedder` serves as keyless.
+    A keyless embedder never runs the vector leg, so no store is opened and
+    nothing is imported. That includes a keyed embedder with no key, which
+    :func:`_resolve_embedder` serves as keyless.
     """
     try:
         name = _configured_embedder_name()
         if _is_keyless_name(name) or _embedder_lacks_key(name):
             return
+        if not _needs_store_conversion(repo_paths):
+            return
         await asyncio.to_thread(__import__, "lancedb")
     except ImportError:
-        pass  # optional dependency — the InMemory fallback covers it
+        pass  # the store open reports it, with "run repowise reindex"
     except Exception:
-        _log.warning("lancedb import failed — vector search falls back to InMemory")
+        _log.warning("lancedb import failed; the store open will report why")
     finally:
-        if _state._lancedb_ready is not None:
-            _state._lancedb_ready.set()
+        if _state._converter_import_ready is not None:
+            _state._converter_import_ready.set()
 
 
 def _mark_vector_store_unreadable(exc: BaseException, alias: str | None = None) -> None:
@@ -477,10 +489,10 @@ def _mark_vector_store_unreadable(exc: BaseException, alias: str | None = None) 
     Recorded in ``_state._vector_store_errors``, which ``build_meta`` reads
     beside the embedder status, so ``embedder_degraded`` and
     ``embedder_warning`` carry it and a later embedder resolve cannot erase it.
-    Without this a broken LanceDB install served an empty in-memory store with
+    Without this an unreadable store served an empty in-memory store with
     ``embedder_degraded: false``.
     """
-    from repowise.core.persistence.vector_store.lancedb_store import store_open_fix_hint
+    from repowise.core.persistence.vector_store.numpy_store import store_open_fix_hint
 
     where = f" for '{alias}'" if alias else ""
     reason = (
@@ -500,52 +512,40 @@ async def _load_vector_stores(repo_path: str | None) -> None:
     starts accepting connections immediately.  tool_search awaits
     _state._vector_store_ready before performing a search.
 
-    We pre-warm the LanceDB connection here so the first search() call
-    never hits a cold import or connection.  Specifically:
-
-    1. `import lancedb` is deferred to asyncio.to_thread — the first-time
-       import loads Rust/Arrow DLLs which can block the event loop for
-       tens of seconds on Windows (AV scanning).  Running it in a thread
-       keeps the event loop responsive.
-    2. `_ensure_connected()` is called here so LanceDB opens the table
-       before the first search.  Subsequent search() calls see
-       self._db is not None and skip the blocking import entirely.
+    The store is opened (loaded into memory, and converted once from a
+    LanceDB store an earlier version wrote) here, so the first search() is
+    a matrix product. It rereads its manifest on every search, so an
+    ``update`` run meanwhile is picked up without a restart.
     """
-    import asyncio as _asyncio
-
     try:
         embedder = _query_embedder()
         vector_store: Any = InMemoryVectorStore(embedder=embedder)
 
-        from pathlib import Path
+        from repowise.core.persistence.vector_store.numpy_store import (
+            NumpyVectorStore,
+            store_on_disk,
+            vectors_dir,
+        )
 
         # A keyless store is never searched (``store_has_semantic_vectors``),
         # so it is not worth opening.
-        lance_dir = (
-            Path(repo_path) / ".repowise" / "lancedb"
-            if repo_path and is_semantic_embedder(embedder)
-            else None
+        store_dir = (
+            vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
         )
-        has_index = lance_dir is not None and lance_dir.exists()
-        # Overlaps the import and open below; awaited before ready is set.
-        warmup = _asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))
+        has_index = store_dir is not None and store_on_disk(store_dir)
+        # Overlaps the open below; awaited before ready is set.
+        warmup = asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))
         try:
             if has_index:
-                # Step 1 — import lancedb in a thread to keep event loop free.
-                await _asyncio.to_thread(__import__, "lancedb")
-
-                from repowise.core.persistence.vector_store import LanceDBVectorStore
-
-                vs = LanceDBVectorStore(str(lance_dir), embedder=embedder)
-                # Step 2: pre-connect so first search() is instant.
-                await vs._ensure_connected()
-                # Step 3: a warm embedder, so the first vector leg fits the grace.
+                vs = NumpyVectorStore(store_dir, embedder=embedder)
+                await vs.open()
+                # A warm embedder, so the first vector leg fits the grace.
                 await warmup
                 vector_store = vs
                 _state._vector_store_errors.pop("", None)
         except Exception as exc:
-            # ImportError included: with an index on disk, a missing lancedb
-            # is as broken as an unreadable one. No index is a keyless repo.
+            # With an index on disk, a store that will not open (or a LanceDB
+            # store that cannot be converted) degrades semantic search.
             _mark_vector_store_unreadable(exc)
         finally:
             warmup.cancel()  # a no-op once awaited; stops it on a failed open
@@ -664,26 +664,34 @@ def _warm_savings_pricing(repo_path: str | None) -> None:
 async def _lifespan(server: FastMCP):
     """Initialize DB engine, session factory, and FTS synchronously on startup.
 
-    Vector store / LanceDB loading is deferred to a background asyncio task so
-    the server starts accepting tool calls immediately.  search_codebase awaits
+    Vector store loading is deferred to a background asyncio task so the
+    server starts accepting tool calls immediately.  search_codebase awaits
     _state._vector_store_ready before querying the vector store.
     """
-
-    # Start the lancedb import immediately and gate tool dispatch on it. Both
-    # modes load vector stores in the background, and in both the first tool
-    # call can otherwise land mid-import and wedge the loop.
-    _state._lancedb_ready = asyncio.Event()
-    _warm_task = asyncio.create_task(_warm_lancedb(), name="lancedb-warmup")
-    _release_task = asyncio.create_task(_watch_server_currency(), name="server-currency")
-    store_error: StoreUnavailableError | None = None
-    _state._serving_no_index = False
-    _state._store_error = None
 
     # --- Workspace detection ------------------------------------------------
     if _state._force_single_repo:
         ws_root, ws_config, ws_repo_alias = None, None, None
     else:
         ws_root, ws_config, ws_repo_alias = _detect_workspace(_state._repo_path)
+
+    # Gate tool dispatch on the converter's lancedb import, when a served
+    # repo's store still needs converting. Both modes open stores in the
+    # background, and in both the first tool call could otherwise land
+    # mid-import and wedge the loop.
+    served = [_state._repo_path] if _state._repo_path else []
+    if ws_root is not None and ws_config is not None:
+        served += [
+            str(ws_root / path)
+            for path in (getattr(entry, "path", None) for entry in ws_config.repos)
+            if path
+        ]
+    _state._converter_import_ready = asyncio.Event()
+    _warm_task = asyncio.create_task(_warm_store_converter(served), name="converter-warmup")
+    _release_task = asyncio.create_task(_watch_server_currency(), name="server-currency")
+    store_error: StoreUnavailableError | None = None
+    _state._serving_no_index = False
+    _state._store_error = None
 
     if ws_root is not None and ws_config is not None:
         # Workspace mode — use RepoRegistry for multi-repo serving
@@ -740,7 +748,7 @@ async def _lifespan(server: FastMCP):
         await _stop_index_warmup()
         await _cancel_task(_release_task)
         await _cancel_task(_warm_task)
-        _state._lancedb_ready = None
+        _state._converter_import_ready = None
         _state._cross_repo_enricher = None
         # The test-impact join holds its own session per consumer repo.
         from repowise.server.mcp_server._test_impact import close_test_impact_indexes
@@ -783,7 +791,7 @@ async def _lifespan(server: FastMCP):
     _state._vector_store = _placeholder
     _state._decision_store = _placeholder
 
-    # Defer embedder resolution + LanceDB open to a background task so
+    # Defer embedder resolution + the store open to a background task so
     # the server starts accepting connections without blocking on disk I/O.
     _state._vector_store_ready = asyncio.Event()
     _bg_task = asyncio.create_task(_load_vector_stores(_state._repo_path))
@@ -796,7 +804,7 @@ async def _lifespan(server: FastMCP):
     await _cancel_task(_release_task)
     await _cancel_task(_bg_task)
     await _cancel_task(_warm_task)
-    _state._lancedb_ready = None
+    _state._converter_import_ready = None
     _state._served_repo_id = None
 
     await close_own_index_contexts()
@@ -1281,9 +1289,10 @@ def _load_native_libraries() -> None:
     stdin pipe never returns: its start-up waits behind the read, the read
     waits for the client, the client waits for the reply. The SDK keeps a read
     pending all session, and tools first import numpy mid-call (networkx
-    pagerank, lancedb), so that call hung. Any thread hangs; only loading it
-    before a read is pending avoids it. numpy alone covers what tools load
-    (pagerank, scipy.sparse, pyarrow, lancedb) in about 0.15 s. scipy's own
+    pagerank, the vector store), so that call hung. Any thread hangs; only
+    loading it before a read is pending avoids it. numpy alone covers what
+    tools load (pagerank, the vector store, and pyarrow/lancedb for a one-time
+    store conversion) in about 0.15 s. scipy's own
     Fortran modules (``scipy.linalg``, ``scipy.stats``) hang too; a tool that
     starts importing one adds it here.
     """

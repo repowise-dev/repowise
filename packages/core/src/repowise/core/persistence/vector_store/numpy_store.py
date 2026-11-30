@@ -1,0 +1,1200 @@
+"""Local vector store: float32 numpy matrices on disk, exact cosine search.
+
+Layout of ``.repowise/vectors/`` (see :data:`VECTORS_DIRNAME`):
+
+``manifest.json``
+    The one file that says what the store holds: format version, width,
+    dtype, the embedder that wrote it, the live row count, a generation
+    number and the ordered list of segments. It is replaced atomically, and a
+    segment exists for readers only once the manifest names it, so ids and
+    vectors commit together and a crash mid-write leaves the previous store.
+``seg-<generation>.npy`` / ``.json`` / ``.snip``
+    One immutable segment per write: the vectors, the row metadata (page id,
+    title, page type, target path, snippet offsets, and the ids this write
+    deleted from earlier segments), and the snippets as one UTF-8 blob.
+``.write.lock``
+    Writer lock (pid + creation token, stale owners recovered). Readers never
+    take it.
+
+Why this shape:
+
+- **Exact search.** Repowise never built a LanceDB index, so LanceDB was
+  already a flat scan; ``matrix @ query`` returns the same top-10 (measured
+  500/500 stored-vector and 50/50 real queries) in under a millisecond at
+  7.6k rows and under 40 ms p95 at 100k. No ANN backend: past roughly 250k
+  rows the matrix stops fitting a sensible RAM budget, which is the ceiling
+  and the point to revisit.
+- **float32 on disk, loaded into RAM.** float16 halves the disk but changes
+  near-tied ranks (459/500 identical orders), and the stored order is what
+  callers see. Loading with ``np.load`` instead of a memory map means a
+  reader holds no file open after a load, so a writer on Windows can always
+  replace the manifest and sweep old segments.
+- **Metadata in the store, not ``wiki.db``.** Decision rows have no
+  ``wiki_pages`` row, and a snippet read from SQL would describe the page as
+  it is now rather than the text the vector was built from. The snippet blob
+  loads in about 20 ms per 14 MB (JSON took 107 ms) and a hit's snippet is a
+  slice of it.
+- **Segments + tombstones.** An upsert or delete writes a segment the size of
+  the change, never the whole store; segments merge once there are more than
+  :data:`_MAX_SEGMENTS` or a quarter of the stored rows are dead, so the cost
+  of rewriting is amortised over the writes that caused it.
+- **Readers follow the writer.** Every read stats the manifest and reloads
+  when it changed, so a long-lived MCP or ``serve`` process sees an
+  ``update``'s vectors on its next search.
+
+A store written by LanceDB (``.repowise/lancedb``) is converted once, without
+any embedding call, the first time this store is opened (see
+:mod:`.lancedb_convert`). The old directory is left in place; ``doctor``
+offers to remove it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from repowise.core.providers.embedding.base import Embedder, MockEmbedder
+
+from ..search import _SNIPPET_LEN, SearchResult, snippet_around
+from ._base import (
+    STORED_SNIPPET_CHARS,
+    BatchChunkFailure,
+    BatchEmbeddingError,
+    VectorStore,
+    cap_embed_text,
+    iter_embed_chunks,
+)
+
+if TYPE_CHECKING:
+    import numpy as np
+
+__all__ = [
+    "KEYLESS_MARKER",
+    "LEGACY_LANCEDB_DIRNAME",
+    "VECTORS_DIRNAME",
+    "MockWouldReplaceStoreError",
+    "NumpyVectorStore",
+    "VectorStoreUnreadableError",
+    "clear_keyless_store_mark",
+    "embedder_identity",
+    "keyless_store_marked",
+    "legacy_store_present",
+    "mark_keyless_store",
+    "needs_conversion",
+    "read_recorded_vector_dim",
+    "read_vector_manifest",
+    "store_on_disk",
+    "store_open_fix_hint",
+    "vectors_dir",
+]
+
+logger = logging.getLogger(__name__)
+
+#: The store's directory under ``.repowise``. Deliberately not ``lancedb``:
+#: an older repowise opening this one sees no LanceDB table and builds its own
+#: beside it, rather than misreading converted state.
+VECTORS_DIRNAME = "vectors"
+
+#: Where LanceDB stores lived, read once by the converter.
+LEGACY_LANCEDB_DIRNAME = "lancedb"
+LEGACY_TABLE_NAME = "wiki_pages"
+
+FORMAT_VERSION = 1
+MANIFEST_NAME = "manifest.json"
+LOCK_NAME = ".write.lock"
+_DTYPE = "float32"
+
+#: Segments past this count are merged on the next write.
+_MAX_SEGMENTS = 8
+#: Share of stored rows that may be superseded or deleted before a full merge.
+_DEAD_FRACTION = 0.25
+
+#: How long a writer waits for another writer before giving up. Writers hold
+#: the lock for one commit (a segment and a manifest), not for a whole run.
+_LOCK_WAIT_SECONDS = 120.0
+_LOCK_POLL_SECONDS = 0.05
+
+#: Windows refuses to replace a file another process has open. Readers open
+#: the manifest only to read it, so a short retry always gets through.
+_REPLACE_RETRY_SECONDS = 5.0
+
+#: Beside the store directory: this repo's pages were embedded keyless, so no
+#: store was written. Keyless runs skip the vector store (8-wide hash vectors
+#: carry no signal and nothing searches them), and this file keeps the one fact
+#: a mock-filled store told later runs: once a real embedder is pinned, every
+#: page needs embedding, not only the changed ones. The name predates this
+#: store and is kept so a marker written by an earlier version still counts.
+KEYLESS_MARKER = "lancedb.keyless"
+
+
+class VectorStoreUnreadableError(RuntimeError):
+    """The store on disk exists but cannot be read; ``repowise reindex`` rebuilds it."""
+
+
+class MockWouldReplaceStoreError(RuntimeError):
+    """A mock-width write was refused over a store a real embedder filled."""
+
+
+def vectors_dir(repo_path: str | Path) -> Path:
+    """``<repo>/.repowise/vectors``."""
+    return Path(repo_path) / ".repowise" / VECTORS_DIRNAME
+
+
+def _legacy_dir(store_dir: str | Path) -> Path:
+    return Path(store_dir).parent / LEGACY_LANCEDB_DIRNAME
+
+
+def legacy_store_present(store_dir: str | Path) -> bool:
+    """Whether a LanceDB table sits beside *store_dir* (converted or not)."""
+    return (_legacy_dir(store_dir) / f"{LEGACY_TABLE_NAME}.lance").is_dir()
+
+
+def store_on_disk(store_dir: str | Path) -> bool:
+    """Whether *store_dir* has a store, or a LanceDB store waiting to be converted."""
+    return (Path(store_dir) / MANIFEST_NAME).is_file() or legacy_store_present(store_dir)
+
+
+def needs_conversion(store_dir: str | Path) -> bool:
+    """Whether opening *store_dir* will convert a LanceDB store first."""
+    return not (Path(store_dir) / MANIFEST_NAME).is_file() and legacy_store_present(store_dir)
+
+
+def store_open_fix_hint(exc: BaseException) -> str:
+    """What to do about a store that would not open, by what actually failed."""
+    if isinstance(exc, (VectorStoreUnreadableError, ImportError)):
+        return "run repowise reindex (embedding calls only, no LLM)"
+    return "retry; if it persists, run repowise doctor"
+
+
+def read_vector_manifest(store_dir: str | Path) -> dict[str, Any] | None:
+    """The store's manifest, or ``None`` when there is none or it cannot be read.
+
+    Plain JSON, so status, upgrade checks and doctor can read the width and
+    row count without importing numpy.
+    """
+    try:
+        data = json.loads((Path(store_dir) / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_recorded_vector_dim(store_dir: str | Path) -> int | None:
+    """The width the store's vectors have, or ``None`` when it holds none."""
+    manifest = read_vector_manifest(store_dir)
+    if not manifest or not manifest.get("segments"):
+        return None
+    dim = manifest.get("dim")
+    return dim if isinstance(dim, int) and dim > 0 else None
+
+
+def mark_keyless_store(store_dir: str | Path) -> None:
+    """Record that *store_dir*'s pages were embedded keyless. Best-effort.
+
+    Read only while the store holds no vectors: the first real-embedder write
+    fills it, and from then on the store's own width is the answer.
+    """
+    with contextlib.suppress(OSError):
+        (Path(store_dir).parent / KEYLESS_MARKER).touch()
+
+
+def clear_keyless_store_mark(store_dir: str | Path) -> None:
+    """Forget the marker once a real embedder has re-embedded the wiki. Best-effort."""
+    with contextlib.suppress(OSError):
+        (Path(store_dir).parent / KEYLESS_MARKER).unlink(missing_ok=True)
+
+
+def keyless_store_marked(store_dir: str | Path) -> bool:
+    """Whether a keyless run stood in for a store at *store_dir* it never wrote."""
+    return (Path(store_dir).parent / KEYLESS_MARKER).is_file()
+
+
+def embedder_identity(embedder: object) -> str | None:
+    """``"<EmbedderClass>:<model>"`` for a real embedder, else ``None``.
+
+    Recorded in the manifest so two models of the same width are told apart;
+    the width alone cannot do that. ``None`` (a mock, or an embedder that
+    names no model) never counts as a mismatch.
+    """
+    inner = embedder
+    for _ in range(4):  # unwrap CachingEmbedder and the like
+        nested = getattr(inner, "_inner", None)
+        if nested is None:
+            break
+        inner = nested
+    if inner is None or isinstance(inner, MockEmbedder):
+        return None
+    model = getattr(inner, "_model_name", None) or getattr(inner, "_model", None)
+    if not isinstance(model, str) or not model:
+        return None
+    return f"{type(inner).__name__}:{model}"
+
+
+def _evidence(stored: str, query: str | None) -> str:
+    """The served snippet, cut from the wider text a row keeps.
+
+    With a query, a window centred on what it matched. Without one (the raw
+    vector path, which carries no question) the opener, at the width a
+    snippet always had: returning the stored text whole would push ten times
+    the text into a prompt.
+    """
+    if not stored:
+        return ""
+    if query:
+        return snippet_around(stored, query)
+    return stored[:_SNIPPET_LEN].rstrip()
+
+
+# ---------------------------------------------------------------------------
+# Segments
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _SegmentMeta:
+    """A segment's rows without its vectors: what a writer needs to plan."""
+
+    name: str
+    page_ids: list[str]
+    titles: list[str]
+    page_types: list[str]
+    target_paths: list[str]
+    snippet_offsets: list[int]
+    deleted: list[str]
+
+
+@dataclass
+class _Segment:
+    meta: _SegmentMeta
+    # float32 (rows, dim). A reader drops it once it has built its matrix, so
+    # the vectors are held once, not twice; a later reload reads them again.
+    vectors: np.ndarray | None
+    snippets: bytes
+
+    def snippet(self, row: int) -> str:
+        offsets = self.meta.snippet_offsets
+        return self.snippets[offsets[row] : offsets[row + 1]].decode("utf-8", "replace")
+
+
+@dataclass
+class _Row:
+    page_id: str
+    vector: Any  # 1-D float32 array or list of floats
+    title: str
+    page_type: str
+    target_path: str
+    snippet: str
+
+
+def _segment_paths(store_dir: Path, name: str) -> tuple[Path, Path, Path]:
+    return store_dir / f"{name}.npy", store_dir / f"{name}.json", store_dir / f"{name}.snip"
+
+
+def _write_file_atomic(path: Path, writer) -> None:
+    """Write *path* through a temp file, fsynced, then move it into place."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            writer(fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_with_retry(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def _fsync_dir(path: Path) -> None:
+    """Make renames inside *path* durable. Best-effort; a no-op on Windows.
+
+    NTFS journals a rename with the file system's metadata, and Windows cannot
+    open a directory for fsync; POSIX file systems need it so that a power cut
+    cannot keep a new manifest while losing the segment rename it names.
+    """
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    deadline = time.monotonic() + _REPLACE_RETRY_SECONDS
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            # Windows: a reader has *dst* open for the moment it takes to read.
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _write_segment(store_dir: Path, name: str, rows: list[_Row], deleted: list[str], dim: int) -> _SegmentMeta:
+    import numpy as np
+
+    vectors = np.empty((len(rows), dim), dtype=np.float32)
+    blobs: list[bytes] = []
+    offsets = [0]
+    for i, row in enumerate(rows):
+        vectors[i] = np.asarray(row.vector, dtype=np.float32)
+        encoded = row.snippet.encode("utf-8")
+        blobs.append(encoded)
+        offsets.append(offsets[-1] + len(encoded))
+    meta = _SegmentMeta(
+        name=name,
+        page_ids=[r.page_id for r in rows],
+        titles=[r.title for r in rows],
+        page_types=[r.page_type for r in rows],
+        target_paths=[r.target_path for r in rows],
+        snippet_offsets=offsets,
+        deleted=list(deleted),
+    )
+    npy, meta_path, snip = _segment_paths(store_dir, name)
+    _write_file_atomic(npy, lambda fh: np.save(fh, vectors, allow_pickle=False))
+    _write_file_atomic(snip, lambda fh: fh.write(b"".join(blobs)))
+    payload = {
+        "rows": len(rows),
+        "dim": dim,
+        "page_ids": meta.page_ids,
+        "titles": meta.titles,
+        "page_types": meta.page_types,
+        "target_paths": meta.target_paths,
+        "snippet_offsets": meta.snippet_offsets,
+        "deleted": meta.deleted,
+    }
+    _write_file_atomic(meta_path, lambda fh: fh.write(json.dumps(payload).encode("utf-8")))
+    return meta
+
+
+def _read_segment_meta(store_dir: Path, name: str) -> _SegmentMeta:
+    _npy, meta_path, _snip = _segment_paths(store_dir, name)
+    data = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = _SegmentMeta(
+        name=name,
+        page_ids=list(data["page_ids"]),
+        titles=list(data["titles"]),
+        page_types=list(data["page_types"]),
+        target_paths=list(data["target_paths"]),
+        snippet_offsets=list(data["snippet_offsets"]),
+        deleted=list(data.get("deleted") or []),
+    )
+    rows = len(meta.page_ids)
+    if not (len(meta.titles) == len(meta.page_types) == len(meta.target_paths) == rows) or (
+        len(meta.snippet_offsets) != rows + 1
+    ):
+        raise VectorStoreUnreadableError(f"segment {name} in {store_dir} has mismatched columns")
+    return meta
+
+
+def _read_vectors(store_dir: Path, meta: _SegmentMeta, dim: int) -> np.ndarray:
+    import numpy as np
+
+    npy, _meta_path, _snip = _segment_paths(store_dir, meta.name)
+    vectors = np.load(npy, allow_pickle=False)
+    if vectors.dtype != np.float32 or vectors.ndim != 2:
+        raise VectorStoreUnreadableError(f"segment {meta.name} in {store_dir} is not a float32 matrix")
+    if vectors.shape[0] != len(meta.page_ids) or (vectors.shape[0] and vectors.shape[1] != dim):
+        raise VectorStoreUnreadableError(
+            f"segment {meta.name} in {store_dir} holds {vectors.shape}, expected "
+            f"({len(meta.page_ids)}, {dim})"
+        )
+    return vectors
+
+
+def _read_segment(store_dir: Path, meta: _SegmentMeta, dim: int) -> _Segment:
+    _npy, _meta_path, snip = _segment_paths(store_dir, meta.name)
+    vectors = _read_vectors(store_dir, meta, dim)
+    snippets = snip.read_bytes()
+    if len(snippets) != meta.snippet_offsets[-1]:
+        raise VectorStoreUnreadableError(f"segment {meta.name} in {store_dir} has a short snippet file")
+    return _Segment(meta=meta, vectors=vectors, snippets=snippets)
+
+
+def _version(manifest: dict[str, Any]) -> tuple[str, int]:
+    """What a reader compares to know whether its loaded view is current."""
+    return (str(manifest.get("store_id") or ""), int(manifest.get("generation") or 0))
+
+
+def _live_rows(metas: list[_SegmentMeta]) -> dict[str, tuple[int, int]]:
+    """``page_id -> (segment index, row)`` for every live row.
+
+    A segment first removes the ids it deleted from what came before it, then
+    its own rows replace any earlier row for the same id.
+    """
+    live: dict[str, tuple[int, int]] = {}
+    for si, meta in enumerate(metas):
+        for page_id in meta.deleted:
+            live.pop(page_id, None)
+        for row, page_id in enumerate(meta.page_ids):
+            live[page_id] = (si, row)
+    return live
+
+
+# ---------------------------------------------------------------------------
+# Writer lock
+# ---------------------------------------------------------------------------
+
+_PROCESS_LOCKS: dict[str, threading.Lock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock(store_dir: Path) -> threading.Lock:
+    key = os.path.normcase(str(store_dir.resolve()))
+    with _PROCESS_LOCKS_GUARD:
+        return _PROCESS_LOCKS.setdefault(key, threading.Lock())
+
+
+def _try_lock_file(fh) -> bool:
+    """Take an exclusive lock on *fh* without waiting. Released when the process dies."""
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock_file(fh) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _writer_lock(store_dir: Path) -> Iterator[None]:
+    """One writer per store across threads and processes; readers never wait.
+
+    The in-process lock serialises writers inside one process (two store
+    instances on one directory, or worker threads). Across processes the lock
+    is the operating system's lock on ``.write.lock`` (``msvcrt.locking`` /
+    ``flock``), which the kernel drops when its owner exits, so a crashed
+    writer never leaves a lock behind and there is no staleness to judge. The
+    file itself stays; only the lock on it matters.
+    """
+    plock = _process_lock(store_dir)
+    if not plock.acquire(timeout=_LOCK_WAIT_SECONDS):
+        raise TimeoutError(f"another writer in this process holds {store_dir}")
+    try:
+        store_dir.mkdir(parents=True, exist_ok=True)
+        with open(store_dir / LOCK_NAME, "a+b") as fh:
+            deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+            while not _try_lock_file(fh):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"another process is writing the vector store at {store_dir}")
+                time.sleep(_LOCK_POLL_SECONDS)
+            try:
+                yield
+            finally:
+                _unlock_file(fh)
+    finally:
+        plock.release()
+
+
+# ---------------------------------------------------------------------------
+# Store
+# ---------------------------------------------------------------------------
+
+
+class NumpyVectorStore(VectorStore):
+    """Vector store kept in ``.repowise/vectors`` (see the module docstring).
+
+    Nothing is created on disk until the first write. Reads of a store that
+    does not exist yet return nothing.
+    """
+
+    persists_across_runs = True
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        embedder: Embedder,
+        *,
+        convert_legacy: bool = True,
+    ) -> None:
+        self._dir = Path(db_path)
+        self._embedder = embedder
+        # ``reindex`` rebuilds every row itself, so it skips the converter:
+        # it is also the recovery when a LanceDB store cannot be converted.
+        self._convert_legacy = convert_legacy
+        # ``_state_lock`` guards the loaded view and is held only to search it
+        # or swap in a new one, never while reading files, so a search on the
+        # event loop never waits behind a reload. ``_refresh_lock`` keeps one
+        # reload (or conversion) at a time.
+        self._state_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
+        self._manifest_key: tuple[int, int, int] | None = None
+        self._generation: tuple[str, int] | None = None
+        self._segments: dict[str, _Segment] = {}
+        self._metas: dict[str, _SegmentMeta] = {}
+        self._metas_store_id: str | None = None
+        self._clear_view()
+
+    # -- reader state -------------------------------------------------------
+
+    def _clear_view(self) -> None:
+        self._dim: int | None = None
+        self._ids: list[str] = []
+        self._refs: list[tuple[_Segment, int]] = []
+        self._matrix: Any = None
+        self._inv_norms: Any = None
+        self._by_path: dict[str, int] | None = None
+
+    @property
+    def path(self) -> Path:
+        return self._dir
+
+    def _manifest_stat(self) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(self._dir / MANIFEST_NAME)
+        except FileNotFoundError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _read_manifest_strict(self) -> dict[str, Any] | None:
+        path = self._dir / MANIFEST_NAME
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise VectorStoreUnreadableError(f"{path} is not valid JSON: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+            raise VectorStoreUnreadableError(f"{path} is not a vector store manifest")
+        version = data.get("format")
+        if not isinstance(version, int) or version > FORMAT_VERSION:
+            raise VectorStoreUnreadableError(
+                f"{path} has format {version!r}; this repowise reads up to {FORMAT_VERSION}. "
+                "Upgrade repowise, or run repowise reindex to rebuild it."
+            )
+        return data
+
+    def _forget_view(self) -> None:
+        self._manifest_key = None
+        self._generation = None
+        self._segments = {}
+        with self._state_lock:
+            self._clear_view()
+
+    def _refresh(self) -> None:
+        """Bring the in-memory view up to the manifest on disk (sync)."""
+        with self._refresh_lock:
+            key = self._manifest_stat()
+            if key is None:
+                if self._convert_legacy and legacy_store_present(self._dir):
+                    self._convert_from_legacy()
+                    key = self._manifest_stat()
+                if key is None:
+                    self._forget_view()
+                    return
+            if key == self._manifest_key:
+                return
+            # A segment named by the manifest can be merged away and swept
+            # between reading the manifest and loading it; read again.
+            for attempt in range(5):
+                manifest = self._read_manifest_strict()
+                if manifest is None:
+                    self._forget_view()
+                    return
+                if _version(manifest) == self._generation:
+                    self._manifest_key = key
+                    return
+                try:
+                    self._load_view(manifest)
+                except FileNotFoundError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02)
+                    key = self._manifest_stat()
+                    continue
+                self._manifest_key = key
+                return
+
+    def _load_view(self, manifest: dict[str, Any]) -> None:
+        import numpy as np
+
+        dim = manifest.get("dim")
+        names = [str(s["name"]) for s in manifest["segments"]]
+        if names and not (isinstance(dim, int) and dim > 0):
+            raise VectorStoreUnreadableError(f"{self._dir} manifest records no vector width")
+        # Segment names restart when the directory is deleted and rebuilt; the
+        # store id tells a cached segment from a new one with the same name.
+        cache = self._segments if _version(manifest)[0] == (self._generation or ("",))[0] else {}
+        segments: dict[str, _Segment] = {}
+        for name in names:
+            cached = cache.get(name)
+            try:
+                if cached is None:
+                    seg = _read_segment(self._dir, _read_segment_meta(self._dir, name), dim)
+                else:
+                    # Metadata and snippets are reused; the vectors were let go.
+                    seg = _Segment(
+                        cached.meta, _read_vectors(self._dir, cached.meta, dim), cached.snippets
+                    )
+            except (FileNotFoundError, VectorStoreUnreadableError):
+                raise
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise VectorStoreUnreadableError(
+                    f"segment {name} in {self._dir} could not be read: {exc}"
+                ) from exc
+            segments[name] = seg
+        ordered = [segments[n] for n in names]
+        live = _live_rows([s.meta for s in ordered])
+        self._segments = segments
+        self._generation = _version(manifest)
+        if not live:
+            with self._state_lock:
+                self._clear_view()
+            return
+        if len(ordered) == 1 and len(live) == len(ordered[0].meta.page_ids):
+            # One segment, every row live and in order (a converted or merged
+            # store): search it in place rather than copy it.
+            matrix = ordered[0].vectors
+        else:
+            matrix = np.empty((len(live), dim), dtype=np.float32)
+        ids: list[str] = []
+        refs: list[tuple[_Segment, int]] = []
+        by_segment: dict[int, tuple[list[int], list[int]]] = {}
+        for out_row, (page_id, (si, row)) in enumerate(live.items()):
+            ids.append(page_id)
+            refs.append((ordered[si], row))
+            dst, src = by_segment.setdefault(si, ([], []))
+            dst.append(out_row)
+            src.append(row)
+        if matrix is not ordered[0].vectors:
+            for si, (dst, src) in by_segment.items():
+                matrix[dst] = ordered[si].vectors[src]
+        for seg in ordered:
+            seg.vectors = None
+        norms = np.linalg.norm(matrix, axis=1)
+        with np.errstate(divide="ignore"):
+            inv = np.where(norms > 0, 1.0 / norms, 0.0).astype(np.float32)
+        with self._state_lock:
+            self._clear_view()
+            self._dim = dim
+            self._ids = ids
+            self._refs = refs
+            self._matrix = matrix
+            self._inv_norms = inv
+
+    async def open(self) -> None:
+        """Load the store now (and convert a LanceDB store once), off the loop."""
+        await asyncio.to_thread(self._refresh)
+
+    # -- search -------------------------------------------------------------
+
+    def _result(self, index: int, score: float, query: str | None) -> SearchResult:
+        seg, row = self._refs[index]
+        meta = seg.meta
+        return SearchResult(
+            page_id=self._ids[index],
+            title=meta.titles[row],
+            page_type=meta.page_types[row],
+            target_path=meta.target_paths[row],
+            score=score,
+            snippet=_evidence(seg.snippet(row), query),
+            search_type="vector",
+        )
+
+    def _top(self, vector: Any, limit: int, query: str | None) -> list[SearchResult]:
+        import numpy as np
+
+        with self._state_lock:
+            matrix, inv, n = self._matrix, self._inv_norms, len(self._ids)
+            if matrix is None or n == 0 or limit <= 0:
+                return []
+            q = np.asarray(vector, dtype=np.float32).reshape(-1)
+            if q.shape[0] != matrix.shape[1]:
+                raise ValueError(
+                    f"query vector has {q.shape[0]} dimensions; the store at {self._dir} "
+                    f"holds {matrix.shape[1]}-wide vectors (run repowise reindex after "
+                    "switching embedders)"
+                )
+            q_norm = float(np.linalg.norm(q))
+            scores = (matrix @ q) * inv
+            if q_norm > 0:
+                scores /= q_norm
+            k = min(limit, n)
+            idx = np.argpartition(-scores, k - 1)[:k] if k < n else np.arange(n)
+            idx = idx[np.argsort(-scores[idx], kind="stable")]
+            return [self._result(int(i), float(scores[i]), query) for i in idx]
+
+    async def search(
+        self, query: str, limit: int = 10, *, kind: str = "query"
+    ) -> list[SearchResult]:
+        await self.open()
+        if not self._ids:
+            return []
+        q_vecs = await self._embedder.embed([query], kind=kind)
+        return self._top(q_vecs[0], limit, query)
+
+    async def search_by_vector(self, vector: list[float], limit: int = 10) -> list[SearchResult]:
+        await self.open()
+        return self._top(vector, limit, None)
+
+    async def search_many(
+        self, queries: list[str], limit: int = 10, *, kind: str = "query"
+    ) -> list[list[SearchResult]]:
+        """One embedder call for all queries; the lookups are local."""
+        if not queries:
+            return []
+        await self.open()
+        if not self._ids:
+            return [[] for _ in queries]
+        q_vecs = await self._embedder.embed(list(queries), kind=kind)
+        out: list[list[SearchResult]] = []
+        for query, q_vec in zip(queries, q_vecs, strict=True):
+            try:
+                out.append(self._top(q_vec, limit, query))
+            except Exception:
+                out.append([])
+        return out
+
+    async def list_page_ids(self) -> set[str]:
+        try:
+            await self.open()
+        except Exception as exc:
+            logger.warning(
+                "Failed to read page IDs from the vector store at %s. The store may "
+                "be damaged; repowise will regenerate pages instead. Run 'repowise "
+                "reindex' to rebuild it. Error: %s",
+                self._dir,
+                exc,
+            )
+            return set()
+        with self._state_lock:
+            return set(self._ids)
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    async def holds_current_vectors(self) -> bool:
+        width = getattr(self._embedder, "dimensions", None)
+        try:
+            await self.open()  # converts a LanceDB store first, which holds vectors
+        except Exception:
+            return False
+        manifest = read_vector_manifest(self._dir)
+        if width is None or not manifest or not manifest.get("segments"):
+            return False
+        if manifest.get("dim") != width:
+            return False
+        recorded = manifest.get("embedder")
+        current = embedder_identity(self._embedder)
+        return recorded is None or current is None or recorded == current
+
+    def _path_index(self) -> dict[str, int]:
+        if self._by_path is None:
+            by_path: dict[str, int] = {}
+            for i, (seg, row) in enumerate(self._refs):
+                path = seg.meta.target_paths[row]
+                if path and path not in by_path:
+                    by_path[path] = i
+            self._by_path = by_path
+        return self._by_path
+
+    async def get_page_summary_by_path(self, path: str) -> dict | None:
+        """``{'summary', 'key_exports'}`` from the first row on *path*, or None.
+
+        The summary is the opening of the stored snippet, at the width it
+        always had: this text goes into a prompt. ``key_exports`` is not
+        stored, so it comes back empty; the caller only uses the summary.
+        """
+        try:
+            await self.open()
+        except Exception:
+            return None
+        with self._state_lock:
+            index = self._path_index().get(path)
+            if index is None:
+                return None
+            seg, row = self._refs[index]
+            return {"summary": seg.snippet(row)[:_SNIPPET_LEN], "key_exports": []}
+
+    async def get_page_summaries_by_paths(self, paths: list[str]) -> dict[str, dict]:
+        if not paths:
+            return {}
+        try:
+            await self.open()
+        except Exception:
+            return {}
+        out: dict[str, dict] = {}
+        with self._state_lock:
+            index_of = self._path_index()
+            for path in dict.fromkeys(paths):
+                index = index_of.get(path)
+                if index is None:
+                    continue
+                seg, row = self._refs[index]
+                summary = seg.snippet(row)[:_SNIPPET_LEN]
+                if summary:
+                    out[path] = {"summary": summary, "key_exports": []}
+        return out
+
+    async def close(self) -> None:
+        """Drop the loaded vectors. The store keeps no file open between calls."""
+        with self._refresh_lock:
+            self._forget_view()
+            self._metas.clear()
+
+    # -- writes -------------------------------------------------------------
+
+    @staticmethod
+    def _row(page_id: str, vector: Any, metadata: dict) -> _Row:
+        content = str(metadata.get("content", ""))
+        return _Row(
+            page_id=page_id,
+            vector=vector,
+            title=str(metadata.get("title", "")),
+            page_type=str(metadata.get("page_type", "")),
+            target_path=str(metadata.get("target_path", "")),
+            snippet=content[:STORED_SNIPPET_CHARS],
+        )
+
+    async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
+        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
+        meta = {"content": text, **metadata}
+        await asyncio.to_thread(self._commit, [self._row(page_id, vectors[0], meta)], [])
+
+    async def embed_batch(self, items: list[tuple[str, str, dict]]) -> None:
+        """Embed in request-sized chunks and write once per batch.
+
+        One embedder call per :data:`EMBED_BATCH_MAX_ITEMS` items: a whole
+        generation level in one request blew OpenAI's 300k-token cap. A failed
+        chunk does not sink the rest; the summary error is raised at the end so
+        callers still see the loss. Embedded chunks are written together, so a
+        failed write reports every chunk it carried, at the ``persistence``
+        stage, and leaves the store as it was.
+        """
+        if not items:
+            return
+        failures: list[BatchChunkFailure] = []
+        rows: list[_Row] = []
+        chunks: list[list[tuple[str, str, dict]]] = []
+        for chunk, texts in iter_embed_chunks(items):
+            try:
+                vectors = await self._embedder.embed(texts)
+            except Exception as exc:  # isolate per provider request
+                failures.append(BatchChunkFailure(tuple(chunk), "embedding", exc))
+                continue
+            try:
+                chunk_rows = [
+                    self._row(page_id, vector, {"content": text, **metadata})
+                    for (page_id, text, metadata), vector in zip(chunk, vectors, strict=True)
+                ]
+            except Exception as exc:
+                failures.append(BatchChunkFailure(tuple(chunk), "persistence", exc))
+                continue
+            rows.extend(chunk_rows)
+            chunks.append(chunk)
+        if rows:
+            try:
+                await asyncio.to_thread(self._commit, rows, [])
+            except Exception as exc:  # preserve vectors' failure stage for callers
+                failures.extend(BatchChunkFailure(tuple(c), "persistence", exc) for c in chunks)
+        if failures:
+            raise BatchEmbeddingError(failures=failures, total_items=len(items))
+
+    async def upsert_vectors(self, items: list[tuple[str, list[float], dict]]) -> bool:
+        if not items:
+            return True
+        rows = [self._row(page_id, vector, metadata) for page_id, vector, metadata in items]
+        await asyncio.to_thread(self._commit, rows, [])
+        return True
+
+    async def delete(self, page_id: str) -> None:
+        await self.delete_many([page_id])
+
+    async def delete_many(self, page_ids: list[str]) -> None:
+        if not page_ids:
+            return
+        await asyncio.to_thread(self._commit, [], list(page_ids))
+
+    # -- commit (runs on a worker thread, under the writer lock) -------------
+
+    def _meta(self, name: str) -> _SegmentMeta:
+        meta = self._metas.get(name)
+        if meta is None:
+            meta = self._metas[name] = _read_segment_meta(self._dir, name)
+        return meta
+
+    def _commit(self, rows: list[_Row], deletes: list[str]) -> None:
+        if not rows and not deletes:
+            return
+        if not rows and self._manifest_stat() is None and not (
+            self._convert_legacy and legacy_store_present(self._dir)
+        ):
+            return  # nothing stored, so nothing to delete: create no store for it
+        with _writer_lock(self._dir):
+            if self._manifest_stat() is None and self._convert_legacy and legacy_store_present(
+                self._dir
+            ):
+                self._convert_locked()
+            manifest = self._read_manifest_strict() or {
+                "format": FORMAT_VERSION,
+                "store_id": uuid.uuid4().hex,
+                "dim": None,
+                "dtype": _DTYPE,
+                "embedder": None,
+                "generation": 0,
+                "rows": 0,
+                "segments": [],
+            }
+            if manifest.get("store_id") != self._metas_store_id:
+                # Segment names restart in a rebuilt directory.
+                self._metas.clear()
+                self._metas_store_id = manifest.get("store_id")
+            names = [str(s["name"]) for s in manifest["segments"]]
+            dim = manifest.get("dim") if names else None
+            identity = manifest.get("embedder") if names else None
+            current_identity = embedder_identity(self._embedder)
+
+            if rows:
+                width = len(rows[0].vector)
+                if any(len(r.vector) != width for r in rows):
+                    raise ValueError("vectors in one write have different widths")
+                replace_all = False
+                if dim is not None and dim != width:
+                    if isinstance(self._embedder, MockEmbedder) and dim > width:
+                        # Rebuilding on a width change is right when a real
+                        # embedder changes model, never for test or keyless
+                        # vectors: it would trade every real page and decision
+                        # vector for ones no query can rank on.
+                        raise MockWouldReplaceStoreError(
+                            f"The vector store at {self._dir} holds {dim}-wide vectors from a "
+                            f"real embedder; {width}-wide mock vectors would replace every one "
+                            "of them, so the write was refused. Delete that folder to replace "
+                            "it on purpose."
+                        )
+                    replace_all = True
+                if replace_all:
+                    logger.warning(
+                        "vector_store_rebuilt path=%s old=%s/%s new=%s/%s",
+                        self._dir,
+                        dim,
+                        identity,
+                        width,
+                        current_identity,
+                    )
+                    names = []
+                    identity = None
+                dim = width
+                # The manifest names the model of the latest write. A store
+                # written by another model of the same width is kept, not
+                # dropped: one scoped write (a serve job, a doctor repair) must
+                # not take every other page out of search. The changed name
+                # makes holds_current_vectors false for the old model, so its
+                # next generation embeds pages again instead of reusing vectors
+                # from a model they cannot be compared with.
+                if current_identity is not None:
+                    identity = current_identity
+
+            metas = [self._meta(n) for n in names]
+            live = _live_rows(metas)
+            effective_deletes = [p for p in dict.fromkeys(deletes) if p in live]
+            if not rows and not effective_deletes:
+                return
+            # Last write of a page wins inside one batch, as it did chunk by chunk.
+            unique_rows = list({r.page_id: r for r in rows}.values())
+            generation = int(manifest.get("generation") or 0) + 1
+            name = f"seg-{generation:08d}"
+            new_meta = _write_segment(self._dir, name, unique_rows, effective_deletes, dim)
+            self._metas[name] = new_meta
+            names.append(name)
+            metas.append(new_meta)
+            names, metas = self._maybe_compact(names, metas, dim, generation)
+            live = _live_rows(metas)
+            self._write_manifest(
+                {
+                    "format": FORMAT_VERSION,
+                    "store_id": manifest.get("store_id") or uuid.uuid4().hex,
+                    "dim": dim,
+                    "dtype": _DTYPE,
+                    "embedder": identity,
+                    "generation": generation,
+                    "rows": len(live),
+                    "segments": [{"name": n, "rows": len(m.page_ids)} for n, m in zip(names, metas, strict=True)],
+                    **{k: manifest[k] for k in ("converted_from",) if k in manifest},
+                }
+            )
+            _fsync_dir(self._dir)
+            self._sweep_after_commit(set(names))
+
+    def _sweep_after_commit(self, keep: set[str]) -> None:
+        """The write is published; a cleanup error must not report it as failed."""
+        try:
+            self._sweep(keep)
+        except OSError as exc:
+            logger.warning("vector_store_sweep_failed path=%s error=%s", self._dir, exc)
+
+    def _maybe_compact(
+        self, names: list[str], metas: list[_SegmentMeta], dim: int, generation: int
+    ) -> tuple[list[str], list[_SegmentMeta]]:
+        stored = sum(len(m.page_ids) for m in metas)
+        live = _live_rows(metas)
+        dead = stored - len(live)
+        full = dead > max(_DEAD_FRACTION * stored, 256)
+        if not full and len(names) <= _MAX_SEGMENTS:
+            return names, metas
+        base_rows = len(metas[0].page_ids)
+        tail_rows = stored - base_rows
+        if not full and tail_rows < base_rows:
+            # Merge the small tail only: its cost is the size of the recent
+            # writes, not of the whole store.
+            merged = self._merge(metas[1:], dim, f"seg-{generation:08d}-t", keep_deletes=True)
+            return [names[0], merged.name], [metas[0], merged]
+        merged = self._merge(metas, dim, f"seg-{generation:08d}-m", keep_deletes=False)
+        return [merged.name], [merged]
+
+    def _merge(
+        self, metas: list[_SegmentMeta], dim: int, name: str, *, keep_deletes: bool
+    ) -> _SegmentMeta:
+        live = _live_rows(metas)
+        loaded: dict[int, _Segment] = {}
+        rows: list[_Row] = []
+        for page_id, (si, row) in live.items():
+            seg = loaded.get(si)
+            if seg is None:
+                seg = loaded[si] = _read_segment(self._dir, metas[si], dim)
+            rows.append(
+                _Row(
+                    page_id=page_id,
+                    vector=seg.vectors[row],
+                    title=seg.meta.titles[row],
+                    page_type=seg.meta.page_types[row],
+                    target_path=seg.meta.target_paths[row],
+                    snippet=seg.snippet(row),
+                )
+            )
+        # A merged tail still has to delete, from the base before it, every
+        # id any of its segments deleted (a re-added id is in ``rows`` too and
+        # wins, because rows apply after deletes).
+        deleted = list(dict.fromkeys(p for m in metas for p in m.deleted)) if keep_deletes else []
+        meta = _write_segment(self._dir, name, rows, deleted, dim)
+        self._metas[name] = meta
+        return meta
+
+    def _write_manifest(self, manifest: dict[str, Any]) -> None:
+        # The segments it names must be durable before the manifest is.
+        _fsync_dir(self._dir)
+        data = json.dumps(manifest, indent=1).encode("utf-8")
+        _write_file_atomic(self._dir / MANIFEST_NAME, lambda fh: fh.write(data))
+
+    def _sweep(self, keep: set[str]) -> None:
+        """Delete segment files the manifest no longer names. Best-effort.
+
+        A reader that read the previous manifest may be loading one of them
+        this instant; Windows then refuses the delete and the next write
+        sweeps it instead. A reader that finds its segment gone rereads the
+        manifest.
+        """
+        for path in self._dir.iterdir():
+            name = path.name
+            if name.endswith(".tmp"):
+                # A crashed writer's temp file. Only this store's own: the lock
+                # file's temp belongs to a writer waiting for the lock now.
+                if name.startswith(("seg-", MANIFEST_NAME)):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                continue
+            if not name.startswith("seg-"):
+                continue
+            stem = name.split(".", 1)[0]
+            if stem in keep:
+                continue
+            self._metas.pop(stem, None)
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+    async def reset(self) -> None:
+        """Replace the store with an empty one, whatever state it is in.
+
+        For ``reindex`` when the store cannot be read: every row is about to
+        be written again, and an unreadable manifest would otherwise fail each
+        of those writes. A LanceDB store beside it is not converted.
+        """
+        await asyncio.to_thread(self._reset_sync)
+
+    def _reset_sync(self) -> None:
+        with _writer_lock(self._dir):
+            self._metas.clear()
+            self._write_manifest(
+                {
+                    "format": FORMAT_VERSION,
+                    "store_id": uuid.uuid4().hex,
+                    "dim": None,
+                    "dtype": _DTYPE,
+                    "embedder": None,
+                    "generation": 1,
+                    "rows": 0,
+                    "segments": [],
+                }
+            )
+            self._sweep_after_commit(set())
+        with self._refresh_lock:
+            self._forget_view()
+
+    # -- conversion from LanceDB --------------------------------------------
+
+    def _convert_from_legacy(self) -> None:
+        """Convert the LanceDB store beside this one, under the writer lock."""
+        with _writer_lock(self._dir):
+            if self._manifest_stat() is None:
+                self._convert_locked()
+
+    def _convert_locked(self) -> None:
+        from .lancedb_convert import convert_lancedb_store
+
+        names, metas, dim, source = convert_lancedb_store(_legacy_dir(self._dir), self._dir)
+        live = _live_rows(metas)
+        for meta in metas:
+            self._metas[meta.name] = meta
+        self._write_manifest(
+            {
+                "format": FORMAT_VERSION,
+                "store_id": uuid.uuid4().hex,
+                "dim": dim,
+                "dtype": _DTYPE,
+                "embedder": None,
+                "generation": 1,
+                "rows": len(live),
+                "segments": [{"name": n, "rows": len(m.page_ids)} for n, m in zip(names, metas, strict=True)],
+                "converted_from": source,
+            }
+        )
+        _fsync_dir(self._dir)
+        self._sweep_after_commit(set(names))

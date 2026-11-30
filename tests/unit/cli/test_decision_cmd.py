@@ -879,7 +879,7 @@ def test_decision_add_stays_silent_when_the_repo_has_no_real_embedder(tmp_path, 
     asyncio.run(decision_cmd._embed_decision(tmp_path, "abc123", "t", "d", None))
 
     assert built == [], "no store should be built without a real embedder"
-    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert not (tmp_path / ".repowise" / "vectors").exists()
 
 
 # -- index routing: worktrees and unindexed checkouts --------------------------

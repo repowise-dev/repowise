@@ -55,7 +55,7 @@ async def _build(
     )
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo_path = (tmp_path / "repo").resolve()
@@ -103,7 +103,7 @@ async def _build(
         await index.index(page_id, "File", "Body.", summary="", target_path="x.py")
     await engine.dispose()
 
-    store = LanceDBVectorStore(str(rw / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(rw / "vectors", embedder=MockEmbedder())
     for page_id in vectors:
         await store.embed_and_upsert(page_id, "Body.", {"title": "File"})
     await store.close()
@@ -489,7 +489,7 @@ def test_vector_repair_skips_untitled_page(env, mock_embedder, tmp_path) -> None
 
 
 def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_path) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo = asyncio.run(
@@ -504,7 +504,7 @@ def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_pat
     async def _record(self, page_id, *_a, **_k):
         embedded.append(page_id)
 
-    monkeypatch.setattr(LanceDBVectorStore, "embed_and_upsert", _record)
+    monkeypatch.setattr(NumpyVectorStore, "embed_and_upsert", _record)
     monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai")
     monkeypatch.setattr(
         "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()

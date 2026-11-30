@@ -392,7 +392,7 @@ infrastructure. The reference topology is Kubernetes-based, but the same contain
 run on Nomad or plain Docker; a Helm chart is on the near-term roadmap.
 
 1. **Containerised services**: Repowise API server (FastAPI), indexer workers, and
-   dashboard (Next.js), backed by Postgres for metadata and LanceDB (or pgvector) for
+   dashboard (Next.js), backed by Postgres for metadata and a local vector store (or pgvector) for
    embeddings. An optional Ollama container provides fully-offline LLM use.
 2. **Webhook receivers** for GitHub Enterprise / GitLab self-managed / Azure DevOps,
    configured against each tracked repository.
@@ -406,7 +406,7 @@ run on Nomad or plain Docker; a Helm chart is on the near-term roadmap.
    model.
 
 **Topology at a glance:** all Repowise services run inside your VPC or air-gapped
-network, backed by Postgres for metadata, LanceDB (or pgvector) for embeddings, and
+network, backed by Postgres for metadata, a local vector store (or pgvector) for embeddings, and
 an in-memory NetworkX graph. The LLM provider and the git server sit alongside
 Repowise in the same network boundary; no outbound connectivity is required in
 air-gapped mode.
