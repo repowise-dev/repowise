@@ -501,7 +501,7 @@ def _call_from_match(
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
         receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
-    if receiver_call_nodes and receiver_call is None and language == "kotlin":
+    if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])

@@ -86,3 +86,8 @@ def test_call_with_args_and_trailing_closure_is_not_duplicated() -> None:
 def test_subscripts_are_excluded_from_calls() -> None:
     calls = _parse_calls("func read() {\n    let a = items[0]\n    let b = obj.items[0]\n}\n")
     assert calls == []
+
+
+def test_chained_call_on_subscript_does_not_fall_back_to_bare_name() -> None:
+    calls = _parse_calls("func read() {\n    items[0].foo()\n    obj.items[0].bar()\n}\n")
+    assert calls == []
