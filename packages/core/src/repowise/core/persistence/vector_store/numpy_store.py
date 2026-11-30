@@ -425,6 +425,20 @@ def _read_segment(store_dir: Path, meta: _SegmentMeta, dim: int) -> _Segment:
     return _Segment(meta=meta, vectors=vectors, snippets=snippets)
 
 
+def _empty_manifest(*, generation: int) -> dict[str, Any]:
+    """A manifest for a new, empty store with its own store id."""
+    return {
+        "format": FORMAT_VERSION,
+        "store_id": uuid.uuid4().hex,
+        "dim": None,
+        "dtype": _DTYPE,
+        "embedder": None,
+        "generation": generation,
+        "rows": 0,
+        "segments": [],
+    }
+
+
 def _version(manifest: dict[str, Any]) -> tuple[str, int]:
     """What a reader compares to know whether its loaded view is current."""
     return (str(manifest.get("store_id") or ""), int(manifest.get("generation") or 0))
@@ -964,16 +978,7 @@ class NumpyVectorStore(VectorStore):
                 self._dir
             ):
                 self._convert_locked()
-            manifest = self._read_manifest_strict() or {
-                "format": FORMAT_VERSION,
-                "store_id": uuid.uuid4().hex,
-                "dim": None,
-                "dtype": _DTYPE,
-                "embedder": None,
-                "generation": 0,
-                "rows": 0,
-                "segments": [],
-            }
+            manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
             if manifest.get("store_id") != self._metas_store_id:
                 # Segment names restart in a rebuilt directory.
                 self._metas.clear()
@@ -984,24 +989,8 @@ class NumpyVectorStore(VectorStore):
             current_identity = embedder_identity(self._embedder)
 
             if rows:
-                width = len(rows[0].vector)
-                if any(len(r.vector) != width for r in rows):
-                    raise ValueError("vectors in one write have different widths")
-                replace_all = False
+                width = self._write_width(rows, dim)
                 if dim is not None and dim != width:
-                    if isinstance(self._embedder, MockEmbedder) and dim > width:
-                        # Rebuilding on a width change is right when a real
-                        # embedder changes model, never for test or keyless
-                        # vectors: it would trade every real page and decision
-                        # vector for ones no query can rank on.
-                        raise MockWouldReplaceStoreError(
-                            f"The vector store at {self._dir} holds {dim}-wide vectors from a "
-                            f"real embedder; {width}-wide mock vectors would replace every one "
-                            "of them, so the write was refused. Delete that folder to replace "
-                            "it on purpose."
-                        )
-                    replace_all = True
-                if replace_all:
                     logger.warning(
                         "vector_store_rebuilt path=%s old=%s/%s new=%s/%s",
                         self._dir,
@@ -1053,6 +1042,22 @@ class NumpyVectorStore(VectorStore):
             )
             _fsync_dir(self._dir)
             self._sweep_after_commit(set(names))
+
+    def _write_width(self, rows: list[_Row], dim: int | None) -> int:
+        """The width *rows* write, refusing mock vectors over a real store."""
+        width = len(rows[0].vector)
+        if any(len(r.vector) != width for r in rows):
+            raise ValueError("vectors in one write have different widths")
+        if dim is not None and dim > width and isinstance(self._embedder, MockEmbedder):
+            # Rebuilding on a width change is right when a real embedder
+            # changes model, never for test or keyless vectors: it would trade
+            # every real page and decision vector for ones no query can rank on.
+            raise MockWouldReplaceStoreError(
+                f"The vector store at {self._dir} holds {dim}-wide vectors from a real "
+                f"embedder; {width}-wide mock vectors would replace every one of them, so "
+                "the write was refused. Delete that folder to replace it on purpose."
+            )
+        return width
 
     def _sweep_after_commit(self, keep: set[str]) -> None:
         """The write is published; a cleanup error must not report it as failed."""
@@ -1152,18 +1157,7 @@ class NumpyVectorStore(VectorStore):
     def _reset_sync(self) -> None:
         with _writer_lock(self._dir):
             self._metas.clear()
-            self._write_manifest(
-                {
-                    "format": FORMAT_VERSION,
-                    "store_id": uuid.uuid4().hex,
-                    "dim": None,
-                    "dtype": _DTYPE,
-                    "embedder": None,
-                    "generation": 1,
-                    "rows": 0,
-                    "segments": [],
-                }
-            )
+            self._write_manifest(_empty_manifest(generation=1))
             self._sweep_after_commit(set())
         with self._refresh_lock:
             self._forget_view()
