@@ -395,6 +395,8 @@ def test_an_installed_cmake_library_publishes_its_functions(tmp_path: Path) -> N
                 "# install(TARGETS aeron_driver)\nadd_library(aeron_driver SHARED driver.c)\n"
             ),
             "tools/CMakeLists.txt": "add_library(ext SHARED IMPORTED)\ninstall(TARGETS ext)\n",
+            "hidden/CMakeLists.txt": "set(CMAKE_C_VISIBILITY_PRESET hidden)\nadd_subdirectory(core)\n",
+            "hidden/core/CMakeLists.txt": "add_library(core SHARED core.c)\ninstall(TARGETS core)\n",
         },
     )
     assert _demoted(
@@ -406,4 +408,5 @@ def test_an_installed_cmake_library_publishes_its_functions(tmp_path: Path) -> N
         "support/loss.c",
         "driver/driver.c",
         "tools/ext.c",
-    ) == [True, True, False, False, False, False]
+        "hidden/core/core.c",
+    ) == [True, True, False, False, False, False, False]

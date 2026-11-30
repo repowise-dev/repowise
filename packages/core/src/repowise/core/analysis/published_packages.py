@@ -471,22 +471,36 @@ _CMAKE_INSTALL_KEYWORDS = frozenset(
 )
 
 
+#: A build that keeps symbols out of the library unless an export macro marks them.
+_CMAKE_HIDDEN_VISIBILITY_RE = re.compile(r"VISIBILITY_PRESET\s+\"?hidden|-fvisibility=hidden")
+
+
 def cmake_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every ``CMakeLists.txt`` dir that declares a target, mapped to its installed library or None.
 
     A ``CMakeLists.txt`` declaring no target of its own (one that only adds
     sources or settings) is left out, so its files belong to the enclosing
-    project. Names are matched as written: ``add_library(${LIB})`` pairs with
-    ``install(TARGETS ${LIB})`` but not with the expanded name. Ceiling: CMake
-    only; a Meson, Bazel or Makefile build declares nothing here yet.
+    project. A build that hides symbols by default (``VISIBILITY_PRESET
+    hidden``, ``-fvisibility=hidden``), there or in an enclosing
+    ``CMakeLists.txt``, exports only what its export macro marks, which the
+    graph already reads, so it publishes nothing here.
+
+    Ceilings: names are matched as written, so ``add_library(${LIB})`` pairs
+    with ``install(TARGETS ${LIB})`` but not with the expanded name; every
+    ``if()`` branch counts. CMake only: a Meson, Bazel or Makefile build
+    declares nothing here yet.
     """
     # Deferred: the ingestion package imports analysis modules at load time.
     from repowise.core.ingestion.external_systems.cmake import _scan_commands, _strip_comments
 
     libraries: dict[str, list[str]] = {}
     installed: set[str] = set()
+    hidden: set[str] = set()
     for rel_dir in _dirs_with(facts, "CMakeLists.txt"):
-        commands = _scan_commands(_strip_comments(facts.read(rel_dir, "CMakeLists.txt") or ""))
+        text = _strip_comments(facts.read(rel_dir, "CMakeLists.txt") or "")
+        if _CMAKE_HIDDEN_VISIBILITY_RE.search(text):
+            hidden.add(rel_dir)
+        commands = _scan_commands(text)
         if any(c.name in ("add_library", "add_executable") for c in commands):
             libraries[rel_dir] = []
         for command in commands:
@@ -499,11 +513,13 @@ def cmake_published(facts: BuildFacts) -> dict[str, str | None]:
                     libraries[rel_dir].append(args[0])
             elif command.name == "install" and args[0].upper() == "TARGETS":
                 for arg in args[1:]:
-                    if arg.upper() in _CMAKE_INSTALL_KEYWORDS:
+                    if arg in _CMAKE_INSTALL_KEYWORDS:
                         break
                     installed.add(arg)
     return {
-        rel_dir: next((name for name in names if name in installed), None)
+        rel_dir: None
+        if hidden.intersection(_self_and_parents(rel_dir))
+        else next((name for name in names if name in installed), None)
         for rel_dir, names in libraries.items()
     }
 
