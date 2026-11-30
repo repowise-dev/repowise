@@ -81,9 +81,20 @@ class TestTclImports:
     @pytest.mark.parametrize("separator", [" ", "\t"])
     def test_braced_package_name(self, parser: ASTParser, option: str, separator: str) -> None:
         result = parser.parse_file(
-            _file(), f"package{separator}require {option}{{myutil}} 1.0\n".encode()
+            _file(), f"package{separator}require {option}{{myutil}} 2\n".encode()
         )
         assert [i.module_path for i in result.imports] == ["myutil"]
+        assert result.calls == []
+
+    @pytest.mark.parametrize("option", ["", "-exact "])
+    def test_quoted_package_name(self, parser: ASTParser, option: str) -> None:
+        result = parser.parse_file(_file(), f'package require {option}"myutil" 1.0\n'.encode())
+        assert [i.module_path for i in result.imports] == ["myutil"]
+        assert result.calls == []
+
+    def test_interpolated_package_name_is_not_a_literal_import(self, parser: ASTParser) -> None:
+        result = parser.parse_file(_file(), b'package require "my$version" 1.0\n')
+        assert result.imports == []
 
 
 class TestTclCalls:
@@ -143,5 +154,8 @@ def test_a_tcltest_file_is_tcl_and_other_dot_test_files_are_not() -> None:
     assert _detect_language(
         Path("tests/exact.test"), b"package require -exact tcltest 2.5\ntcltest::test x {} {}\n"
     ) == "tcl"
+    assert _detect_language(Path("tests/quoted.test"), b'package require "tcltest"\n') == "tcl"
+    assert _detect_language(Path("tests/braced.test"), b"package require -exact {tcltest}\n") == "tcl"
+    assert _detect_language(Path("tests/dynamic.test"), b'package require "tcltest$version"\n') != "tcl"
     lit = b"; RUN: llvm-objdump -d %s | FileCheck %s\n"
     assert _detect_language(Path("llvm/test/x.test"), lit) != "tcl"

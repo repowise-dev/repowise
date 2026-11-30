@@ -8,7 +8,7 @@ from dataclasses import replace
 from tree_sitter import Node
 
 from ..extractors import node_text
-from ..extractors.tcl import is_tcl_switch_arm, tcl_call_namespace
+from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
 from ..language_configs import LanguageConfig
 from ..models import STRING_LITERAL_RECEIVER, CallReceiver, CallSite, FileInfo, Symbol
 from ..parser_helpers import (
@@ -419,7 +419,7 @@ def _call_from_match(
         return None
 
     site_node = site_nodes[0]
-    if language == "tcl" and is_tcl_switch_arm(site_node):
+    if language == "tcl" and (is_tcl_switch_arm(site_node) or is_tcl_package_operand(site_node)):
         return None
     names = _call_names(
         capture_dict, site_node, target_nodes[0], config, language, src, call_builtins

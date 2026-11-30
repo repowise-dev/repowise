@@ -125,6 +125,23 @@ def is_tcl_switch_arm(command: Node) -> bool:
     return _owning_switch(command) is not None
 
 
+def is_tcl_package_operand(command: Node) -> bool:
+    """True for a ``command`` the grammar made of a braced ``package`` name."""
+    body = command.parent
+    words = body.parent if body is not None else None
+    owner = words.parent if words is not None else None
+    if body is None or body.type != "braced_word" or words is None or owner is None:
+        return False
+    name = owner.child_by_field_name("name") if owner.type == "command" else None
+    args = words.named_children
+    return (
+        name is not None
+        and name.text == b"package"
+        and len(args) >= 2
+        and args[0].text in (b"require", b"provide", b"present")
+    )
+
+
 # ``switch`` options that take the next word as their value.
 _SWITCH_VALUED_OPTIONS = frozenset({b"-matchvar", b"-indexvar"})
 

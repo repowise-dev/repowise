@@ -1366,7 +1366,9 @@ def _dclgen_language(abs_path: Path, source: bytes | None = None) -> LanguageTag
 
 # tcltest's suite files are ``*.test``, an extension other test tools share
 # (LLVM lit), so a file is Tcl only when it loads tcltest.
-_TCLTEST_MARKERS = (b"package require tcltest", b"package require -exact tcltest", b"::tcltest::")
+_TCLTEST_REQUIRE = re.compile(
+    rb'\bpackage[ \t]+require[ \t]+(?:-exact[ \t]+)?(?:tcltest|"tcltest"|\{tcltest\})(?=[\s;]|$)'
+)
 
 
 def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
@@ -1374,7 +1376,7 @@ def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     if abs_path.suffix.lower() != ".test":
         return None
     head = _head(abs_path, source, 8192)
-    return "tcl" if head is not None and any(m in head for m in _TCLTEST_MARKERS) else None
+    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
 
 
 def _content_language(
