@@ -131,7 +131,25 @@ def shadowed_sync_hook_reason(
     configured = hooks_dir(repo_path)
     if configured is None:
         return None
-    default_dir = root / ".git" / "hooks"
+
+    # Locate git's default hooks directory (the unconfigured .git/hooks).
+    # In a linked worktree, .git is a gitdir file and hooks reside in the
+    # common dir (git rev-parse --git-common-dir).
+    default_dir: Path | None = None
+    try:
+        from .analysis.git_cli import run_git
+
+        result = run_git(["rev-parse", "--git-common-dir"], repo_path, timeout=10)
+        if result.returncode == 0:
+            common = Path(result.stdout.strip())
+            if not common.is_absolute():
+                common = (repo_path / common).resolve()
+            default_dir = common / "hooks"
+    except Exception:
+        pass
+
+    if default_dir is None or not default_dir.is_dir():
+        default_dir = root / ".git" / "hooks"
     if not default_dir.is_dir():
         return None
     try:

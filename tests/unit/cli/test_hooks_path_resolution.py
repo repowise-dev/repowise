@@ -288,3 +288,25 @@ def test_shadowed_core_hooks_path_explains_stranded_hook(git_repo):
     assert (git_repo / ".githooks" / "post-commit").exists()
     assert status(git_repo) == "installed"
     assert shadowed_sync_hook_reason(git_repo) is None
+
+
+def test_shadowed_core_hooks_path_in_worktree(committed_repo, tmp_path):
+    """In a linked worktree (.git is a file), hooks resolve via common dir."""
+    from repowise.core.git_hooks import shadowed_sync_hook_reason
+
+    assert install(committed_repo) == "installed"
+    wt = tmp_path / "wt"
+    _git("worktree", "add", "-b", "feature", str(wt), cwd=committed_repo)
+
+    # In worktree, hook is installed in common .git/hooks
+    assert status(wt) == "installed"
+    assert shadowed_sync_hook_reason(wt) is None
+
+    # Setting core.hooksPath in the repo shadows it
+    _git("config", "core.hooksPath", ".githooks", cwd=committed_repo)
+    (committed_repo / ".githooks").mkdir()
+
+    st = status(wt)
+    assert st.startswith("not installed")
+    assert "hook is in .git/hooks but core.hooksPath is" in st
+    assert shadowed_sync_hook_reason(wt) is not None
