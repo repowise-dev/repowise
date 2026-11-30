@@ -61,6 +61,22 @@ def test_github_last_match_wins_and_ownerless_line_clears() -> None:
     assert match.owners("lib/b.py") == ("@org/all",)
 
 
+def test_trailing_star_owns_direct_children_only() -> None:
+    # ``docs/*`` matches docs/getting-started.md, not the nested
+    # docs/build-app/troubleshooting.md (GitHub's documented example), and ``/*``
+    # matches files at the root only; a nested file keeps ``*``'s owner.
+    text = "* @org/all\n/* @org/root\ndocs/* docs@example.com\n"
+    match = CodeownersMatcher(parse_codeowners(text))
+    assert match.owners("docs/getting-started.md") == ("docs@example.com",)
+    assert match.owners("docs/build-app/troubleshooting.md") == ("@org/all",)
+    assert match.owners("README.md") == ("@org/root",)
+    assert match.owners("src/app.py") == ("@org/all",)
+    # ``**`` before the star still reaches every depth.
+    deep = CodeownersMatcher(parse_codeowners("**/* @org/all\ndocs/**/* @org/docs\n"))
+    assert deep.owners("src/app.py") == ("@org/all",)
+    assert deep.owners("docs/build-app/troubleshooting.md") == ("@org/docs",)
+
+
 def test_read_codeowners_takes_the_first_location(tmp_path) -> None:
     assert read_codeowners(tmp_path) is None
     (tmp_path / "docs").mkdir()

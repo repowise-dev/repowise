@@ -13,6 +13,7 @@ one section. Rules before the first header form the default section.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -84,11 +85,25 @@ class CodeownersMatcher:
                 continue  # a pattern git cannot read owns nothing
             self._rules.append((spec, rule))
 
+    @staticmethod
+    def _matches(spec: pathspec.PathSpec, rule: CodeownersRule, path: str) -> bool:
+        """Whether *rule* owns *path*.
+
+        A gitignore glob that matches a directory matches everything under it,
+        but in CODEOWNERS a pattern ending in ``/*`` owns only the files directly
+        in that directory: ``docs/*`` owns ``docs/a.md``, not ``docs/b/c.md``.
+        ``**/*`` and ``docs/**/*`` still reach every depth.
+        """
+        if not spec.match_file(path):
+            return False
+        direct_only = rule.pattern.endswith("/*") and not rule.pattern.endswith("**/*")
+        return not direct_only or not spec.match_file(posixpath.dirname(path))
+
     def owners(self, path: str) -> tuple[str, ...]:
         """Union of each section's last matching rule's owners, in first-seen order."""
         last: dict[str | None, CodeownersRule] = {}
         for spec, rule in self._rules:
-            if spec.match_file(path):
+            if self._matches(spec, rule, path):
                 last[rule.section] = rule
         return tuple(dict.fromkeys(o for rule in last.values() for o in rule.owners))
 
