@@ -228,6 +228,7 @@ __all__ = [
     "KnowledgeGraphProjectMeta",
     "KnowledgeGraphTourStep",
     "MockEmbedder",
+    "NumpyVectorStore",
     "Page",
     "PageVersion",
     "PgVectorStore",
