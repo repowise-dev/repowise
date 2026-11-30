@@ -425,6 +425,22 @@ def _read_segment(store_dir: Path, meta: _SegmentMeta, dim: int) -> _Segment:
     return _Segment(meta=meta, vectors=vectors, snippets=snippets)
 
 
+def _manifest_for(
+    names: list[str], metas: list[_SegmentMeta], *, dim: int | None, generation: int
+) -> dict[str, Any]:
+    """The manifest fields that describe *names* (store id and embedder aside)."""
+    return {
+        "format": FORMAT_VERSION,
+        "dim": dim,
+        "dtype": _DTYPE,
+        "generation": generation,
+        "rows": len(_live_rows(metas)),
+        "segments": [
+            {"name": n, "rows": len(m.page_ids)} for n, m in zip(names, metas, strict=True)
+        ],
+    }
+
+
 def _empty_manifest(*, generation: int) -> dict[str, Any]:
     """A manifest for a new, empty store with its own store id."""
     return {
@@ -969,11 +985,7 @@ class NumpyVectorStore(VectorStore):
         return meta
 
     def _commit(self, rows: list[_Row], deletes: list[str]) -> None:
-        if not rows and not deletes:
-            return
-        if not rows and self._manifest_stat() is None and not (
-            self._convert_legacy and legacy_store_present(self._dir)
-        ):
+        if not rows and (not deletes or not self._holds_anything()):
             return  # nothing stored, so nothing to delete: create no store for it
         with _writer_lock(self._dir):
             manifest = self._manifest_for_write()
@@ -996,22 +1008,22 @@ class NumpyVectorStore(VectorStore):
             names.append(name)
             metas.append(new_meta)
             names, metas = self._maybe_compact(names, metas, dim, generation)
-            live = _live_rows(metas)
             self._write_manifest(
                 {
-                    "format": FORMAT_VERSION,
+                    **_manifest_for(names, metas, dim=dim, generation=generation),
                     "store_id": manifest.get("store_id") or uuid.uuid4().hex,
-                    "dim": dim,
-                    "dtype": _DTYPE,
                     "embedder": identity,
-                    "generation": generation,
-                    "rows": len(live),
-                    "segments": [{"name": n, "rows": len(m.page_ids)} for n, m in zip(names, metas, strict=True)],
                     **{k: manifest[k] for k in ("converted_from",) if k in manifest},
                 }
             )
             _fsync_dir(self._dir)
             self._sweep_after_commit(set(names))
+
+    def _holds_anything(self) -> bool:
+        """Whether a store exists here, or a LanceDB one this store will convert."""
+        return self._manifest_stat() is not None or (
+            self._convert_legacy and legacy_store_present(self._dir)
+        )
 
     def _manifest_for_write(self) -> dict[str, Any]:
         """The current manifest, converting a LanceDB store first. Under the lock."""
@@ -1183,19 +1195,13 @@ class NumpyVectorStore(VectorStore):
         from .lancedb_convert import convert_lancedb_store
 
         names, metas, dim, source = convert_lancedb_store(_legacy_dir(self._dir), self._dir)
-        live = _live_rows(metas)
         for meta in metas:
             self._metas[meta.name] = meta
         self._write_manifest(
             {
-                "format": FORMAT_VERSION,
+                **_manifest_for(names, metas, dim=dim, generation=1),
                 "store_id": uuid.uuid4().hex,
-                "dim": dim,
-                "dtype": _DTYPE,
                 "embedder": None,
-                "generation": 1,
-                "rows": len(live),
-                "segments": [{"name": n, "rows": len(m.page_ids)} for n, m in zip(names, metas, strict=True)],
                 "converted_from": source,
             }
         )

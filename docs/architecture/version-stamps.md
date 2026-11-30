@@ -109,6 +109,7 @@ differently say so.
 
 | Constant | File | What a bump triggers | When to bump |
 |---|---|---|---|
+| `FORMAT_VERSION` | `core/persistence/vector_store/numpy_store.py` | Written into `.repowise/vectors/manifest.json`. A manifest with a higher format is refused as unreadable, and the fix offered is `repowise reindex` (or upgrading repowise) | The on-disk layout of the vector store changes: manifest fields, segment files or their encoding |
 | `MIN_SHOWN_ANALYZER_VERSION` | `core/analysis/history/delta.py` | A display floor, not a stamp on stored data: stored commit deltas written below it read as never scanned. Nothing recomputes | Raise it with an analyzer bump that changes what a finding means |
 | `CLIENT_IDENTITY_MAPPING_VERSION` | `core/agents/identity.py` | Recorded on savings events, so events attributed under different alias rules stay distinguishable | The announced-name alias rules change |
 | `CHANGE_REVIEW_CONTRACT_VERSION` | `core/analysis/change_review/models.py` | Marks a serialized change-review bundle the previous reader cannot read | A field is removed, renamed or changes meaning |
