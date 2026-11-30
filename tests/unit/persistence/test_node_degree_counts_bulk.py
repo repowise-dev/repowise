@@ -127,3 +127,30 @@ async def test_sql_index_store_degree_counts_protocol(async_session):
     )
     assert bulk["src/a.py"] == single == {"in_degree": 1, "out_degree": 2}
     assert bulk["src/b.py"] == {"in_degree": 1, "out_degree": 0}
+
+
+@pytest.mark.asyncio
+async def test_bulk_exclude_checks_each_node_once(async_session, monkeypatch):
+    import repowise.core.exclusion as exclusion
+
+    repo = await insert_repo(async_session)
+    await _seed_graph(async_session, repo.id)
+    spec = pathspec.PathSpec.from_lines("gitwildmatch", ["gen/"])
+
+    seen: list[str | None] = []
+    real_node_is_excluded = exclusion.node_is_excluded
+
+    def counting_node_is_excluded(node_id, s):
+        seen.append(node_id)
+        return real_node_is_excluded(node_id, s)
+
+    monkeypatch.setattr(exclusion, "node_is_excluded", counting_node_is_excluded)
+
+    await get_node_degree_counts_bulk(
+        async_session,
+        repo.id,
+        ["src/a.py", "src/b.py", "gen/out.py"],
+        exclude_spec=spec,
+    )
+    assert len(seen) == len(set(seen))
+    assert set(seen) == {"src/a.py", "src/b.py", "gen/out.py"}

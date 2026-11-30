@@ -449,14 +449,10 @@ async def batch_upsert_graph_node_membership(
         gate=UpsertGate(
             key_column=GraphNodeMembership.node_id,
             columns=_MEMBERSHIP_FIELDS,
-            item_values_fn=lambda kv: {
-                k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS
-            },
+            item_values_fn=lambda kv: {k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS},
             # Pruned keys are excluded: their rows are gone by the time the
             # upsert runs, and a snapshot never sends a key it just pruned.
-            prefetched={
-                row[0]: row[1:] for row in existing_rows if row[0] in current
-            },
+            prefetched={row[0]: row[1:] for row in existing_rows if row[0] in current},
         ),
         insert_fn=lambda kv: {
             "id": _new_uuid(),
@@ -1118,13 +1114,21 @@ async def get_node_degree_counts(
             if src == node_id:
                 counts["out_degree"] += 1
         return counts
-    in_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.target_node_id == node_id,
+    in_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.target_node_id == node_id,
+        )
     )
-    out_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.source_node_id == node_id,
+    out_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.source_node_id == node_id,
+        )
     )
     if edge_types:
         in_q = in_q.where(GraphEdge.edge_type.in_(edge_types))
@@ -1192,7 +1196,16 @@ async def _count_bulk_degrees_excluding(
     edge_types: list[str] | None,
     exclude_spec: Any,
 ) -> dict[str, dict[str, int]]:
-    from repowise.core.exclusion import edge_is_excluded
+    from repowise.core.exclusion import node_is_excluded
+
+    excluded_cache: dict[str, bool] = {}
+
+    def _is_excluded(node_id: str) -> bool:
+        cached = excluded_cache.get(node_id)
+        if cached is None:
+            cached = node_is_excluded(node_id, exclude_spec)
+            excluded_cache[node_id] = cached
+        return cached
 
     for column, key in (
         (GraphEdge.target_node_id, "in_degree"),
@@ -1205,13 +1218,9 @@ async def _count_bulk_degrees_excluding(
             )
             if edge_types:
                 q = q.where(GraphEdge.edge_type.in_(edge_types))
-            allowed = (
-                (src, dst)
-                for src, dst in (await session.execute(q)).all()
-                if not edge_is_excluded(src, dst, exclude_spec)
-            )
-            for src, dst in allowed:
-                counts[dst if key == "in_degree" else src][key] += 1
+            for src, dst in (await session.execute(q)).all():
+                if not (_is_excluded(src) or _is_excluded(dst)):
+                    counts[dst if key == "in_degree" else src][key] += 1
     return counts
 
 
