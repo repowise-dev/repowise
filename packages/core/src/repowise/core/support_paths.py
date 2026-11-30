@@ -26,10 +26,10 @@ __all__ = [
     "is_compound_example_dir",
     "is_config_path",
     "is_doc_or_config_path",
+    "is_example_app_dir",
     "is_example_path",
     "is_support_path",
     "is_test_or_example_path",
-    "segment_words",
 ]
 
 
@@ -78,9 +78,19 @@ _COMPOUND_EXAMPLE_HEADS = frozenset({"examples", "samples"})
 _SEGMENT_WORDS = re.compile(r"[-_.]+")
 
 
-def segment_words(segment: str) -> list[str]:
+def _segment_words(segment: str) -> list[str]:
     """A directory segment's lowercased words (``aeron-samples`` -> aeron, samples)."""
     return [word for word in _SEGMENT_WORDS.split(segment.lower()) if word]
+
+
+# Apps a test or a guide runs against the system (litestar's ``test_apps/``),
+# matched with any separator.
+_EXAMPLE_APP_DIRS = frozenset({"sample-app", "sample-apps", "test-app", "test-apps"})
+
+
+def is_example_app_dir(segment: str) -> bool:
+    """Whether a directory segment holds sample or test apps (``test_apps``)."""
+    return "-".join(_segment_words(segment)) in _EXAMPLE_APP_DIRS
 
 
 def is_compound_example_dir(segment: str) -> bool:
@@ -90,7 +100,7 @@ def is_compound_example_dir(segment: str) -> bool:
     samples, docs snippets or test data (``aeron-samples/``,
     ``continue/core/diff/test-examples/``), and no shipped code.
     """
-    words = segment_words(segment)
+    words = _segment_words(segment)
     return len(words) > 1 and words[-1] in _COMPOUND_EXAMPLE_HEADS
 
 
@@ -113,7 +123,10 @@ def is_example_path(path: str) -> bool:
     return (
         _is_root_benchmark(path)
         or _has_dir_token(path, EXAMPLE_DIR_TOKENS)
-        or any(is_compound_example_dir(s) for s in PurePosixPath(path).parts[:-1])
+        or any(
+            is_compound_example_dir(s) or is_example_app_dir(s)
+            for s in PurePosixPath(path).parts[:-1]
+        )
     )
 
 

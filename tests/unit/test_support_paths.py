@@ -31,6 +31,9 @@ from repowise.core.support_paths import (
         # A compound name whose head word is plural samples or examples.
         "aeron-samples/src/main/java/io/aeron/samples/BasicPublisher.java",
         "modules/spring_examples/App.java",
+        # Apps a test or a guide runs, with any separator.
+        "test_apps/openapi_test_app/main.py",
+        "packages/sample-app/src/main.ts",
     ],
 )
 def test_example_dirs_are_examples(path: str):
