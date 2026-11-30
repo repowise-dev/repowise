@@ -832,3 +832,107 @@ def test_fix_is_advisory_and_not_batchable():
     fix = assess_fix(_KIND, (_KIND,), "db", [{}], cross_function=False).fix
     assert (fix.strategy, fix.safety) == ("eager_load_relationship", "advisory")
     assert _KIND not in BATCHABLE_MARKERS
+
+
+# -- Django: how the per-row read queries, and one-row parents ------------------
+
+_DJANGO_ORDER_MODELS = """
+    # django
+    class Event(models.Model):
+        order = models.ForeignKey(Order, related_name="events")
+
+    class Order(models.Model):
+        pass
+    """
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        'o.events.filter(kind="x").first()',
+        'o.events.get(kind="x")',
+        'o.events.exclude(kind="x").count()',
+        'o.events.all().order_by("pk")',
+        # A keyword or attribute spelled like the row is not a read of the row.
+        "o.events.filter(o=other.o)",
+    ],
+)
+def test_django_refined_manager_read_says_prefetch_with_to_attr(tmp_path: Path, read: str):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f(other):
+            for o in Order.objects.all():
+                print({read})
+        """,
+    )
+    assert len(hits) == 1
+    subject, fix, _orm = hits[0].path
+    assert subject == "Order.events"
+    assert fix.startswith('prefetch_related(Prefetch("events", queryset=')
+    assert 'to_attr="<name>"' in fix and fix.endswith("then read that list in the loop")
+
+
+def test_django_manager_read_filtered_by_the_row_itself_no_hit(tmp_path: Path):
+    # Each row filters by its own value: no one eager load replaces the queries.
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        """
+        def f():
+            for o in Order.objects.all():
+                print(o.events.filter(created__gte=o.created).count())
+        """,
+    )
+    assert hits == []
+
+
+@pytest.mark.parametrize("piece", [":1", "0:1", "0 : 1"])
+def test_django_one_row_slice_no_hit(tmp_path: Path, piece: str):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        f"""
+        def f():
+            for i in Issue.objects.all()[{piece}]:
+                print(i.project.name)
+        """,
+    )
+    assert hits == []
+
+
+def test_django_slice_of_many_rows_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.all()[:20]:
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        # The parent is one row from ``get``: its related rows are one query.
+        "order = Order.objects.get(pk=1)\n    for e in order.events.all():\n        print(e.order.id)",
+        # A page of a paginator is not typed to the model.
+        "for o in Paginator(Order.objects.all(), 10).page(2):\n        print(o.events.count())",
+    ],
+    ids=["parent_from_get", "paginate"],
+)
+def test_django_untyped_parent_no_hit(tmp_path: Path, loop: str):
+    hits = _hits(tmp_path, _DJANGO_ORDER_MODELS, f"def f():\n    {loop}\n")
+    assert hits == []

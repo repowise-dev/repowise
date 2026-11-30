@@ -65,6 +65,9 @@ _DJANGO_CHAIN_METHODS = frozenset(
         "select_for_update",
     }
 )
+# Manager calls that run a query of their own: ``prefetch_related("rel")`` fills a
+# cache they do not read, a ``Prefetch`` with that query and a ``to_attr`` does.
+_DJANGO_REFINERS = frozenset({"filter", "exclude", "get", "order_by"})
 _DJANGO_WRITE_METHODS = frozenset(
     {
         "add", "remove", "set", "clear", "create", "get_or_create", "update_or_create",
@@ -316,6 +319,8 @@ def _match_slice_producer(
     value = expr.child_by_field_name("value")
     if piece is None or piece.type != "slice" or value is None:
         return None
+    if "".join((_node_text(piece) or "").split()) in (":1", "0:1"):
+        return None  # one row: a lazy read on it runs once
     return _match_producer(value, fn, index, self_name, self_value)
 
 
@@ -610,6 +615,42 @@ def _writes_through_manager(node: Node) -> bool:
     return False
 
 
+def _manager_query(node: Node, target: str) -> str | None:
+    """How a Django manager read (``row.rel...``) queries: ``None`` when a plain
+    ``prefetch_related`` cache serves it, ``"refined"`` for a :data:`_DJANGO_REFINERS`
+    call, ``"per_row"`` when that call's arguments read the row itself, which no
+    one prefetch query can match."""
+    found: str | None = None
+    cur = node
+    while cur.parent is not None and cur.parent.type == "attribute":
+        parent = cur.parent
+        call = parent.parent
+        if parent.child_by_field_name("object") != cur or call is None or call.type != "call":
+            break
+        if field_text(parent, "attribute") in _DJANGO_REFINERS:
+            args = call.child_by_field_name("arguments")
+            if args is not None and _reads_name(args, target):
+                return "per_row"
+            found = "refined"
+        cur = call
+    return found
+
+
+def _reads_name(node: Node, name: str) -> bool:
+    """Whether *node* reads the variable *name*: a keyword's name (``order=``) or an
+    attribute's (``x.order``) is not a read of it."""
+    for n in walk(node, _SCOPES):
+        if ident(n) != name or n.parent is None:
+            continue
+        parent = n.parent
+        if parent.type == "keyword_argument" and parent.child_by_field_name("name") == n:
+            continue
+        if parent.type == "attribute" and parent.child_by_field_name("attribute") == n:
+            continue
+        return True
+    return False
+
+
 def _is_lazy_access(
     node: Node,
     target: str,
@@ -654,12 +695,17 @@ def _find_access(
     return (best[0], best[1]) if best is not None else None
 
 
-def _fix_text(model: str, attr: str, relation: Relation) -> tuple[str, str]:
+def _fix_text(model: str, attr: str, relation: Relation, refined: bool) -> tuple[str, str]:
     subject = f"{model}.{attr}"
     if relation.orm == "sqlalchemy":
         return subject, f"selectinload({subject})"
     if relation.kind == "object":
         return subject, f'select_related("{attr}")'
+    if refined:
+        return subject, (
+            f'prefetch_related(Prefetch("{attr}", queryset=<the query in the loop>, '
+            'to_attr="<name>")), then read that list in the loop'
+        )
     return subject, f'prefetch_related("{attr}")'
 
 
@@ -720,7 +766,11 @@ def _loop_hit(
         return None
     node, attr = access
     relation = relations[attr]
-    subject, fix = _fix_text(model, attr, relation)
+    manager = relation.orm == "django" and relation.kind == "collection"
+    query = _manager_query(node, target) if manager else None
+    if query == "per_row":
+        return None  # each row filters by itself: no one eager load replaces it
+    subject, fix = _fix_text(model, attr, relation, query == "refined")
     loop_facts = _loop_facts(loop, scan) if is_for else None
     return PerfHit(
         _KIND,
