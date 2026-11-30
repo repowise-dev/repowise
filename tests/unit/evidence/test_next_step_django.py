@@ -86,9 +86,15 @@ def test_a_filtered_per_row_read_says_prefetch_with_to_attr() -> None:
         'prefetch_related(Prefetch("lines", queryset=<the query in the loop>, '
         'to_attr="<name>")), then read that list in the loop'
     )
-    step = next_step(_row([ITER]), "python", [_lazy("Order.lines", fix)])
+    step = next_step(_row([ITER, REVERSE]), "python", [_lazy("Order.lines", fix)])
     assert step is not None
     assert "add prefetch_related(Prefetch(" in step.next and "to_attr=" in step.next
+
+
+def test_a_queryset_evaluation_alone_never_says_prefetch() -> None:
+    # The time may be the rows' own query: a collection read needs a manager frame.
+    step = next_step(_row([ITER]), "python", [_lazy("Order.lines", 'prefetch_related("lines")')])
+    assert step is not None and "N+1" not in step.next
 
 
 def test_a_lone_foreign_key_read_with_no_loop_stays_silent() -> None:

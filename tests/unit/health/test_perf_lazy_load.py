@@ -850,7 +850,6 @@ _DJANGO_ORDER_MODELS = """
     "read",
     [
         'o.events.filter(kind="x").first()',
-        'o.events.get(kind="x")',
         'o.events.exclude(kind="x").count()',
         'o.events.all().order_by("pk")',
         # A keyword or attribute spelled like the row is not a read of the row.
@@ -936,3 +935,131 @@ def test_django_slice_of_many_rows_still_hits(tmp_path: Path):
 def test_django_untyped_parent_no_hit(tmp_path: Path, loop: str):
     hits = _hits(tmp_path, _DJANGO_ORDER_MODELS, f"def f():\n    {loop}\n")
     assert hits == []
+
+
+def test_django_get_per_row_says_take_the_row_from_the_list(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        """
+        def f():
+            for o in Order.objects.all():
+                print(o.events.get(kind="x"))
+        """,
+    )
+    assert len(hits) == 1
+    fix = hits[0].path[1]
+    assert "queryset=<a filter with the get() arguments>" in fix
+    assert fix.endswith("then take the row from that list in the loop")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # An alias of the row's value is still the row.
+        "cutoff = o.created\n        print(o.events.filter(created__gte=cutoff).count())",
+        # No prefetch serves values rows or iterator().
+        'print(list(o.events.filter(kind="x").values("id")))',
+        "print(list(o.events.values_list(\"id\")))",
+        "print(list(o.events.iterator()))",
+    ],
+    ids=["alias", "values", "values_list", "manager_iterator"],
+)
+def test_django_manager_read_no_prefetch_serves_no_hit(tmp_path: Path, body: str):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f():
+            for o in Order.objects.all():
+                {body}
+        """,
+    )
+    assert hits == []
+
+
+@pytest.mark.parametrize(
+    "producer",
+    [
+        "Issue.objects.all()[4:5]",
+        "Issue.objects.filter(pk=pk)",
+        "Issue.objects.filter(id=pk)",
+        "Issue.objects.filter(pk__exact=pk)",
+        'Issue.objects.only("title")',
+        'Issue.objects.defer("title")',
+    ],
+)
+def test_django_one_row_or_unsafe_parent_no_hit(tmp_path: Path, producer: str):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        f"""
+        def f(pk):
+            for i in {producer}:
+                print(i.project.name)
+        """,
+    )
+    assert hits == []
+
+
+def test_django_iterator_with_chunk_size_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.all().iterator(chunk_size=500):
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    ("producer", "read", "hit"),
+    [
+        # select_related works with iterator(); prefetch_related needs a chunk_size.
+        ("Order.objects.iterator()", "o.events.count()", False),
+        ("Order.objects.iterator(chunk_size=500)", "o.events.count()", True),
+        # A deferred column does not stop a prefetch of the rows' reverse key.
+        ('Order.objects.only("id")', "o.events.count()", True),
+    ],
+)
+def test_django_unsafe_parent_depends_on_the_eager_load(
+    tmp_path: Path, producer: str, read: str, hit: bool
+):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f():
+            for o in {producer}:
+                print({read})
+        """,
+    )
+    assert bool(hits) is hit
+
+
+def test_django_foreign_key_read_on_iterator_rows_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.filter(open=True).iterator():
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1

@@ -49,7 +49,7 @@ that holds most of its time. A Django read says "per row (N+1)" when a
 rows (a queryset, never ``get``, ``first`` or a one-row slice) and the measured
 database time agrees with its access kind: a forward foreign key or one-to-one
 read (``ForwardManyToOneDescriptor.__get__``) for ``select_related``, a related
-manager or queryset evaluation for ``prefetch_related``; the step names the
+manager frame for ``prefetch_related``; the step names the
 finding's eager load. Those descriptor and manager frames count as database
 only then, so a lone ``obj.fk`` read stays silent. A static finding on the
 function itself becomes the "why" only when its boundary agrees with the
@@ -1110,17 +1110,10 @@ def _lazy_rows(
 ) -> Mapping[str, Any] | None:
     """A Django ``lazy_load_in_loop`` finding on the function whose access kind
     the measured database callees agree with: a forward or one-to-one read for
-    ``select_related``; a related manager or a queryset evaluation for
-    ``prefetch_related``. The finding typed the loop over model rows, so the
-    read repeats per row."""
-    kinds = set()
-    for c in group:
-        name = str(c.get("name") or "")
-        kind = _django_related(name)
-        if kind is None and _receiver(name) == "QuerySet" and _last(name) in _DJANGO_EVALUATE:
-            kind = "collection"
-        if kind is not None:
-            kinds.add(kind)
+    ``select_related``; a related manager's frame for ``prefetch_related`` (a
+    bare queryset evaluation may be the rows' own query). The finding typed the
+    loop over model rows, so the read repeats per row."""
+    kinds = {_django_related(str(c.get("name") or "")) for c in group}
     for finding in own_static:
         if not _django_lazy(finding):
             continue

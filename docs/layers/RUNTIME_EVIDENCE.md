@@ -776,7 +776,7 @@ is counted there as `unplaced`.
   driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
-  manager or queryset evaluation for `prefetch_related`): the step then names
+  manager frame for `prefetch_related`): the step then names
   that eager load; a lone foreign key read with no such loop stays silent. A
   static finding on the function itself becomes the `why` when its boundary
   agrees with the callee. In Python, a value built as a `setdefault`
