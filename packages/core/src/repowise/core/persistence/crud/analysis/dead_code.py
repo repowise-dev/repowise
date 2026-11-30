@@ -16,11 +16,13 @@ from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     is_safe,
     serve_findings,
+    split_production,
     tier_of,
 )
 from repowise.core.analysis.finding_registry import excluded_types
+from repowise.core.analysis.health.rows import field
 
-from ...models import DeadCodeFinding, _new_uuid
+from ...models import DeadCodeFinding, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
 from .shown import gated_counts, shown, ungated
@@ -311,6 +313,39 @@ async def update_dead_code_status(
     return finding
 
 
+async def finding_origins(
+    session: AsyncSession, repository_id: str, findings: Sequence[Any]
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`.
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: it is production when any file stored under
+    it is, else the origin most of its files share (tokio's ``stress-test``
+    holds one docs example), else its path's.
+    """
+    from collections import Counter
+
+    from repowise.core.code_origin import path_origin
+    from repowise.core.evidence.ingest import load_origins
+
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = await load_origins(session, repository_id, files) if files else {}
+    # One read per zombie package; a repository has a handful at most.
+    for folder in {field(f, "file_path") for f in findings} - files:
+        rows = await session.execute(
+            select(HealthFileMetric.code_origin).where(
+                HealthFileMetric.repository_id == repository_id,
+                HealthFileMetric.file_path.startswith(folder.rstrip("/") + "/", autoescape=True),
+            )
+        )
+        held = Counter(origin for (origin,) in rows if origin)
+        if "production" in held or not held:
+            origins[folder] = "production" if held else path_origin(folder)
+        else:
+            origins[folder] = held.most_common(1)[0][0]
+    return origins
+
+
 async def get_dead_code_summary(
     session: AsyncSession,
     repository_id: str,
@@ -319,7 +354,9 @@ async def get_dead_code_summary(
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
 ) -> dict:
-    """Return aggregate dead code statistics over the findings a surface shows.
+    """Return aggregate dead code statistics over the findings a surface shows:
+    production code only, with the rest counted by origin in
+    ``outside_production``.
 
     ``gated`` counts the open findings a language gate held back, by language.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
@@ -341,7 +378,10 @@ async def get_dead_code_summary(
             ),
         )
     )
-    findings = serve_findings(list(result.scalars().all()), lookup, alias)
+    served = serve_findings(list(result.scalars().all()), lookup, alias)
+    findings, outside_production = split_production(
+        served, await finding_origins(session, repository_id, served)
+    )
     gated = await gated_counts(
         session,
         "dead_code",
@@ -376,4 +416,5 @@ async def get_dead_code_summary(
         "total_lines": total_lines,
         "by_kind": by_kind,
         "gated": gated,
+        "outside_production": outside_production,
     }
