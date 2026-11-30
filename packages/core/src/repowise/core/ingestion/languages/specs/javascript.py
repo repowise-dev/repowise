@@ -14,6 +14,8 @@ SPEC = LanguageSpec(
     scm_file="javascript.scm",
     heritage_node_types=frozenset({"class_declaration"}),
     entry_point_patterns=("index.js", "main.js", "app.js", "server.js"),
+    # A bundler's ``entry.js``, as for TypeScript.
+    entry_flag_stems=("entry",),
     manifest_files=("package.json",),
     lock_files=NODE_LOCK_FILES,
     generated_suffixes=("_pb.js",),
