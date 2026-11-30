@@ -502,26 +502,36 @@ def cmake_published(facts: BuildFacts) -> dict[str, str | None]:
             hidden.add(rel_dir)
         commands = _scan_commands(text)
         if any(c.name in ("add_library", "add_executable") for c in commands):
-            libraries[rel_dir] = []
-        for command in commands:
-            args = command.args
-            if not args:
-                continue
-            if command.name == "add_library":
-                # ``add_library(x ALIAS y)`` and ``add_library(x SHARED IMPORTED)`` build nothing.
-                if not {"ALIAS", "IMPORTED"} & {a.upper() for a in args[1:3]}:
-                    libraries[rel_dir].append(args[0])
-            elif command.name == "install" and args[0].upper() == "TARGETS":
-                for arg in args[1:]:
-                    if arg in _CMAKE_INSTALL_KEYWORDS:
-                        break
-                    installed.add(arg)
+            libraries[rel_dir] = _built_libraries(commands)
+        installed.update(_installed_targets(commands))
     return {
         rel_dir: None
         if hidden.intersection(_self_and_parents(rel_dir))
         else next((name for name in names if name in installed), None)
         for rel_dir, names in libraries.items()
     }
+
+
+def _built_libraries(commands: list[Any]) -> list[str]:
+    """The libraries ``add_library`` builds; an ``ALIAS`` or ``IMPORTED`` one builds nothing."""
+    return [
+        c.args[0]
+        for c in commands
+        if c.name == "add_library"
+        and c.args
+        and not {"ALIAS", "IMPORTED"} & {a.upper() for a in c.args[1:3]}
+    ]
+
+
+def _installed_targets(commands: list[Any]) -> Iterator[str]:
+    """The target names each ``install(TARGETS a b ...)`` lists."""
+    for c in commands:
+        if c.name != "install" or not c.args or c.args[0].upper() != "TARGETS":
+            continue
+        for arg in c.args[1:]:
+            if arg in _CMAKE_INSTALL_KEYWORDS:
+                break
+            yield arg
 
 
 #: Language -> reader of the build files that declare a published package.
