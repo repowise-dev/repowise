@@ -17,7 +17,8 @@ break ties. It is deliberately free of any DB/graph/LLM dependency so the
 ordering can be unit-tested directly.
 
 Every orientation surface also passes its list through
-:func:`orientation_entry_points_view`, which sets build and CI tooling aside.
+:func:`orientation_entry_points_view`, which sets build and CI tooling and
+code outside production (test apps, samples) aside.
 
 Three callable shapes, one rule: :func:`orientation_entry_points` for a
 ``RepoStructure``, :func:`rank_entry_point_paths` for bare paths, and
@@ -43,6 +44,7 @@ from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.code_origin import path_origin
 from repowise.core.entry_candidacy import (
     GLUE_STEMS,
     conventional_entry_stems,
@@ -209,12 +211,19 @@ _TOOLING_DIRS = frozenset({"scripts", "docker"})
 
 
 def orientation_entry_points_view(paths: Iterable[str]) -> list[str]:
-    """*paths* without build and CI tooling (``scripts/``, ``docker/``), order kept.
+    """*paths* in production code, without build and CI tooling (``scripts/``,
+    ``docker/``), order kept.
 
     A lint or gate script is a real entry point, so candidacy and dead code keep
-    it, but it is not where a reader enters the system. When tooling is all
-    there is, the list is returned whole rather than emptied.
+    it, but it is not where a reader enters the system. Nor is code whose origin
+    is not production: an app a test boots (litestar's ``test_apps/``), a sample
+    (``aeron-samples/``) or a docs snippet. When nothing else is left, the list
+    is returned whole rather than emptied.
     """
     paths = list(paths)
-    runtime = [p for p in paths if not _TOOLING_DIRS & set(p.lower().split("/")[:-1])]
+    runtime = [
+        p
+        for p in paths
+        if not _TOOLING_DIRS & set(p.lower().split("/")[:-1]) and path_origin(p) == "production"
+    ]
     return runtime or paths
