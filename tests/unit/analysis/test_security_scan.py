@@ -494,14 +494,15 @@ class TestScanFile:
         assert not any(f["kind"] == "private_key_pem" for f in findings)
 
     def test_vendor_key_shapes_are_gated_by_credential_value_rules(self) -> None:
-        """#2121's value gate must apply to the new vendor kinds too: a
-        low-severity path downgrades severity, same as the keyword kinds."""
+        """#2121's value gate must apply to the new vendor kinds too. A
+        provider key format keeps its severity under a test path, unlike the
+        keyword kinds."""
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         source = 'AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n'  # pragma: allowlist secret
         findings = asyncio.run(scanner.scan_file("tests/fixtures/keys.py", source, symbols=[]))
         hits = [f for f in findings if f["kind"] == "aws_access_key"]
         assert len(hits) == 1
-        assert hits[0]["severity"] == "low"
+        assert hits[0]["severity"] == "high"
 
     def test_single_line_subprocess_shell_true_is_flagged(self) -> None:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
@@ -2025,20 +2026,25 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         found = self._gradle(tmp_path, "$rootDir/tools/fallback.jks")
         assert found == [("hardcoded_password", "high")] * 2
 
-    def test_a_secret_in_a_sample_or_docs_page_is_low(self) -> None:
-        """A sample or a docs page shows the reader a demo value: listed, never a leak to rotate."""
+    def test_a_password_in_a_sample_is_low_but_a_vendor_key_there_stays_high(self) -> None:
+        """A sample's ``password = ...`` shows the reader how to log in; a real key still leaks."""
         source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
         for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
             assert self._found(path, source) == [
                 ("hardcoded_password", "low"),
-                ("aws_access_key", "low"),
+                ("aws_access_key", "high"),
             ]
         assert self._found("src/app.py", source) == [
             ("hardcoded_password", "high"),
             ("aws_access_key", "high"),
         ]
+
+    def test_a_keyword_secret_in_a_sample_or_docs_page_is_low(self) -> None:
+        """A keyword's value is a heuristic match: in a sample or docs it is a demo one."""
         line = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("samples/demo/app.py", line) == [("hardcoded_secret", "low")]
         assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
+        assert self._found("src/app.py", line) == [("hardcoded_secret", "high")]
 
     def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
         """A project's own README is production docs: a key pasted there is a leak."""
@@ -2057,9 +2063,12 @@ class TestNoAlarmOnCodeThatDoesNotShip:
             ("hardcoded_password", "low")
         ]
 
-    def test_a_secret_in_testdata_is_low(self) -> None:
-        source = f'var k = "{self.KEY}"\n'
-        assert self._found("pkg/testdata/creds.go", source) == [("aws_access_key", "low")]
+    def test_a_keyword_secret_in_testdata_is_low_but_a_vendor_key_stays_high(self) -> None:
+        source = f'var k = "{self.KEY}"\nvar apiKey = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("pkg/testdata/creds.go", source) == [
+            ("aws_access_key", "high"),
+            ("hardcoded_secret", "low"),
+        ]
 
     def test_slack_prefix_inside_a_document_id_is_not_a_token(self) -> None:
         url = "https://docs.google.com/document/d/1W7KCxOxP-1Fy5EyF2lbJGE2WuKmu5v0suYqoHas1jRM"

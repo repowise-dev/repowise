@@ -45,10 +45,13 @@ at `GET /api/repos/{repo_id}/security`.
 severities. Severity is fixed per kind, with one exception: a finding in test
 material, or under a directory named `test`, `tests`, `__tests__`, `__test__`,
 `fixtures`, `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`,
-`example` or `examples`, is recorded at `low`, and so is any finding in a docs
-page or sample (a value written to show the reader is a demo one). A non-secret
-finding in a script, tool, benchmark or migration is `low` too; a secret there
-keeps its severity. A Gradle signing block's password is `low` when its `storeFile`
+`example` or `examples`, or in a docs page or sample, is recorded at `low`.
+For secrets this covers only the heuristic kinds (`hardcoded_password`,
+`hardcoded_secret`, `git_url_credentials`, `private_key_pem`), whose values
+there are demo ones; a provider key format (`aws_access_key`, `github_token`,
+`stripe_key` and the other vendor shapes) keeps its severity wherever it sits.
+A non-secret finding in a script, tool, benchmark or migration is `low` too; a
+secret there keeps its severity. A Gradle signing block's password is `low` when its `storeFile`
 is a keystore committed to the repository (on disk and not gitignored): the
 keystore is public, so the password guards nothing. Test, docs and sample material is decided by the
 file's code origin, so an Apex `@IsTest` class counts wherever it sits. Nothing is scored or ranked. `security_sensitive_symbol` is

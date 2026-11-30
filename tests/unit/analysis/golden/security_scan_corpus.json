@@ -186,7 +186,7 @@
       "findings": [
         {
           "kind": "aws_access_key",
-          "severity": "low",
+          "severity": "high",
           "snippet": "KEY = \"AKIA****\"",
           "line": 1
         }
@@ -586,7 +586,7 @@
       "findings": [
         {
           "kind": "github_token",
-          "severity": "low",
+          "severity": "high",
           "snippet": "key ghp_****",
           "line": 2
         }

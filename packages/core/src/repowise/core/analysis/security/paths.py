@@ -66,13 +66,24 @@ def _holds_no_written_code(file_path: str, origin: str) -> bool:
     return origin in _MACHINE_ORIGINS or is_declaration_file(file_path)
 
 
-def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
-    """Test and fixture material never carries a shipped sink, whatever the kind.
+# Secrets found by a heuristic: a keyword's value, a URL's userinfo, a PEM block.
+# In tests, docs and samples these are demo values. Every other secret kind is a
+# provider's own key format (AWS, GitHub, Stripe...), real wherever it sits.
+_HEURISTIC_SECRET_KINDS = frozenset(
+    {"hardcoded_password", "hardcoded_secret", "git_url_credentials", "private_key_pem"}
+)
 
-    Nor do scripts, tools or a data folder's code, though a secret there still
-    leaks. Docs and samples are low material themselves (``_is_low_severity_path``).
+
+def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
+    """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
+
+    Nor do scripts, tools or a data folder's code carry a shipped sink, though
+    a secret there still leaks. A provider key format keeps its severity in
+    every origin.
     """
-    return is_low_sev_file or (origin in _NON_SHIPPING_ORIGINS and kind not in SECRET_KINDS)
+    if kind in SECRET_KINDS:
+        return is_low_sev_file and kind in _HEURISTIC_SECRET_KINDS
+    return is_low_sev_file or origin in _NON_SHIPPING_ORIGINS
 
 
 # Compiled languages with no ``eval`` and no JavaScript of their own. An
