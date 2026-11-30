@@ -439,6 +439,39 @@ def _empty_manifest(*, generation: int) -> dict[str, Any]:
     }
 
 
+def _build_view(
+    ordered: list[_Segment], live: dict[str, tuple[int, int]], dim: int
+) -> tuple[list[str], list[tuple[_Segment, int]], np.ndarray, np.ndarray]:
+    """``(ids, refs, matrix, inverse norms)`` for the live rows of *ordered*.
+
+    Releases each segment's vectors once they are copied into the matrix, so
+    a reader holds them once.
+    """
+    import numpy as np
+
+    ids = list(live)
+    refs = [(ordered[si], row) for si, row in live.values()]
+    if len(ordered) == 1 and len(live) == len(ordered[0].meta.page_ids):
+        # One segment, every row live and in order (a converted or merged
+        # store): search it in place instead of copying it.
+        matrix = ordered[0].vectors
+    else:
+        matrix = np.empty((len(live), dim), dtype=np.float32)
+        by_segment: dict[int, tuple[list[int], list[int]]] = {}
+        for out_row, (si, row) in enumerate(live.values()):
+            dst, src = by_segment.setdefault(si, ([], []))
+            dst.append(out_row)
+            src.append(row)
+        for si, (dst, src) in by_segment.items():
+            matrix[dst] = ordered[si].vectors[src]
+    for seg in ordered:
+        seg.vectors = None
+    norms = np.linalg.norm(matrix, axis=1)
+    with np.errstate(divide="ignore"):
+        inv = np.where(norms > 0, 1.0 / norms, 0.0).astype(np.float32)
+    return ids, refs, matrix, inv
+
+
 def _version(manifest: dict[str, Any]) -> tuple[str, int]:
     """What a reader compares to know whether its loaded view is current."""
     return (str(manifest.get("store_id") or ""), int(manifest.get("generation") or 0))
@@ -658,72 +691,41 @@ class NumpyVectorStore(VectorStore):
                 self._manifest_key = key
                 return
 
-    def _load_view(self, manifest: dict[str, Any]) -> None:
-        import numpy as np
+    def _load_segment(self, name: str, cached: _Segment | None, dim: int) -> _Segment:
+        try:
+            if cached is None:
+                return _read_segment(self._dir, _read_segment_meta(self._dir, name), dim)
+            # Metadata and snippets are reused; the vectors were let go.
+            return _Segment(
+                cached.meta, _read_vectors(self._dir, cached.meta, dim), cached.snippets
+            )
+        except (FileNotFoundError, VectorStoreUnreadableError):
+            raise
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise VectorStoreUnreadableError(
+                f"segment {name} in {self._dir} could not be read: {exc}"
+            ) from exc
 
+    def _load_view(self, manifest: dict[str, Any]) -> None:
         dim = manifest.get("dim")
         names = [str(s["name"]) for s in manifest["segments"]]
         if names and not (isinstance(dim, int) and dim > 0):
             raise VectorStoreUnreadableError(f"{self._dir} manifest records no vector width")
         # Segment names restart when the directory is deleted and rebuilt; the
         # store id tells a cached segment from a new one with the same name.
-        cache = self._segments if _version(manifest)[0] == (self._generation or ("",))[0] else {}
-        segments: dict[str, _Segment] = {}
-        for name in names:
-            cached = cache.get(name)
-            try:
-                if cached is None:
-                    seg = _read_segment(self._dir, _read_segment_meta(self._dir, name), dim)
-                else:
-                    # Metadata and snippets are reused; the vectors were let go.
-                    seg = _Segment(
-                        cached.meta, _read_vectors(self._dir, cached.meta, dim), cached.snippets
-                    )
-            except (FileNotFoundError, VectorStoreUnreadableError):
-                raise
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise VectorStoreUnreadableError(
-                    f"segment {name} in {self._dir} could not be read: {exc}"
-                ) from exc
-            segments[name] = seg
+        same_store = _version(manifest)[0] == (self._generation or ("",))[0]
+        cache = self._segments if same_store else {}
+        segments = {name: self._load_segment(name, cache.get(name), dim) for name in names}
         ordered = [segments[n] for n in names]
         live = _live_rows([s.meta for s in ordered])
         self._segments = segments
         self._generation = _version(manifest)
-        if not live:
-            with self._state_lock:
-                self._clear_view()
-            return
-        if len(ordered) == 1 and len(live) == len(ordered[0].meta.page_ids):
-            # One segment, every row live and in order (a converted or merged
-            # store): search it in place rather than copy it.
-            matrix = ordered[0].vectors
-        else:
-            matrix = np.empty((len(live), dim), dtype=np.float32)
-        ids: list[str] = []
-        refs: list[tuple[_Segment, int]] = []
-        by_segment: dict[int, tuple[list[int], list[int]]] = {}
-        for out_row, (page_id, (si, row)) in enumerate(live.items()):
-            ids.append(page_id)
-            refs.append((ordered[si], row))
-            dst, src = by_segment.setdefault(si, ([], []))
-            dst.append(out_row)
-            src.append(row)
-        if matrix is not ordered[0].vectors:
-            for si, (dst, src) in by_segment.items():
-                matrix[dst] = ordered[si].vectors[src]
-        for seg in ordered:
-            seg.vectors = None
-        norms = np.linalg.norm(matrix, axis=1)
-        with np.errstate(divide="ignore"):
-            inv = np.where(norms > 0, 1.0 / norms, 0.0).astype(np.float32)
+        view = _build_view(ordered, live, dim) if live else None
         with self._state_lock:
             self._clear_view()
-            self._dim = dim
-            self._ids = ids
-            self._refs = refs
-            self._matrix = matrix
-            self._inv_norms = inv
+            if view is not None:
+                self._dim = dim
+                self._ids, self._refs, self._matrix, self._inv_norms = view
 
     async def open(self) -> None:
         """Load the store now (and convert a LanceDB store once), off the loop."""
@@ -974,44 +976,12 @@ class NumpyVectorStore(VectorStore):
         ):
             return  # nothing stored, so nothing to delete: create no store for it
         with _writer_lock(self._dir):
-            if self._manifest_stat() is None and self._convert_legacy and legacy_store_present(
-                self._dir
-            ):
-                self._convert_locked()
-            manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
-            if manifest.get("store_id") != self._metas_store_id:
-                # Segment names restart in a rebuilt directory.
-                self._metas.clear()
-                self._metas_store_id = manifest.get("store_id")
+            manifest = self._manifest_for_write()
             names = [str(s["name"]) for s in manifest["segments"]]
             dim = manifest.get("dim") if names else None
             identity = manifest.get("embedder") if names else None
-            current_identity = embedder_identity(self._embedder)
-
             if rows:
-                width = self._write_width(rows, dim)
-                if dim is not None and dim != width:
-                    logger.warning(
-                        "vector_store_rebuilt path=%s old=%s/%s new=%s/%s",
-                        self._dir,
-                        dim,
-                        identity,
-                        width,
-                        current_identity,
-                    )
-                    names = []
-                    identity = None
-                dim = width
-                # The manifest names the model of the latest write. A store
-                # written by another model of the same width is kept, not
-                # dropped: one scoped write (a serve job, a doctor repair) must
-                # not take every other page out of search. The changed name
-                # makes holds_current_vectors false for the old model, so its
-                # next generation embeds pages again instead of reusing vectors
-                # from a model they cannot be compared with.
-                if current_identity is not None:
-                    identity = current_identity
-
+                names, dim, identity = self._plan_upsert(rows, names, dim, identity)
             metas = [self._meta(n) for n in names]
             live = _live_rows(metas)
             effective_deletes = [p for p in dict.fromkeys(deletes) if p in live]
@@ -1042,6 +1012,45 @@ class NumpyVectorStore(VectorStore):
             )
             _fsync_dir(self._dir)
             self._sweep_after_commit(set(names))
+
+    def _manifest_for_write(self) -> dict[str, Any]:
+        """The current manifest, converting a LanceDB store first. Under the lock."""
+        if (
+            self._manifest_stat() is None
+            and self._convert_legacy
+            and legacy_store_present(self._dir)
+        ):
+            self._convert_locked()
+        manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
+        if manifest.get("store_id") != self._metas_store_id:
+            # Segment names restart in a rebuilt directory.
+            self._metas.clear()
+            self._metas_store_id = manifest.get("store_id")
+        return manifest
+
+    def _plan_upsert(
+        self, rows: list[_Row], names: list[str], dim: int | None, identity: str | None
+    ) -> tuple[list[str], int, str | None]:
+        """``(segments to keep, width, embedder)`` for writing *rows*."""
+        current = embedder_identity(self._embedder)
+        width = self._write_width(rows, dim)
+        if dim is not None and dim != width:
+            logger.warning(
+                "vector_store_rebuilt path=%s old=%s/%s new=%s/%s",
+                self._dir,
+                dim,
+                identity,
+                width,
+                current,
+            )
+            names, identity = [], None
+        # The manifest names the model of the latest write. A store written by
+        # another model of the same width is kept, not dropped: one scoped
+        # write (a serve job, a doctor repair) must not take every other page
+        # out of search. The changed name makes holds_current_vectors false for
+        # the old model, so its next generation embeds pages again instead of
+        # reusing vectors from a model they cannot be compared with.
+        return names, width, current if current is not None else identity
 
     def _write_width(self, rows: list[_Row], dim: int | None) -> int:
         """The width *rows* write, refusing mock vectors over a real store."""
