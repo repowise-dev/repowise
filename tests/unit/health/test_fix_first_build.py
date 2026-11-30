@@ -7,7 +7,6 @@ import copy
 import pytest
 
 from repowise.core.analysis.health.fix_first import FIX_EXCLUSIONS, build_fix_first
-from repowise.core.analysis.health.refactoring.recipe import ELSEWHERE_NOTE
 from tests.unit.health.fix_first_rows import (
     FINDINGS,
     METRICS,
@@ -483,55 +482,36 @@ def _anchored_plans(anchors: dict, staged: bool = False) -> list:
     return plans
 
 
-def test_an_anchored_step_quotes_the_text_its_span_starts_and_ends_with() -> None:
-    anchors = {"first": "    total = 0", "last": "    return total", "unique_in": "file"}
+def test_an_anchored_step_names_its_lines_not_the_source_text() -> None:
+    # Anchors hold raw, indented, possibly multi-line source: the one-line step
+    # names the span by its lines and leaves the anchors on the plan.
+    anchors = {"first": "    total = 0\n    n = 1", "last": "    return total", "unique_in": "file"}
     core = next(i for i in _build(plans=_anchored_plans(anchors)).items if i.kind == "refactor")
     step = core.action.steps[0]
-    assert step.text == (
-        "Extract run from `    total = 0` to `    return total` into sum_rows(rows, limit) -> total"
-    )
-    # The line stays as a hint; the anchors replace the line range in the text.
-    assert step.line == 20 and "lines 20-35" not in step.text
+    assert step.text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
+    assert step.line == 20
 
 
-def test_a_staged_anchored_step_quotes_its_first_stage_with_the_helper_brief() -> None:
+def test_a_staged_anchored_step_names_its_lines_with_the_helper_brief() -> None:
     plans = _anchored_plans({"first": "a = 1", "last": "b = `x`", "unique_in": "file"}, staged=True)
     plans[0]["plan"]["new_symbol"] = {"signature_text": "def sum_rows(rows, limit):"}
     core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    # A backtick inside an anchor widens its fence; the text keeps the helper's brief
-    # because a surface that shows only the text has no header beside it.
+    # The text keeps the helper's brief: a surface that shows only the text has
+    # no header beside it.
     assert core.action.steps[0].text == (
-        "Stage 1 of 3: Extract run from `a = 1` to `` b = `x` `` into "
+        "Stage 1 of 3: Extract lines 20-35 of run into "
         "sum_rows(rows, limit) -> total (CCN 44 -> 9 after all 3)"
     )
     assert core.action.steps[0].signature == "def sum_rows(rows, limit):"
 
 
-def test_an_anchor_unique_only_in_its_function_says_so() -> None:
+def test_a_borrowed_anchored_step_names_its_lines() -> None:
     anchors = {"first": "x = 1\n    y = 2", "last": "return y", "unique_in": "function"}
     plans = _anchored_plans(anchors)
     _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
-    # A finding with no plan of its own borrows the span with its anchors.
-    assert lone.action.steps[0].text == (
-        "Extract run from `x = 1\n    y = 2` to `return y` into sum_rows(rows, limit) -> total. "
-        f"{ELSEWHERE_NOTE}"
-    )
-
-
-def test_a_staged_anchor_unique_only_in_its_function_says_so_after_the_stage() -> None:
-    plans = _anchored_plans({"first": "a = 1", "last": "b = 2", "unique_in": "function"}, staged=True)
-    core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    assert core.action.steps[0].text == (
-        "Stage 1 of 3: Extract run from `a = 1` to `b = 2` into sum_rows(rows, limit) -> total "
-        f"(CCN 44 -> 9 after all 3). {ELSEWHERE_NOTE}"
-    )
-
-
-def test_malformed_anchors_fall_back_to_lines() -> None:
-    plans = _anchored_plans({"first": "a = 1", "last": None})
-    core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
+    # A finding with no plan of its own borrows the span by its lines.
+    assert lone.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
 
 
 def test_a_plan_that_leaves_its_function_above_the_bar_can_wait() -> None:

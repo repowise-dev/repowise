@@ -547,9 +547,9 @@ runs it over growing data).
   the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
-- An Extract Method step finds its lines by their start and end text (line numbers move
-  with the first edit); if that text repeats in the file, it says to stay inside the
-  function.
+- An Extract Method step names its span by its lines and the helper it becomes, in one
+  line with no source quoted. The stored plan and its agent prompt keep the span's start
+  and end text for a string-matching edit, since line numbers move with the first edit.
 - An Extract Method step carries the plan's `notes`. A stage that takes the shared parameter
   object shows the object's declaration above its helper and the line building it above
   its call. A plan missing either is not offered as a Fix first step, since its call would
