@@ -586,7 +586,7 @@
       "findings": [
         {
           "kind": "github_token",
-          "severity": "high",
+          "severity": "low",
           "snippet": "key ghp_****",
           "line": 2
         }

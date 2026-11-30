@@ -13,7 +13,8 @@ import re
 # happens to edit.
 #
 # 8 (0.63): sample passwords and a committed keystore's password rate low
-# (#6244).
+# (#6244); a dotted key name is not a secret, and a secret in docs or a sample
+# rates low.
 SECURITY_SCANNER_VERSION = 8
 
 

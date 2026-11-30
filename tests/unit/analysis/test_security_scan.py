@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from repowise.core.analysis.security_scan import (
     SecurityScanner,
+    _is_low_severity_path,
     _redaction,
     scan_source,
     scan_source_map,
@@ -1297,6 +1298,8 @@ class TestVendorShapeEdges:
             'const token = "auth_token_key";\n',
             'token = "{{ csrf_token }}"\n',
             'API_KEY = "${STRIPE_API_KEY}"\n',
+            'key = "glm4.rope.mrope_section"\n',
+            'api_key = "mistral3.rope.scaling.mscale"\n',
         ],
     )
     def test_key_names_and_templates_are_not_secrets(self, source: str) -> None:
@@ -2022,21 +2025,30 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         found = self._gradle(tmp_path, "$rootDir/tools/fallback.jks")
         assert found == [("hardcoded_password", "high")] * 2
 
-    def test_a_password_in_a_sample_is_low_but_a_vendor_key_there_stays_high(self) -> None:
-        """A sample's ``password = ...`` shows the reader how to log in; a real key still leaks."""
+    def test_a_secret_in_a_sample_or_docs_page_is_low(self) -> None:
+        """A sample or a docs page shows the reader a demo value: listed, never a leak to rotate."""
         source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
-        assert self._found("samples/demo/app.py", source) == [
-            ("hardcoded_password", "low"),
-            ("aws_access_key", "high"),
-        ]
+        for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
+            assert self._found(path, source) == [
+                ("hardcoded_password", "low"),
+                ("aws_access_key", "low"),
+            ]
         assert self._found("src/app.py", source) == [
             ("hardcoded_password", "high"),
             ("aws_access_key", "high"),
         ]
+        line = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
 
-    def test_an_api_secret_in_a_sample_stays_high(self) -> None:
-        source = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
-        assert self._found("samples/demo/app.py", source) == [("hardcoded_secret", "high")]
+    def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
+        """A project's own README is production docs: a key pasted there is a leak."""
+        assert self._found("README.md", f'aws = "{self.KEY}"\n') == [("aws_access_key", "high")]
+
+    def test_a_history_path_is_judged_by_its_origin(self) -> None:
+        """Hosted passes gitleaks history paths with no origin: the path's origin decides."""
+        assert _is_low_severity_path("convert/testdata/model.json")
+        assert _is_low_severity_path("sample/38-webhooks/README.md")
+        assert not _is_low_severity_path("model/parsers/glm46.go")
 
     def test_a_password_in_a_test_class_by_content_is_low(self) -> None:
         """An Apex ``@IsTest`` class is test code by origin, whatever its path says."""
