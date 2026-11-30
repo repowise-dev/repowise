@@ -56,9 +56,16 @@ async def _remove_vector_stores(local_path: str | None) -> None:
     legacy = repowise_dir / LANCEDB_DIRNAME
     if store_dir.is_dir() or legacy.is_dir():
         try:
-            await NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False).reset()
+            left = await NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False).reset()
         except (OSError, TimeoutError) as exc:
             console.print(f"[yellow]Could not empty {store_dir}: {exc}[/yellow]")
+        else:
+            if left:
+                console.print(
+                    f"[yellow]{len(left)} old vector files in {store_dir} are still open in a "
+                    "running repowise process (an MCP server or serve). They are no longer "
+                    "read; stop that process and delete the folder to remove them now.[/yellow]"
+                )
     if legacy.is_dir():
         try:
             shutil.rmtree(legacy)

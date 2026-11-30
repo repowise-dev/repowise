@@ -587,13 +587,13 @@ def _empty_manifest(*, generation: int) -> dict[str, Any]:
 
 
 def _segment_name(store_id: str, generation: int, suffix: str = "") -> str:
-    """``seg-<generation>-<store id>``: unique across rebuilt directories too.
+    """``seg-<generation>-<store id>-<random>``: never the name of an earlier file.
 
-    A reader may still map a segment of a store that was since replaced, and
-    Windows will not overwrite a mapped file, so a new store never reuses an
-    old store's names.
+    A process may still map a segment of a store that was since replaced, or
+    one a failed commit wrote and a retry of the same generation would name
+    again, and Windows will not overwrite a mapped file.
     """
-    return f"seg-{generation:08d}-{store_id[:8]}{suffix}"
+    return f"seg-{generation:08d}-{store_id[:8]}-{uuid.uuid4().hex[:6]}{suffix}"
 
 
 def _version(manifest: dict[str, Any]) -> tuple[str, int]:
@@ -779,7 +779,8 @@ class NumpyVectorStore(VectorStore):
         self._parts: list[_Part] = []
         self._count = 0
         self._ids: list[str] | None = None
-        self._by_path: dict[str, tuple[int, int]] | None = None
+        self._ordered: list[_Segment] = []
+        self._by_path: dict[str, tuple[_Segment, int]] | None = None
 
     @property
     def path(self) -> Path:
@@ -868,6 +869,15 @@ class NumpyVectorStore(VectorStore):
                 f"segment {name} in {self._dir} could not be read: {exc}"
             ) from exc
 
+    def _cached_segment(self, seg: _Segment | None) -> _Segment | None:
+        """*seg* when its files are still there; a mapping outlives an unlink on POSIX."""
+        if seg is None:
+            return None
+        for path in _segment_paths(self._dir, seg.meta.name):
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        return seg
+
     def _load_view(self, manifest: dict[str, Any]) -> None:
         dim = manifest.get("dim")
         names = [str(s["name"]) for s in manifest["segments"]]
@@ -878,9 +888,10 @@ class NumpyVectorStore(VectorStore):
         # keeps a rebuilt directory from matching an old store's segment.
         same_store = _version(manifest)[0] == (self._generation or ("",))[0]
         cache = self._segments if same_store else {}
-        segments = {n: cache.get(n) or self._load_segment(n, dim) for n in names}
+        segments = {n: self._cached_segment(cache.get(n)) or self._load_segment(n, dim) for n in names}
         ordered = [segments[n] for n in names]
-        parts = _build_parts(ordered, _live_rows([s.meta for s in ordered]))
+        live = _live_rows([s.meta for s in ordered])
+        parts = _build_parts(ordered, live)
         self._segments = segments
         self._generation = _version(manifest)
         with self._state_lock:
@@ -888,6 +899,7 @@ class NumpyVectorStore(VectorStore):
             self._dim = dim
             self._parts = parts
             self._count = sum(len(p) for p in parts)
+            self._ordered = ordered
 
     async def open(self) -> None:
         """Load the store now (and convert a LanceDB store once), off the loop."""
@@ -930,7 +942,13 @@ class NumpyVectorStore(VectorStore):
                     s = s[part.rows]
                 s = s * part.inv
                 take = min(k, len(s))
-                idx = np.argpartition(-s, take - 1)[:take] if take < len(s) else np.arange(len(s))
+                if take < len(s):
+                    # Every row tied with the part's k-th score goes on, so the
+                    # position order below decides ties as one global sort would.
+                    kth = s[np.argpartition(-s, take - 1)[take - 1]]
+                    idx = np.flatnonzero(s >= kth)
+                else:
+                    idx = np.arange(len(s))
                 scores.append(s[idx])
                 owners.append(np.full(len(idx), pi))
                 locals_.append(idx)
@@ -1035,21 +1053,22 @@ class NumpyVectorStore(VectorStore):
         recorded = manifest.get("embedder")
         return recorded is not None and recorded != current
 
-    def _path_index(self) -> dict[str, tuple[int, int]]:
+    def _path_index(self) -> dict[str, tuple[_Segment, int]]:
+        """First live row per target path, in the order pages were first written."""
         if self._by_path is None:
-            by_path: dict[str, tuple[int, int]] = {}
-            for pi, part in enumerate(self._parts):
-                paths = part.seg.meta.target_paths
-                for local in range(len(part)):
-                    path = paths[part.row(local)]
-                    if path and path not in by_path:
-                        by_path[path] = (pi, local)
+            ordered = self._ordered
+            by_path: dict[str, tuple[_Segment, int]] = {}
+            for si, row in _live_rows([s.meta for s in ordered]).values():
+                path = ordered[si].meta.target_paths[row]
+                if path and path not in by_path:
+                    by_path[path] = (ordered[si], row)
             self._by_path = by_path
         return self._by_path
 
-    def _summary_at(self, where: tuple[int, int]) -> str:
-        part = self._parts[where[0]]
-        return part.seg.snippet(part.row(where[1]))[:_SNIPPET_LEN]
+    @staticmethod
+    def _summary_at(where: tuple[_Segment, int]) -> str:
+        seg, row = where
+        return seg.snippet(row)[:_SNIPPET_LEN]
 
     async def get_page_summary_by_path(self, path: str) -> dict | None:
         """``{'summary', 'key_exports'}`` from the first row on *path*, or None.
@@ -1192,11 +1211,10 @@ class NumpyVectorStore(VectorStore):
         names = [str(s["name"]) for s in entries]
         dim = manifest.get("dim") if names else None
         identity = manifest.get("embedder") if names else None
-        metas = [self._meta(str(s["name"]), s.get("rows")) for s in entries]
         if rows:
-            kept, dim, identity = self._plan_upsert(rows, names, dim, identity)
-            if not kept:
-                names, metas = [], []
+            names, dim, identity = self._plan_upsert(rows, names, dim, identity)
+        rows_of = {str(s["name"]): s.get("rows") for s in entries}
+        metas = [self._meta(n, rows_of.get(n)) for n in names]
         live = _live_rows(metas)
         effective_deletes = [p for p in dict.fromkeys(deletes) if p in live]
         if not rows and not effective_deletes:
@@ -1285,12 +1303,13 @@ class NumpyVectorStore(VectorStore):
             )
         return width
 
-    def _sweep_after_commit(self, keep: set[str]) -> None:
+    def _sweep_after_commit(self, keep: set[str]) -> list[Path]:
         """The write is published; a cleanup error must not report it as failed."""
         try:
-            self._sweep(keep)
+            return self._sweep(keep)
         except OSError as exc:
             logger.warning("vector_store_sweep_failed path=%s error=%s", self._dir, exc)
+            return []
 
     def _maybe_compact(
         self,
@@ -1352,6 +1371,7 @@ class NumpyVectorStore(VectorStore):
                 del seg  # unmapped before the sweep tries to delete its files
             merged = writer.finish(deleted)
         except BaseException:
+            seg = None  # noqa: F841 - the traceback keeps this frame, not the map
             writer.abort()
             raise
         self._metas[name] = merged
@@ -1363,13 +1383,14 @@ class NumpyVectorStore(VectorStore):
         data = json.dumps(manifest, indent=1).encode("utf-8")
         _write_file_atomic(self._dir / MANIFEST_NAME, lambda fh: fh.write(data))
 
-    def _sweep(self, keep: set[str]) -> None:
+    def _sweep(self, keep: set[str]) -> list[Path]:
         """Delete segment files the manifest no longer names. Best-effort.
 
         A reader may still map one of them until its next search reloads the
         view; Windows then refuses the delete and a later write sweeps it. A
         reader that finds its segment gone rereads the manifest.
         """
+        left: list[Path] = []
         for path in self._dir.iterdir():
             name = path.name
             if name.endswith(".tmp"):
@@ -1385,25 +1406,34 @@ class NumpyVectorStore(VectorStore):
             if stem in keep:
                 continue
             self._metas.pop(stem, None)
-            with contextlib.suppress(OSError):
+            try:
                 path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(path)
+        return left
 
-    async def reset(self) -> None:
+    async def reset(self) -> list[Path]:
         """Replace the store with an empty one, whatever state it is in.
 
         For ``reindex`` when the store cannot be read: every row is about to
         be written again, and an unreadable manifest would otherwise fail each
         of those writes. A LanceDB store beside it is not converted.
-        """
-        await asyncio.to_thread(self._reset_sync)
 
-    def _reset_sync(self) -> None:
+        Returns the old segment files another running process still maps
+        (Windows will not delete them); the next write removes them once that
+        process has moved on.
+        """
+        return await asyncio.to_thread(self._reset_sync)
+
+    def _reset_sync(self) -> list[Path]:
         with self._refresh_lock:
             self._forget_view()  # unmaps this instance's segments before the sweep
         with _writer_lock(self._dir):
             self._metas.clear()
             self._write_manifest(_empty_manifest(generation=1))
-            self._sweep_after_commit(set())
+            return self._sweep_after_commit(set())
 
     # -- conversion from LanceDB --------------------------------------------
 

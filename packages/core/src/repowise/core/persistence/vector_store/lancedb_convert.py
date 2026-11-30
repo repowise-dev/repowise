@@ -78,19 +78,18 @@ def convert_lancedb_store(
         logger.warning("vector_store_converted path=%s rows=0", lance_dir)
         return [], [], None, "lancedb (empty)"
 
-    store_dir.mkdir(parents=True, exist_ok=True)
     try:
-        meta, is_mock = _copy_table(table, store_dir, name, source_rows, dim, lance_dir)
+        if dim == _MOCK_DIM and _all_non_negative(table):
+            logger.warning("vector_store_mock_dropped path=%s rows=%d", lance_dir, source_rows)
+            return [], [], None, "lancedb (mock vectors dropped)"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        meta = _copy_table(table, store_dir, name, source_rows, dim, lance_dir)
     except (VectorStoreUnreadableError, OSError, MemoryError):
         raise
     except Exception as exc:
         raise VectorStoreUnreadableError(
             f"the LanceDB store at {lance_dir} could not be read ({type(exc).__name__}: {exc})"
         ) from exc
-    if is_mock:
-        _remove_segment(store_dir, name)
-        logger.warning("vector_store_mock_dropped path=%s rows=%d", lance_dir, source_rows)
-        return [], [], None, "lancedb (mock vectors dropped)"
     logger.warning(
         "vector_store_converted path=%s rows=%d pages=%d dim=%d",
         lance_dir,
@@ -110,13 +109,30 @@ def _vector_width(schema: Any) -> int | None:
     return size if isinstance(size, int) and size > 0 else None
 
 
-def _batches(table: Any):
-    """The table's rows in batches, without materialising it where lancedb allows."""
+def _all_non_negative(table: Any) -> bool:
+    """Whether every component of every 8-wide vector is >= 0 (the mock's hash)."""
+    import numpy as np
+
+    for batch in _batches(table, ["vector"]):
+        flat = batch.column("vector").flatten().to_numpy(zero_copy_only=False)
+        if not bool((np.asarray(flat) >= 0).all()):
+            return False
+    return True
+
+
+def _batches(table: Any, wanted: list[str] | None = None):
+    """The table's rows in batches, without materialising it where lancedb allows.
+
+    Only the columns the table has: a store from an older version may lack
+    the metadata ones, which then read as empty.
+    """
+    present = set(table.schema.names)
+    columns = [c for c in (wanted or _COLUMNS) if c in present]
     try:
-        return table.search().select(_COLUMNS).limit(None).to_batches(_BATCH_ROWS)
+        return table.search().select(columns).limit(None).to_batches(_BATCH_ROWS)
     except (AttributeError, TypeError, ValueError):
         # An older lancedb without a streaming scan: the table in memory once.
-        return table.to_arrow().select(_COLUMNS).to_batches(_BATCH_ROWS)
+        return table.to_arrow().select(columns).to_batches(_BATCH_ROWS)
 
 
 def _strings(batch: Any, name: str) -> list[str]:
@@ -127,8 +143,8 @@ def _strings(batch: Any, name: str) -> list[str]:
 
 def _copy_table(
     table: Any, store_dir: Path, name: str, source_rows: int, dim: int, lance_dir: Path
-) -> tuple[_SegmentMeta, bool]:
-    """Stream the table into segment *name*; ``(meta, is_mock)``.
+) -> _SegmentMeta:
+    """Stream the table into segment *name*.
 
     Rows land in arrival order. When a page appears twice, a second pass
     copies only each page's last row into the final segment.
@@ -138,14 +154,19 @@ def _copy_table(
     from .numpy_store import VectorStoreUnreadableError, _SegmentWriter
 
     writer = _SegmentWriter(store_dir, name, source_rows, dim)
-    non_negative = True
     try:
         for batch in _batches(table):
             if batch.num_rows == 0:
                 continue
-            flat = batch.column("vector").flatten().to_numpy(zero_copy_only=False)
+            column = batch.column("vector")
+            if column.null_count:
+                # A row with no vector cannot be searched or converted; the
+                # pages are embedded again instead.
+                raise VectorStoreUnreadableError(
+                    f"the LanceDB store at {lance_dir} holds rows with no vector"
+                )
+            flat = column.flatten().to_numpy(zero_copy_only=False)
             vectors = np.asarray(flat, dtype=np.float32).reshape(-1, dim)
-            non_negative = non_negative and bool((vectors >= 0).all())
             writer.add_block(
                 vectors,
                 [str(p) for p in batch.column("page_id").to_pylist()],
@@ -161,8 +182,6 @@ def _copy_table(
     except BaseException:
         writer.abort()
         raise
-    if dim == _MOCK_DIM and non_negative:
-        return meta, True
 
     last = {page_id: i for i, page_id in enumerate(meta.page_ids)}
     if len(last) != len(meta.page_ids):
@@ -174,9 +193,9 @@ def _copy_table(
         )
         # A page written twice keeps its stale row in LanceDB's search too, so
         # the two top-10s legitimately differ; the row count still holds.
-        return _keep_last_rows(store_dir, name, meta, sorted(last.values()), dim), False
+        return _keep_last_rows(store_dir, name, meta, sorted(last.values()), dim)
     _check_parity(table, store_dir, meta, dim, lance_dir)
-    return meta, False
+    return meta
 
 
 def _keep_last_rows(

@@ -768,3 +768,79 @@ async def test_a_missing_segment_file_asks_for_reindex(tmp_path):
     await fresh.reset()
     await fresh.upsert_vectors(_rows(2, 8, prefix="r"))
     assert await fresh.list_page_ids() == {"r0", "r1"}
+
+
+async def test_a_lancedb_store_without_metadata_columns_converts(tmp_path):
+    """An older table with only page_id and vector converts, metadata empty."""
+    lancedb = pytest.importorskip("lancedb")
+    import pyarrow as pa
+
+    rows = _lance_rows(6, 16)
+    lance_dir = tmp_path / ".repowise" / "lancedb"
+    schema = pa.schema(
+        [pa.field("page_id", pa.string()), pa.field("vector", pa.list_(pa.float32(), 16))]
+    )
+    data = pa.Table.from_pylist([{"page_id": p, "vector": v} for p, v, _ in rows], schema=schema)
+    lancedb.connect(str(lance_dir)).create_table("wiki_pages", data=data)
+    store = _store(tmp_path / ".repowise" / "vectors")
+    hits = await store.search_by_vector(rows[2][1], limit=1)
+    assert hits[0].page_id == "page2" and hits[0].title == "" and hits[0].snippet == ""
+
+
+async def test_ties_across_segments_go_to_the_earliest_row(tmp_path):
+    """Every row tied at a segment's cut-off reaches the global position sort."""
+    store = _store(tmp_path / "vectors", dim=4)
+    e = [1.0, 0.0, 0.0, 0.0]
+    await store.upsert_vectors([("first", [0.0, 1.0, 0.0, 0.0], {})])
+    await store.upsert_vectors(
+        [("a", [0.0, 0.0, 1.0, 0.0], {}), ("b", [0.0, 0.0, 0.0, 1.0], {}), ("c", e, {}), ("d", e, {})]
+    )
+    hits = await store.search_by_vector(e, limit=1)
+    assert [h.page_id for h in hits] == ["c"]
+
+
+async def test_a_path_summary_follows_the_page_first_written_there(tmp_path):
+    store = _store(tmp_path / "vectors", dim=4)
+    await store.upsert_vectors(
+        [
+            ("A", [1.0, 0, 0, 0], {"target_path": "x.py", "content": "from A"}),
+            ("B", [0, 1.0, 0, 0], {"target_path": "x.py", "content": "from B"}),
+        ]
+    )
+    await store.upsert_vectors([("A", [1.0, 0, 0, 0], {"target_path": "x.py", "content": "A again"})])
+    assert (await store.get_page_summary_by_path("x.py"))["summary"] == "A again"
+
+
+async def test_a_width_change_rebuilds_without_reading_the_old_segments(tmp_path):
+    store = _store(tmp_path / "vectors", dim=8)
+    await store.upsert_vectors(_rows(3, 8))
+    for meta in (tmp_path / "vectors").glob("seg-*.json"):
+        meta.unlink()
+    wide = _store(tmp_path / "vectors", dim=16)
+    await wide.upsert_vectors(_rows(2, 16, prefix="w"))
+    assert await _store(tmp_path / "vectors", dim=16).list_page_ids() == {"w0", "w1"}
+
+
+async def test_a_lancedb_row_with_no_vector_asks_for_reindex(tmp_path):
+    lancedb = pytest.importorskip("lancedb")
+    import pyarrow as pa
+
+    lance_dir = tmp_path / ".repowise" / "lancedb"
+    schema = pa.schema(
+        [pa.field("page_id", pa.string()), pa.field("vector", pa.list_(pa.float32(), 16))]
+    )
+    rows = [{"page_id": "p0", "vector": [0.5] * 16}, {"page_id": "p0", "vector": None}]
+    lancedb.connect(str(lance_dir)).create_table(
+        "wiki_pages", data=pa.Table.from_pylist(rows, schema=schema), on_bad_vectors="null"
+    )
+    with pytest.raises(VectorStoreUnreadableError, match="no vector"):
+        await _store(tmp_path / ".repowise" / "vectors").open()
+    assert not (tmp_path / ".repowise" / "vectors" / MANIFEST_NAME).exists()
+
+
+async def test_a_mock_lancedb_store_is_dropped_without_copying_it(tmp_path):
+    repowise_dir = tmp_path / ".repowise"
+    mock_rows = [(pid, [abs(v) for v in vec], path) for pid, vec, path in _lance_rows(5, 8)]
+    _make_lance(repowise_dir, mock_rows)
+    await NumpyVectorStore(repowise_dir / "vectors", MockEmbedder()).open()
+    assert not list((repowise_dir / "vectors").glob("seg-*"))
