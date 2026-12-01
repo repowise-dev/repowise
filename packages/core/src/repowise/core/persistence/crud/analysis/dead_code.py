@@ -362,25 +362,34 @@ async def shown_production_findings(
     include_unverified: bool = False,
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
+    file_paths: Sequence[str] | None = None,
 ) -> tuple[list[ServedFinding], dict[str, int]]:
     """The open findings every dead-code count reads: ``(production, {other origin: count})``.
 
-    The Dead code summary and the Ownership page's per-person dead lines both
-    count these, so their totals agree.
+    The Dead code summary, the Ownership page's per-person dead lines, module
+    and component rollups and architecture boxes all count these, so their
+    totals agree. ``file_paths`` scopes the read to those files.
     """
-    result = await session.execute(
-        select(DeadCodeFinding).where(
-            *_shown_scope(repository_id, include_unverified),
-            ungated(
-                "dead_code",
-                DeadCodeFinding.file_path,
-                DeadCodeFinding.kind,
-                include_unverified=include_unverified,
-            ),
-        )
+    q = select(DeadCodeFinding).where(
+        *_shown_scope(repository_id, include_unverified),
+        ungated(
+            "dead_code",
+            DeadCodeFinding.file_path,
+            DeadCodeFinding.kind,
+            include_unverified=include_unverified,
+        ),
     )
+    if file_paths is not None:
+        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
+    result = await session.execute(q)
     served = serve_findings(list(result.scalars().all()), lookup, alias)
     return split_production(served, await finding_origins(session, repository_id, served))
+
+
+async def dead_file_paths(session: AsyncSession, repository_id: str) -> set[str]:
+    """Paths of the unreachable files the Dead code page counts, for box signals."""
+    findings, _outside = await shown_production_findings(session, repository_id)
+    return {f.file_path for f in findings if f.kind == "unreachable_file"}
 
 
 async def get_dead_code_summary(
