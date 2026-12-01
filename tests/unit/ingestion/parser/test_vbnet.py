@@ -235,3 +235,19 @@ End Class
     assert "Form" not in parents
     assert "INotifyPropertyChanged" not in parents
     assert "IMyOwnContract" in parents
+
+
+def test_new_expression_is_flagged_as_construction() -> None:
+    parser = ASTParser()
+    source = b'''\
+Public Class W
+    Public Sub M()
+        Dim a = New X()
+        Dim c = New Outer.Inner()
+    End Sub
+End Class
+'''
+    result = parser.parse_file(_vb("W.vb"), source)
+    calls = [(c.target_name, c.is_construction) for c in result.calls]
+    assert ("X", True) in calls
+    assert ("Outer.Inner", True) in calls
