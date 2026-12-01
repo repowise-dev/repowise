@@ -166,8 +166,18 @@ def onboarding(view: dict[str, Any], root: Path) -> dict[str, Any] | None:
     calls = (view.get("setup") or {}).get("agent_calls")
     # Only read while no agent has called: the probe reads every agent's config.
     connected = () if calls else _connected_agents(root)
+    # Sync comes before docs on the ladder: while its row is listed, the list leads.
+    sync_missing = any(
+        a["rule"] == "sync_hook_missing"
+        for h in (view.get("horizons") or {}).values()
+        for a in h.get("actions") or ()
+    )
     step = onboarding_step(
-        load_index_scope(root), calls, docs_priced=docs_priced(root), connected=connected
+        load_index_scope(root),
+        calls,
+        docs_priced=docs_priced(root),
+        connected=connected,
+        sync_missing=sync_missing,
     )
     if step.stage == "explore":
         return None

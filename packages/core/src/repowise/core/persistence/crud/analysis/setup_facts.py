@@ -62,12 +62,13 @@ async def load_setup_facts(
     await read("history", lambda: _synced_commits(session, repo_id))
     local, missing = await asyncio.to_thread(_local_facts, root, values)
     unavailable.update(missing)
-    from repowise.core.setup_state import read_setup_state
+    from repowise.core.setup_state import read_setup_state, steps_ran
 
     return SetupFacts(
         root=str(root),
         rewrite_hook=rewrite_hook,
         completed=bool(read_setup_state(root).get("completed")),
+        ran=steps_ran(root),
         unavailable=unavailable,
         **values,
         **local,
@@ -248,10 +249,19 @@ def _distill_declined(config: Any) -> bool:
 
 def _model(root: Path) -> dict[str, Any]:
     from repowise.core.index_scope import load_index_scope, model_command, model_free
-    from repowise.core.providers.llm.subscription import keyed_model_source
+    from repowise.core.providers.llm.subscription import detect_free_route, keyed_model_source
 
     scope = load_index_scope(root)
-    source = keyed_model_source(root) if model_free(scope) else None
+    if not model_free(scope):
+        return {"model_source": None}
+    source = keyed_model_source(root)
+    if source is None:
+        # A signed-in agent CLI on a paid plan writes the docs with no key.
+        # Cached: get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        if route is not None:
+            uses = route.uses(timed=False)
+            source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
         return {"model_source": None}
     provider, line = source

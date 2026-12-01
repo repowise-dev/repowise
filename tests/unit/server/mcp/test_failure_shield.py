@@ -63,6 +63,7 @@ async def test_overview_of_an_unindexed_repo_is_an_answer_not_an_error(empty_mcp
     assert "error" not in result
     assert "no repowise index" in result["content_md"].lower()
     assert "repowise init --yes --no-prose" in result["remedy"]
+    assert "https://docs.repowise.dev/setup.md" in result["remedy"]
     assert "file-reading and searching tools" in result["guidance"]
     assert _telemetry_properties("get_overview", result, 1)["status"] == "ok"
 
