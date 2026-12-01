@@ -200,9 +200,10 @@ def test_card_does_not_ask_for_an_embedder_the_run_used(tmp_path, monkeypatch):
     assert "Semantic search is off" not in out
 
 
-def test_card_keeps_the_keyless_note(tmp_path, monkeypatch):
+def test_card_names_full_text_search_without_a_reindex_hint(tmp_path, monkeypatch):
     out = _closing_card(tmp_path, monkeypatch, semantic="unavailable", failed=0)
-    assert "Semantic search is off: repowise reindex turns it on" in out
+    assert "full-text only" in out
+    assert "Semantic search is off" not in out
     assert "Semantic search is unavailable" not in out
 
 

@@ -310,3 +310,21 @@ def test_shadowed_core_hooks_path_in_worktree(committed_repo, tmp_path):
     assert st.startswith("not installed")
     assert "hook is in .git/hooks but core.hooksPath is" in st
     assert shadowed_sync_hook_reason(wt) is not None
+
+
+def test_shadowed_security_pre_commit_hook_names_security_flag(git_repo):
+    """When pre-commit security hook is stranded in .git/hooks, suggest --security."""
+    from repowise.cli.hooks import install_security, security_status
+
+    assert install_security(git_repo) == "installed"
+    assert security_status(git_repo) == "installed"
+
+    _git("config", "core.hooksPath", ".githooks", cwd=git_repo)
+    (git_repo / ".githooks").mkdir()
+
+    sec_st = security_status(git_repo)
+    assert "pre-commit hook is in .git/hooks but core.hooksPath is .githooks" in sec_st
+    assert "repowise hook install --security" in sec_st
+
+    assert install_security(git_repo) == "installed"
+    assert security_status(git_repo) == "installed"

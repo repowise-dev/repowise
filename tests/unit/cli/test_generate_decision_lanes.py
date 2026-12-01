@@ -188,3 +188,17 @@ async def test_a_lane_run_that_raises_keeps_every_lane_pending(monkeypatch) -> N
     )
     assert outcome.still_pending == LANES
     assert "store locked" in buf.getvalue()
+
+
+@pytest.mark.parametrize(("provider", "priced"), [(None, False), (MOCK, True)], ids=["keyless", "priced"])
+def test_a_dry_run_records_the_docs_priced_only_once_a_price_shows(
+    monkeypatch, tmp_path: Path, provider, priced
+) -> None:
+    from repowise.core.setup_state import docs_priced
+
+    _capture(monkeypatch, generate_command, cli_lanes)
+    (tmp_path / ".repowise").mkdir()
+    gate = generate_command._make_gate(True)
+    plans = [PageTypePlan(page_type="module_page", count=3, level=0)]
+    assert gate(plans, provider, tmp_path, yes=True, dry_run=True) is False
+    assert docs_priced(tmp_path) is priced

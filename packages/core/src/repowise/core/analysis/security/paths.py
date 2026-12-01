@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
 from repowise.core.ingestion.ts_declarations import is_declaration_file
 from repowise.core.support_paths import DOC_EXTENSIONS
@@ -34,12 +35,18 @@ _LOW_SEVERITY_PATH_TOKENS: frozenset[str] = frozenset(
 )
 
 
-def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
-    """True when *file_path* is test material or under fixture, spec, mock, or example directories.
+# A test, or a docs page or sample written to show the reader: a value there is
+# a demo one, so a match is listed but never raised as a leak to rotate.
+_LOW_SEVERITY_ORIGINS = frozenset({"test", "docs_example"})
 
-    *origin* is the file's ``code_origin``; a test by origin is low wherever it sits.
+
+def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
+    """True when *file_path* is test, docs or sample material, or under fixture, spec, mock, or example directories.
+
+    *origin* is the file's ``code_origin``. Without one (a path from git
+    history, no longer in the index) the path alone decides it.
     """
-    if origin == "test":
+    if (origin or path_origin(file_path)) in _LOW_SEVERITY_ORIGINS:
         return True
     posix_path = file_path.replace("\\", "/")
     parts = [p.lower() for p in PurePosixPath(posix_path).parts]
@@ -59,19 +66,24 @@ def _holds_no_written_code(file_path: str, origin: str) -> bool:
     return origin in _MACHINE_ORIGINS or is_declaration_file(file_path)
 
 
-def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
-    """Test and fixture material never carries a shipped sink, whatever the kind.
+# Secrets found by a heuristic: a keyword's value, a URL's userinfo, a PEM block.
+# In tests, docs and samples these are demo values. Every other secret kind is a
+# provider's own key format (AWS, GitHub, Stripe...), real wherever it sits.
+_HEURISTIC_SECRET_KINDS = frozenset(
+    {"hardcoded_password", "hardcoded_secret", "git_url_credentials", "private_key_pem"}
+)
 
-    Nor do scripts, tools, docs examples or a data folder's code, though a
-    secret there still leaks. A docs example or sample is the exception for a
-    hard-coded password: written to show the reader how to log in, it is a demo
-    value, while an API secret or a vendor key shape there is real.
+
+def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
+    """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
+
+    Nor do scripts, tools or a data folder's code carry a shipped sink, though
+    a secret there still leaks. A provider key format keeps its severity in
+    every origin.
     """
-    return (
-        is_low_sev_file
-        or (origin in _NON_SHIPPING_ORIGINS and kind not in SECRET_KINDS)
-        or (origin == "docs_example" and kind == "hardcoded_password")
-    )
+    if kind in SECRET_KINDS:
+        return is_low_sev_file and kind in _HEURISTIC_SECRET_KINDS
+    return is_low_sev_file or origin in _NON_SHIPPING_ORIGINS
 
 
 # Compiled languages with no ``eval`` and no JavaScript of their own. An
@@ -104,3 +116,7 @@ def _is_native_source(file_path: str) -> bool:
 # Prose is documentation, not executable code. Only secret kinds scan it,
 # because a key pasted into a README is still a leak.
 _PROSE_EXTENSIONS = tuple(DOC_EXTENSIONS)
+
+
+#: Public name for out-of-tree callers; in-tree code uses the private one.
+is_low_severity_path = _is_low_severity_path

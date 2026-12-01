@@ -30,6 +30,7 @@ from repowise.core.analysis.dead_code.serving import (
     is_safe,
     safe_only_note,
     serve_findings,
+    split_production,
 )
 from repowise.core.analysis.finding_registry import preview_lines
 
@@ -91,6 +92,37 @@ async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
     return DeadCodeReport.from_findings(
         shown, hidden_below_threshold=len(findings) - len(shown)
     )
+
+
+async def _finding_origins(repo_path: Path, findings: list) -> dict[str, str]:
+    """The stored origin of each finding's path; empty with no readable index,
+    where :func:`split_production` reads each path's own."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.analysis.dead_code import finding_origins
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            return {}
+        session, repo_id = opened
+        try:
+            return await finding_origins(session, repo_id, findings)
+        except (SQLAlchemyError, OSError):
+            return {}
+
+
+def _production_only(repo_path: Path, report: DeadCodeReport, notices: Any) -> DeadCodeReport:
+    """The report over production code, as ``get_dead_code`` and the reports count it."""
+    kept, outside = split_production(
+        report.findings, run_async(_finding_origins(repo_path, report.findings))
+    )
+    if outside:
+        held = ", ".join(f"{origin} {n}" for origin, n in sorted(outside.items()))
+        notices.print(
+            f"[dim]{sum(outside.values())} finding(s) outside production code not shown "
+            f"({held}).[/dim]"
+        )
+    return DeadCodeReport.from_findings(kept, hidden_below_threshold=report.hidden_below_threshold)
 
 
 def _notice_stored(repo_path: Path, notices: Any) -> None:
@@ -270,6 +302,9 @@ def dead_code_command(
 ) -> None:
     """Detect dead and unused code.
 
+    Production code only: findings in docs examples, samples, tests and
+    tooling are counted by origin, not listed.
+
     Reads the findings the last ``init``/``update`` stored when the index is
     at HEAD and the request is inside what that run computed; otherwise, or
     with no index, it parses the working tree and analyzes it live.
@@ -322,6 +357,7 @@ def dead_code_command(
             f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
             "their file.[/dim]"
         )
+    report = _production_only(repo_path, report, notices)
     findings = sorted(report.findings, key=_finding_order)
 
     if safe_only:

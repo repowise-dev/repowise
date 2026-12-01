@@ -92,7 +92,7 @@ def sync_hook_missing(facts: SetupFacts) -> RuleOutcome:
         why_list.append(WhyFact("commits since last sync", f"{behind:,}"))
     why = tuple(why_list)
     impact = (
-        f"A hook was installed in .git/hooks, but {facts.sync_hook_shadowed}."
+        "A hook was installed in .git/hooks, but it is not the one git runs."
         if facts.sync_hook_shadowed
         else (
             "The index updates only when you run `repowise update`. The hook "

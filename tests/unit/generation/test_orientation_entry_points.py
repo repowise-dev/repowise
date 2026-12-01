@@ -293,6 +293,20 @@ def test_orientation_view_sets_tooling_aside_unless_it_is_all_there_is():
     assert orientation_entry_points_view(["scripts/release.py"]) == ["scripts/release.py"]
 
 
+def test_orientation_view_drops_code_outside_production():
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    ranked = [
+        "litestar/__main__.py",
+        "test-app/src/main.py",
+        "samples/ping/Main.java",
+        "litestar/cli/main.py",
+    ]
+    assert orientation_entry_points_view(ranked) == ["litestar/__main__.py", "litestar/cli/main.py"]
+    # A repository of samples alone keeps its list.
+    assert orientation_entry_points_view(["examples/hello/main.go"]) == ["examples/hello/main.go"]
+
+
 def test_orientation_view_keeps_a_runtime_plugin_system():
     from repowise.core.generation.entry_points import orientation_entry_points_view
 

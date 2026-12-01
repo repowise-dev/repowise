@@ -232,16 +232,11 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
 
 
 def _model(root: Path) -> dict[str, Any]:
-    from repowise.core.index_scope import load_index_scope, model_command, upgrade_command
+    from repowise.core.index_scope import load_index_scope, model_command, model_free
     from repowise.core.providers.llm.subscription import keyed_model_source
 
     scope = load_index_scope(root)
-    # The same test the keyless upgrade lines use: Index only, or pages built
-    # from the index alone.
-    keyless = upgrade_command(scope) is not None or (
-        isinstance(scope, dict) and scope.get("content_provenance") == "template"
-    )
-    source = keyed_model_source(root) if keyless else None
+    source = keyed_model_source(root) if model_free(scope) else None
     if source is None:
         return {"model_source": None}
     provider, line = source

@@ -335,10 +335,20 @@ async def reach_states_from_db(
 
 
 async def stored_origins(
-    session: AsyncSession, repo_id: str, paths: list[str]
+    session: AsyncSession, repo_id: str, paths: list[str] | None
 ) -> dict[str, str | None]:
-    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent."""
+    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent.
+
+    ``None`` reads every scored file in one read.
+    """
     out: dict[str, str | None] = {}
+    if paths is None:
+        res = await session.execute(
+            select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+                HealthFileMetric.repository_id == repo_id
+            )
+        )
+        return dict(res.tuples().all())
     paths = list(dict.fromkeys(paths))
     for start in range(0, len(paths), _IN_BATCH):
         res = await session.execute(

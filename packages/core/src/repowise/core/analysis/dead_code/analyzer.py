@@ -289,6 +289,7 @@ class DeadCodeAnalyzer:
         if self._swift_named_files is None:
             self._swift_named_files = build_swift_named_files(self.graph, self._source_map)
         return ReachabilityRescues(
+            repo_root=self._repo_root,
             bundler_alias_targets=frozenset(self._bundler_alias_targets),
             whitelist=frozenset(whitelist),
             package_files=self._package_files,
@@ -825,7 +826,7 @@ class DeadCodeAnalyzer:
         """
         if path in whitelist:
             return True
-        if never_flag_path(path):
+        if never_flag_path(path, self._repo_root):
             return True
         # Workspace-driven never-flag — set by language warmups that read
         # the build manifest (Gradle non-``main`` source sets, Cargo

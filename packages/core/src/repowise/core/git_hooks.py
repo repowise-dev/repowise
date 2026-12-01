@@ -177,9 +177,14 @@ def shadowed_sync_hook_reason(
                 display_path = str(configured.relative_to(root))
             except ValueError:
                 display_path = str(configured)
+            cmd = (
+                "repowise hook install --security"
+                if hook_name == "pre-commit"
+                else "repowise hook install"
+            )
             return (
-                f"hook is in .git/hooks but core.hooksPath is {display_path}; "
-                "run 'repowise hook install'"
+                f"{hook_name} hook is in .git/hooks but core.hooksPath is {display_path}; "
+                f"run '{cmd}'"
             )
     except (OSError, UnicodeDecodeError):
         pass

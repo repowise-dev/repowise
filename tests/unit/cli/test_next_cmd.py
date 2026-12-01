@@ -56,6 +56,8 @@ def _horizon(actions: list[dict[str, Any]], total: int | None = None) -> dict[st
 
 def _view(week: list[dict], quarter: list[dict], **extra: Any) -> dict[str, Any]:
     horizons = {"week": _horizon(week), "quarter": _horizon(quarter)}
+    # An agent has called the index unless a test says otherwise: past the connect step.
+    extra["setup"] = {"agent_calls": 1, **extra.get("setup", {})}
     return {
         "status": "available",
         "anchor": "2026-09-28T12:00:00",
@@ -111,9 +113,14 @@ def test_groups_by_tier_under_the_status_sentence(canned, tmp_path: Path) -> Non
 
     out = _run(str(tmp_path)).output
 
-    assert out.startswith("2 things worth doing in the week to Sep 28, the last indexed commit")
+    # The setup row leads by name, then the sentence and the work by tier.
+    assert out.startswith("Finish setup first\n  - Add a test coverage report\n")
+    assert out.count("Add a test coverage report") == 1
+    assert "Improve what Repowise" not in out
+    sentence = "2 things worth doing in the week to Sep 28, the last indexed commit"
+    assert out.index("Add a test coverage report") < out.index(sentence)
     assert "1 of them now" in out
-    assert out.index("Now") < out.index("Worth planning") < out.index("Improve what Repowise")
+    assert out.index(sentence) < out.index("Now") < out.index("Worth planning")
     # Backticks are markup, not text.
     assert "Rotate the key in src/settings.py" in out
     assert "`" not in out
@@ -136,7 +143,8 @@ def test_falls_back_to_the_quarter_when_the_week_holds_no_work(canned, tmp_path:
 
     # Asking for the week by name keeps it, and the sentence points at the quarter.
     out = _run(str(tmp_path), "--horizon", "week").output
-    assert out.startswith("Nothing needs you in the week to Sep 28")
+    assert out.startswith("Finish setup first")
+    assert "\nNothing needs you in the week to Sep 28" in out
     assert "1 thing is worth planning this quarter." in out
     assert "Delete 9 unused symbols" not in out
 
@@ -392,3 +400,37 @@ def test_status_offers_the_agent_pass_once(tmp_path: Path) -> None:
     quiet = _view([], [], setup={"open": 4, "offer": None, "dismissed": True})
     assert status_cmd._setup_tail(fresh, quiet) is None
     assert status_cmd._setup_tail(fresh, None) is None
+
+
+@pytest.mark.parametrize(
+    ("calls", "scope", "title", "command"),
+    [
+        (0, None, "Connect your coding agent", "$ repowise agents add"),
+        (
+            2,
+            {"content_provenance": "template"},
+            "Write the docs with a model",
+            "$ repowise generate --dry-run",
+        ),
+        (2, {"content_provenance": "none"}, "Build the documentation", "$ repowise update --full"),
+    ],
+    ids=["no-agent-call", "built-from-code", "index-only"],
+)
+def test_the_onboarding_step_leads_by_name(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls, scope, title, command
+) -> None:
+    import repowise.core.index_scope as index_scope
+
+    monkeypatch.setattr(index_scope, "load_index_scope", lambda root: scope)
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work, setup={"agent_calls": calls}))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith(f"Finish setup first\n  - {title}\n")
+    assert out.index(command) < out.index("1 thing worth doing")
+
+
+def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work))
+    assert _run(str(tmp_path)).output.startswith("1 thing worth doing")

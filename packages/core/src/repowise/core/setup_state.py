@@ -32,6 +32,22 @@ MCP_SETUP_LINE = (
 )
 
 
+#: Set once a person has seen what model-written documentation would cost
+#: (``repowise generate --dry-run``, or a cost prompt they answered): the
+#: onboarding step moves past writing the docs whether or not they ran it.
+DOCS_PRICED = "docs_priced"
+
+
+def docs_priced(root: str | Path) -> bool:
+    """Whether the cost of model-written docs was shown for the checkout at *root*."""
+    return bool(read_setup_state(root).get(DOCS_PRICED))
+
+
+def record_docs_priced(root: str | Path) -> None:
+    """Remember that the docs were priced; best-effort, like every write here."""
+    write_setup_state(root, **{DOCS_PRICED: True})
+
+
 def session_setup_line(steps: int) -> str:
     """The SessionStart line while the pass is offered."""
     noun = "step" if steps == 1 else "steps"
@@ -104,11 +120,14 @@ def offered_steps(root: str | Path | None) -> int:
 
 
 __all__ = [
+    "DOCS_PRICED",
     "FINISH_SETUP_OFFER",
     "MCP_SETUP_LINE",
     "STATE_FILE",
+    "docs_priced",
     "offered_steps",
     "read_setup_state",
+    "record_docs_priced",
     "record_setup",
     "session_setup_line",
     "write_setup_state",

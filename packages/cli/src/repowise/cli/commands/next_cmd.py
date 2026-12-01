@@ -138,15 +138,41 @@ def _render_action(action: dict[str, Any]) -> None:
         console.print(f"    [green]$ {escape(action['command'])}[/green]")
 
 
-def render(view: dict[str, Any], horizon: str, limit: int) -> None:
+def lead_step(view: dict[str, Any], root: Path, horizon: str) -> dict[str, Any] | None:
+    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+
+    The onboarding layer not reached yet (connect an agent, then documentation
+    a model writes) comes first, the same step ``init`` ends on. Past those,
+    the first setup row of the ranked list.
+    """
+    from repowise.core.analysis.actions.setup import onboarding_step
+    from repowise.core.index_scope import load_index_scope
+    from repowise.core.setup_state import docs_priced
+
+    calls = (view.get("setup") or {}).get("agent_calls")
+    step = onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
+    if step.stage != "explore":
+        return {"title": step.title, "impact": step.impact, "command": step.command}
+    actions = view["horizons"][horizon]["actions"]
+    return next((a for a in actions if a["tier"] == "improve_signal"), None)
+
+
+def render(
+    view: dict[str, Any], horizon: str, limit: int, lead: dict[str, Any] | None = None
+) -> None:
+    """The ranked list, opening with *lead* (see :func:`lead_step`) under its own heading."""
     from rich.markup import escape
 
     from repowise.core.analysis.actions import TIER_LABELS
-    from repowise.core.analysis.actions.rules._text import plural
 
     h = view["horizons"][horizon]
+    if lead is not None:
+        console.print("[bold]Finish setup first[/bold]")
+        _render_action(lead)
+        console.print()
     console.print(f"[bold]{escape(sentence(view, horizon))}[/bold]")
-    shown = h["actions"][:limit]
+    # A setup row that leads is not listed twice.
+    shown = [a for a in h["actions"] if a is not lead][:limit]
     for tier, heading in TIER_LABELS.items():
         rows = [a for a in shown if a["tier"] == tier]
         if not rows:
@@ -158,15 +184,36 @@ def render(view: dict[str, Any], horizon: str, limit: int) -> None:
             _render_action(action)
 
     console.print()
-    total = h.get("total", len(h["actions"]))
+    _render_footer(view, h, shown, limit, lead)
+
+
+def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
+    """A setup row is on screen and the person has neither dismissed nor finished the pass."""
+    setup = view.get("setup") or {}
+    if setup.get("dismissed") or setup.get("completed"):
+        return False
+    return any(a.get("tier") == "improve_signal" for a in listed)
+
+
+def _render_footer(
+    view: dict[str, Any],
+    h: dict[str, Any],
+    shown: list[dict[str, Any]],
+    limit: int,
+    lead: dict[str, Any] | None,
+) -> None:
+    """The dim lines under the list: how many are left, the setup prompt, missing stores."""
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.rules._text import plural
+
+    total = h.get("total", len(h["actions"])) - (lead in h["actions"])
     if total > len(shown):
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."
         console.print(f"[dim]Showing {len(shown)} of {total}.{more}[/dim]")
     if h.get("hidden"):
         console.print(f"[dim]{plural(h['hidden'], 'action')} dismissed, snoozed or done.[/dim]")
-    setup = view.get("setup") or {}
-    quiet = setup.get("dismissed") or setup.get("completed")
-    if any(a["tier"] == "improve_signal" for a in shown) and not quiet:
+    if _offers_setup_prompt(view, [lead, *shown] if lead is not None else shown):
         console.print(
             f"[dim]Or hand all of it to your agent: [bold]{PROMPT_LINE}[/bold] prints one prompt.[/dim]"
         )
@@ -250,4 +297,5 @@ def next_command(
             "[yellow]No readable index here. Run 'repowise init' (or 'repowise update').[/yellow]"
         )
         return
-    render(view, horizon or default_horizon(view), ALL if show_all else PREVIEW)
+    horizon = horizon or default_horizon(view)
+    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon))

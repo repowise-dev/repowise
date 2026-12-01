@@ -201,8 +201,6 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
-                    if is_low_sev_file:
-                        severity = "low"
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
@@ -241,8 +239,6 @@ def scan_source(
                 val = match.group(1) if match.groups() else ""
                 if not _is_secret_value(kind, val):
                     continue
-                if is_low_sev_file:
-                    severity = "low"
             start_line = source.count("\n", 0, match.start()) + 1
             end_line = source.count("\n", 0, match.end()) + 1
             if kind == "private_key_pem":
