@@ -786,7 +786,7 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
         entry = target.ws_config.get_repo(opts.repo_alias)
         run.repo_path = (target.ws_root / entry.path).resolve()
         outcome = _full_upgrade(opts, run)
-        if not opts.dry_run and outcome == UpdateOutcome.REGENERATED:
+        if outcome == UpdateOutcome.REGENERATED and not opts.dry_run:
             _sync_workspace_entry(run.repo_path)
         return outcome
     if opts.full:
