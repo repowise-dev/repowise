@@ -162,7 +162,7 @@ async def test_reindex_aborts_when_every_item_failed(
     monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _failing_sessionmaker)
     store = _FailingStore()
     monkeypatch.setattr(
-        "repowise.core.persistence.vector_store.LanceDBVectorStore",
+        "repowise.core.persistence.vector_store.NumpyVectorStore",
         lambda *a, **k: store,
     )
 
@@ -244,7 +244,7 @@ def test_batch_recovery_never_reembeds_persistence_failure() -> None:
     from repowise.core.persistence.vector_store import BatchChunkFailure, BatchEmbeddingError
 
     items = [(f"p{i}", "text", {}) for i in range(16)]
-    cause = RuntimeError("lancedb write failed")
+    cause = RuntimeError("vector store write failed")
     exc = BatchEmbeddingError(
         failures=[BatchChunkFailure(tuple(items), "persistence", cause)],
         total_items=len(items),
@@ -319,7 +319,7 @@ async def test_reindex_auto_honours_the_repo_pinned_embedder(
 
     built: dict[str, str] = {}
 
-    def fake_build_embedder(name: str, _repo_path: object):
+    def fake_build_embedder(name: str, _repo_path: object, **_kw: object):
         built["name"] = name
         raise click.Abort()
 
@@ -383,7 +383,7 @@ async def test_auto_replaces_a_mock_pin_with_a_detected_embedder(
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     built: dict[str, str] = {}
 
-    def fake_build_embedder(name: str, _repo_path: object):
+    def fake_build_embedder(name: str, _repo_path: object, **_kw: object):
         built["name"] = name
         raise click.Abort()
 
@@ -414,7 +414,7 @@ async def test_auto_on_a_mock_pin_with_no_embedder_prints_the_command(
     assert "semantic search stays off" in said
     assert "repowise reindex --embedder ollama" in said
     assert "GEMINI_API_KEY" in said
-    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert not (tmp_path / ".repowise" / "vectors").exists()
 
 
 async def test_an_explicit_mock_still_means_mock(monkeypatch, tmp_path: Path) -> None:
@@ -433,6 +433,78 @@ async def test_an_explicit_mock_still_means_mock(monkeypatch, tmp_path: Path) ->
 
     # No Abort and no Exit: reaches the normal empty-database path and returns.
     await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+
+async def test_an_explicit_mock_never_replaces_a_semantic_store(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """``--embedder mock`` over a store a real embedder built refuses before writing.
+
+    8-wide test vectors in a 1536-wide store rebuild it at the mock's width, so
+    a reindex with the mock wiped every vector a paid embedder had written. It
+    now goes through the same guard as every other store path, and names the
+    one step that replaces the store on purpose.
+    """
+    from repowise.cli.providers.vector_store import existing_vector_dim
+
+    db_url = await _seed_pages(tmp_path, {"a.py": "a"})
+    lance_dir = await _seed_vectors(tmp_path, 1536)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
+
+    def no_store(*_a: object, **_k: object) -> None:
+        raise AssertionError("the semantic store was opened for mock writes")
+
+    monkeypatch.setattr("repowise.core.persistence.vector_store.NumpyVectorStore", no_store)
+
+    with pytest.raises(click.ClickException) as refused:
+        await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    said = refused.value.message
+    assert "1536-wide" in said
+    assert str(lance_dir) in said
+    assert "delete that folder" in said
+    assert existing_vector_dim(lance_dir) == 1536
+
+
+async def test_an_explicit_mock_rebuilds_a_mock_store(monkeypatch, tmp_path: Path) -> None:
+    """A store already at the mock's width holds nothing to lose: mock still writes."""
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    db_url = await _seed_pages(tmp_path, {"a.py": "a"})
+    await _seed_vectors(tmp_path, MockEmbedder.dimensions)
+
+    class _RecordingStore:
+        def __init__(self) -> None:
+            self.ids: list[str] = []
+
+        async def embed_batch(self, items: list[Any]) -> None:
+            self.ids.extend(item[0] for item in items)
+
+        async def close(self) -> None:
+            return None
+
+    store = _RecordingStore()
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
+    monkeypatch.setattr(
+        "repowise.core.persistence.vector_store.NumpyVectorStore", lambda *a, **k: store
+    )
+
+    await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    assert store.ids == ["file_page:a.py"]
+
+
+async def _seed_vectors(tmp_path: Path, width: int) -> Path:
+    """A vector store holding one *width*-wide row; returns its directory."""
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store_dir = tmp_path / ".repowise" / "vectors"
+    store = NumpyVectorStore(store_dir, embedder=object())
+    await store.upsert_vectors([("file_page:seed.py", [1.0] * width, {"title": "seed"})])
+    await store.close()
+    return store_dir
 
 
 async def _seed_pages(
@@ -502,7 +574,7 @@ async def test_reindex_skips_tombstoned_pages(monkeypatch, tmp_path: Path) -> No
     monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
     monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
     monkeypatch.setattr(
-        "repowise.core.persistence.vector_store.LanceDBVectorStore",
+        "repowise.core.persistence.vector_store.NumpyVectorStore",
         lambda *a, **k: store,
     )
 
@@ -522,6 +594,7 @@ async def _switch_embedder(
     config: str,
     pages: dict[str, str] | None = None,
     pending_edit: str = "",
+    fail: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], Any]:
     """Reindex a stamped repo with *to*; return its config, state and config changes.
 
@@ -534,6 +607,8 @@ async def _switch_embedder(
     from repowise.core.repo_config import config_dependency_fingerprints, config_fingerprint
 
     (tmp_path / ".repowise").mkdir()
+    # What a keyless run leaves in place of a store.
+    (tmp_path / ".repowise" / "lancedb.keyless").touch()
     (tmp_path / ".repowise" / "config.yaml").write_text(config, encoding="utf-8")
     old = load_config(tmp_path)["embedder"]
     save_state(
@@ -553,7 +628,8 @@ async def _switch_embedder(
 
     class _Store:
         async def embed_batch(self, items: list[Any]) -> None:
-            return None
+            if fail:
+                raise RuntimeError("embedder down")
 
         async def close(self) -> None:
             return None
@@ -561,11 +637,11 @@ async def _switch_embedder(
     monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
     monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
     monkeypatch.setattr(
-        "repowise.core.persistence.vector_store.LanceDBVectorStore", lambda *a, **k: _Store()
+        "repowise.core.persistence.vector_store.NumpyVectorStore", lambda *a, **k: _Store()
     )
     if to != "mock":
         monkeypatch.setattr(
-            "repowise.cli.providers.embedders.build_embedder", lambda _n, _p=None: object()
+            "repowise.cli.providers.embedders.build_embedder", lambda _n, _p=None, **_kw: object()
         )
 
     await reindex_cmd._reindex(tmp_path, to, batch_size=20)
@@ -588,6 +664,23 @@ async def test_a_clean_embedder_switch_leaves_nothing_for_update_to_rebuild(
     assert state["index_scope"]["provider"]["embedder"] == "openai"
     assert not changes.changed
     assert not changes.rebuild_required
+
+
+async def test_a_clean_switch_clears_the_keyless_marker(monkeypatch, tmp_path: Path) -> None:
+    """Once the wiki is re-embedded, ``update`` stops proposing the keyless backfill."""
+    await _switch_embedder(monkeypatch, tmp_path, "openai", config="embedder: mock\n")
+
+    assert not (tmp_path / ".repowise" / "lancedb.keyless").exists()
+
+
+async def test_a_failed_switch_keeps_the_keyless_marker(monkeypatch, tmp_path: Path) -> None:
+    """A run that embedded nothing leaves the marker, so the next ``update`` retries."""
+    with pytest.raises(click.Abort):
+        await _switch_embedder(
+            monkeypatch, tmp_path, "openai", config="embedder: mock\n", fail=True
+        )
+
+    assert (tmp_path / ".repowise" / "lancedb.keyless").is_file()
 
 
 async def test_a_partial_embedder_switch_still_asks_update_to_rebuild(
@@ -683,7 +776,7 @@ async def test_a_broken_config_stops_the_reindex_before_it_embeds(
     monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
     monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
     monkeypatch.setattr(
-        "repowise.core.persistence.vector_store.LanceDBVectorStore", lambda *a, **k: _Store()
+        "repowise.core.persistence.vector_store.NumpyVectorStore", lambda *a, **k: _Store()
     )
 
     with pytest.raises(
@@ -693,3 +786,100 @@ async def test_a_broken_config_stops_the_reindex_before_it_embeds(
 
     assert getattr(raised.value, "reason", None) == "config_unreadable"
     assert not embedded
+
+
+async def test_a_switch_pins_the_model_set_only_in_the_shell(monkeypatch, tmp_path: Path) -> None:
+    """OLLAMA_EMBEDDING_MODEL in one shell: the MCP server must embed queries with it too."""
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    cfg, _state, changes = await _switch_embedder(
+        monkeypatch, tmp_path, "ollama", config="embedder: mock\n"
+    )
+
+    assert cfg["embedder"] == "ollama"
+    assert cfg["embedding_model"] == "nomic-embed-text"
+    assert not changes.rebuild_required
+
+
+async def test_a_missing_ollama_model_stops_on_the_first_batch_with_the_pull_command(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from repowise.core.providers.embedding.ollama import OllamaModelMissingError
+
+    db_url = await _seed_pages(tmp_path, {"a.py": "a.py", "b.py": "b.py", "c.py": "c.py"})
+    missing = OllamaModelMissingError(
+        "Ollama has no model 'embeddinggemma'. Run `ollama pull embeddinggemma`, "
+        "then re-run this command."
+    )
+
+    class _Store:
+        calls = 0
+
+        async def embed_batch(self, items: list[Any]) -> None:
+            _Store.calls += 1
+            raise missing
+
+        async def close(self) -> None:
+            return None
+
+    warnings: list[str] = []
+    monkeypatch.setattr(reindex_cmd, "warn", warnings.append)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
+    monkeypatch.setattr(
+        "repowise.core.persistence.vector_store.NumpyVectorStore", lambda *a, **k: _Store()
+    )
+    monkeypatch.setattr(
+        "repowise.cli.providers.embedders.build_embedder", lambda _n, _p=None, **_kw: object()
+    )
+
+    with pytest.raises(click.ClickException) as exc_info:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+
+    assert _Store.calls == 1
+    assert not warnings
+    assert exc_info.value.message == str(missing)
+
+
+async def test_an_env_model_that_replaces_a_pin_says_so(monkeypatch, tmp_path: Path) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(reindex_cmd, "warn", warnings.append)
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    cfg, _state, _changes = await _switch_embedder(
+        monkeypatch,
+        tmp_path,
+        "ollama",
+        config="embedder: ollama\nembedding_model: embeddinggemma\n",
+    )
+
+    assert cfg["embedding_model"] == "nomic-embed-text"
+    assert warnings == [
+        "embedding_model in config.yaml changed from embeddinggemma to nomic-embed-text: "
+        "this run embedded with the model the environment names."
+    ]
+
+
+async def test_reindex_reclaims_segments_no_manifest_names_before_writing(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A write killed before its first commit leaves segments with no manifest."""
+    from repowise.core.persistence.vector_store import numpy_store
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    db_url = await _seed_pages(tmp_path, {"a.py": "a"})
+    store_dir = await _seed_vectors(tmp_path, MockEmbedder.dimensions)
+    (store_dir / numpy_store.MANIFEST_NAME).unlink()
+    abandoned = {p.name for p in store_dir.glob("seg-*")}
+    seen_at_write: list[set[str]] = []
+    real_write = numpy_store._write_segment
+
+    def recording_write(store, name, *args, **kwargs):
+        seen_at_write.append({p.name for p in store.glob("seg-*")})
+        return real_write(store, name, *args, **kwargs)
+
+    monkeypatch.setattr(numpy_store, "_write_segment", recording_write)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
+
+    await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    assert seen_at_write and not (seen_at_write[0] & abandoned)

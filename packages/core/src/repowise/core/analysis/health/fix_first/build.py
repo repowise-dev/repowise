@@ -240,14 +240,15 @@ def _judge_file_shape(shape: list[Any], scope: Verdict, files: _Files) -> dict[A
     return out
 
 
-def _shape_verdicts(shape: list[Any], files: _Files) -> tuple[dict[int, Verdict], Any | None]:
+def _shape_verdicts(
+    shape: list[Any], files: _Files, keep_tests: bool = False
+) -> tuple[dict[int, Verdict], Any | None]:
     """Each code-shape finding's verdict, by ``id``, and the lead of the
     eligible ones: the one rule the queue and the stored judgement share."""
 
-    def first_step(finding: Any) -> bool:
-        return files.first_step(finding) is not None
-
-    verdicts = {id(f): finding_verdict(f, files, first_step) for f in shape}
+    verdicts = {
+        id(f): finding_verdict(f, files, files.concrete, keep_tests=keep_tests) for f in shape
+    }
     return verdicts, primary_finding([f for f in shape if verdicts[id(f)].eligible])
 
 
@@ -320,7 +321,7 @@ def build_fix_first(
     units, planned_files = _refactor_units(refactoring, plans, gate, judged)
     units += _perf_units(performance, gate, symbol_lines)
     units += _finding_units(split, planned_files, gate, validate)
-    ordered = order(units)
+    ordered = measured_lead(order(units))
     if item_id is not None:
         shown = [(i, u) for i, u in enumerate(ordered) if u.id == item_id]
     else:
@@ -339,6 +340,41 @@ def build_fix_first(
         by_improves={k: by_improves.get(k, 0) for k in FIX_IMPROVES},
         basis=dict(basis) if basis is not None else _basis(metrics),
     )
+
+
+def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
+    """*ordered* with the measured hotspot that may lead first, when there is
+    one: of those, the one its run measured the largest self share in.
+
+    Founder rule (0.63, evidence D2): a function a leading run (an entry point,
+    a load test or production; never unit tests or benchmarks) measured above
+    the lead bar, carrying a next step a rule fired on, is the first thing to
+    fix. A measured cost with a concrete step outranks every static estimate.
+    One item moves; every other measured item keeps its place by value.
+
+    Measured items with no step (they may not lead) of one value band and
+    tier keep the places the order gave them, filled by the self share each
+    one's run measured, largest first, so file churn never puts a 4% function
+    above a 10% one. The band and tier order stays as :func:`order` set it.
+    """
+    stepless: dict[tuple[int, str], list[int]] = defaultdict(list)
+    for i, u in enumerate(ordered):
+        if u.measured_share is not None and not u.may_lead:
+            stepless[(u.value, u.tier)].append(i)
+    ordered = list(ordered)
+    for slots in stepless.values():
+        by_share = sorted((ordered[i] for i in slots), key=lambda u: -(u.measured_share or 0.0))
+        for i, unit in zip(slots, by_share, strict=True):
+            ordered[i] = unit
+    leads = [
+        (u.measured_share, -i)
+        for i, u in enumerate(ordered)
+        if u.measured_share is not None and u.may_lead
+    ]
+    if not leads:
+        return ordered
+    at = -max(leads)[1]
+    return [ordered[at], *ordered[:at], *ordered[at + 1 :]]
 
 
 def _refactor_units(
@@ -363,7 +399,9 @@ def _refactor_units(
         steps = list(details.get("steps") or [])
         gain = _num(field(row, "recoverable_health"))
         if verdict.eligible:
-            verdict = refactor_verdict(gain, steps, files, path, concrete)
+            verdict = refactor_verdict(
+                gain, steps, files, path, concrete, keep_tests=gate.keep_tests
+            )
             gate.exclude(verdict, path, steps[0].get("target_symbol") if steps else None)
         if not verdict.eligible:
             _record(judged, row, Judgement(verdict.reason))
@@ -441,7 +479,7 @@ def _finding_units(
             continue
         # A finding that is no candidate leaves the file's others to compete;
         # the file is counted under its own lead's reason when none is left.
-        verdicts, eligible = _shape_verdicts(shape, files)
+        verdicts, eligible = _shape_verdicts(shape, files, gate.keep_tests)
         if eligible is None:
             culprit = _culprit(shape, lead, verdicts)
             gate.exclude(verdicts[id(culprit)], path, field(culprit, "function_name"))

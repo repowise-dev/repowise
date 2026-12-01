@@ -278,7 +278,7 @@ async def test_a_change_past_the_ceiling_runs_every_test_without_selecting(
 
     assert it["status"] == "too_large"
     assert it["run_all"] is True
-    assert "2 changed files exceeds the 1-file ceiling" in it["summary"]
+    assert "2 changed paths (a rename counts twice) exceed the 1-path ceiling" in it["summary"]
     assert started == []
 
 
@@ -476,7 +476,7 @@ async def test_a_selection_over_its_time_budget_says_so(engine, tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
+async def test_a_path_nothing_knows_is_named_not_deleted_and_backslashes_are_paths(
     engine, tmp_path, monkeypatch
 ) -> None:
     repo, base = _repo(tmp_path, _STATUS)
@@ -490,13 +490,29 @@ async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
         ],
     )
 
-    missing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
-    assert missing["tests_run_all"] is True
-    assert missing["tests_run_all_reasons"][0].startswith("src/nope.py was deleted")
-
     windows = await _risk_directive(monkeypatch, repo, factory, ["src\\status.py"])
     assert windows["tests_run_all"] is False
     assert sorted(windows["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+    assert "unresolved_files" not in windows
+
+    # A path neither the checkout nor the index holds is not a deletion.
+    unknown = await _risk_directive(monkeypatch, repo, factory, ["src/status.py", "src/nope.py"])
+    assert unknown["unresolved_files"] == ["src/nope.py"]
+    assert "1 changed path(s) are in neither this checkout nor its index" in unknown["summary"]
+    assert unknown["tests_run_all"] is False
+    assert sorted(unknown["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+
+    nothing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
+    assert nothing["unresolved_files"] == ["src/nope.py"]
+    assert nothing["tests_run_all_reasons"][0] == (
+        "None of the changed paths is in this checkout or its index."
+    )
+
+    # A file the index knows and the checkout lacks was deleted: its tests still run.
+    (repo / "src" / "status.py").unlink()
+    deleted = await _risk_directive(monkeypatch, repo, factory, ["src/status.py"])
+    assert "unresolved_files" not in deleted
+    assert sorted(deleted["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
 
 
 def test_a_checkout_git_could_not_list_does_not_read_as_no_tests() -> None:
@@ -675,8 +691,13 @@ def test_a_lagging_index_that_fills_most_of_the_suite_reads_degraded(tmp_path, g
         # Most of the suite under a run-everything verdict: no tail is stored.
         assert collector.empty
     else:
-        assert block["status"] == "selected"
-        assert not collector.empty
+        # Without a lag to explain it, get_change_risk says what get_risk says.
+        assert block["status"] == "run_all" and block["run_all"] is True
+        assert block["reasons"] == ["selection_covers_most_of_suite: 15 of 20 test files."]
+        assert block["summary"].startswith(
+            "Run every test: selection_covers_most_of_suite: 15 of 20 test files."
+        )
+        assert collector.empty
 
 
 def test_a_run_all_list_holding_most_of_the_suite_stores_no_tail(tmp_path) -> None:
@@ -688,6 +709,10 @@ def test_a_run_all_list_holding_most_of_the_suite_stores_no_tail(tmp_path) -> No
 
     assert block["status"] == "run_all" and block["truncated"] is True
     assert collector.empty
+    # "First" names the listed head, never the selection's total.
+    listed = len(block["tests_to_run"])
+    assert block["total"] > listed
+    assert block["summary"].endswith(f" Run these {listed} first.")
 
 
 def _spread(*, run_all: bool = False) -> object:

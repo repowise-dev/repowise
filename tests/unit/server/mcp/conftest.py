@@ -845,12 +845,14 @@ def _no_omission_writes_outside_a_test_repo(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _fresh_change_risk_cache(monkeypatch):
-    """Each test scores its ranges itself; a cached payload would hide its patches."""
+    """Each test scores its ranges and scans its branches itself; a cached
+    payload or scan would hide its patches."""
     from collections import OrderedDict
 
     from repowise.server.mcp_server.tool_change_risk import cache
 
     monkeypatch.setattr(cache, "_SCORED", OrderedDict())
+    monkeypatch.setattr(cache, "_SCANS", OrderedDict())
 
 
 @pytest.fixture(autouse=True)
@@ -861,6 +863,16 @@ def _fresh_keyless_replies(monkeypatch):
     from repowise.server.mcp_server.tool_answer import cache
 
     monkeypatch.setattr(cache, "_KEYLESS_REPLIES", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_origin_walks(monkeypatch):
+    """Each test walks git itself; a kept origin walk would hide it."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_answer import origin
+
+    monkeypatch.setattr(origin, "_WALKS", OrderedDict())
 
 
 @pytest.fixture(autouse=True)

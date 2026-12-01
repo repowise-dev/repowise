@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from repowise.core.frame_resolver import ProfileFrame, resolve_frames
+import pytest
+
+from repowise.core.frame_resolver import FrameLanguage, ProfileFrame, resolve_frames
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 ROOT = "C:/work/repo"
@@ -31,6 +33,9 @@ GO_PARENT = _sym("command.go", "command.Command.HasParent", 120, 122, "method")
 JS_SEND = _sym("lib/response.js", "response.send", 5, 20)
 JS_TWIN_A = _sym("lib/twins.js", "twins.a", 1, 1)
 JS_TWIN_B = _sym("lib/twins.js", "twins.b", 1, 1)
+RS_CART = _sym("src/cart.rs", "src.cart.Cart", 1, 30, "struct")
+RS_TOTAL = _sym("src/cart.rs", "src.cart.Cart.total", 14, 23, "method")
+RS_HELPER = _sym("src/cart.rs", "src.cart.helper", 26, 28, "function")
 
 SYMBOLS = {
     "pkg/app.py": [PY_CLASS, PY_INIT, PY_RUN],
@@ -38,6 +43,7 @@ SYMBOLS = {
     "command.go": [GO_FLAGS, GO_PARENT],
     "lib/response.js": [JS_SEND],
     "lib/twins.js": [JS_TWIN_A, JS_TWIN_B],
+    "src/cart.rs": [RS_CART, RS_TOTAL, RS_HELPER],
     "gen/api_pb2.py": [_sym("gen/api_pb2.py", "gen.api_pb2.f", 1, 5)],
 }
 
@@ -58,6 +64,10 @@ def _resolve(*frames: ProfileFrame, **kw):
 
 def _py(line: int, name: str, path: str = "pkg/app.py") -> ProfileFrame:
     return ProfileFrame(f"{ROOT}/{path}", line, "python", function=name)
+
+
+def _rs(line: int, name: str, path: str = "src/cart.rs") -> ProfileFrame:
+    return ProfileFrame(f"{ROOT}/{path}", line, "rust", function=name)
 
 
 def _one(resolution):
@@ -360,3 +370,235 @@ def test_frame_paths_lists_only_files_under_the_root() -> None:
         ProfileFrame("<built-in>", 0, "python"),
     ]
     assert frame_paths(frames, root=ROOT) == {"pkg/app.py"}
+
+
+# -- Rust ---------------------------------------------------------------------
+
+
+def test_rust_method_resolves_with_demangled_name() -> None:
+    assert _one(_resolve(_rs(15, "cart::Cart::total::h123456789abcdef0"))) is RS_TOTAL
+    assert _one(_resolve(_rs(15, "Cart::total"))) is RS_TOTAL
+    assert _one(_resolve(_rs(15, "total"))) is RS_TOTAL
+
+
+def test_rust_bare_function_resolves() -> None:
+    assert _one(_resolve(_rs(27, "cart::helper::h123456789abcdef0"))) is RS_HELPER
+    assert _one(_resolve(_rs(27, "helper"))) is RS_HELPER
+
+
+def test_rust_method_mismatch_is_second_signal_mismatch() -> None:
+    assert _resolve(_rs(15, "cart::Cart::add::h0123456789abcdef")).skipped == {"second_signal_mismatch": 1}
+    assert _resolve(_rs(15, "cart::Other::total::h0123456789abcdef")).skipped == {"second_signal_mismatch": 1}
+
+
+def test_rust_hash_cut_needs_sixteen_hex_digits() -> None:
+    # A method named ``head`` is not a hash: the frame keeps its name.
+    head = _sym("src/cart.rs", "src.cart.Cart.head", 14, 23, "method")
+    symbols = {**SYMBOLS, "src/cart.rs": [RS_CART, head]}
+    assert _one(_resolve(_rs(15, "cart::Cart::head"), symbols_by_file=symbols)) is head
+
+
+def test_rust_type_line_is_not_put_on_the_file() -> None:
+    assert _resolve(_rs(2, "cart::Cart")).skipped == {"no_span": 1}
+
+
+def test_rust_frame_without_name_is_no_second_signal() -> None:
+    assert _resolve(_rs(15, "")).skipped == {"no_second_signal": 1}
+
+
+# -- Pascal --------------------------------------------------------------
+
+PAS_CLASS = _sym("src/cart.pas", "cart.TCart", 3, 6, "class")
+PAS_TOTAL = _sym("src/cart.pas", "cart.TCart.Total", 9, 18, "method")
+PAS_TOTAL_STR = _sym("src/cart.pas", "cart.TCart.Total", 19, 19, "method")
+PAS_SYMBOLS = {"src/cart.pas": [PAS_CLASS, PAS_TOTAL, PAS_TOTAL_STR], "src/demo.lpr": []}
+PAS_SOURCE = {
+    "src/cart.pas": [
+        "unit cart;",
+        "interface",
+        "type TCart = class",
+        "  function Total(N: Integer): Int64;",
+        "  function Total(const S: string): Int64; overload;",
+        "end;",
+        "implementation",
+        "",
+        "function TCart.Total(N: Integer): Int64;",
+        "  procedure Add(I: Integer);",
+        "    PROCEDURE Deep;",
+        "    begin Result := Result + I end;",
+        "  begin Deep end;",
+        "var I: Integer;",
+        "begin",
+        "  Result := 0;",
+        "  for I := 1 to N do Add(I);",
+        "end;",
+        "function TCart.Total(const S: string): Int64; begin Result := Length(S) end;",
+        "initialization",
+        "  Prepare;",
+        "end.",
+    ]
+}
+
+
+def _pas(line: int, name: str, path: str = "src/cart.pas") -> ProfileFrame:
+    return ProfileFrame(f"{ROOT}/{path}", line, "pascal", function=name)
+
+
+def _pas_resolve(*frames: ProfileFrame, **kw):
+    kw.setdefault("read_lines", PAS_SOURCE.get)
+    return _resolve(*frames, symbols_by_file=PAS_SYMBOLS, **kw)
+
+
+@pytest.mark.parametrize("name", ["Total", "TOTAL", "TCart.Total", "tcart.total"])
+def test_pascal_joins_a_method_by_line_and_name_without_case(name: str) -> None:
+    resolution = _pas_resolve(_pas(17, name))
+    assert _one(resolution) is PAS_TOTAL
+    assert not resolution.resolved[0].folded
+
+
+def test_pascal_overloads_are_told_apart_by_the_line() -> None:
+    assert _one(_pas_resolve(_pas(19, "Total"))) is PAS_TOTAL_STR
+
+
+@pytest.mark.parametrize(("line", "name"), [(13, "Add"), (12, "Deep"), (12, "deep")])
+def test_pascal_nested_routine_folds_into_its_parent(line: int, name: str) -> None:
+    resolution = _pas_resolve(_pas(line, name))
+    assert _one(resolution) is PAS_TOTAL
+    assert resolution.resolved[0].folded
+
+
+def test_pascal_name_of_no_routine_declared_above_the_line_is_a_mismatch() -> None:
+    resolution = _pas_resolve(_pas(17, "Length"), _pas(10, "Deep"), _pas(17, "TOther.Total"))
+    assert resolution.skipped == {"second_signal_mismatch": 3}
+
+
+def test_pascal_nested_routine_needs_the_source() -> None:
+    assert _pas_resolve(_pas(12, "Deep"), read_lines=None).skipped == {"no_source": 1}
+
+
+def test_pascal_frame_without_a_name_has_no_second_signal() -> None:
+    assert _pas_resolve(_pas(17, "")).skipped == {"no_second_signal": 1}
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "path"),
+    [
+        (4, "$main", "src/demo.lpr"),
+        (21, "$CART_$$_init$", "src/cart.pas"),
+        (21, "$CART_$$_finalize$", "src/cart.pas"),
+    ],
+)
+def test_pascal_program_and_unit_blocks_resolve_to_the_file(line: int, name: str, path: str) -> None:
+    resolution = _pas_resolve(_pas(line, name, path))
+    assert _one(resolution) is None
+    assert not resolution.resolved[0].folded
+
+
+def test_pascal_routine_outside_every_span_has_no_span() -> None:
+    assert _pas_resolve(_pas(21, "Prepare")).skipped == {"no_span": 1}
+
+
+# -- C and C++ -----------------------------------------------------------------
+
+CPP_TREE = _sym("src/tree.cpp", "src.tree.Tree", 1, 1, "class")
+CPP_FIND = _sym("src/tree.cpp", "src.tree.Tree.FindPairs", 10, 40, "method")
+CPP_VISIT = _sym("src/tree.cpp", "src.tree.Tree.FindPairs.Visitor.Visit", 22, 25, "method")
+CPP_FREE = _sym("src/tree.cpp", "src.tree.sBuild", 45, 50)
+CPP_MUL = _sym("src/vec.inl", "src.vec.Vec.operator *", 5, 8, "method")
+CPP_MAP_FIND = _sym("src/map.inl", "src.map.Map.Find", 3, 9, "method")
+CPP_SYMBOLS = {
+    "src/tree.cpp": [CPP_TREE, CPP_FIND, CPP_VISIT, CPP_FREE],
+    "src/vec.inl": [CPP_MUL],
+    "src/map.inl": [CPP_MAP_FIND],
+    "src/plain.c": [_sym("src/plain.c", "src.plain.parse", 2, 9)],
+}
+
+
+def _cpp(
+    line: int, name: str, path: str = "src/tree.cpp", start: int | None = None
+) -> ProfileFrame:
+    lang: FrameLanguage = "c" if path.endswith(".c") else "cpp"
+    return ProfileFrame(f"{ROOT}/{path}", line, lang, function=name, start_line=start)
+
+
+def _cpp_resolve(*frames: ProfileFrame):
+    return _resolve(*frames, symbols_by_file=CPP_SYMBOLS)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ns::Tree::FindPairs",
+        "ns::Tree::FindPairs(ns::Array<int, ns::Alloc<int> > const&, float) const",
+        "void ns::Tree::FindPairs<ns::Visitor>(ns::Visitor&)",
+        "decltype(auto) ns::Tree::FindPairs()",
+    ],
+)
+def test_cpp_method_joins_by_line_name_and_class(name: str) -> None:
+    resolution = _cpp_resolve(_cpp(20, name))
+    assert _one(resolution) is CPP_FIND
+    assert not resolution.resolved[0].folded
+
+
+def test_cpp_template_class_method_joins_its_one_span() -> None:
+    assert _one(_cpp_resolve(_cpp(5, "ns::Map<ns::Key, int>::Find", "src/map.inl"))) is CPP_MAP_FIND
+
+
+@pytest.mark.parametrize("name", ["ns::Vec::operator*", "ns::Vec::operator*(float) const"])
+def test_cpp_operator_joins_whatever_its_spacing(name: str) -> None:
+    assert _one(_cpp_resolve(_cpp(6, name, "src/vec.inl"))) is CPP_MUL
+
+
+def test_cpp_free_function_joins_by_name_under_its_namespace() -> None:
+    assert _one(_cpp_resolve(_cpp(47, "ns::sBuild"))) is CPP_FREE
+
+
+def test_c_function_joins_by_name() -> None:
+    assert _one(_cpp_resolve(_cpp(4, "parse", "src/plain.c"))).name == "parse"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ns::Tree::FindPairs(int) const::Visitor::VisitBody",
+        "ns::Tree::FindPairs(int)::{lambda(int)#1}::operator()(int) const",
+        "ns::Tree::FindPairs()::$_0::operator()",
+    ],
+)
+def test_cpp_lambda_or_local_class_folds_into_its_function(name: str) -> None:
+    resolution = _cpp_resolve(_cpp(30, name))
+    assert _one(resolution) is CPP_FIND
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ns::Other::FindPairs",  # another class's method of the same name
+        "ns::Tree::Insert",  # an inlined callee the index has no span for
+        "std::__atomic_base::load",  # a library frame the compiler placed on a repo line
+        "ns::Other::Run()::$_0::operator()",
+        "FindPairs",  # a method's frame with no class to check
+    ],
+)
+def test_cpp_name_that_disagrees_with_the_function_at_the_line_is_a_mismatch(name: str) -> None:
+    assert _cpp_resolve(_cpp(20, name)).skipped == {"second_signal_mismatch": 1}
+
+
+def test_cpp_local_class_method_joins_its_own_symbol_when_indexed() -> None:
+    resolution = _cpp_resolve(_cpp(23, "ns::Tree::FindPairs(int) const::Visitor::Visit(int)"))
+    assert _one(resolution) is CPP_VISIT
+    assert not resolution.resolved[0].folded
+
+
+def test_cpp_line_outside_every_function_is_no_span() -> None:
+    assert _cpp_resolve(_cpp(43, "ns::Tree::FindPairs")).skipped == {"no_span": 1}
+
+
+def test_cpp_line_zero_is_placed_by_the_declaration_line() -> None:
+    assert _one(_cpp_resolve(_cpp(0, "ns::Tree::FindPairs", start=10))) is CPP_FIND
+    assert _cpp_resolve(_cpp(0, "ns::Tree::FindPairs")).skipped == {"bad_line": 1}
+
+
+def test_cpp_frame_without_a_name_has_no_second_signal() -> None:
+    assert _cpp_resolve(_cpp(20, "")).skipped == {"no_second_signal": 1}

@@ -156,6 +156,22 @@ def test_security_says_rotate_and_prints_no_value() -> None:
     assert "value redacted" in next(iter(prose["items"].values()))
 
 
+def test_a_keyword_secret_says_check_before_rotating() -> None:
+    report = _report([_item("security", "hardcoded_secret", "cfg.py", severity="plan")])
+    prose = template_prose(report)
+    assert prose["sections"]["security"].startswith("1 tracked file holds a hard-coded secret. Check")
+    assert next(iter(prose["items"].values())).startswith(
+        "Check whether the 2 hard-coded secrets (values redacted) are private credentials"
+    )
+
+
+def test_a_provider_key_says_rotate() -> None:
+    report = _report([_item("security", "aws_access_key", "cfg.py", severity="act_now")])
+    prose = template_prose(report)
+    assert "holds an AWS access key. Deleting" in prose["sections"]["security"]
+    assert next(iter(prose["items"].values())).startswith("Rotate the 2 AWS access keys")
+
+
 def test_empty_security_says_no_live_secrets() -> None:
     block = SectionBlock("security", (), {"history_only": 0})
     report = FirstLookReport(Stamp(None, None, "t"), {"name": "r"}, (block,))
@@ -231,3 +247,20 @@ def test_stored_prose_keeps_its_text_and_gaps_read_the_template() -> None:
     assert prose["writer"] == "m1"
     assert prose["summary"] == template_prose(report)["summary"]
     assert prose["items"][item.id] == item_text(item)
+
+
+def test_a_static_only_cycle_is_labelled_in_its_text_and_the_section_count() -> None:
+    import dataclasses
+
+    plain = _item("hygiene", "import_cycle", "src/a.py")
+    static = dataclasses.replace(
+        _item("hygiene", "import_cycle", "src/b.py"),
+        title_facts={"files": 2, "static_only": True},
+    )
+    assert "static only" not in item_text(plain)
+    assert item_text(static).startswith(
+        "Import cycle between 2 files, static only: unlikely to fail at import."
+    )
+    intro = template_prose(_report([plain, static]))["sections"]["hygiene"]
+    assert intro == "2 static import cycles, 1 of them static only."
+    assert template_prose(_report([plain]))["sections"]["hygiene"] == "1 static import cycle."

@@ -653,6 +653,8 @@ _WALK_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("cli", "commands/status_cmd.py"): frozenset({"rglob"}),
     # Sizes .repowise/ only — repowise-owned, cannot contain junk trees.
     ("server", "services/index_storage.py"): frozenset({"rglob"}),
+    # Sizes .repowise/lancedb only (the old vector store doctor offers to remove).
+    ("cli", "commands/doctor_cmd/_checks/core.py"): frozenset({"rglob"}),
 }
 
 

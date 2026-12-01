@@ -96,6 +96,9 @@ _ENV_AREA_ORDER = (
     "events",
     "evidence",
     "health",
+    "performance",
+    # The built-in forge issue source's token; installed plugins are never loaded here.
+    "plugins",
     "report",
 )
 
@@ -124,8 +127,13 @@ BLOCKS: tuple[Block, ...] = (
     _block("agent_provenance"),
     _block("events"),
     _block("evidence"),
+    _block("plugins"),
     _block("refactoring"),
     _block("report"),
+    _block("wiki"),
+    _block("health"),
+    _block("performance"),
+    _block("contracts"),
     _block("assertions"),
     _block("tests"),
     Block("platform-json", lambda s: s.path == "~/.repowise/platform.json"),

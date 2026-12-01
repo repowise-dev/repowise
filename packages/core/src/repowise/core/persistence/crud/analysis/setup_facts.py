@@ -36,7 +36,6 @@ from .actions import set_action_state
 logger = logging.getLogger(__name__)
 
 
-
 async def load_setup_facts(
     session: AsyncSession,
     repo_id: str,
@@ -63,12 +62,13 @@ async def load_setup_facts(
     await read("history", lambda: _synced_commits(session, repo_id))
     local, missing = await asyncio.to_thread(_local_facts, root, values)
     unavailable.update(missing)
-    from repowise.core.setup_state import read_setup_state
+    from repowise.core.setup_state import read_setup_state, steps_ran
 
     return SetupFacts(
         root=str(root),
         rewrite_hook=rewrite_hook,
         completed=bool(read_setup_state(root).get("completed")),
+        ran=steps_ran(root),
         unavailable=unavailable,
         **values,
         **local,
@@ -135,6 +135,7 @@ def _local_facts(root: Path, known: dict[str, Any]) -> tuple[dict[str, Any], dic
         # then reports the history as unavailable.
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
         ("model", lambda: _model(root)),
+        ("sources", lambda: _sources(root)),
     )
     for name, reader in readers:
         try:
@@ -156,6 +157,12 @@ def _sync(root: Path) -> dict[str, Any]:
     if synced and head:
         behind = 0 if synced == head else count_commits_between(root, synced, head)
     return {"sync_hook": installed, "unsynced_commits": behind}
+
+
+def _sources(root: Path) -> dict[str, Any]:
+    from repowise.core.source_sync import unsynced_sources
+
+    return {"unsynced_sources": unsynced_sources(root)}
 
 
 def _found(
@@ -213,8 +220,10 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
     from repowise.core.repo_config import load_repo_config
     from repowise.core.settings import resolve
 
+    config = load_repo_config(root)
     out: dict[str, Any] = {
-        "always_load": bool(resolve("mcp.always_load", load_repo_config(root)).value)
+        "always_load": bool(resolve("mcp.always_load", config).value),
+        "distill_declined": _distill_declined(config),
     }
     # Read only once unlocked: the suggestions read several stores.
     if synced >= SYNCED_COMMITS_UNLOCK:
@@ -224,17 +233,42 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
     return out
 
 
+def _distill_declined(config: Any) -> bool:
+    """``distill.enabled`` or ``distill.commands.enabled`` is off: init records a decline there."""
+    from repowise.core.settings.model import flag
+
+    distill = config.get("distill") if isinstance(config, dict) else None
+    if not isinstance(distill, dict):
+        return False
+    commands = distill.get("commands")
+    on = flag(distill.get("enabled"), True)
+    if isinstance(commands, dict):
+        on = on and flag(commands.get("enabled"), True)
+    return not on
+
+
 def _model(root: Path) -> dict[str, Any]:
-    from repowise.core.index_scope import load_index_scope, model_command, upgrade_command
-    from repowise.core.providers.llm.subscription import keyed_model_source
+    from repowise.core.index_scope import load_index_scope, model_command, model_free
+    from repowise.core.providers.llm.subscription import detect_free_route, keyed_model_source
 
     scope = load_index_scope(root)
-    # The same test the keyless upgrade lines use: Index only, or pages built
-    # from the index alone.
-    keyless = upgrade_command(scope) is not None or (
-        isinstance(scope, dict) and scope.get("content_provenance") == "template"
-    )
-    source = keyed_model_source(root) if keyless else None
+    if not model_free(scope):
+        # Model-written docs but no provider set: answers stay code-only until
+        # one is. Docs written from code get the docs step instead. Cached:
+        # get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        free_route = (
+            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
+        )
+        return {"model_source": None, "free_route": free_route}
+    source = keyed_model_source(root)
+    if source is None:
+        # A signed-in agent CLI on a paid plan writes the docs with no key.
+        # Cached: get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        if route is not None:
+            uses = route.uses(timed=False)
+            source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
         return {"model_source": None}
     provider, line = source

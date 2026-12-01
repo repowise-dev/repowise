@@ -132,15 +132,16 @@ def _ask_hooks_question(console_obj: Any, repo_count: int) -> bool | None:
         "`repowise hook read-skeleton`, `repowise hook search-digest`, "
         "`repowise hook read-reread`.[/dim]"
     )
-    try:
-        return click.confirm("  Install the Claude Code rewrite hook?", default=True)
-    except (click.Abort, EOFError):
-        # Same unanswerable-terminal case as the post-commit hook offer
-        # above: decline an optional extra rather than fail a finished run.
+    from repowise.cli.ui.plan_screen.keys import confirm_or_default
+
+    # End of input takes the shown default, as a run with no terminal does.
+    # Only Ctrl-C declines, and it never fails a finished run.
+    answer = confirm_or_default("  Install the Claude Code rewrite hook?", default=True)
+    if answer is None:
         console_obj.print(
             "\n  [dim]Skipped. Run 'repowise hook rewrite install' later to set up.[/dim]"
         )
-        return None
+    return answer
 
 
 def _apply_verdict(
@@ -283,11 +284,11 @@ def offer_hook_install(
         try:
             _offer_hook_install_prompts(console_obj, repo_paths, aliases)
         except (click.Abort, EOFError):
-            # isatty() claimed a terminal that cannot answer (Windows Git Bash
-            # ``< /dev/null``, pty wrappers, ``docker run -t`` without -i). This
-            # is the last step of a run whose index and wiki are already
-            # written, and an optional hook is not worth failing it over:
-            # decline and exit clean. Ctrl-C lands here too.
+            # Ctrl-C, or end of input at the workspace repo pick (the
+            # single-repo question takes its default instead). This is the
+            # last step of a run whose index and wiki are already written,
+            # and an optional hook is not worth failing it over: decline and
+            # exit clean.
             console_obj.print(
                 "\n  [dim]Skipped the hook. Run 'repowise hook install' later to set it up.[/dim]"
             )
@@ -348,7 +349,9 @@ def _offer_hook_install_prompts(
 
     if len(candidates) == 1:
         rp, label = candidates[0]
-        if click.confirm(f"  Install post-commit hook for {label}?", default=True):
+        from repowise.cli.ui.plan_screen.keys import confirm_or_default
+
+        if confirm_or_default(f"  Install post-commit hook for {label}?", default=True):
             _install_hook(console_obj, rp, label)
         else:
             console_obj.print("  [dim]Skipped. Run 'repowise hook install' later to set up.[/dim]")

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.changed_lines import shallow_roots
+from repowise.core.author_identity import TRAILER_PERSON_RE, accountable_human, clean_git_text
+from repowise.core.changelist import split_changelist
 
 from ._constants import _CODE_EXTENSIONS
 
@@ -94,6 +96,22 @@ class _CommitRec:
     # The commit only moved this file (a rename row with 0/0 lines). It counts
     # as one of the file's commits but credits nobody with ownership.
     pure_move: bool = False
+    # The person ownership credits when a coding agent authored the commit
+    # (``author_identity.accountable_human``); None keeps the author.
+    credit: tuple[str, str] | None = None
+    # The Perforce changelist a depot mirror's trailer named, cut from the text.
+    changelist: str | None = None
+
+
+def commit_credit(header: dict) -> tuple[str, str] | None:
+    """:attr:`_CommitRec.credit` for one parsed commit header."""
+    return accountable_human(
+        header["author_name"],
+        header["author_email"],
+        header.get("committer_name"),
+        header.get("committer_email"),
+        header.get("body"),
+    )
 
 
 def _tz_offset_minutes(iso: str) -> int | None:
@@ -138,7 +156,9 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
     body. Returns ``(header, numstat_lines)`` or ``None`` if the record is
     malformed (too few fields). ``header`` keys mirror :class:`_CommitRec`
     fields except ``added``/``deleted`` (the caller attributes churn), plus
-    ``parents`` (the commit's parent shas).
+    ``parents`` (the commit's parent shas) and ``changelist`` (the Perforce
+    changelist a depot mirror's trailer names, or ``None``). The trailer is cut
+    from ``subject`` and ``body``, so no stored or prompted text carries it.
     """
     parts = record.split(_FIELD_SEP)
     if len(parts) < 10:
@@ -165,12 +185,16 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
         ts = 0
 
     parent_shas = tuple(p for p in parents.split() if p)
+    subject, body, changelist = split_changelist(
+        clean_git_text(subject) or "",
+        clean_git_text("\n".join(body_lines)) or "",
+    )
     header = {
         "sha": sha,
-        "author_name": an or "unknown",
-        "author_email": ae,
-        "committer_name": cn or "",
-        "committer_email": ce or "",
+        "author_name": clean_git_text(an) or "unknown",
+        "author_email": clean_git_text(ae) or "",
+        "committer_name": clean_git_text(cn) or "",
+        "committer_email": clean_git_text(ce) or "",
         "ts": ts,
         "tz_offset_minutes": _tz_offset_minutes(ciso),
         "is_merge": len(parent_shas) > 1,
@@ -179,9 +203,10 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
         # contains the traced change).
         "parents": parent_shas,
         "subject": subject,
-        "body": "\n".join(body_lines).strip(),
+        "body": body,
+        "changelist": changelist,
     }
-    return header, numstat_lines
+    return header, [clean_git_text(line) or "" for line in numstat_lines]
 
 
 @dataclass
@@ -328,7 +353,7 @@ class RenameTrail:
 
 def name_status_path(line: str) -> tuple[str, str | None]:
     """``(path, renamed_from)`` for one ``--name-status`` (or ``--name-only``) line."""
-    parts = line.strip().split("\t")
+    parts = (clean_git_text(line) or "").strip().split("\t")
     if len(parts) >= 3 and parts[0].startswith("R"):
         return parts[2], parts[1]
     return parts[-1], None
@@ -524,10 +549,6 @@ def _lifetime_churn(
     return _walk_churn(repo, rev)
 
 
-# ``Name <email>`` inside a ``Co-authored-by`` trailer value.
-_TRAILER_PERSON_RE = re.compile(r"^\s*(?P<name>[^<]*?)\s*<(?P<email>[^>]*)>\s*$")
-
-
 def repo_people(repo: Any, rev: str = "HEAD") -> IdentityResolver:
     """The shared people resolver over every non-merge author reachable from *rev*.
 
@@ -541,24 +562,29 @@ def repo_people(repo: Any, rev: str = "HEAD") -> IdentityResolver:
 
     out = repo.git.log(
         "--no-merges",
-        "--format=%aN%x00%aE%x00%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
+        "--format=%aN%x00%aE%x00%cN%x00%cE%x00"
+        "%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
         rev,
     )
     rows = []
     for line in out.splitlines():
-        name, _, rest = line.partition("\0")
-        email, _, trailers = rest.partition("\0")
-        co_authors = [
-            (m["name"], m["email"])
-            for value in trailers.split("\x1f")
-            if (m := _TRAILER_PERSON_RE.match(value))
-        ]
+        name, email, c_name, c_email, trailers = (line.split("\0") + [""] * 5)[:5]
+        values = [v for v in trailers.split("\x1f") if v]
+        co_authors = [(m["name"], m["email"]) for v in values if (m := TRAILER_PERSON_RE.match(v))]
         rows.append({"author_name": name, "author_email": email, "co_authors": co_authors})
+        # The person a coding agent's commit is credited to (see
+        # :attr:`_CommitRec.credit`) is one of the repo's people, so their
+        # names and emails fold like any author's.
+        body = "\n".join(f"Co-authored-by: {v}" for v in values)
+        credit = accountable_human(name, email, c_name, c_email, body)
+        if credit:
+            rows.append({"author_name": credit[0], "author_email": credit[1]})
     return people_resolver(commit_rows=rows)
 
 
 def count_people(repo: Any, rev: str) -> int:
-    """Humans who authored a non-merge commit reachable from *rev*.
+    """Humans who authored a non-merge commit reachable from *rev*, or are
+    credited with one a coding agent authored (:func:`repo_people`).
 
     The shared people resolver folds one person's several names and emails
     into one. Automation is not counted.
@@ -630,10 +656,13 @@ def capture_repo_totals(
             # wall-clock, shifting the founding date by the author's offset (and
             # across midnight for anyone far enough east or west).
             totals.first_commit_at = oldest.committed_datetime.astimezone(UTC)
-            totals.first_commit_author = (oldest.author.name or None) if oldest.author else None
+            totals.first_commit_author = (
+                clean_git_text(oldest.author.name) if oldest.author else None
+            )
             # ``summary`` is the subject line; cap it like every other stored
             # subject so one pathological commit can't bloat the repo row.
-            subject = (oldest.summary or "").strip() if oldest.summary else ""
+            subject = clean_git_text(oldest.summary) or ""
+            subject = subject.strip()
             totals.first_commit_subject = subject[:_MAX_SUBJECT_LEN] or None
     except Exception:
         pass

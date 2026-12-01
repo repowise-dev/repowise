@@ -51,6 +51,8 @@ from repowise.core.persistence.crud.analysis.health import open_finding_count
 
 from .codegen import _generate_refactoring_code
 from .persist import (
+    _cite_linked_issues,
+    _load_agent_hidden_count,
     _load_evidence_freshness,
     _load_fix_first,
     _load_measured_costs,
@@ -69,6 +71,7 @@ from .refactoring_targets import (
     _render_stored_refactoring_targets,
 )
 from .summary import (
+    _render_agent_hidden_line,
     _render_badge,
     _render_connect_line,
     _render_defect_accuracy_line,
@@ -142,8 +145,7 @@ class _HealthGroup(click.Group):
     is_flag=True,
     default=False,
     help=(
-        "Print the refactoring queue the index stored, in the order MCP and the "
-        "web UI serve it."
+        "Print the refactoring queue the index stored, in the order MCP and the web UI serve it."
     ),
 )
 @click.option(
@@ -445,6 +447,7 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
         return _recompute_report(
             repo_path,
             persist=opts.fmt == "table" and not opts.file_filter and not opts.module_filter,
+            status=err_console if opts.fmt != "table" else console,
         )
     stored = _load_stored_report(repo_path)
     if stored is None:
@@ -521,6 +524,20 @@ def _render_json(
     # Repository-wide, so a narrowed run leaves it out, as the table does.
     narrowed = bool(opts.file_filter or opts.module_filter)
     measured = None if narrowed else _load_measured_costs(repo_path)
+    finding_rows = [
+        {
+            "biomarker_type": f.biomarker_type,
+            "severity": str(f.severity),
+            "file_path": f.file_path,
+            "function_name": f.function_name,
+            "health_impact": f.health_impact,
+            "details": detail_map(f),
+            "reason": f.reason,
+            **({"withheld": True} if _withheld(f, excluded) else {}),
+        }
+        for f in findings
+    ]
+    _cite_linked_issues(repo_path, finding_rows)
     click.echo(
         json.dumps(
             {
@@ -540,19 +557,7 @@ def _render_json(
                 # Only with ranked runtime evidence (``crud.measured_costs``).
                 **({"measured_costs": measured} if measured else {}),
                 "metrics": [_json_metric(m, short_history) for m in metrics_sorted],
-                "findings": [
-                    {
-                        "biomarker_type": f.biomarker_type,
-                        "severity": str(f.severity),
-                        "file_path": f.file_path,
-                        "function_name": f.function_name,
-                        "health_impact": f.health_impact,
-                        "details": detail_map(f),
-                        "reason": f.reason,
-                        **({"withheld": True} if _withheld(f, excluded) else {}),
-                    }
-                    for f in findings
-                ],
+                "findings": finding_rows,
             },
             indent=2,
         )
@@ -614,6 +619,8 @@ def _render_table(
     narrowed = bool(opts.file_filter or opts.module_filter)
     causes = None if narrowed else _load_perf_causes(repo_path, coverage.covered_nloc)
     _render_performance_section(report, coverage, causes)
+    if causes is not None:
+        _render_agent_hidden_line(_load_agent_hidden_count(repo_path))
     measured = None if narrowed else _load_measured_costs(repo_path)
     _render_measured_costs(measured)
     listed, left_out = _ranked_rows(metrics_sorted, narrowed)
@@ -773,20 +780,61 @@ def _render_findings_table(findings: list[Any]) -> None:
         console.print(f"[dim]{line}[/dim]")
 
 
-def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str], dict[str, str]]:
+def _recompute_index(repo_path: Path, status: Any = None) -> tuple[bool, Path | None]:
+    """``(own_index, index_root)`` for a recompute: whether *repo_path* has an
+    index of its own, and the index its stored inputs are read from.
+
+    A linked worktree without one reads its main checkout's index; any other
+    checkout without one has none. Says which on *status*, when given.
+    """
+    from repowise.cli._helpers.paths import borrowed_index_base
+    from repowise.core.persistence.database import has_db_store
+
+    own_index = has_db_store(repo_path)
+    index_root = repo_path if own_index else borrowed_index_base(Path(repo_path))
+    if not own_index and status is not None:
+        if index_root is not None:
+            status.print(
+                "[dim]No index in this worktree: using the main checkout's stored "
+                f"coverage from {index_root}, and saving nothing here.[/dim]"
+            )
+        else:
+            status.print(
+                "[dim]No index here, so the analysis has no stored coverage and is "
+                "not saved. Run `repowise init` to keep it.[/dim]"
+            )
+    return own_index, index_root
+
+
+def _recompute_report(
+    repo_path: Path, *, persist: bool, status: Any = None
+) -> tuple[Any, set[str], dict[str, str]]:
     """Analyze the working tree in-process: ``(report, hotspot paths, language by path)``.
 
     ``persist`` writes the result to the index, as ``init`` would, so the
     dashboard, MCP tools and ``repowise status`` see the same numbers.
+
+    Only a checkout with its own index is written to: the result and the
+    analysis caches go under its ``.repowise/``. A linked worktree without one
+    reads its stored inputs (coverage) from the main checkout's index, as the
+    hooks and MCP do, and writes nothing; any other checkout without an index
+    is analyzed without stored inputs. Neither gets a ``.repowise/``, which
+    would read as an index of its own from then on.
     """
     from repowise.core.analysis.communities import file_community_labels
     from repowise.core.analysis.health import HealthAnalyzer
+
+    own_index, index_root = _recompute_index(repo_path, status)
     graph_builder, parsed_files = _parse_tree(repo_path)
     git_meta_map: dict = {}
     try:
         from repowise.core.ingestion.git_indexer import GitIndexer
+        from repowise.core.issues.sync import stored_tracker_fixes
 
-        _, metadata_list = run_async(GitIndexer(repo_path).index_repo(""))
+        tracker_fixes = run_async(stored_tracker_fixes(repo_path))
+        _, metadata_list = run_async(
+            GitIndexer(repo_path, tracker_fixes=tracker_fixes).index_repo("")
+        )
         git_meta_map = {m["file_path"]: m for m in metadata_list}
     except Exception:
         pass
@@ -798,8 +846,12 @@ def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str],
         community_label_map=file_community_labels(graph_builder),
         # Coverage folds in from whatever `repowise coverage add` (or index-time
         # ingest) persisted; ingestion lives solely in the `coverage` group.
-        coverage_map=_load_persisted_coverage_map(repo_path),
-        duplication_cache_dir=Path(repo_path) / ".repowise",
+        coverage_map=(
+            _load_persisted_coverage_map(index_root, borrowed=not own_index)
+            if index_root is not None
+            else {}
+        ),
+        duplication_cache_dir=Path(repo_path) / ".repowise" if own_index else None,
         repo_root=repo_path,
     )
     from .live_score import analyzer_config
@@ -807,7 +859,7 @@ def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str],
     report = analyzer.analyze(
         analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files])
     )
-    if persist:
+    if persist and own_index:
         _persist_health(repo_path, report=report)
     hotspots = {p for p, m in git_meta_map.items() if m.get("is_hotspot")}
     return report, hotspots, {pf.file_info.path: pf.file_info.language for pf in parsed_files}

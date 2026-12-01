@@ -22,6 +22,7 @@ from typing import Any
 from repowise.core.analysis.actions.rules._text import code, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
+from repowise.core.analysis.security.paths import is_provider_key
 
 from .model import FirstLookReport, Item, SectionBlock
 
@@ -41,6 +42,11 @@ TITLES: dict[str, str] = {
 }
 
 _ROTATE = "Deleting the line is not enough: it stays in git history. Rotate {it} with its provider first."
+_CHECK = (
+    "Check whether {it} is a private credential first: a public app key is shipped on "
+    "purpose. Rotate a private one with its provider, since deleting the line leaves it "
+    "in git history."
+)
 
 
 def _num(value: Any) -> str:
@@ -75,6 +81,17 @@ def _secret(item: Item) -> str:
     rules = item.rules or (item.rule,)
     label = SECRET_KINDS.get(item.rule, "credential") if len(rules) == 1 else "hard-coded credential"
     count = int(f.get("locations") or len(item.locations) or 1)
+    if not any(is_provider_key(r) for r in rules):
+        # A keyword match: a public app key reads the same, so check before rotating.
+        if count == 1:
+            return (
+                f"Check whether the {label} (value redacted) is a private credential; if it "
+                "is, rotate it and read it from an environment variable."
+            )
+        return (
+            f"Check whether the {_num(count)} {label}s (values redacted) are private "
+            "credentials; rotate any that are and read them from environment variables."
+        )
     if count == 1:
         return (
             f"Rotate the {label} (value redacted), then read it from an environment variable."
@@ -209,8 +226,11 @@ def _stale_decision(item: Item) -> str:
 
 def _cycle(item: Item) -> str:
     n = int(item.title_facts.get("files") or item.locations_total or 2)
+    static = (
+        ", static only: unlikely to fail at import" if item.title_facts.get("static_only") else ""
+    )
     return (
-        f"Import cycle between {_num(n)} files. Move what they share into a module "
+        f"Import cycle between {_num(n)} files{static}. Move what they share into a module "
         "neither imports back."
     )
 
@@ -290,12 +310,15 @@ def _security_intro(block: SectionBlock) -> str:
         return "No live secrets in tracked files." + also
     kinds = {r for i in block.items for r in (i.rules or (i.rule,))}
     if len(kinds) == 1 and next(iter(kinds)) in SECRET_KINDS:
-        held = f"a {SECRET_KINDS[next(iter(kinds))]}"
+        label = SECRET_KINDS[next(iter(kinds))]
+        held = f"{'an' if label[0] in 'AEIOU' else 'a'} {label}"
     else:
         held = "a credential"
     files = len(_secret_files(block))
     verb = "holds" if files == 1 else "hold"
-    rotate = _ROTATE.format(it="it" if files == 1 else "each one")
+    # One keyword match in the block and the intro checks first; each item says its own step.
+    step = _ROTATE if all(is_provider_key(k) for k in kinds) else _CHECK
+    rotate = step.format(it="it" if files == 1 else "each one")
     return f"{plural(files, 'tracked file')} {verb} {held}. {rotate}{also}"
 
 
@@ -385,12 +408,16 @@ def _decisions_intro(block: SectionBlock) -> str:
 
 def _hygiene_intro(block: SectionBlock) -> str:
     cycles = sum(1 for i in block.items if i.rule == "import_cycle")
+    static_only = sum(
+        1 for i in block.items if i.rule == "import_cycle" and i.title_facts.get("static_only")
+    )
     vendored = sum(
         int(i.title_facts.get("files") or 0) for i in block.items if i.rule == "vendored_in_tree"
     )
     parts = []
     if cycles:
-        parts.append(f"{plural(cycles, 'import cycle')}.")
+        of_them = f", {_num(static_only)} of them static only" if static_only else ""
+        parts.append(f"{plural(cycles, 'static import cycle')}{of_them}.")
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")
     return " ".join(parts)
@@ -493,6 +520,53 @@ def template_prose(report: FirstLookReport) -> dict[str, Any]:
     }
 
 
+def _first_place(item: Mapping[str, Any]) -> tuple[str | None, int]:
+    """*item*'s first place as ``path:line`` (``None`` without one) and how many others it names."""
+    locations = item.get("locations") or ()
+    # A file's symbols on one line are one place, as the report's chips show them.
+    places = list(dict.fromkeys((loc["path"], loc.get("line")) for loc in locations))
+    if not places:
+        return None, 0
+    path, line = places[0]
+    unlisted = max(int(item.get("locations_total") or 0) - len(locations), 0)
+    return (f"{path}:{line}" if line else path), len(places) - 1 + unlisted
+
+
+def top_items_summary(report_json: Mapping[str, Any], n: int | None = None) -> list[dict[str, Any]]:
+    """The "Do these first" lines of a report's JSON, as the Markdown export writes them.
+
+    One dict per listed item, in order (the first *n*, all when ``None``):
+    ``id``, ``section``, ``title`` (the section heading before any colon),
+    ``text`` (the item's prose on one line, backtick spans kept), ``where``
+    (its first place as ``path:line`` or ``path``; ``None`` when it names
+    none), ``more`` (how many other places it names) and ``item`` (the item's
+    JSON). *report_json* is ``FirstLookReport.to_json()``, the living report's,
+    or a document :func:`.write.render_document` returned.
+    """
+    by_id = {
+        i["id"]: (s, i) for s in report_json.get("sections") or () for i in s.get("items") or ()
+    }
+    prose = report_json.get("prose") or {}
+    titles, texts = prose.get("titles") or {}, prose.get("items") or {}
+    ids = [i for i in report_json.get("top") or () if i in by_id]
+    out = []
+    for item_id in ids if n is None else ids[:n]:
+        section, item = by_id[item_id]
+        where, more = _first_place(item)
+        out.append(
+            {
+                "id": item_id,
+                "section": section["key"],
+                "title": str(titles.get(section["key"]) or section["key"]).split(":")[0],
+                "text": " ".join(str(texts.get(item_id) or "").split()),
+                "where": where,
+                "more": more,
+                "item": item,
+            }
+        )
+    return out
+
+
 __all__ = [
     "ITEM_WRITERS",
     "SECTION_WRITERS",
@@ -504,4 +578,5 @@ __all__ = [
     "section_text",
     "template_prose",
     "title",
+    "top_items_summary",
 ]

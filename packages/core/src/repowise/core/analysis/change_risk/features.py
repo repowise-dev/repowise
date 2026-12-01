@@ -20,6 +20,7 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from ...changelist import without_changelist_number
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
 from ..changed_lines import untracked_diffs
 
@@ -29,6 +30,7 @@ from ..git_cli import (  # noqa: F401
     _git,
     generated_worktree_paths,
     path_filter,
+    run_git,
     split_revspec,
 )
 
@@ -228,21 +230,46 @@ def working_tree_is_dirty(repo_path: str) -> bool:
     managed file (CLAUDE.md, ``.vscode/mcp.json``) whose change is only
     repowise's block or entry: ``init`` writes those too.
     """
+    return dirty_worktree(repo_path) is not None
+
+
+def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
+    """:func:`working_tree_is_dirty`, answered with the managed files it left out.
+
+    ``None`` for a clean tree, else the :func:`generated_worktree_paths`
+    patterns, which a caller scoring the tree excludes too, so it need not
+    read them again.
+    """
     # check=False so a non-repo path answers "not dirty" rather than raising:
     # the caller falls back to scoring a committed ref, which then reports the
     # real git error with its own revspec in the message.
     # The exclude pathspec is relative to repo_path, so a package's .repowise/
     # inside a larger git repo is the one left out.
-    status = _git(["status", "--porcelain", "--", ":(exclude).repowise"], repo_path, check=False)
+    if not _holds_changes(repo_path, (":(exclude).repowise",)):
+        return None
+    generated = generated_worktree_paths(repo_path)
+    ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated]
+    if not ours:
+        return generated
+    return generated if _holds_changes(repo_path, (":(exclude).repowise", *ours)) else None
+
+
+def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
+    """Whether *pathspecs* hold a change the uncommitted-change score would read.
+
+    ``git status`` alone is not the answer: it lists a file whose only
+    difference is line endings ``core.autocrlf`` normalises away, which
+    ``git diff HEAD`` (what the score reads) shows as no change at all. Status
+    stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
+    """
+    status = _git(["status", "--porcelain", "--", *pathspecs], repo_path, check=False)
     if not status.strip():
         return False
-    ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated_worktree_paths(repo_path)]
-    if not ours:
+    if any(line.startswith("??") for line in status.splitlines()):
         return True
-    status = _git(
-        ["status", "--porcelain", "--", ":(exclude).repowise", *ours], repo_path, check=False
-    )
-    return bool(status.strip())
+    # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
+    # status's word standing.
+    return run_git(["diff", "HEAD", "--quiet", "--", *pathspecs], repo_path).returncode != 0
 
 
 def extract_worktree_features(
@@ -306,6 +333,7 @@ def extract_commit_features(
     """
     meta = _git(["show", "-s", "--format=%an%x00%s", sha], repo_path).strip("\n")
     author, _, subject = meta.partition("\x00")
+    subject = without_changelist_number(subject)
     # -m --first-parent: on a merge, score the diff the merge brought onto the
     # first parent — the PR's content. Without it the answer depends on git's
     # combined-diff defaults, which can drop every file that matches a parent.
@@ -355,6 +383,7 @@ def extract_range_features(
     )
     meta = _git(["show", "-s", "--format=%an%x00%s", head], repo_path).strip("\n")
     author, _, subject = meta.partition("\x00")
+    subject = without_changelist_number(subject)
     # Any fix commit in the range marks the change as a fix (informational).
     range_subjects = _git(["log", "--format=%s", f"{base}..{head}"], repo_path)
     is_fix = any(is_typed_fix_commit(s) for s in range_subjects.split("\n") if s)

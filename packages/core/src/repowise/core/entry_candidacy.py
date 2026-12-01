@@ -147,6 +147,21 @@ def boots_application(language: str, text: str) -> bool:
     )
 
 
+# A Java program's start: ``public static void main(String[] args)``, in either
+# modifier order, array or varargs. It starts execution whatever the class is
+# named (aeron's ``MediaDriver``, ``ArchiveTool``), so the file is an entry
+# point; it ranks by name like any other, since a library ships many tool mains.
+_JAVA_MAIN_RE = re.compile(
+    r"\b(?:public\s+static|static\s+public)\s+(?:final\s+)?void\s+main\s*\("
+    r"\s*(?:final\s+)?String\s*(?:\[\s*\]\s*\w+|\.\.\.\s*\w+|\w+\s*\[\s*\])\s*\)"
+)
+
+
+def declares_java_main(language: str, text: str) -> bool:
+    """Whether *text*, a Java file's source, declares a program's ``main``."""
+    return language == "java" and _JAVA_MAIN_RE.search(text) is not None
+
+
 def is_reachability_root(node_data: Mapping[str, Any]) -> bool:
     """Whether a file node is reached from outside the graph (dead-code exempt).
 

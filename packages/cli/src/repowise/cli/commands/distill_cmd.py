@@ -31,6 +31,7 @@ import click
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.agent_adapters.base import SHELL_POSIX, dialect_for_hook_source
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import find_repowise_repo_root
 from repowise.core.command_runner import UnrenderableCommandError, render_command
 
@@ -119,7 +120,13 @@ def distill_command(source: str, command: tuple[str, ...]) -> None:
 
     text = _distill_or_raw(output, command_str, proc.returncode, source)
     _echo_safely(text)
-    sys.exit(proc.returncode)
+    if proc.returncode:
+        # The wrapped command's exit passes through (failing tests exit 1).
+        # Distill itself did its job, so telemetry records ok and notes the child.
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(child_exit_nonzero=True)
+        raise IntendedExit(proc.returncode, "ok")
 
 
 #: Shells that read a POSIX command line from ``-c``. An allowlist rather

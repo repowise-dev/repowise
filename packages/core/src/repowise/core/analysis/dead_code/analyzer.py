@@ -73,6 +73,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
 )
 from .go_name_uses import drop_go_package_uses
 from .kotlin_multiplatform import settle_platform_declarations
+from .load_time_calls import mark_load_time_calls
 from .meta_annotations import MetaAnnotations
 from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
@@ -112,7 +113,6 @@ from .swift_reachability import (
 )
 from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _CPP_BUILTIN_MACROS,
-    _CPP_TYPE_DECLARATION_KINDS,
     _ENTRY_POINT_SYMBOL_NAMES,
     _LANGUAGE_NON_IMPORTABLE,
     _NON_IMPORTABLE_SYMBOL_KINDS,
@@ -289,6 +289,7 @@ class DeadCodeAnalyzer:
         if self._swift_named_files is None:
             self._swift_named_files = build_swift_named_files(self.graph, self._source_map)
         return ReachabilityRescues(
+            repo_root=self._repo_root,
             bundler_alias_targets=frozenset(self._bundler_alias_targets),
             whitelist=frozenset(whitelist),
             package_files=self._package_files,
@@ -329,11 +330,12 @@ class DeadCodeAnalyzer:
         # pass already honours.
         whitelist = set(cfg.get("whitelist", [])) | self._unjudged_by_origin()
 
-        findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
-        # The settle passes rescan every file's text; an unchanged file's
-        # tokens come from the last run's cache in the index directory.
+        # The unreachable-file pass and the settle passes rescan every file's
+        # text; an unchanged file's tokens come from the last run's cache in
+        # the index directory.
         cache_dir = Path(self._repo_root) / ".repowise" if self._repo_root is not None else None
         with token_cache(cache_dir):
+            findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
             findings = self._settle(findings)
 
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
@@ -404,7 +406,9 @@ class DeadCodeAnalyzer:
         findings = clamp_unverified_absence(findings, self._source_map)
         findings = drop_internals_used_in_own_file(findings, self._source_map)
         findings = clamp_path_mentions(findings, self._source_map)
-        findings = drop_program_entries(findings, self._source_map)
+        findings = drop_program_entries(
+            findings, self._source_map, self._public_top_level_names(findings), self._repo_root
+        )
         type_names = self._public_top_level_names(findings, kinds=_TYPE_DECLARATION_KINDS)
         findings = drop_reference_assembly_api(findings, self._source_map, type_names)
         findings = clamp_named_types(findings, self._source_map, type_names)
@@ -419,6 +423,7 @@ class DeadCodeAnalyzer:
             BuildFacts(repo_root=self._repo_root, dotnet_index=self._dotnet_index),
         )
 
+        findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
         return apply_deletion_gate(findings, self.graph, self._repo_root)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
@@ -821,7 +826,7 @@ class DeadCodeAnalyzer:
         """
         if path in whitelist:
             return True
-        if never_flag_path(path):
+        if never_flag_path(path, self._repo_root):
             return True
         # Workspace-driven never-flag — set by language warmups that read
         # the build manifest (Gradle non-``main`` source sets, Cargo

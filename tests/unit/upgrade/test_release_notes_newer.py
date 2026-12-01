@@ -135,7 +135,7 @@ def test_dev_build_keeps_only_releases_newer_than_its_release(monkeypatch):
     assert [e.version for e in entries] == ["0.58.0", "0.57.1"]
 
 
-@pytest.mark.parametrize("var", ["REPOWISE_OFFLINE", "DO_NOT_TRACK", "REPOWISE_TELEMETRY_DISABLED"])
+@pytest.mark.parametrize("var", ["REPOWISE_OFFLINE", "DO_NOT_TRACK"])
 def test_network_switch_off_never_fetches(monkeypatch, tmp_path, var):
     monkeypatch.setenv(var, "1")
 

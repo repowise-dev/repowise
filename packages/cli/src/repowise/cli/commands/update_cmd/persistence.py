@@ -28,8 +28,14 @@ from repowise.cli.helpers import (
     save_state,
 )
 from repowise.core.analysis.health import health_analyzer_changed
-from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.analysis.security.patterns import security_scanner_changed
+from repowise.core.ingestion.git_indexer import (
+    GIT_HISTORY_VERSION,
+    GIT_HISTORY_VERSION_KEY,
+    git_history_stale,
+)
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
@@ -575,6 +581,19 @@ async def _load_page_paths_and_hotspots(repo_path: Any) -> tuple[set[str], set[s
         await engine.dispose()
 
 
+def _hold_content_pointers(
+    new_state: dict, state: dict, content_snapshot: dict | None, *, clean: bool
+) -> None:
+    """Keep the null pointers of a content-synced run that left work behind.
+
+    No repair marker can name a range without a commit, so the old baseline and
+    the null pointers are what make the next update diff these files again.
+    """
+    if content_snapshot is not None and not clean:
+        new_state["last_sync_commit"] = state.get("last_sync_commit")
+        new_state["last_docs_commit"] = state.get("last_docs_commit")
+
+
 def _persist_index_only_update(
     repo_path: Any,
     graph_builder: Any,
@@ -610,6 +629,8 @@ def _persist_index_only_update(
     stale_config_buckets: Collection[str] = (),
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
+    content_snapshot: dict[str, str] | None = None,
+    content_docs_pending: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -634,6 +655,11 @@ def _persist_index_only_update(
     DB persistence delegates to :mod:`repowise.core.pipeline.incremental`;
     state-file updates and console reporting stay here. Best-effort steps
     that fail land in ``degraded`` and surface in the completion panel.
+
+    ``content_snapshot`` is set on an index synced by file content (no commit
+    to diff from, see ``repowise.core.ingestion.content_baseline``).
+    ``content_docs_pending`` says model-written pages still owe this change, as
+    ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
 
@@ -760,6 +786,8 @@ def _persist_index_only_update(
             "[yellow]Some data for this commit range was not persisted; "
             "the next update will re-cover it.[/yellow]"
         )
+    content_clean = not (failed_steps or prune_refusals or content_docs_pending)
+    _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     backfill_docs_pointer(new_state, state)
     if knowledge_graph_result is not None:
         try:
@@ -776,6 +804,9 @@ def _persist_index_only_update(
     _stamp_scope(repo_path, new_state, failed_steps)
     stamp_file_page_scope(repo_path, new_state, parsed_files, graph_builder, git_meta_map)
     save_state(repo_path, new_state)
+    from repowise.core.ingestion.content_baseline import advance_baseline
+
+    advance_baseline(repo_path, head, content_snapshot, clean=content_clean)
     elapsed = time.monotonic() - start
     from repowise.core.index_scope import upgrade_command
 
@@ -1022,7 +1053,7 @@ async def _persist_full_update_async(
         changed_paths=(
             [parsed.file_info.path for parsed in parsed_files or []]
             if reconcile_full_scope
-            else [fd.path for fd in file_diffs]
+            else persisted_paths(file_diffs, graph_builder)
         ),
         log=console.print,
         degraded=degraded,
@@ -1097,6 +1128,13 @@ def _run_full_health_rescore(
     # metrics fall back to lazy computation.
     with contextlib.suppress(Exception):
         run_async(graph_builder.compute_metrics_parallel())
+
+    # The re-score rewrites the graph node rows from this graph, which has no
+    # co-change edges, and saves no snapshot: the stored metric memo no longer
+    # stands for those rows, so the next update computes and writes them.
+    from repowise.core.pipeline.incremental.graph_seed import discard_snapshot_metrics
+
+    discard_snapshot_metrics(repo_path)
 
     try:
         with timed(timings, "rescore"):
@@ -1229,20 +1267,6 @@ def parser_changed(repo_path: Path) -> bool:
         return False
 
 
-def security_scanner_changed(state: dict) -> bool:
-    """Whether the stored security findings were written by a different scanner.
-
-    Unlike :func:`health_analyzer_changed`, a state file with no stamp **is** a
-    change: the stamp arrived after 0.55.0 (#3086), so an unstamped store was
-    written by an older scanner. Reading absence as current would also keep it
-    unstamped forever, since only the rescan this gates writes the stamp.
-    ``init`` stamps every fresh index, so a new install never reads as stale.
-    """
-    from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
-
-    return state.get("security_scanner_version") != SECURITY_SCANNER_VERSION
-
-
 def renderer_changed(
     stored_fp: str | None, current_fp: str, docs_mode: str, *, index_only: bool
 ) -> bool:
@@ -1279,10 +1303,14 @@ def rescan_security_if_changed(repo_path: Any, state: dict, exclude_patterns: li
 def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     """Whether a full health re-score is due this update.
 
-    Two independent triggers:
+    Three independent triggers:
 
     * the analyzer changed since these rows were written — re-score now, so a
       correction lands on the next update rather than waiting out the timer;
+    * this update re-reads the whole git history over rows a stamped walk
+      wrote (rules changed, or a linked bug issue came or went): every file's
+      git rows move, prior-defect counts among them, and a finding scored over
+      the old rows would outlive them;
     * the periodic idle-file cadence (#728).
 
     The version check is deliberately ahead of the ``head_ts`` guard: an
@@ -1293,6 +1321,8 @@ def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     recovered baseline.
     """
     if health_analyzer_changed(state):
+        return True
+    if GIT_HISTORY_VERSION_KEY in state and git_history_stale(state):
         return True
     if head_ts is None:
         return False
@@ -1358,30 +1388,9 @@ async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: lis
     scan. ``replace_findings`` only ever deletes/replaces working-tree rows
     (``commit_sha`` empty); history rows from ``scan --history`` are untouched.
     """
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.analysis.security_scan import SecurityScanner, scan_source_map
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_session,
-        init_db,
-        upsert_repository,
-    )
+    from repowise.core.pipeline.persist import rescan_repo_security
 
     parsed_files, source_map, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
         repo_path, exclude_patterns, collect_sources=True
     )
-
-    url = get_db_url_for_repo(repo_path)
-    engine = create_engine(url)
-    try:
-        await init_db(engine)
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
-            findings_by_file, scanned_paths = scan_source_map(parsed_files, source_map)
-            await SecurityScanner(session, repo.id).replace_findings(
-                findings_by_file, scanned_paths
-            )
-    finally:
-        await engine.dispose()
+    await rescan_repo_security(repo_path, parsed_files, source_map)

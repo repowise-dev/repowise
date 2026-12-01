@@ -53,6 +53,7 @@ from .graph import (
     persist_incremental_symbols,
     persist_symbol_analysis,
     prune_absent_graph_rows,
+    prune_absent_symbol_rows,
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
@@ -67,6 +68,7 @@ from .health import (
 )
 from .ingestion import (
     persist_build_units,
+    persist_external_call_sites,
     persist_ingestion,
 )
 from .prune import (
@@ -84,6 +86,7 @@ from .security import (
     _replace_security_findings,
     persist_incremental_security_findings,
     persist_security_findings,
+    rescan_repo_security,
 )
 from .sweeps import (
     _SWEPT_GENERATED_PAGE_TYPES,
@@ -135,6 +138,43 @@ async def _refresh_commit_health(result: Any, session: Any, repo_id: str) -> Non
     )
 
 
+async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
+    """Store the repo's HTTP routes (``http_routes``) from its working tree.
+
+    After symbols and analysis: handlers bind to the stored symbols, and the
+    ``code_origin`` rule reads the stored origins. A result with no
+    ``repo_path`` has no tree to read and keeps the stored rows. Best-effort:
+    the write is a savepoint, so a failure leaves the rest of the index whole.
+    """
+    repo_path = getattr(result, "repo_path", "")
+    if not repo_path:
+        return
+    from repowise.core.workspace.repo_routes import refresh_route_table
+
+    try:
+        await refresh_route_table(session, repo_id, repo_path)
+    except Exception as exc:  # a derived table never fails an index
+        logger.warning("route_table_not_written", error=repr(exc))
+
+
+async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> None:
+    """Store the repo's statement sites (``statement_sites``) from its working tree.
+
+    After symbols and analysis, like :func:`persist_routes`: each site binds
+    to the stored function holding it, and the ``code_origin`` rule reads the
+    stored origins. Best-effort: the write is a savepoint.
+    """
+    repo_path = getattr(result, "repo_path", "")
+    if not repo_path:
+        return
+    from repowise.core.workspace.statement_sites import refresh_statement_sites
+
+    try:
+        await refresh_statement_sites(session, repo_id, repo_path)
+    except Exception as exc:  # a derived table never fails an index
+        logger.warning("statement_sites_not_written", error=repr(exc))
+
+
 async def persist_pipeline_result(
     result: Any,
     session: Any,
@@ -167,8 +207,9 @@ async def persist_pipeline_result(
 
     Returns
     -------
-    The page ids of stale generated pages swept by this run. Callers should
-    remove them from the FTS index after the session closes.
+    The page ids of stale generated pages swept by this run, plus the
+    ``decision:<id>`` vector ids of decision records it deleted. Callers should
+    remove them from the vector store and, after the session closes, the FTS index.
 
     Note
     ----
@@ -214,6 +255,8 @@ async def persist_pipeline_result(
     else:
         await persist_git(result, session, repo_id)
     await persist_analysis(result, session, repo_id)
+    await persist_routes(result, session, repo_id)
+    await persist_statement_sites(result, session, repo_id)
     await persist_generation(result, session, repo_id)
 
     # What each recent commit did to health. Needs the working tree, so it
@@ -260,4 +303,9 @@ async def persist_pipeline_result(
             "full", result.parsed_files, traversed_paths=frozenset(current_graph_file_paths)
         ),
     )
+    # The purges and folds above deleted decision records; their vectors go
+    # with the swept pages'. A full-text delete of these ids matches nothing.
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+
+    swept_page_ids += sorted(await take_deleted_decision_vector_ids(session))
     return swept_page_ids

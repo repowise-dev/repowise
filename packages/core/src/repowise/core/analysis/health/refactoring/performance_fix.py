@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from repowise.core.evidence.format_v1 import is_import_row
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ..perf.actionability import BOUNDARY_NOUN, PerformanceFix
@@ -297,6 +298,23 @@ def _shared_sink(opportunity: PerformanceOpportunity) -> str | None:
     return sink
 
 
+def _measured_step(
+    steps: list[dict[str, object]], opportunity: PerformanceOpportunity
+) -> list[dict[str, object]]:
+    """A measured hotspot's one step, said as its action row's next step when a
+    rule fired on what the run measured inside the function
+    (``evidence.next_step``); else the generic step stands."""
+    step = (opportunity.measured_row or {}).get("next_step")
+    if not step or not steps:
+        return steps
+    symbol = str(steps[0].get("symbol") or "")
+    name = symbol.rsplit("::", 1)[-1]
+    if is_import_row(symbol):  # an import row's step names its own place
+        name = ""
+    action = f"In {name}, {step['next']}" if name else str(step["next"])
+    return [{**steps[0], "action": action}, *steps[1:]]
+
+
 def _suggestion(
     opportunity: PerformanceOpportunity, fix: PerformanceFix, confidence: str
 ) -> RefactoringSuggestion:
@@ -315,6 +333,7 @@ def _suggestion(
         _shared_sink(opportunity),
         fix.api,
     )
+    intro = _measured_step(intro, opportunity)
     edits = _site_steps(
         fix.strategy, fix.safety, locations, fix.api, opportunity.boundary_kind
     )

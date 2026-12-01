@@ -56,6 +56,7 @@ from repowise.cli.helpers import (
 from repowise.cli.output import emit_json
 from repowise.core.analysis.health.coverage.contexts import PER_TEST_COVERAGE_COMMAND
 from repowise.core.analysis.test_collection import plan_scopes, read_checkout, select
+from repowise.core.evidence.setup import COVERAGE_SETUP
 from repowise.core.test_runners import RUNNERS
 
 # Candidates the table prints per changed file; json and list carry them all.
@@ -153,9 +154,10 @@ def _read_change(repo_path, revspec: str | None, staged: bool, fmt: str, explain
     from repowise.core.ci.base import in_ci
 
     config = _selection_config(repo_path) if explain or fmt in ("json", "args", "list") else None
+    root = str(repo_root(str(repo_path)))
     if revspec is None and not staged and in_ci():
         # In CI the change to test is the pull request's, not the staged index.
-        revspec = ci_revspec(str(repo_root(str(repo_path))), None)
+        revspec = ci_revspec(root, None)
     return change_set(str(repo_path), revspec, staged=staged), config
 
 
@@ -385,6 +387,7 @@ def _render_selection(
             "unknown_files": result["unknown"],
             "indexed_commit": result["indexed_commit"],
             "map_current": result["map_current"],
+            "matched_by_file": result.get("matched_by_file", []),
             "run_all": run_all,
             "reasons": reasons,
             "selected": selected,
@@ -417,16 +420,17 @@ def _render_table(result: dict) -> None:
 def _print_map_state(result: dict) -> None:
     if result["map_empty"]:
         console.print(
-            "[yellow]No test-to-code map ingested.[/yellow] Run "
-            "[cyan]repowise coverage add[/cyan] on a coverage.py report written with "
-            f"[cyan]{PER_TEST_COVERAGE_COMMAND}[/cyan] (needs pytest-cov) to get exact "
-            "impacted tests. "
+            "[yellow]No test-to-code map ingested.[/yellow] For exact impacted tests, "
+            f"run [cyan]{COVERAGE_SETUP}[/cyan]: a unit that lists a per-test map (pytest, "
+            f"with [cyan]{PER_TEST_COVERAGE_COMMAND}[/cyan], needs pytest-cov) builds it "
+            "when that file is ingested. "
             "Falling back to the dependency graph and filename patterns below."
         )
-    elif not result["map_current"]:
+    elif by_file := result.get("matched_by_file"):
         console.print(
             "[yellow]The test-to-code map was measured at another commit[/yellow], so "
-            "covering tests are matched by file, not by changed line."
+            f"covering tests of {len(by_file)} changed file(s) are matched by file, not "
+            f"by changed line (e.g. {escape(by_file[0])})."
         )
 
 

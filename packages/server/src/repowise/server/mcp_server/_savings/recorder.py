@@ -22,6 +22,7 @@ from repowise.core.distill.store import (
     OMISSIONS_DIRNAME,
     OmissionStore,
 )
+from repowise.core.repo_config import has_repo_index
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,9 @@ def _write_row(
     distilled_tokens: int,
 ) -> bool:
     db_path = Path(repo_root) / ".repowise" / OMISSIONS_DIRNAME / OMISSIONS_DB_FILENAME
-    if not db_path.is_file():
+    if not db_path.is_file() or not has_repo_index(repo_root):
         # No repo-local sidecar → repo never opted in via `repowise init`.
+        # The user config dir's sidecar is not one either.
         return False
     try:
         store = OmissionStore(db_path)
