@@ -236,8 +236,12 @@ docs, coverage, settings.
    --prompt setup` prints one prompt for the rest of the setup pass; if the
    person declines it, run `repowise next --dismiss setup`.
 9. **Suggested settings.** `repowise config list --suggested` lists only the
-   settings worth changing here, each with its command. Then run
-   `repowise doctor` again and report.
+   settings worth changing here, each with its command. Ask the person before
+   applying any, as with the model. Then run `repowise doctor` again and
+   report. `.repowise/` (the local index) and the coverage report show as
+   untracked; to keep the index out of git, add `/.repowise/*` and
+   `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
+   be committed).
 
 ## Modes and upgrades
 
