@@ -703,6 +703,7 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     """
     from repowise.cli.editor_integrations.claude_config import CLAUDE_SETTINGS_LABEL
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     pinned = resolve_repowise_command("repowise-augment")
     if pinned == "repowise-augment":
@@ -711,7 +712,9 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     in_settings = any(where == CLAUDE_SETTINGS_LABEL for _, where in missing)
     elsewhere = any(where != CLAUDE_SETTINGS_LABEL for _, where in missing)
     command = "repowise agents refresh" if in_settings else None
-    advice = f"Add {Path(pinned).parent.as_posix()} to PATH." if elsewhere else None
+    # A uv tool or pipx install's own folder is private: path_fix names the
+    # tool's command for it.
+    advice = f"To fix, {path_fix('repowise-augment')}." if elsewhere else None
     return command, advice
 
 

@@ -1106,20 +1106,23 @@ def resolve_command_missing() -> bool:
 def _unlaunchable_fix(command: str, *, in_project: bool) -> str:
     """The edit that lets Codex launch an entry whose *command* cannot be found."""
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     pinned = resolve_repowise_command()
     # PATH does not change what a command with a directory in it launches, so
     # that entry also needs its command reset.
-    rebare = ' and set command = "repowise" in that table' if re.search(r"[\\/]", command) else ""
+    rebare = 'set command = "repowise" in that table, then ' if re.search(r"[\\/]", command) else ""
     if pinned == "repowise":
-        return f"install repowise so `repowise` is on PATH ({INSTALL_COMMAND}){rebare}"
+        return f"{rebare}install repowise so `repowise` is on PATH ({INSTALL_COMMAND})"
     if in_project:
         # The project file may be committed: a machine's absolute path there
-        # would break every other checkout, so PATH is the fix.
-        return f"put {Path(pinned).parent} on PATH{rebare}"
+        # would break every other checkout, so PATH is the fix. A uv tool or
+        # pipx install's own folder is private, so path_fix names the tool's
+        # command for it.
+        return f"{rebare}{path_fix()}"
     if rebare:
         return f'set command = "{pinned}" in that table'
-    return f'set command = "{pinned}" in that table, or put {Path(pinned).parent} on PATH'
+    return f'set command = "{pinned}" in that table, or {path_fix()}'
 
 
 def unlaunchable_required_servers(repo_path: Path | None = None) -> list[str]:

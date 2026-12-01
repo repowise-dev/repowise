@@ -657,13 +657,6 @@ def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:
     if not missing:
         return _check(name, True, "every repowise hook finds its script", check_id=check_id)
     command, advice = unresolved_hooks_fix(missing)
-    from repowise.cli.mcp_config import resolve_repowise_command
-    from repowise.cli.update_check import path_fix
-
-    if advice and resolve_repowise_command("repowise-augment") != "repowise-augment":
-        # The shared advice names this install's scripts directory, which for a
-        # uv tool or pipx install is the tool's private environment.
-        advice = f"To fix, {path_fix('repowise-augment')}."
     detail = f"not found, so those hooks do nothing: {describe_unresolved_hooks(missing)}"
     detail += f". {advice}" if advice else ""
     return _check(name, True, detail, check_id=check_id, warn=True, fix=command)
