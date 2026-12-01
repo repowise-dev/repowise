@@ -121,3 +121,13 @@ def test_every_view_is_documented() -> None:
         for name in re.findall(r"`(\w+)`", names)
     }
     assert documented == telemetry.VIEWS
+
+
+@pytest.mark.anyio
+async def test_the_upgrade_notice_is_recorded_with_its_surface_only(
+    telemetry_client: AsyncClient, recorded: list
+) -> None:
+    resp = await telemetry_client.post("/api/telemetry/upgrade-notice", json={})
+
+    assert resp.status_code == 204
+    assert recorded == [("update_notice_shown", {"surface": "web"})]

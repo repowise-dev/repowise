@@ -61,9 +61,12 @@ _LEGACY_HOOK_FINGERPRINTS = (
 #      The log is appended; ``update_cmd`` truncates it on its next run
 #      via ``rotate_update_log_if_needed`` so it can't grow without bound.
 #
-# The outer ``{ ... } &`` brace group ensures the queued marker is written
-# synchronously (so the augment hook sees it on the *next* tool call after
-# the commit) before the heavy update spawns into the background.
+# The outer ``( ... )`` runs synchronously, so the queued marker is written
+# (and the augment hook sees it on the *next* tool call after the commit)
+# before the heavy update spawns into the background. It is a subshell, not a
+# brace group, because the block shares a file with the user's own hook: its
+# early ``exit 0`` must end the block, not the script, or the user's lines
+# after it never run in a repo without ``.repowise/state.json``.
 #
 # Two gates keep a default-on hook boring. It fires only when
 # ``.repowise/state.json`` exists, which is the precondition ``repowise
@@ -81,7 +84,7 @@ _HOOK_SCRIPT = """\
 # repowise-hook-start
 # Auto-syncs repowise wiki after each commit (background, non-blocking).
 # Installed by: repowise hook install
-{
+(
   ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
   [ -f "$ROOT/.repowise/state.json" ] || exit 0
   HEAD=$(git rev-parse HEAD 2>/dev/null) || HEAD=""
@@ -152,7 +155,7 @@ _HOOK_SCRIPT = """\
       trap 'rmdir "$GUARD" 2>/dev/null' EXIT
     done
   ) &
-} >/dev/null 2>&1
+) >/dev/null 2>&1
 # repowise-hook-end
 """
 

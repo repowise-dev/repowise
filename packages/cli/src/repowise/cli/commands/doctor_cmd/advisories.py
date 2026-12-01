@@ -114,6 +114,9 @@ def _print_cli_version_status() -> None:
             f"`repowise` cannot start it. To fix, {fix}."
         )
     if check.update_available:
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(update_notice_shown=True)
         caveat = windows_upgrade_caveat()
         if caveat:
             console.print(f"  [dim]{caveat}[/dim]")

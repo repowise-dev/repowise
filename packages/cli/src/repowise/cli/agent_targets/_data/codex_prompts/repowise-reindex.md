@@ -9,7 +9,7 @@ Rebuild the vector store (embeddings) without regenerating documentation.
 This is useful when:
 - You want semantic search on an index built without an embedder key
 - You switched embedding providers
-- The LanceDB vector data got corrupted
+- The vector store (`.repowise/vectors`) got corrupted, or an old LanceDB store could not be converted
 
 ## Steps
 
@@ -17,7 +17,7 @@ This is useful when:
 
 2. Run: `repowise reindex`, or `repowise reindex --embedder <name>` when the user named one.
 
-   This re-embeds all existing documentation pages into LanceDB. No LLM generation calls, only embedding API calls.
+   This re-embeds all existing documentation pages into the vector store. No LLM generation calls, only embedding API calls.
 
 ## Available flags
 

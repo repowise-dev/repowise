@@ -315,7 +315,7 @@ def _run_vector_store(repo_path: Path, embedder_impl: Any, *, summaries: bool, v
     """The store this run embeds into.
 
     A model run reads earlier pages' summaries back from it (*summaries*); a
-    template run does not, so a keyless one builds no LanceDB store at all and
+    template run does not, so a keyless one builds no vector store at all and
     gets a throwaway in-memory one. Holding that on ``result`` lets the run's
     search scope read the embedder off it, so a named embedder that fell back
     to keyless is not reported as semantic search being available. ``None``
@@ -323,6 +323,7 @@ def _run_vector_store(repo_path: Path, embedder_impl: Any, *, summaries: bool, v
     must still clean.
     """
     from repowise.cli.providers.vector_store import _mock_would_clobber
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
     from repowise.core.providers.embedding import is_semantic_embedder
 
     if verbose:
@@ -334,7 +335,7 @@ def _run_vector_store(repo_path: Path, embedder_impl: Any, *, summaries: bool, v
     if (
         store is None
         and not is_semantic_embedder(embedder_impl)
-        and not _mock_would_clobber(repo_path / ".repowise" / "lancedb", embedder_impl)
+        and not _mock_would_clobber(vectors_dir(repo_path), embedder_impl)
     ):
         from repowise.core.persistence.vector_store import InMemoryVectorStore
 

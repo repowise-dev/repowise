@@ -25,10 +25,14 @@ on `PATH`.
 
 Agent hosts start `repowise` by name, so restart the host after fixing `PATH`.
 
-**"Provider X requires the 'Y' package".** Every provider SDK ships with
-repowise, so this means a broken or partial install. `pip install <package>`
-clears it at once; reinstalling repowise (`uv tool install --reinstall
-repowise`, or `pip install --force-reinstall repowise`) fixes the cause.
+**"Provider X requires the 'Y' package".** For `litellm`, install the extra
+the way you installed repowise (`uv tool install 'repowise[litellm]'`,
+`pipx inject repowise litellm`, or `pip install 'repowise[litellm]'`);
+`repowise doctor` prints the exact command. Every other provider SDK ships
+with repowise, so for them this means a broken or partial install:
+`pip install <package>` clears it at once, and reinstalling repowise
+(`uv tool install --reinstall repowise`, or
+`pip install --force-reinstall repowise`) fixes the cause.
 
 **Garbled symbols or encoding errors on Windows.** The CLI switches its own
 output to UTF-8 and substitutes a placeholder for any glyph the console cannot

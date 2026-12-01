@@ -19,7 +19,7 @@ full read rewrites.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -77,6 +77,9 @@ class SetupFacts:
     synced_commits: int | None = None
     always_load: bool | None = None
     rewrite_hook: bool | None = None
+    #: The repo's config turns distill off (``distill.commands.enabled: false``,
+    #: which ``init`` writes when the person declines the rewrite hook).
+    distill_declined: bool = False
     #: Setup reached zero steps once (``.repowise/setup.json``): the pass is
     #: never offered again, and rows unlocked later appear quietly.
     completed: bool = False
@@ -143,6 +146,7 @@ class OnboardingStep:
     stage: str
     title: str
     impact: str
+    #: Empty when the step is not a command (ask an agent that is connected).
     command: str
 
 
@@ -153,18 +157,33 @@ WRITE_DOCS_COMMAND = "repowise generate --dry-run"
 
 
 def onboarding_step(
-    scope: Mapping[str, Any] | None, agent_calls: int | None, *, docs_priced: bool = False
+    scope: Mapping[str, Any] | None,
+    agent_calls: int | None,
+    *,
+    docs_priced: bool = False,
+    connected: Sequence[str] = (),
 ) -> OnboardingStep:
     """The next layer for an index of *scope* that agents have called *agent_calls* times.
 
     No call yet means no agent reads the index, so connecting one comes
-    first. Then documentation a model writes, priced before anything runs
+    first; when agents are already *connected* (by name) and have not called
+    yet, the step is to restart one and ask it, as ``init``'s finish panel
+    says. Then documentation a model writes, priced before anything runs
     (an Index only repo builds its pages from code first, with no key). Once
     the price was shown (*docs_priced*), writing them is the person's call
     and the step moves on: the ranked list.
     """
     from repowise.core.index_scope import model_free, upgrade_command
 
+    if not agent_calls and connected:
+        them = "it" if len(connected) == 1 else "them"
+        return OnboardingStep(
+            "connect_agent",
+            "Ask your agent about this repo",
+            f"Connected: {', '.join(connected)}. No agent has called this index yet. "
+            f"Restart {them} to load the repowise tools, then ask about this repo.",
+            "",
+        )
     if not agent_calls:
         return OnboardingStep(
             "connect_agent",

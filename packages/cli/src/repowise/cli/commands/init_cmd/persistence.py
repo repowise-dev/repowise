@@ -142,14 +142,16 @@ async def _delete_page_vectors(
         if store is not None:
             await store.delete_many(sorted(page_ids))
             return
-        lance_dir = repo_path / ".repowise" / "lancedb"
-        if not lance_dir.is_dir():
-            return
-
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+        from repowise.cli.providers.vector_store import store_holds_vectors
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
         from repowise.core.providers.embedding.base import MockEmbedder
 
-        temporary = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+        store_dir = vectors_dir(repo_path)
+        if not store_holds_vectors(store_dir):
+            return
+        # Delete-only: the mock never writes a vector here.
+        temporary = NumpyVectorStore(store_dir, embedder=MockEmbedder())
         try:
             await temporary.delete_many(sorted(page_ids))
         finally:

@@ -473,9 +473,10 @@ def _rollup(findings: list, key: str, key_of: Callable[[Any], str]) -> list[dict
 
 
 def _directory_key(f: Any) -> str:
-    # The first two path segments, or just the first for a shallow path.
-    parts = field(f, "file_path").split("/")
-    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+    # The first two directories, or the one a shallow file sits in; a file at
+    # the repository root groups under ".", never under its own name.
+    parts = field(f, "file_path").split("/")[:-1]
+    return "/".join(parts[:2]) if parts else "."
 
 
 def rollup_by_directory(findings: list) -> list[dict]:

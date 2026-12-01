@@ -15,7 +15,7 @@ Usage:
 
 Vector store notes
 ------------------
-All three stores (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore) share
+All three stores (InMemoryVectorStore, NumpyVectorStore, PgVectorStore) share
 the same async API:
   - upsert:  embed_and_upsert(page_id: str, text: str, metadata: dict) -> None
   - delete:  delete(page_id: str) -> None
@@ -252,7 +252,7 @@ class AtomicStorageCoordinator:
 # ---------------------------------------------------------------------------
 # Vector store adapter helpers
 #
-# All three stores (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore)
+# All three stores (InMemoryVectorStore, NumpyVectorStore, PgVectorStore)
 # share the same method names:
 #   upsert: embed_and_upsert(page_id: str, text: str, metadata: dict) -> None  (async)
 #   delete: delete(page_id: str) -> None  (async)
@@ -284,17 +284,18 @@ async def _vector_delete(store, vid: str) -> None:
 async def _vector_count(store) -> int:
     """Return the number of vectors in the store.
 
-    InMemoryVectorStore exposes __len__; LanceDB and PgVector are counted by
-    listing page IDs (cheap on small/medium repos and avoids backend-specific SQL).
-    Returns -1 if no count method is available.
+    Counted by listing page IDs (cheap on small/medium repos and avoids
+    backend-specific SQL), which also loads a store that reads lazily: a
+    store's ``__len__`` before its first read is 0, not its size. ``__len__``
+    is the fallback for a store that cannot list. Returns -1 if neither exists.
     """
-    fn = getattr(store, "__len__", None)
-    if fn is not None:
-        return int(fn())
     list_ids = getattr(store, "list_page_ids", None)
     if list_ids is not None:
         ids = await list_ids()
         return len(ids)
+    fn = getattr(store, "__len__", None)
+    if fn is not None:
+        return int(fn())
     return -1
 
 

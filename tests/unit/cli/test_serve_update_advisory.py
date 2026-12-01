@@ -48,3 +48,19 @@ def test_tick_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("repowise.cli.update_check.get_cli_update_check_cached", _boom)
     assert serve_cmd._update_advisory_tick(set()) is False
+
+
+def test_an_announced_release_is_recorded_on_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from repowise.cli.platform import telemetry
+
+    telemetry.drain_command_outcome()
+    monkeypatch.setattr(
+        "repowise.cli.update_check.get_cli_update_check_cached", lambda: _check("9.9.9")
+    )
+    serve_cmd._update_advisory_tick(set())
+    assert telemetry.drain_command_outcome() == {"update_notice_shown": True}
+    monkeypatch.setattr(
+        "repowise.cli.update_check.get_cli_update_check_cached", lambda: _check("0.48.0")
+    )
+    serve_cmd._update_advisory_tick(set())
+    assert telemetry.drain_command_outcome() == {}

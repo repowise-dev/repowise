@@ -238,9 +238,9 @@ def _run_workspace_deterministic_generation(
     # and semantic search can be built later with ``repowise reindex``.
     # A previously-persisted embedder on THIS repo counts as requested (re-init
     # case): silently dropping it to the mock would re-embed the store at a
-    # different vector width, which the LanceDB writer resolves by dropping the
-    # table. The workspace flag is computed once, before any repo config loads,
-    # so only the per-repo pin is folded in here — the flag already accounts for
+    # different vector width, which the vector store resolves by rebuilding at
+    # the new width. The workspace flag is computed once, before any repo config
+    # loads, so only the per-repo pin is folded in here: the flag already accounts for
     # the flag and env var, and re-reading them would override a caller that
     # decided otherwise. ``mock`` is not a pin anyone chose, so it does not count.
     from repowise.cli.providers.embedders import pin_names_an_embedder, template_run_embedder

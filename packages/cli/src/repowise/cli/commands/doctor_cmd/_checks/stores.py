@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from repowise.cli.helpers import run_async
 from repowise.core.exclusion import build_exclude_spec, is_excluded
+from repowise.core.persistence.database import VECTORS_DIRNAME
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, StoreDrift, open_store
@@ -152,22 +153,31 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     return _SqlSide(sql_ids, vector_sql_ids, indexable_ids, indexable_ids - stub_ids, len(stub_ids))
 
 
-async def _vector_ids(lance_dir: _DoctorPath) -> tuple[set[str], str | None]:
+def _store_present(store_dir: _DoctorPath) -> bool:
+    """A vector store on disk, or a LanceDB one from an earlier version to convert."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+
+    return store_dir.exists() or legacy_store_present(store_dir)
+
+
+async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
     """``(ids, error)``; a store that cannot be opened is named, not read as empty."""
-    if not lance_dir.exists():
+    if not _store_present(store_dir):
         return set(), None
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import store_open_fix_hint
     from repowise.core.providers.embedding.base import MockEmbedder
 
+    vs = NumpyVectorStore(store_dir, embedder=MockEmbedder())
     try:
-        vs = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
-        ids = await vs.list_page_ids()
-        await vs.close()
-        return ids, None
+        # ``open`` raises on an unreadable store; ``list_page_ids`` would
+        # report that as empty, which is the confusion this check exists to end.
+        await vs.open()
+        return await vs.list_page_ids(), None
     except Exception as exc:
-        from repowise.core.persistence.vector_store.lancedb_store import store_open_fix_hint
-
         return set(), f"{type(exc).__name__}: {exc}; to fix: {store_open_fix_hint(exc)}"
+    finally:
+        await vs.close()
 
 
 async def _fts_ids(engine) -> set[str]:
@@ -200,11 +210,12 @@ async def _reconcile(
             return StoreDrift(), 0, None
         sql = await _sql_side(session, repo_path, repo.id)
 
-    lance_dir = repowise_dir / "lancedb"
-    vs_ids, vs_error = await _vector_ids(lance_dir)
+    store_dir = repowise_dir / VECTORS_DIRNAME
+    vs_ids, vs_error = await _vector_ids(store_dir)
     fts_ids = await _fts_ids(engine)
     await engine.dispose()
-    vectors_expected = lance_dir.exists() or _real_embedder_configured(repo_path)
+    store_present = _store_present(store_dir)
+    vectors_expected = store_present or _real_embedder_configured(repo_path)
     missing_from_vector = sql.vector_indexable_ids - vs_ids if vectors_expected else set()
     return (
         StoreDrift(
@@ -217,7 +228,7 @@ async def _reconcile(
             missing_from_fts=sql.indexable_ids - fts_ids if fts_ids else set(),
             orphaned_fts=fts_ids - sql.sql_ids if fts_ids else set(),
             vector_store_empty=(
-                (lance_dir.exists() or bool(missing_from_vector))
+                (store_present or bool(missing_from_vector))
                 and vs_error is None
                 and not vs_ids
             ),
@@ -245,8 +256,8 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
                 _check(
                     "Vector store",
                     False,
-                    f"cannot open .repowise/lancedb ({vector_store_error}); semantic "
-                    "search is off until it opens, then run `repowise reindex`",
+                    f"cannot open .repowise/{VECTORS_DIRNAME} ({vector_store_error}); "
+                    "semantic search is off until it opens",
                     check_id="vector-store",
                 )
             )
@@ -329,15 +340,15 @@ async def _coordinator_health(
 ) -> dict:
     from repowise.core.persistence import get_repository_by_path, get_session
     from repowise.core.persistence.coordinator import AtomicStorageCoordinator
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     engine, sf = await open_store(repo_path)
     vector_store = None
-    lance_dir = repowise_dir / "lancedb"
-    if lance_dir.exists():
+    store_dir = repowise_dir / VECTORS_DIRNAME
+    if _store_present(store_dir):
         with contextlib.suppress(Exception):
-            vector_store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+            vector_store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
 
     async with get_session(sf) as session:
         repo = await get_repository_by_path(session, str(repo_path))

@@ -12,6 +12,16 @@ from pathlib import Path
 
 import pytest
 
+# Git's auto-maintenance runs detached after commands like ``git commit`` and
+# creates and removes ``.git/objects/maintenance.lock`` while a test may be
+# copying that ``.git`` with ``shutil.copytree``. Turn it off for every git
+# process the suite starts, appending to any GIT_CONFIG_* pairs already set.
+_count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+for _i, (_key, _value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0")), _count):
+    os.environ[f"GIT_CONFIG_KEY_{_i}"] = _key
+    os.environ[f"GIT_CONFIG_VALUE_{_i}"] = _value
+os.environ["GIT_CONFIG_COUNT"] = str(_count + 2)
+
 #: Seconds per test file from a CI run, written by scripts/shard_weights.py.
 SHARD_WEIGHTS = Path(__file__).with_name("shard_weights.json")
 
