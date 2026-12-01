@@ -457,6 +457,35 @@ def test_the_onboarding_step_leads_by_name(
     assert out.index(command) < out.index("1 thing worth doing")
 
 
+def test_the_docs_step_that_leads_is_not_listed_again(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pricing the docs leads; the docs row it stands for is not listed a second time."""
+    import repowise.core.index_scope as index_scope
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    docs = _action(
+        0,
+        "improve_signal",
+        "Write the docs with a model",
+        rule="docs_model_ready",
+        command="repowise generate --provider claude_cli",
+    )
+    rows = [docs, _action(1, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(2, 9)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first\n  - Write the docs with a model\n")
+    assert out.count("Write the docs with a model") == 1
+    assert "$ repowise generate --dry-run" in out
+    assert "--provider claude_cli" not in out
+    # The header counts the docs row, so the footer counts the step that stands for it.
+    assert "Showing 6 of 9. --all shows up to 20." in out
+
+
 def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:
     work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
     canned(_view(work, work))
