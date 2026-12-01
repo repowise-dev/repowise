@@ -47,6 +47,9 @@ async def test_uninitialized_repo_is_success_shaped(empty_mcp):
     # capability rather than by one host's tool names.
     assert "file-reading and searching tools" in result["guidance"]
     assert "Read/Grep/Glob" not in result["guidance"]
+    # Not given up for the session: repowise is back once the user indexed.
+    assert "rest of the session" not in result["guidance"]
+    assert "call repowise again in this session" in result["guidance"]
 
 
 @pytest.mark.asyncio

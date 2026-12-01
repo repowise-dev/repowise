@@ -67,7 +67,18 @@ async def test_facts_come_from_the_index_and_the_checkout(indexed) -> None:
     assert facts.synced_commits == 3
     assert facts.agent_calls == 0 and facts.first_call_at is None
     assert facts.always_load is False and facts.rewrite_hook is False
+    assert facts.distill_declined is False
     assert not facts.unavailable
+
+
+async def test_a_distill_decline_init_recorded_is_read(indexed) -> None:
+    root, factory, repo_id = indexed
+    (root / ".repowise" / "config.yaml").write_text(
+        "distill:\n  commands:\n    enabled: false\n", encoding="utf-8"
+    )
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.distill_declined is True
 
 
 async def test_the_view_records_the_answer_and_a_dismissal_holds(indexed) -> None:

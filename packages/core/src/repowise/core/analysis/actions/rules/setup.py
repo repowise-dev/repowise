@@ -320,10 +320,12 @@ def distill_suggested(facts: SetupFacts) -> RuleOutcome:
     locked = _claude_code_unlocked(rule, facts)
     if locked is not None:
         return locked
-    if facts.rewrite_hook is None:
-        return _unknown(rule, facts, "rewrite_hook")
     if facts.rewrite_hook:
         return RuleOutcome(rule, "evaluated", "Command output already goes through distill.")
+    if facts.distill_declined:
+        return RuleOutcome(rule, "evaluated", "Distill is turned off in this repository's config.")
+    if facts.rewrite_hook is None:
+        return _unknown(rule, facts, "rewrite_hook")
     return _step(
         rule,
         title="Shorten command output with distill",

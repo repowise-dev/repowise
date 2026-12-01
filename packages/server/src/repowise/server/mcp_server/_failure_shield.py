@@ -59,9 +59,11 @@ def _shape_not_indexed() -> dict[str, Any]:
         ),
         "guidance": (
             "Until an index exists, every repowise tool will return this "
-            "notice. Answer questions about this repo with your own "
-            "file-reading and searching tools, whatever they are called, "
-            "for the rest of the session."
+            "notice: answer questions about this repo with your own "
+            "file-reading and searching tools, whatever they are called. "
+            "Once the user has run init and restarted the repowise MCP server "
+            "(in Claude Code, /mcp reconnects it), call repowise again in "
+            "this session."
         ),
     }
 

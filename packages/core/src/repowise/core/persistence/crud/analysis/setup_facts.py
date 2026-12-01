@@ -219,8 +219,10 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
     from repowise.core.repo_config import load_repo_config
     from repowise.core.settings import resolve
 
+    config = load_repo_config(root)
     out: dict[str, Any] = {
-        "always_load": bool(resolve("mcp.always_load", load_repo_config(root)).value)
+        "always_load": bool(resolve("mcp.always_load", config).value),
+        "distill_declined": _distill_declined(config),
     }
     # Read only once unlocked: the suggestions read several stores.
     if synced >= SYNCED_COMMITS_UNLOCK:
@@ -228,6 +230,20 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
 
         out["suggested_settings"] = tuple(s.key for s in suggestions(root))
     return out
+
+
+def _distill_declined(config: Any) -> bool:
+    """``distill.enabled`` or ``distill.commands.enabled`` is off: init records a decline there."""
+    from repowise.core.settings.model import flag
+
+    distill = config.get("distill") if isinstance(config, dict) else None
+    if not isinstance(distill, dict):
+        return False
+    commands = distill.get("commands")
+    on = flag(distill.get("enabled"), True)
+    if isinstance(commands, dict):
+        on = on and flag(commands.get("enabled"), True)
+    return not on
 
 
 def _model(root: Path) -> dict[str, Any]:

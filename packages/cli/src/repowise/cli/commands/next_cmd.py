@@ -138,21 +138,59 @@ def _render_action(action: dict[str, Any]) -> None:
         console.print(f"    [green]$ {escape(action['command'])}[/green]")
 
 
-def lead_step(view: dict[str, Any], root: Path, horizon: str) -> dict[str, Any] | None:
-    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+def _connected_agents(root: Path) -> tuple[str, ...]:
+    """The agents wired to repowise for *root*, by name; best effort, empty on any failure."""
+    try:
+        from repowise.cli.agent_targets.registry import detect_all, get_target
 
-    The onboarding layer not reached yet (connect an agent, then documentation
-    a model writes) comes first, the same step ``init`` ends on. Past those,
-    the first setup row of the ranked list.
+        found = detect_all(root)
+        return tuple(
+            target.display_name
+            for target_id, registrations in found.items()
+            if registrations and (target := get_target(target_id)) is not None
+        )
+    except Exception:
+        return ()
+
+
+def onboarding(view: dict[str, Any], root: Path) -> dict[str, Any] | None:
+    """The onboarding layer not reached yet, as ``init`` ends on it; ``None`` once past them.
+
+    Connect an agent (or, when one is connected and has not called, ask it),
+    then documentation a model writes. ``--format json`` carries it as
+    ``onboarding``, so an agent reads the same first step a person does.
     """
     from repowise.core.analysis.actions.setup import onboarding_step
     from repowise.core.index_scope import load_index_scope
     from repowise.core.setup_state import docs_priced
 
     calls = (view.get("setup") or {}).get("agent_calls")
-    step = onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
-    if step.stage != "explore":
-        return {"title": step.title, "impact": step.impact, "command": step.command}
+    # Only read while no agent has called: the probe reads every agent's config.
+    connected = () if calls else _connected_agents(root)
+    step = onboarding_step(
+        load_index_scope(root), calls, docs_priced=docs_priced(root), connected=connected
+    )
+    if step.stage == "explore":
+        return None
+    return {
+        "stage": step.stage,
+        "title": step.title,
+        "impact": step.impact,
+        "command": step.command or None,
+    }
+
+
+def lead_step(
+    view: dict[str, Any], root: Path, horizon: str, step: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+
+    The onboarding layer not reached yet (*step*, see :func:`onboarding`)
+    comes first, the same step ``init`` ends on. Past those, the first setup
+    row of the ranked list.
+    """
+    if step is not None:
+        return step
     actions = view["horizons"][horizon]["actions"]
     return next((a for a in actions if a["tier"] == "improve_signal"), None)
 
@@ -289,13 +327,18 @@ def next_command(
         return
     view = load_view(root)
 
-    if fmt == "json":
-        emit_json(view if view is not None else {"repo": str(root), "status": "unavailable"})
-        return
     if view is None:
-        console.print(
-            "[yellow]No readable index here. Run 'repowise init' (or 'repowise update').[/yellow]"
-        )
+        if fmt == "json":
+            emit_json({"repo": str(root), "status": "unavailable"})
+        else:
+            console.print(
+                "[yellow]No readable index here. "
+                "Run 'repowise init' (or 'repowise update').[/yellow]"
+            )
+        return
+    step = onboarding(view, root)
+    if fmt == "json":
+        emit_json({**view, "onboarding": step})
         return
     horizon = horizon or default_horizon(view)
-    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon))
+    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon, step))
