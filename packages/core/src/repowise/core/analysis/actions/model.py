@@ -30,23 +30,27 @@ ActionRule = Literal[
     "knowledge_loss",
     "broken_doc_refs",
     "dead_code_batch",
-    # Setup steps (``rules.setup``): live facts about this machine and checkout,
-    # evaluated on every read, never stored. Ahead of the stored signal rules
-    # so a found report outranks "add a report".
+    # The ``improve_signal`` tier, in setup ladder order: every row there has
+    # the same priority, so this order is the order ``repowise next``, Do next,
+    # the Setup page and the agent's setup pass list them in (index and agent
+    # come first, as ``setup.onboarding_step``). Sync, docs with a model,
+    # coverage (a found report ahead of "add a report"), runtime evidence,
+    # settings, then the rest. Live setup steps (``rules.setup``) and the
+    # stored signal rules interleave by rung.
     "sync_hook_missing",
-    "coverage_found",
-    "evidence_found",
-    "sources_unsynced",
-    "decisions_unchecked",
     "docs_model_ready",
     "provider_missing",
+    "coverage_found",
+    "coverage_missing",
+    "coverage_stale",
+    "evidence_found",
+    "runtime_missing",
+    "runtime_stale",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",
-    "coverage_missing",
-    "coverage_stale",
-    "runtime_missing",
-    "runtime_stale",
+    "decisions_unchecked",
+    "sources_unsynced",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
 

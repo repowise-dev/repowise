@@ -40,6 +40,7 @@ __all__ = [
     "get_cli_update_check",
     "get_cli_update_check_cached",
     "is_newer_version",
+    "path_fix",
     "suggest_update_command",
     "windows_upgrade_caveat",
 ]
@@ -63,6 +64,49 @@ class UpdateCheck:
     suggested_command: str
     install_hint: str
     error: str | None = None
+
+
+def path_fix(script: str = "repowise") -> str:
+    """How to put the running install's *script* on PATH, as a clause.
+
+    Read from the running environment, not its path, so a custom
+    ``UV_TOOL_DIR`` is still a uv tool install. A uv tool or pipx environment
+    is private to that tool: the tool's own shim directory goes on PATH, and
+    the tool has one command that does it. A ``uvx`` run has no install to put
+    on PATH. A virtual environment is activated, or its scripts directory
+    added. Anything else names the scripts directory holding *script*.
+    """
+    import sysconfig
+
+    from repowise.cli.mcp_config import _looks_transient, resolve_repowise_command
+
+    prefix = Path(sys.prefix)
+    if (prefix / "uv-receipt.toml").is_file():
+        return "run `uv tool update-shell`, then restart your terminal and editor"
+    if (prefix / "pipx_metadata.json").is_file():
+        return "run `pipx ensurepath`, then restart your terminal and editor"
+    if _looks_transient(prefix):
+        return "install it with `uv tool install repowise`, then run `uv tool update-shell`"
+    pinned = resolve_repowise_command(script)
+    if pinned != script:
+        scripts = Path(pinned).parent
+    else:
+        # The interpreter's own directory may not hold it (a system Python on
+        # Windows, a `pip install --user`): look where pip puts scripts.
+        suffix = ".exe" if sys.platform == "win32" else ""
+        candidates = [Path(sysconfig.get_path("scripts"))]
+        with contextlib.suppress(KeyError, ValueError):
+            user = sysconfig.get_preferred_scheme("user")
+            candidates.append(Path(sysconfig.get_path("scripts", user)))
+        scripts = next(
+            (d for d in candidates if (d / f"{script}{suffix}").is_file()), candidates[0]
+        )
+    if sys.prefix != sys.base_prefix:
+        return (
+            f"activate the virtual environment at {prefix.as_posix()} before starting "
+            f"the editor, or add {scripts.as_posix()} to PATH"
+        )
+    return f"add {scripts.as_posix()} to PATH"
 
 
 def windows_upgrade_caveat() -> str | None:

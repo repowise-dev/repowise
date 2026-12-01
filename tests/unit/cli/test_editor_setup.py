@@ -1570,3 +1570,15 @@ def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) ->
     (repo / ".vscode" / "settings.json").write_text("{}", encoding="utf-8")
     assert claude_code.TARGET.is_present()
     assert vscode.TARGET.is_present(repo)
+
+
+def test_the_plan_names_vscode_where_init_writes_it_without_detecting_it(monkeypatch) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.agent_targets import registry
+
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: _rows())
+    plain = editor_setup.EditorSetupOptions()
+    unticked = plain.with_integration_override("vscode", False)
+
+    assert editor_setup.planned_agents(Path("."), plain) == ("Claude Code", "VS Code")
+    assert editor_setup.planned_agents(Path("."), unticked) == ("Claude Code",)

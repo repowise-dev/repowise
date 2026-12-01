@@ -47,6 +47,8 @@ def _shape_not_indexed() -> dict[str, Any]:
     whose index store would not open."""
     if _state._store_error is not None:
         return _shape_store_unavailable(_state._store_error)
+    from repowise.core.setup_state import SETUP_RUNBOOK_URL
+
     return {
         "error": "This repository has no repowise index yet.",
         "remedy": (
@@ -55,7 +57,8 @@ def _shape_not_indexed() -> dict[str, Any]:
             "the documentation is built from code. Suggest --no-editor-setup "
             "too if this is a scratch clone, fixture, or worktree, so init "
             "leaves their global MCP config pointed where it is. Indexing is "
-            "the user's decision: suggest it once, do not run it yourself."
+            "the user's decision: suggest it once, do not run it yourself. "
+            f"For the whole setup, follow {SETUP_RUNBOOK_URL} with them."
         ),
         "guidance": (
             "Until an index exists, every repowise tool will return this "

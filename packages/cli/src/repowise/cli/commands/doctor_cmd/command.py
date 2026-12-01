@@ -92,7 +92,14 @@ def doctor_command(
     fmt: str,
     quick: bool,
 ) -> None:
-    """Run health checks on the wiki setup.
+    """Check the install, the index and every agent's wiring.
+
+    Prints the CLI version and whether `repowise` is on PATH, then one row per
+    check: the git repo and .repowise/, settings, the database and its sync
+    with the vector and full-text stores, providers, the post-commit and agent
+    hooks, the Claude Code MCP server (started once, unless --quick), and each
+    agent's MCP entry, including whether its command can be found. A failed
+    check exits 1; a warning does not. --repair fixes what it can.
 
     Auto-detects workspace mode when invoked from a workspace root. In
     workspace mode, runs the full check battery against each indexed repo

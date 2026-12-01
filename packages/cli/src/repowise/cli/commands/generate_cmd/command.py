@@ -186,6 +186,9 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
 
         if provider is None:
             _print_unpriced_plan(cost_plans, decisions, repo_path)
+            # With no model there is no price to wait for: the plan was shown,
+            # so the onboarding step that asked for it moves on.
+            record_docs_priced(repo_path)
             console.print("[dim]Dry run, nothing generated.[/dim]")
             telemetry.add_command_outcome(outcome="dry_run")
             return False
@@ -207,8 +210,7 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
 
         if est is not None:
-            # Seeing the price settles the onboarding step that asked for it;
-            # a keyless plan has none, so that step stays.
+            # Seeing the price settles the onboarding step that asked for it.
             record_docs_priced(repo_path)
             _print_page_line(cost_plans, f" with [cyan]{provider.model_name}[/cyan]")
             print_lane_estimate(decisions, provider)

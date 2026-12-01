@@ -158,3 +158,53 @@ async def test_the_cli_probe_runs_once_and_a_set_provider_clears_the_step(
         facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
     assert facts.free_route is None
     assert probes == ["claude_cli"]
+
+
+def test_a_signed_in_agent_cli_is_a_model_for_the_docs_step(monkeypatch, tmp_path) -> None:
+    """No key, but Claude Code on a paid plan: the docs row names it, probed once per process."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.index_scope import FreeRoute
+    from repowise.core.persistence.crud.analysis import setup_facts
+    from repowise.core.providers.llm import subscription
+
+    calls: list[bool] = []
+
+    def route(_root, *, cached=False):
+        calls.append(cached)
+        return FreeRoute(provider="claude_cli", cli_name="Claude Code")
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda _r: {"content_provenance": "template"}
+    )
+    monkeypatch.setattr(subscription, "keyed_model_source", lambda _r: None)
+    monkeypatch.setattr(subscription, "detect_free_route", route)
+    assert setup_facts._model(tmp_path)["model_source"] == (
+        "claude_cli",
+        "Uses your Claude Code sign-in and plan quota",
+        "repowise generate --provider claude_cli",
+    )
+    assert calls == [True]
+    # A key wins, and the CLI is not probed.
+    monkeypatch.setattr(
+        subscription, "keyed_model_source", lambda _r: ("anthropic", "Uses your Anthropic key")
+    )
+    assert setup_facts._model(tmp_path)["model_source"][0] == "anthropic"
+    assert calls == [True]
+
+
+def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
+    from repowise.core.providers.llm import resolve, subscription
+
+    probes: list[str] = []
+    monkeypatch.setattr(subscription, "_route_cache", {})
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: [])
+    monkeypatch.setattr(
+        resolve, "resolve_llm", lambda _p, autodetect=False: type("S", (), {"provider": None})()
+    )
+    monkeypatch.setattr(subscription, "agent_cli_auth", lambda name: probes.append(name))
+    assert subscription.detect_free_route(None, cached=True) is None
+    first = len(probes)
+    assert first and subscription.detect_free_route(None, cached=True) is None
+    assert len(probes) == first
+    subscription.detect_free_route(None)
+    assert len(probes) == 2 * first

@@ -404,8 +404,8 @@ def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
     # a warn still passes and is counted on the summary line.
     texts = _texts(env)
     assert texts[:2] == ["<table>", "<stamp>"]
-    assert texts[2].startswith("[bold green]All checks passed[/bold green]")
-    assert "1 warning(s)" in texts[2]
+    assert "All checks passed" not in texts[2]
+    assert "1 warning worth a look" in texts[2] and "nothing failed" in texts[2]
     assert len(texts) == 3
 
 

@@ -250,6 +250,21 @@ _LEGACY_HOOK_TIMEOUTS = (30,)
 _RETIRED_EVENTS = ("UserPromptSubmit",)
 
 
+def hook_command() -> str:
+    """The command the context and freshness hooks run.
+
+    ``.codex/hooks.json`` is repo-local and may be committed, so it follows the
+    ``.codex/config.toml`` rule: the bare ``repowise-augment`` when PATH finds
+    it, else the absolute path of the install writing it. A bare name that does
+    not resolve made every hook a silent no-op.
+    """
+    from repowise.cli.mcp_config import repo_shared_hook_command
+    from repowise.core.owned_paths import CODEX_HOOK_COMMAND
+
+    script, _, args = CODEX_HOOK_COMMAND.partition(" ")
+    return repo_shared_hook_command(script, args)
+
+
 def hooks_config() -> dict[str, object]:
     """Project-local Codex hooks for context injection and freshness checks.
 
@@ -262,17 +277,17 @@ def hooks_config() -> dict[str, object]:
     startup and edits alone.
     """
     from repowise.cli.agent_adapters.codex import SHELL_TOOL_MATCHER
-    from repowise.core.owned_paths import CODEX_HOOK_COMMAND
 
+    command = hook_command()
     context_hook = {
         "type": "command",
-        "command": CODEX_HOOK_COMMAND,
+        "command": command,
         "timeout": _HOOK_TIMEOUT,
         "statusMessage": "Loading repowise context...",
     }
     freshness_hook = {
         "type": "command",
-        "command": CODEX_HOOK_COMMAND,
+        "command": command,
         "timeout": _HOOK_TIMEOUT,
         "statusMessage": "Checking repowise freshness...",
     }
@@ -298,11 +313,13 @@ def _migrate_hooks_config(hooks: dict) -> None:
     repair anyone would think to try, because the install reports success either
     way.
 
-    Two repairs, both scoped to hooks whose command is ours:
+    Three repairs, all scoped to hooks whose command is ours:
 
     * **Retired events are dropped** — see :data:`_RETIRED_EVENTS`.
     * **Legacy timeouts move to** :data:`_HOOK_TIMEOUT`, and only from the values
       we shipped, so a user who raised it keeps their number.
+    * **The command follows** :func:`hook_command` when it is the bare one we
+      wrote or a pinned path that is gone, so a path the user chose is kept.
 
     Returns nothing on purpose. The obvious shape here is a ``changed`` boolean,
     and the Claude Code twin does return one — but its caller needs it to decide
@@ -338,6 +355,9 @@ def _migrate_hooks_config(hooks: dict) -> None:
         else:
             hooks.pop(event)
 
+    from repowise.core.owned_paths import CODEX_HOOK_COMMAND, unpinned_hook_command
+
+    command = hook_command()
     for entries in hooks.values():
         if not isinstance(entries, list):
             continue
@@ -350,6 +370,12 @@ def _migrate_hooks_config(hooks: dict) -> None:
                     continue
                 if hook.get("timeout") in _LEGACY_HOOK_TIMEOUTS:
                     hook["timeout"] = _HOOK_TIMEOUT
+                current = hook["command"]
+                if unpinned_hook_command(current) != CODEX_HOOK_COMMAND:
+                    continue
+                exe = current.split(maxsplit=1)[0]
+                if current == CODEX_HOOK_COMMAND or not Path(exe).is_file():
+                    hook["command"] = command
 
 
 # ---------------------------------------------------------------------------
@@ -1106,20 +1132,23 @@ def resolve_command_missing() -> bool:
 def _unlaunchable_fix(command: str, *, in_project: bool) -> str:
     """The edit that lets Codex launch an entry whose *command* cannot be found."""
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     pinned = resolve_repowise_command()
     # PATH does not change what a command with a directory in it launches, so
     # that entry also needs its command reset.
-    rebare = ' and set command = "repowise" in that table' if re.search(r"[\\/]", command) else ""
+    rebare = 'set command = "repowise" in that table, then ' if re.search(r"[\\/]", command) else ""
     if pinned == "repowise":
-        return f"install repowise so `repowise` is on PATH ({INSTALL_COMMAND}){rebare}"
+        return f"{rebare}install repowise so `repowise` is on PATH ({INSTALL_COMMAND})"
     if in_project:
         # The project file may be committed: a machine's absolute path there
-        # would break every other checkout, so PATH is the fix.
-        return f"put {Path(pinned).parent} on PATH{rebare}"
+        # would break every other checkout, so PATH is the fix. A uv tool or
+        # pipx install's own folder is private, so path_fix names the tool's
+        # command for it.
+        return f"{rebare}{path_fix()}"
     if rebare:
         return f'set command = "{pinned}" in that table'
-    return f'set command = "{pinned}" in that table, or put {Path(pinned).parent} on PATH'
+    return f'set command = "{pinned}" in that table, or {path_fix()}'
 
 
 def unlaunchable_required_servers(repo_path: Path | None = None) -> list[str]:

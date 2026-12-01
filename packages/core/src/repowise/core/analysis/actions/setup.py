@@ -66,8 +66,8 @@ class SetupFacts:
     background_records: int | None = None
     #: Settings ``config list --suggested`` names, by key; read once unlocked.
     suggested_settings: tuple[str, ...] | None = None
-    #: ``(provider, source line, command)`` when a key or local model could
-    #: write the docs and none has.
+    #: ``(provider, source line, command)`` when a key, a local model or a
+    #: signed-in agent CLI on a paid plan could write the docs and none has.
     model_source: tuple[str, str, str] | None = None
     #: ``(provider, cli_name, quota_note)`` when no provider is configured and a
     #: signed-in agent CLI on a paid plan is available.
@@ -86,6 +86,8 @@ class SetupFacts:
     #: Setup reached zero steps once (``.repowise/setup.json``): the pass is
     #: never offered again, and rows unlocked later appear quietly.
     completed: bool = False
+    #: What a step saw when its command last ran (``setup_state.steps_ran``).
+    ran: Mapping[str, Any] = field(default_factory=dict)
     unavailable: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -141,8 +143,11 @@ def setup_block(
 class OnboardingStep:
     """The one step a person takes next, in the order the layers open.
 
-    Connect an agent, then get the documentation written, then the ranked
-    list. ``init``'s finish panel and ``repowise next`` both lead with it.
+    The setup ladder is index, agent, sync, docs, coverage, settings. This
+    step covers connecting the agent and the docs a person decides on; sync
+    and the rungs after docs are ranked rows (``model.ACTION_RULES`` holds
+    their order). ``init``'s finish panel and ``repowise next`` both lead
+    with it.
     """
 
     #: ``connect_agent``, ``build_docs``, ``write_docs`` or ``explore``.
@@ -165,6 +170,7 @@ def onboarding_step(
     *,
     docs_priced: bool = False,
     connected: Sequence[str] = (),
+    sync_missing: bool = False,
 ) -> OnboardingStep:
     """The next layer for an index of *scope* that agents have called *agent_calls* times.
 
@@ -173,8 +179,10 @@ def onboarding_step(
     yet, the step is to restart one and ask it, as ``init``'s finish panel
     says. Then documentation a model writes, priced before anything runs
     (an Index only repo builds its pages from code first, with no key). Once
-    the price was shown (*docs_priced*), writing them is the person's call
-    and the step moves on: the ranked list.
+    the plan was shown (*docs_priced*), writing them is the person's call
+    and the step moves on: the ranked list. Sync comes before docs on the
+    ladder, so while the post-commit hook is missing (*sync_missing*) the
+    step is the ranked list, which opens with it.
     """
     from repowise.core.index_scope import model_free, upgrade_command
 
@@ -194,6 +202,8 @@ def onboarding_step(
             "No agent has called this index yet. Connect one, then ask it about this repo.",
             CONNECT_COMMAND,
         )
+    if sync_missing:
+        return _EXPLORE
     build = upgrade_command(scope)
     if build is not None:
         return OnboardingStep(
@@ -210,23 +220,32 @@ def onboarding_step(
             "the dry run shows the pages and the cost first and spends nothing.",
             WRITE_DOCS_COMMAND,
         )
-    return OnboardingStep(
-        "explore",
-        "See what is worth doing",
-        "The few things worth doing, ranked from the index.",
-        "repowise next",
-    )
+    return _EXPLORE
+
+
+_EXPLORE = OnboardingStep(
+    "explore",
+    "See what is worth doing",
+    "The few things worth doing, ranked from the index.",
+    "repowise next",
+)
 
 
 def onboarding_step_at(root: str | Path) -> OnboardingStep:
     """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
+    from repowise.core.git_hooks import sync_hook_installed
     from repowise.core.index_scope import load_index_scope
     from repowise.core.savings.service import load_agent_usage
     from repowise.core.setup_state import docs_priced
 
     usage = load_agent_usage(root) or {}
     calls = sum(u.calls for u in usage.values())
-    return onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
+    return onboarding_step(
+        load_index_scope(root),
+        calls,
+        docs_priced=docs_priced(root),
+        sync_missing=sync_hook_installed(Path(root)) is False,
+    )
 
 
 __all__ = [

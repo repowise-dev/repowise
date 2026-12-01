@@ -378,27 +378,27 @@ def _ticked(rows: list[dict], options: EditorSetupOptions) -> set[str]:
 
 
 def _planned_ids(rows: list[dict], options: EditorSetupOptions) -> set[str]:
-    """The ticked agents init will actually write or that are already wired.
+    """The agents init will write config for, or that are already wired.
 
-    An opt-in integration (Codex) writes nothing on a plain run even when
-    detection ticks it, so it counts only with its flag or checklist override.
+    Not detection: Claude Code and VS Code are written whether or not they
+    are found here, so they count unless the checklist turned them off. An
+    opt-in integration (Codex) writes nothing on a plain run, so it counts
+    only with its flag or checklist override.
     """
     opt_in = {
         integration.integration_id
         for integration in _resolve_integrations(None)
         if getattr(integration, "opt_in", False)
     }
-    ticked = _ticked(rows, options)
-    return {
-        row["id"]
-        for row in rows
-        if row["id"] in ticked
-        and (
-            row["id"] not in opt_in
-            or row["registrations"]
-            or options.integration_overrides.get(row["id"]) is True
-        )
-    }
+    planned = set()
+    for row in rows:
+        override = options.integration_overrides.get(row["id"])
+        if row["id"] in opt_in:
+            if override is True or (override is None and row["registrations"]):
+                planned.add(row["id"])
+        elif override is not False:
+            planned.add(row["id"])
+    return planned
 
 
 def planned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[str, ...]:
@@ -703,6 +703,7 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     """
     from repowise.cli.editor_integrations.claude_config import CLAUDE_SETTINGS_LABEL
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     pinned = resolve_repowise_command("repowise-augment")
     if pinned == "repowise-augment":
@@ -711,7 +712,9 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     in_settings = any(where == CLAUDE_SETTINGS_LABEL for _, where in missing)
     elsewhere = any(where != CLAUDE_SETTINGS_LABEL for _, where in missing)
     command = "repowise agents refresh" if in_settings else None
-    advice = f"Add {Path(pinned).parent.as_posix()} to PATH." if elsewhere else None
+    # A uv tool or pipx install's own folder is private: path_fix names the
+    # tool's command for it.
+    advice = f"To fix, {path_fix('repowise-augment')}." if elsewhere else None
     return command, advice
 
 

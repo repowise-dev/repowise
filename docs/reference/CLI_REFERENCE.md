@@ -191,7 +191,7 @@ by `repowise generate --dry-run`, then `repowise next`) and one **Also** line fo
 - **`--yes`.** Model docs only with a configured provider (key in env or `.repowise/.env`), else from code; logged-in
   Claude Code, Codex or OpenCode needs `--provider`; `--no-prose` guarantees no model calls.
   - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); writes Claude Code and VS Code config (Codex with `--codex`, other agents with `repowise agents add`); adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
-  - Installs the post-commit hook, not distill. With `--no-prose`, replaces model-written docs unasked.
+  - Installs the post-commit hook and the distill rewrite hook, each printing its undo. With `--no-prose`, replaces model-written docs unasked.
 - **`--repos`.** Alias, directory name, or relative path (for duplicates). First listed is a new workspace's primary; existing ones keep theirs. Unknown names stop the run, listing options.
 
 **Plan screen.** TTY runs without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` show scan, ETA, plan,
@@ -229,7 +229,9 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`).
+  `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
+  long-running commands).
 
 </details>
 
@@ -655,8 +657,14 @@ repowise next --horizon quarter --all
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
 - Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
   one has called the index, or, when `init` already connected one, restart it and ask it about the repo; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
-  for documentation built from code, which shows the pages and the cost before anything runs; once a price was
-  shown, writing them is your call and the step moves on), else the first **Improve what Repowise can see** row.
+  for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
+  shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
+  **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass):
+  sync, docs with a model (a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code),
+  coverage, runtime evidence, settings, then decisions and plugin sources. The decisions row counts as done once
+  `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
+  more records or a new setting appear.
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
   `impact`, `command`; `null` once past it).
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
@@ -2509,7 +2517,9 @@ repowise reindex --embedder gemini --batch-size 50
 
 ### `repowise doctor [PATH]`
 
-Health-check the setup.
+Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
+sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
+(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1; a `warn` does not.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2560,7 +2570,16 @@ repowise doctor --workspace --repair
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,
   `python -m pip install -U repowise`), the `repowise` on `PATH` and the launching command. Never updates, never fails
-  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**.
+  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**. Warns when `repowise` is not on `PATH`,
+  with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
+  virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
+  rewrite-hook and hook-script rows give the same fix.
+- **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
+  can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
+  is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
+  missing path in a repo file). The command is looked up on doctor's own `PATH`, which can differ from
+  the one a GUI editor sees. Disabled and remote entries, relative paths and host variables such as
+  `${workspaceFolder}` are not judged. Nothing is launched.
 - **Distill:** validates `distill:` (unknown keys, bad permission values, unknown filters, non-positive store sizing);
   shows omission store size vs cap and whether the rewrite hook is installed (absence passes).
 
