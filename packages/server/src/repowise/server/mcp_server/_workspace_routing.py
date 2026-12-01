@@ -135,7 +135,10 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
         else roots
     )
     default = registry.get_default_alias()
-    routes = [_route_one(t, roots, visible_roots, default, paths_only, allowed) for t in targets]
+    routes = [
+        _route_one(t, roots, default, paths_only, visible_roots=visible_roots, allowed=allowed)
+        for t in targets
+    ]
     names = [r.target for r in routes if r.name]
     if names and (len(visible_roots) > 1 or (visible_roots and default not in visible_roots)):
         owners = await _symbol_owners(names, visible_roots, default)
@@ -371,11 +374,14 @@ def _repo_roots() -> dict[str, Path]:
 def _route_one(
     target: str,
     roots: dict[str, Path],
-    visible_roots: dict[str, Path],
     default: str,
     paths_only: bool,
-    allowed: set[str] | None,
+    *,
+    visible_roots: dict[str, Path] | None = None,
+    allowed: Collection[str] | None = None,
 ) -> Route:
+    if visible_roots is None:
+        visible_roots = roots
     if target.partition(":")[0].casefold() in _TARGET_KINDS:
         return Route(target, target, default)
     alias, local = _split_prefix(target, roots)
