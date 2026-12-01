@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import is_named_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .body_facts import BodyTally, step
 from .languages import LanguageNodeMap
 from .models import ConditionComplexity
@@ -260,7 +260,11 @@ def _count_boolean_ops_in_condition(
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if cur is not node and (cur.type in lmap.function_kinds or cur.type in lmap.lambda_kinds):
+        if cur is not node and (
+            cur.type in lmap.function_kinds
+            or cur.type in lmap.lambda_kinds
+            or is_extra_function_unit(cur, lmap)
+        ):
             # Lambdas / arrow functions used as condition values (sort keys,
             # predicates) are a separate scope; their boolean operators are not
             # part of the enclosing branch's own decision logic.
@@ -542,9 +546,10 @@ def _stops_at_unit(node: Node, lmap: LanguageNodeMap, tally: BodyTally | None, s
     still reads the way the walk would have.
     """
     node_type = node.type
-    if node_type in lmap.function_kinds and not (
-        lmap.local_value is not None and lmap.local_value(node)
-    ):
+    if (
+        node_type in lmap.function_kinds
+        and not (lmap.local_value is not None and lmap.local_value(node))
+    ) or is_extra_function_unit(node, lmap):
         return True
     if node_type not in lmap.lambda_kinds or not is_named_lambda(node, lmap):
         return False
