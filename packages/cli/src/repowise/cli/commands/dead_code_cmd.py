@@ -48,19 +48,17 @@ _KIND_SWITCH = {
 }
 
 
-def _live_reason(repo_path: Path, min_confidence: float) -> str | None:
-    """Why the stored findings cannot answer this request, or ``None`` if they can."""
+def _live_reason(min_confidence: float) -> str | None:
+    """Why the stored findings cannot answer this request, or ``None`` if they can.
+
+    An index behind HEAD still answers, with a note, as ``health`` and
+    ``get_dead_code`` do: the live analysis re-parses the whole tree, minutes
+    on a large repository, for a read command.
+    """
     if min_confidence < _STORED_FLOOR:
         return (
             f"--min-confidence {min_confidence:g} is below the {_STORED_FLOOR:g} "
             "floor the index stored"
-        )
-    head = get_head_commit(repo_path)
-    indexed = load_state(repo_path).get("last_sync_commit")
-    if head and indexed and head != indexed:
-        return (
-            f"the index is at {(indexed or 'no commit')[:7]} but HEAD is {head[:7]}; "
-            "run 'repowise update' to make this instant"
         )
     return None
 
@@ -132,7 +130,14 @@ def _notice_stored(repo_path: Path, notices: Any) -> None:
         f"[dim]Read from the index. Findings below {_STORED_FLOOR:g} are not stored; "
         "--min-confidence 0.0 computes them live.[/dim]"
     )
-    if working_tree_is_dirty(str(repo_path)):
+    head = get_head_commit(repo_path)
+    indexed = load_state(repo_path).get("last_sync_commit")
+    if head and indexed and head != indexed:
+        notices.print(
+            f"[yellow]Index is behind HEAD: indexed {indexed[:7]}, now {head[:7]}. "
+            "Run 'repowise update' to refresh these findings.[/yellow]"
+        )
+    elif working_tree_is_dirty(str(repo_path)):
         notices.print(
             "[yellow]The working tree has changes the index does not include; "
             "run 'repowise update' after committing to refresh these findings.[/yellow]"
@@ -305,9 +310,9 @@ def dead_code_command(
     Production code only: findings in docs examples, samples, tests and
     tooling are counted by origin, not listed.
 
-    Reads the findings the last ``init``/``update`` stored when the index is
-    at HEAD and the request is inside what that run computed; otherwise, or
-    with no index, it parses the working tree and analyzes it live.
+    Reads the findings the last ``init``/``update`` stored when the request is
+    inside what that run computed, saying so when the index is behind HEAD;
+    otherwise, or with no index, it parses the working tree and analyzes it live.
 
     In workspace mode, analyzes the primary repo by default; pass
     --repo <alias> to target a different repo. A finding whose file another
@@ -342,7 +347,7 @@ def dead_code_command(
         config["detect_unused_internals"] = kind == "unused_internal"
         config["detect_zombie_packages"] = kind == "zombie_package"
 
-    reason = _live_reason(repo_path, min_confidence)
+    reason = _live_reason(min_confidence)
     report = None if reason else run_async(_read_stored(repo_path, config))
     if report is None:
         if reason:
