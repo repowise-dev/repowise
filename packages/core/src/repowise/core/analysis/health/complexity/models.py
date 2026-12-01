@@ -290,9 +290,10 @@ class ErrorHandlingHit:
 
     kind: str
     line: int  # 1-indexed
-    # Rust only: the idiomatic invariant assertion this hit is (``lock_poison``,
-    # ``thread_join``, ``invariant_expect``, ``unreachable``), see
-    # ``complexity.rust_unwrap``. ``None`` for a plain occurrence.
+    # The idiom this hit is: a Rust invariant assertion (``lock_poison``,
+    # ``thread_join``, ``invariant_expect``, ``unreachable``, see
+    # ``complexity.rust_unwrap``) or a deliberate Python ``except Exception``
+    # (``fallback``, ``explained``). ``None`` for a plain occurrence.
     idiom: str | None = None
 
 

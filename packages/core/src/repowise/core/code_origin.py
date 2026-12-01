@@ -51,6 +51,7 @@ __all__ = [
     "owes_a_test",
     "path_origin",
     "ship_rank",
+    "unscored_origin",
 ]
 
 CodeOrigin = Literal[
@@ -1479,6 +1480,24 @@ def path_origin(path: str) -> CodeOrigin:
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
     return code_origin(path)
+
+
+def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
+    """The origin of a file with no stored ``code_origin`` (no health row).
+
+    Reads the file's head from *repo_root*, so a "Generated ... Do not edit"
+    banner counts as it does for a scored file; :func:`path_origin` when the
+    checkout is not there to read.
+    """
+    if repo_root:
+        try:
+            with open(os.path.join(repo_root, path), "rb") as fh:
+                head = fh.read(4096)
+        except OSError:
+            pass
+        else:
+            return code_origin(path, head, repo_root=repo_root)
+    return path_origin(path)
 
 
 def owes_a_test(path: str, origin: str | None = None) -> bool:
