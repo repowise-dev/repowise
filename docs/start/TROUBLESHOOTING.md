@@ -113,12 +113,11 @@ config only at startup. Then `repowise doctor --repair`, then re-run
 
 If that host's `Agent:` row in `repowise doctor` warns that its config file
 launches `repowise`, which is not on PATH, the host cannot start the server.
-Repo files such as `.vscode/mcp.json` and `.mcp.json` name the bare
-`repowise`, so it must be on the `PATH` the host sees: run the fix the row
-gives (`uv tool update-shell` for a uv tool install, `pipx ensurepath` for
-pipx, or activate the virtual environment), then restart the host. A pinned
-path that no longer exists is fixed by the `repowise agents add` command the
-row names.
+An entry that names the bare `repowise` needs it on the `PATH` the host sees:
+run the fix the row gives (`uv tool update-shell` for a uv tool install,
+`pipx ensurepath` for pipx, or activate the virtual environment), then restart
+the host. A pinned path that no longer exists is fixed by the
+`repowise agents add` command the row names.
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
