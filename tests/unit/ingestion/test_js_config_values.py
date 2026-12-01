@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from repowise.core.ingestion.languages.js_config_values import strip_comments
+from repowise.core.ingestion.languages.js_config_values import (
+    TEST_SETUP_KEYS,
+    strip_comments,
+    value_spans,
+)
 
 
 class TestStripComments:
@@ -21,3 +25,10 @@ class TestStripComments:
 
     def test_escaped_quote_does_not_end_the_string(self) -> None:
         assert strip_comments(b'"a\\"/*b" // c') == b'"a\\"/*b" '
+
+    def test_quote_without_a_close_on_its_line_opens_no_string(self) -> None:
+        # The apostrophe in a regex literal must not hide the comments after it.
+        text = b"const re = /it's/;\n// setupFiles: ['./old.ts']\nexport default {}\n"
+        assert strip_comments(text) == b"const re = /it's/;\n\nexport default {}\n"
+        assert value_spans(text, TEST_SETUP_KEYS) == []
+        assert strip_comments(b"`a\nb` // c") == b"`a\nb` "

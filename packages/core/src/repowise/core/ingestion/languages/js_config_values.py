@@ -32,7 +32,9 @@ def strip_comments(text: bytes) -> bytes:
     Only comments outside string and template literals are dropped, so a
     ``/*`` or ``//`` inside one (``"docs/*"``, ``"https://..."``) stays text.
     A ``//`` right after ``:`` or a word character is kept too (an unquoted
-    URL). Ceiling: a regex literal is read as code.
+    URL). A ``'`` or ``"`` with no closing quote on its line opens no string
+    (the apostrophe in a regex literal such as ``/it's/``). Ceiling: a regex
+    literal is read as code.
     """
     out = bytearray()
     i = 0
@@ -40,6 +42,8 @@ def strip_comments(text: bytes) -> bytes:
         ch = text[i]
         if ch in _QUOTES:
             end = min(_string_end(text, i) + 1, len(text))
+            if ch != ord("`") and b"\n" in text[i:end]:
+                end = i + 1
             out += text[i:end]
             i = end
             continue
