@@ -37,6 +37,7 @@ __all__ = [
     "get_cli_update_check",
     "get_cli_update_check_cached",
     "is_newer_version",
+    "path_fix",
     "suggest_update_command",
     "windows_upgrade_caveat",
 ]
@@ -78,6 +79,36 @@ def suggest_update_command(executable: str | None, python: str) -> tuple[str, st
     if "/uv/" in path or "uv/tools" in path or "/uv/tools/" in path:
         return ("uv tool upgrade repowise", "uv tool")
     return (f"{python} -m pip install -U repowise", "pip")
+
+
+def path_fix(script: str = "repowise") -> str:
+    """How to put the running install's *script* on PATH, as a clause.
+
+    Read from the running environment, not its path, so a custom
+    ``UV_TOOL_DIR`` is still a uv tool install. A uv tool or pipx environment
+    is private to that tool: the tool's own shim directory goes on PATH, and
+    the tool has one command that does it. A virtual environment is activated,
+    or its scripts directory added. Anything else names the scripts directory.
+    """
+    import sysconfig
+
+    from repowise.cli.mcp_config import resolve_repowise_command
+
+    prefix = Path(sys.prefix)
+    if (prefix / "uv-receipt.toml").is_file():
+        return "run `uv tool update-shell`, then restart your terminal and editor"
+    if (prefix / "pipx_metadata.json").is_file():
+        return "run `pipx ensurepath`, then restart your terminal and editor"
+    pinned = resolve_repowise_command(script)
+    scripts = (
+        Path(pinned).parent if pinned != script else Path(sysconfig.get_path("scripts"))
+    ).as_posix()
+    if sys.prefix != sys.base_prefix:
+        return (
+            f"activate the virtual environment at {prefix.as_posix()} before starting "
+            f"the editor, or add {scripts} to PATH"
+        )
+    return f"add {scripts} to PATH"
 
 
 def windows_upgrade_caveat() -> str | None:

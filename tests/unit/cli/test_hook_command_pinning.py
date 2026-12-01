@@ -503,7 +503,9 @@ def test_doctor_and_init_name_each_place_and_the_fix(install, settings_path, tmp
     assert "~/.claude/settings.json" in row.detail
     # fix is one runnable command (the Setup page copies it); PATH goes in detail.
     assert row.fix == "repowise agents refresh"
-    assert row.detail.endswith(f"Add {install.resolve().as_posix()} to PATH.")
+    # The PATH advice follows the install method; a venv or plain install names
+    # its scripts directory.
+    assert row.detail.endswith(f"add {install.resolve().as_posix()} to PATH.")
 
     console = MagicMock()
     warn_unresolved_hooks(console, [tmp_path])

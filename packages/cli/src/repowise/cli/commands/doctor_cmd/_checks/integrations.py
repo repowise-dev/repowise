@@ -97,16 +97,27 @@ def _agent_target_checks(
         # The surface rides on the host's own row: one line per host, with the
         # same facts under stable keys in the JSON.
         data = {"host": target.id, **surface} if surface is not None else None
-        if report.status.value in ("ok", "not-installed"):
+        unlaunchable, launch_fix = _unlaunchable_entries(target, repo_path, report.issues)
+        if report.status.value in ("ok", "not-installed") and not unlaunchable:
             detail = with_surface(report.issues[0] if report.issues else "wired up", surface)
             checks.append(_check(name, True, detail, check_id=check_id, data=data))
+            continue
+        if report.status.value in ("ok", "not-installed"):
+            # An entry the host cannot launch is a warning: the agent still
+            # starts, without repowise.
+            detail = with_surface("; ".join([*report.issues, *unlaunchable]), surface)
+            if launch_fix:
+                detail += f" (run: {launch_fix})"
+            checks.append(
+                _check(name, True, detail, check_id=check_id, warn=True, fix=launch_fix, data=data)
+            )
             continue
         # Only conditions the repair pass can actually resolve drive it. A
         # plugin the CLI cannot rewrite, or a fix that is a different command,
         # would otherwise buy a global config write that changes nothing and
         # then report advice for a condition the user does not have.
         needs_refresh = needs_refresh or report.repairable
-        detail = with_surface("; ".join(report.issues), surface)
+        detail = with_surface("; ".join([*report.issues, *unlaunchable]), surface)
         if report.fix_command:
             detail += f" (run: {report.fix_command})"
         # Stale is a warn and broken a fail; only broken changes the exit code.
@@ -117,11 +128,66 @@ def _agent_target_checks(
                 detail,
                 check_id=check_id,
                 warn=True,
-                fix=report.fix_command or None,
+                fix=report.fix_command or launch_fix,
                 data=data,
             )
         )
     return checks, needs_refresh
+
+
+def _unlaunchable_entries(
+    target: object, repo_path: _DoctorPath | None, issues: tuple[str, ...]
+) -> tuple[list[str], str | None]:
+    """``(notes, fix)``: each repowise server entry of *target* whose command cannot run here.
+
+    The host starts the server by running the entry's ``command``. A bare
+    ``repowise`` that is not on PATH, or a pinned path that is gone, means the
+    agent starts without repowise and no config file says so. This is the cheap
+    half of a launch: the command resolves through ``shutil.which`` on doctor's
+    own PATH (a pinned path is checked as is), and nothing is started. A file
+    the target's own report already names is left to that report, so one
+    problem is said once.
+
+    *fix* is one runnable command when there is one (re-adding the agent
+    repins a missing path), else None and the advice is in the note.
+    """
+    import shutil
+
+    from repowise.cli.agent_targets.formats.server_entry import local_servers
+    from repowise.cli.update_check import path_fix
+
+    try:
+        maps = target.server_maps(repo_path)  # type: ignore[attr-defined]
+    except Exception:  # contracted never to raise; a doctor row must not crash on it
+        return [], None
+    said = " ".join(issues)
+    notes: list[str] = []
+    fix: str | None = None
+    for server_map in maps:
+        if str(server_map.config_path) in said:
+            continue
+        for server in local_servers(server_map.servers):
+            command = server_map.servers[server].get("command")
+            if isinstance(command, list):  # OpenCode: one list, command first
+                command = command[0] if command else None
+            if not isinstance(command, str) or not command or shutil.which(command):
+                continue
+            where = f"{server_map.config_path} launches `{command}`"
+            if "/" in command or "\\" in command:
+                scope = (
+                    "project"
+                    if repo_path is not None
+                    and _DoctorPath(server_map.config_path).is_relative_to(repo_path)
+                    else "user"
+                )
+                fix = fix or f"repowise agents add --target={target.id} --scope={scope}"  # type: ignore[attr-defined]
+                notes.append(f"{where}, which does not exist, so the server cannot start")
+            else:
+                notes.append(
+                    f"{where}, which is not on PATH, so the server cannot start. "
+                    f"To fix, {path_fix()}"
+                )
+    return notes, fix
 
 
 def _registered_mcp_entry() -> dict | None:
@@ -492,11 +558,11 @@ def _distill_off_path_note() -> str:
     if shutil.which("repowise") is not None:
         return ""
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     note = "; repowise is not on PATH, so no command is rewritten"
-    pinned = resolve_repowise_command()
-    if pinned != "repowise":
-        note += f". Add {_DoctorPath(pinned).parent.as_posix()} to PATH"
+    if resolve_repowise_command() != "repowise":
+        note += f". To fix, {path_fix()}"
     return note
 
 
@@ -548,6 +614,13 @@ def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:
     if not missing:
         return _check(name, True, "every repowise hook finds its script", check_id=check_id)
     command, advice = unresolved_hooks_fix(missing)
+    from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
+
+    if advice and resolve_repowise_command("repowise-augment") != "repowise-augment":
+        # The shared advice names this install's scripts directory, which for a
+        # uv tool or pipx install is the tool's private environment.
+        advice = f"To fix, {path_fix('repowise-augment')}."
     detail = f"not found, so those hooks do nothing: {describe_unresolved_hooks(missing)}"
     detail += f". {advice}" if advice else ""
     return _check(name, True, detail, check_id=check_id, warn=True, fix=command)
