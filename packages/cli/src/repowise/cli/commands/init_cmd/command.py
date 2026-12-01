@@ -16,6 +16,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli.errors import reasoned_error
 from repowise.cli.exit_codes import EXIT_CODES_HELP
 from repowise.cli.helpers import console, get_head_commit, get_repowise_dir, resolve_repo_path
@@ -570,6 +571,7 @@ def _run_init(opts: InitOptions) -> None:
 
     if not repo_path.is_dir():
         raise reasoned_error(f"Not a directory: {repo_path}", reason="invalid_path")
+    refuse_user_config_root(repo_path)
 
     # ---- Workspace detection ----
     # If the path contains multiple git repos (and is not itself a single repo),

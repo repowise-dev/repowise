@@ -20,6 +20,7 @@ from typing import Any, NoReturn
 import click
 import structlog
 
+from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.commands._index_outcome import (
     record_index_outcome,
@@ -2719,6 +2720,7 @@ def run_update(
     # --- Single-repo path from here on. ---
     repo_path = target.repo_path
     assert repo_path is not None  # single mode always sets repo_path
+    refuse_user_config_root(repo_path)
     run.repo_path = repo_path
     from repowise.cli.commands.sources_cmd import sync_after_update
 

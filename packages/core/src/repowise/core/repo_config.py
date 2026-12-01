@@ -99,6 +99,30 @@ def get_repowise_dir(repo_path: Path | str) -> Path:
     return Path(repo_path) / ".repowise"
 
 
+def user_config_dir() -> Path:
+    """The user-level ``~/.repowise``: machine-wide config and caches (not created)."""
+    return Path.home() / ".repowise"
+
+
+def is_user_config_dir(path: Path | str) -> bool:
+    """Whether *path* is :func:`user_config_dir`, which is never a repository index."""
+    from repowise.core.git_head import same_path
+
+    return same_path(path, user_config_dir())
+
+
+def has_repo_index(repo_path: Path | str) -> bool:
+    """Whether *repo_path* holds its own ``.repowise/`` index directory.
+
+    The home folder's ``.repowise/`` is :func:`user_config_dir`, so a server
+    started in home, or a walk up that reaches it, finds no index there. A
+    repository rooted at home itself would share that directory, so it has
+    no index of its own.
+    """
+    index_dir = get_repowise_dir(repo_path)
+    return index_dir.is_dir() and not is_user_config_dir(index_dir)
+
+
 def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
     """Load ``.repowise/config.yaml`` or return an empty dict if absent."""
     config_path = get_repowise_dir(repo_path) / CONFIG_FILENAME
