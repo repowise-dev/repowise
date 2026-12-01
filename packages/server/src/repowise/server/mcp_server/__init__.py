@@ -39,8 +39,8 @@ from repowise.server.mcp_server import _checkout, _state
 # Lazy attribute surface (PEP 562).
 #
 # This package used to import all 17 tool modules — and through them
-# core.analysis.health, core.generation.onboarding, FastMCP, LanceDB's
-# dependency chain — at package import. That made importing any ONE tool cost
+# core.analysis.health, core.generation.onboarding, FastMCP and the vector
+# store's dependency chain — at package import. That made importing any ONE tool cost
 # ~2.5s, roughly 9x the entire CLI, because a leaf import initialises the
 # parent package first. ``repowise.cli.main`` solved the same shape for its
 # ~35 command modules with lazy registration; this is that fix for the tool
@@ -637,7 +637,7 @@ _STATE_NAMES = frozenset(
         "_repo_path",
         "_served_repo_id",
         "_vector_store_ready",
-        "_lancedb_ready",
+        "_converter_import_ready",
         "_registry",
         "_workspace_root",
         "_cross_repo_enricher",

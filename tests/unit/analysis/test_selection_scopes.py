@@ -242,6 +242,31 @@ def test_file_namers_lists_every_file_naming_one() -> None:
     }
 
 
+def test_a_doc_under_docs_is_named_by_its_path_not_its_name() -> None:
+    sources = [
+        # A scanner's "README.md" is the analysed repository's, not this doc.
+        ("src/scan.py", 'WELL_KNOWN = ("README.md", "CHANGELOG.md")\n'),
+        ("src/digest.py", 'DOCS = ("docs/README.md",)\n'),
+        # A link to a hosted copy reads no file.
+        ("src/link.ts", 'const HREF = "https://github.com/o/r/blob/main/docs/README.md"\n'),
+        # A fixture tree's README is another file.
+        ("tests/test_tree.py", '(tmp_path / "README.md").write_text("x")\n'),
+        ("tests/test_docs.py", 'ROOT / "docs" / "README.md"\n'),
+        ("tests/test_guide.py", 'read("docs/README.md")\n'),
+    ]
+    assert file_namers(["docs/README.md", "README.md"], sources) == {
+        "docs/README.md": ["src/digest.py", "tests/test_docs.py", "tests/test_guide.py"],
+        "README.md": [
+            "src/digest.py",
+            "src/link.ts",
+            "src/scan.py",
+            "tests/test_docs.py",
+            "tests/test_guide.py",
+            "tests/test_tree.py",
+        ],
+    }
+
+
 def test_a_mention_in_a_comment_or_docstring_names_nothing() -> None:
     sources = [
         ("src/hub.py", '"""Reasoning in docs/support.md."""\n# see rules.scm\nX = 1\n'),
@@ -390,8 +415,9 @@ def test_plan_scopes_names_the_same_files_from_git_grep_as_from_reading_them(tmp
         "web/src/app.test.ts",
         "web/src/app.ts",
     ]
-    # "data.md" holds "a.md": a doc keeps name-only matching, so both are named.
-    assert grepped.namers["docs/a.md"][-1] == "tools/data.py"
+    # "data.md" holds "a.md", but a doc under docs/ is named only by a written
+    # path that can mean it, so only the doctest glob names docs/a.md.
+    assert grepped.namers["docs/a.md"] == ["pytest.ini"]
     assert grepped.namers["docs/data.md"][-1] == "tools/data.py"
 
 

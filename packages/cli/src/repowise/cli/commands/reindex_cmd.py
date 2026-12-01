@@ -39,8 +39,8 @@ def reindex_command(path: str | None, embedder: str, batch_size: int) -> None:
     """Rebuild vector search index from existing wiki pages.
 
     Reads all pages from the database, embeds them using the configured
-    embedder, and persists the vectors to LanceDB. No LLM calls — only
-    embedding API calls. Fast and cheap.
+    embedder, and persists the vectors to ``.repowise/vectors``. No LLM
+    calls, only embedding API calls. Fast and cheap.
     """
     repo_path = resolve_repo_path(path)
     ensure_repowise_dir(repo_path)
@@ -88,17 +88,35 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     load_config_for_write(Path(repo_path))
     embedder_name, embedder_impl = _embedder_for(repo_path, embedder_name)
 
-    # --- Create LanceDB vector store ---
-    lance_dir = Path(repo_path) / ".repowise" / "lancedb"
-    _refuse_mock_over_semantic_store(lance_dir, embedder_impl)
-    try:
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
-    except ImportError:
-        console.print("[red]lancedb not installed. Run: uv pip install lancedb[/red]")
-        raise click.Abort() from None
+    # --- Open the vector store ---
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
-    lance_dir.mkdir(parents=True, exist_ok=True)
-    vector_store = LanceDBVectorStore(str(lance_dir), embedder=embedder_impl)
+    store_dir = vectors_dir(repo_path)
+    _refuse_mock_over_semantic_store(store_dir, embedder_impl)
+    # No conversion of a LanceDB store from an earlier version: this run writes
+    # every row itself, and it is the recovery when that store cannot be read.
+    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
+    from repowise.core.persistence.vector_store import numpy_store
+
+    if isinstance(vector_store, numpy_store.NumpyVectorStore):
+        # Every row is written again below. A store that cannot be read would
+        # fail each of those writes, and one holding another model's vectors
+        # would keep them beside the new ones, so either is replaced first.
+        try:
+            await vector_store.open()
+            other_model = await vector_store.holds_other_model()
+        except numpy_store.VectorStoreUnreadableError as exc:
+            console.print(f"[yellow]Replacing an unreadable vector store ({exc}).[/yellow]")
+            await vector_store.reset()
+        else:
+            if other_model:
+                console.print("[yellow]Replacing vectors written by another model.[/yellow]")
+                await vector_store.reset()
+            else:
+                # Segments no manifest names (a write killed before its
+                # commit): reclaimed before the writes below need the space.
+                await vector_store.reclaim()
 
     # --- Open database ---
     db_url = get_db_url_for_repo(repo_path)
@@ -128,13 +146,13 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         f"Found [bold]{len(pages)}[/bold] wiki pages and [bold]{len(decisions)}[/bold] decision records to index."
     )
 
-    from repowise.core.persistence.vector_store.lancedb_store import clear_keyless_store_mark
+    from repowise.core.persistence.vector_store.numpy_store import clear_keyless_store_mark
 
     if total == 0:
         console.print("[yellow]Nothing to index. Run 'repowise init' first.[/yellow]")
         await engine.dispose()
         # Nothing left to re-embed, so ``update`` must stop proposing it.
-        clear_keyless_store_mark(lance_dir)
+        clear_keyless_store_mark(store_dir)
         return
 
     # --- Embed and upsert pages in batches ---
@@ -293,17 +311,17 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         raise click.ClickException(_circuit_message(provider_circuit_error))
     # Nothing failed, so the keyless marker has done its job; kept, it would
     # propose this re-embed on every ``update`` of a wiki whose pages all sit
-    # below the information floor (no table is ever written). After a failure
-    # it stays, and the next ``update`` retries, as it did over a mock table.
+    # below the information floor (no vector is ever written). After a failure
+    # it stays, and the next ``update`` retries, as it did over a mock store.
     if not failed:
-        clear_keyless_store_mark(lance_dir)
+        clear_keyless_store_mark(store_dir)
 
     # Record the embedder we actually built the table with. Without this, a
     # repo indexed keyless keeps `embedder: mock` in config.yaml, and the next
     # `repowise update` builds a mock store, writes 8-wide vectors into the
-    # 1536-wide table this run just built, and LanceDB resolves the mismatch by
-    # dropping the table — every page and decision vector gone, silently. The
-    # reindex undone by a routine update.
+    # 1536-wide store this run just built, and the store resolves the mismatch
+    # by rebuilding at the new width: every page and decision vector gone,
+    # silently. The reindex undone by a routine update.
     #
     # Only when something was actually written: the pin describes the table, so
     # a run where every item failed has nothing to describe, and claiming
@@ -319,7 +337,7 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         # standing "0 held back" would read as a problem on every run that
         # never had one.
         + (f" ({below_floor} held back as too thin to index)" if below_floor else "")
-        + f" -> {lance_dir}"
+        + f" -> {store_dir}"
     )
 
     # A reindex that indexed nothing but failed on every item is a failed
@@ -330,7 +348,7 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         raise click.Abort()
 
 
-def _refuse_mock_over_semantic_store(lance_dir, embedder_impl: object) -> None:
+def _refuse_mock_over_semantic_store(store_dir, embedder_impl: object) -> None:
     """Stop before mock vectors replace a store a real embedder built.
 
     The store's writer refuses that write itself (``MockWouldReplaceStoreError``);
@@ -340,10 +358,10 @@ def _refuse_mock_over_semantic_store(lance_dir, embedder_impl: object) -> None:
     """
     from repowise.cli.providers.vector_store import _mock_would_clobber, existing_vector_dim
 
-    if not _mock_would_clobber(lance_dir, embedder_impl):
+    if not _mock_would_clobber(store_dir, embedder_impl):
         return
     raise click.ClickException(
-        f"The search index at {lance_dir} holds {existing_vector_dim(lance_dir)}-wide "
+        f"The search index at {store_dir} holds {existing_vector_dim(store_dir)}-wide "
         "vectors from a real embedder, and mock test vectors would replace every one "
         "of them, so its vectors were kept. To refresh it, name the embedder that "
         "built it: repowise reindex --embedder <name>. To replace it with test "

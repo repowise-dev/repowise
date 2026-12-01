@@ -11,7 +11,7 @@ Everything Repowise knows about your repository, created at the repo root by
 ```
 .repowise/
 ├── wiki.db             # SQLite database: all pages, symbols, graph, git metadata, decisions
-├── lancedb/             # Vector search index (LanceDB), written once an embedder is set
+├── vectors/             # Vector search index (manifest.json + seg-* files), written once an embedder is set
 ├── omissions/           # Distill omission store + savings ledger (omissions.db)
 ├── config.yaml          # Provider, model, embedder, exclude patterns, distill/mcp/refactoring blocks
 ├── events.jsonl         # Typed events as CloudEvents JSON lines (the jsonl event sink)
@@ -1673,7 +1673,7 @@ any truthy value turns it off (cross-tool convention).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
-| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. |
+| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
 | `REPOWISE_NO_SAVE_KEY` | off | on when set, unless `0`, `false`, `no` | Do not copy an API key into the repo's .repowise/.env. For CI and shared machines. |
@@ -1681,8 +1681,9 @@ any truthy value turns it off (cross-tool convention).
 <!-- END GENERATED settings:env-account -->
 
 `REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs (`DO_NOT_TRACK` and `REPOWISE_TELEMETRY_DISABLED` turn
-those off too).
+of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
+check, so upgrade notices still show with telemetry off.
 
 ### Editor setup
 
@@ -1690,6 +1691,7 @@ those off too).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_SKIP_EDITOR_SETUP` | off | on when set, unless `0`, `false`, `no` | Do not register repowise in editors' and agents' global config. |
+| `REPOWISE_CLAUDE_PLUGIN_INSTALLED` | off | on when set, unless `0`, `false`, `no` | Treat the Claude Code plugin as installed when repowise cannot see it. |
 <!-- END GENERATED settings:env-editor -->
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
@@ -1698,6 +1700,13 @@ rewrite-hook offer), like `init --no-editor-setup`
 ([CLI_REFERENCE.md](CLI_REFERENCE.md#repowise-init-path)). Use it for CI,
 sandboxes and benchmark runs. Project files (`.repowise/mcp.json`,
 `CLAUDE.md`, Codex config) are still written.
+
+`REPOWISE_CLAUDE_PLUGIN_INSTALLED` is for a plugin that Claude Code loads
+without listing it in `installed_plugins.json`, such as one uploaded to your
+account and delivered by the Claude desktop app. With it set, `init` and
+`doctor --repair` add no repowise MCP entry to `~/.claude.json` or the repo's
+`.mcp.json`; hooks and other editor setup run as usual. A Claude Code that does
+not load the plugin then has no repowise server.
 
 ### CI gates
 

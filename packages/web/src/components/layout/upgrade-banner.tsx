@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Callout } from "@repowise-dev/ui/shared/callout";
 import { useFormatter, useTranslations } from "next-intl";
+import { recordUpgradeNoticeShown } from "@/lib/api/telemetry";
 import { useMetaVersion } from "@/lib/hooks/use-meta-version";
 import { WhatsNewModal } from "./whats-new-modal";
 
@@ -36,7 +37,13 @@ export function UpgradeBanner() {
     }
   }, [updateAvailable, latest]);
 
-  if (!updateAvailable || dismissed) return null;
+  const shown = updateAvailable && !dismissed;
+  // Once per version shown, so the next release can be measured against it.
+  useEffect(() => {
+    if (shown) recordUpgradeNoticeShown();
+  }, [shown, latest]);
+
+  if (!shown) return null;
   const titles = (meta?.latest_highlights ?? []).slice(0, BANNER_TITLES);
 
   const dismiss = () => {
@@ -110,6 +117,8 @@ export function UpgradeBanner() {
         onOpenChange={setShowWhatsNew}
         version={meta?.latest_version}
         includeNewer
+        serverVersion={meta?.server_version}
+        upgradeCommand={meta?.upgrade_command}
       />
     </>
   );

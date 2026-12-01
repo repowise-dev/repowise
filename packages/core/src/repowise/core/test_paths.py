@@ -394,17 +394,19 @@ def _is_package_root(
     return package_root is not None and package_root("/".join(dir_parts))
 
 
-def _is_test_name(filename: str) -> bool:
+def _is_test_name(filename: str, language: str | None = None) -> bool:
     """Whether the filename alone marks a test (test_x.py, x_test.go, x.spec.ts)."""
     if not filename:
         return False
     rules = _conventions()
     lowered = filename.lower()
     ext = PurePosixPath(lowered).suffix
-    if ext not in rules.source_exts:
-        return False
+    if ext == ".test":
+        return language == "tcl"
     if ext in rules.test_exts:
         return True
+    if ext not in rules.source_exts:
+        return False
     if ext in rules.exact_stem_exts and PurePosixPath(filename).stem in _TEST_EXACT_STEMS:
         return True
     stem = PurePosixPath(lowered).stem
@@ -537,7 +539,7 @@ def _has_test_segment(
     # (``spec/support/helper.rb`` is RSpec whatever the filename says, and
     # path-only callers have no language to go on).
     corroborated = (
-        _is_test_name(filename)
+        _is_test_name(filename, language)
         or _is_support_name(filename)
         or any(seg in _SUPPORT_DIR_TOKENS for seg in segments)
     )
@@ -708,7 +710,7 @@ def _classify_with_context(
     if _is_support_name(filename):
         return "support"
 
-    named_test = _is_test_name(filename)
+    named_test = _is_test_name(filename, language)
 
     # A scaffolding directory that needs no test tree around it settles the
     # question before the tree rules run, ``.github/`` included. A test-shaped
@@ -1081,13 +1083,18 @@ _JS_TEST_TAILS = (
 
 
 def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
-    """``(before the stem, after the stem)`` of every conventional test name for *p*."""
+    """``(before the stem, after the stem)`` of every conventional test name for *p*.
+
+    The ``.test.ts`` family is for JS-family files only: ``constants.test.ts``
+    does not test ``constants.py``.
+    """
     test_suffix = ".exs" if p.suffix == ".ex" else p.suffix
+    js_tails = _JS_TEST_TAILS if p.suffix.lower() in _conventions().js_family_exts else ()
     return [
         ("test_", test_suffix),
         ("", f"_test{test_suffix}"),
         ("", f"_spec{test_suffix}"),
-        *(("", tail) for tail in _JS_TEST_TAILS),
+        *(("", tail) for tail in js_tails),
         *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
     ]
 
@@ -1104,6 +1111,28 @@ def paired_test_names(rel_path: str) -> frozenset[str]:
     return frozenset(names)
 
 
+# What may start the qualifier after a stem: ``_golden``, ``.retry``, ``-cli``.
+# A capital may too, before a PascalCase tail (``LoaderRetryTest.java``).
+_QUALIFIER_SEPARATORS = "._-"
+
+
+def qualified_test_leads(rel_path: str) -> frozenset[str]:
+    """What a test name for *rel_path* starts with before any qualifier:
+    ``loader`` and ``test_loader`` for ``loader.py``."""
+    p = PurePath(rel_path)
+    return frozenset(f"{head}{p.stem}" for head, _ in _paired_affixes(p))
+
+
+def qualifier_cuts(test_name: str) -> frozenset[str]:
+    """The starts of *test_name* a qualifier may follow. The lead
+    (:func:`qualified_test_leads`) of every file *test_name* qualifies is one."""
+    return frozenset(
+        test_name[:i]
+        for i in range(1, len(test_name))
+        if test_name[i] in _QUALIFIER_SEPARATORS or test_name[i].isupper()
+    )
+
+
 def _qualified_name(test_name: str, rel_path: str) -> bool:
     """*test_name* is a paired name for *rel_path* with a qualifier after the stem."""
     p = PurePath(rel_path)
@@ -1114,8 +1143,7 @@ def _qualified_name(test_name: str, rel_path: str) -> bool:
         if not (test_name.startswith(lead) and test_name.endswith(tail)):
             continue
         middle = test_name[len(lead) : len(test_name) - len(tail)]
-        # ``_golden``, ``.retry``, ``-cli``; or a PascalCase word before ``Test``.
-        if middle[0] in "._-" or (middle[0].isupper() and tail[:1].isupper()):
+        if middle[0] in _QUALIFIER_SEPARATORS or (middle[0].isupper() and tail[:1].isupper()):
             return True
     return False
 

@@ -107,6 +107,12 @@ class TestPairedTestBasenames:
         assert _path_basenames(set()) == set()
         assert not _has_paired_test_file("anything.py", set())
 
+    def test_a_javascript_test_name_pairs_only_with_a_javascript_family_file(self) -> None:
+        basenames = {"constants.test.ts", "Widget.test.ts"}
+        assert not _has_paired_test_file("pkg/core/constants.py", basenames)
+        assert _has_paired_test_file("ui/constants.ts", basenames)
+        assert _has_paired_test_file("ui/Widget.vue", basenames)
+
 class TestPascalPairing:
     """Delphi/FPC's ``u``-prefixed unit pairs with a standalone console test
     program named ``Test<Stem>.dpr`` (the ``u`` dropped) -- confirmed against

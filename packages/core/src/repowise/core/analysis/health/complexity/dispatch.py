@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import is_named_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .cyclomatic import (
     _ELSE_IF_NODE_KINDS,
     _collect_case_children,
@@ -430,6 +430,7 @@ def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
             for c in children
             if c.type not in descend_past
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return best
 
@@ -944,6 +945,7 @@ def _guard_repeats(
             for c in children
             if c.type not in lmap.function_kinds
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return total
 

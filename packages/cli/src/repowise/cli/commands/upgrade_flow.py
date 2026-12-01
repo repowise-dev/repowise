@@ -524,7 +524,7 @@ def _upgrade_embedding(
 ) -> tuple[Any, Any, str | None]:
     """The embedder and vector store pages are embedded into as they are generated.
 
-    The store is the same LanceDB directory `init` and `update` write to; without
+    The store is the same `.repowise/vectors` directory `init` and `update` write to; without
     it the written wiki would be invisible to semantic search. *summaries* is
     False for a template upgrade, which reads no summaries back from the store.
     """

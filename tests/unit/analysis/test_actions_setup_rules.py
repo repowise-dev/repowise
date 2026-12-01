@@ -108,6 +108,16 @@ def test_distill_waits_for_a_known_rewrite_hook() -> None:
     assert rules.distill_suggested(facts).status == "unavailable"
 
 
+@pytest.mark.parametrize("hook", [False, None])
+def test_a_declined_distill_is_not_proposed_again(hook) -> None:
+    """init records a declined rewrite hook; the agent pass must not install it anyway."""
+    facts = replace(
+        FRESH, claude_code_calls=AGENT_CALLS_UNLOCK, rewrite_hook=hook, distill_declined=True
+    )
+    outcome = rules.distill_suggested(facts)
+    assert outcome.status == "evaluated" and not outcome.actions
+
+
 @pytest.mark.parametrize(
     ("commits", "fires"), [(SYNCED_COMMITS_UNLOCK - 1, False), (SYNCED_COMMITS_UNLOCK, True)]
 )
@@ -320,6 +330,19 @@ def test_onboarding_step_is_the_first_layer_not_reached(scope, calls, stage, com
     step = onboarding_step(scope, calls)
     assert (step.stage, step.command) == (stage, command)
     assert step.title and step.impact
+
+
+def test_a_connected_agent_that_has_not_called_is_asked_not_connected_again():
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    step = onboarding_step(scope, 0, connected=("Claude Code", "VS Code"))
+    assert step.stage == "connect_agent" and step.command == ""
+    assert step.title == "Ask your agent about this repo"
+    assert "Claude Code, VS Code" in step.impact and "Restart them" in step.impact
+    assert "Restart it" in onboarding_step(scope, 0, connected=("Codex CLI",)).impact
+    # Once it has called, the connected agents no longer matter.
+    assert onboarding_step(scope, 1, connected=("Claude Code",)).stage == "write_docs"
 
 
 def test_priced_docs_move_the_step_on_to_the_ranked_list():

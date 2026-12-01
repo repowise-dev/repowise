@@ -679,7 +679,7 @@ def _announce_embedder(cfg: dict, repo_path: Path, provider: Any) -> tuple[str |
 def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     """Re-embed the whole wiki after the embedder was upgraded off the mock.
 
-    Switching vector width makes the LanceDB writer drop the old table, so at
+    Switching vector width makes the vector store rebuild at the new width, so at
     this point the store holds only the pages this run happened to write. Every
     page it did not touch is out of semantic search, which is the exact failure
     this command's embedder fix exists to end — leaving the user a note to run

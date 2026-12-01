@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -49,7 +50,7 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         if line:
             console.print(f"[dim]{line}[/dim]")
     if not all_ok:
-        raise SystemExit(1)
+        raise IntendedExit(1, "check_failed")
 
 
 @click.command("doctor")
@@ -168,7 +169,7 @@ def doctor_command(
             }
             click.echo(json.dumps(payload, indent=2))
             if not all_ok:
-                raise SystemExit(1)
+                raise IntendedExit(1, "check_failed")
             return
 
         console.print()
@@ -188,4 +189,4 @@ def doctor_command(
             console.print("[bold yellow]All indexed repos healthy; some repos unindexed.[/bold yellow]")
         else:
             console.print("[bold yellow]Some checks failed across the workspace.[/bold yellow]")
-            raise SystemExit(1)
+            raise IntendedExit(1, "check_failed")

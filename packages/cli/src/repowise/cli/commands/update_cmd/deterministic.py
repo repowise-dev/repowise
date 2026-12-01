@@ -301,10 +301,10 @@ def _render_pages(
 
         # Only build a store when there is a real embedder to build it with.
         # The mock is the index-only default, and writing its 8-wide vectors
-        # into a store some earlier run filled at 1536 makes LanceDB drop the
-        # table, taking every page and decision embedding with it. Skipping
-        # leaves that store untouched; full-text search is unaffected either
-        # way. It also keeps the lancedb import off the post-commit hook's
+        # into a store some earlier run filled at 1536 would rebuild the store
+        # at the new width, taking every page and decision embedding with it.
+        # Skipping leaves that store untouched; full-text search is unaffected
+        # either way. It also keeps the store's load off the post-commit hook's
         # path, which is the one place in this command that avoids it.
         resolved_vector_store = vector_store
         try:

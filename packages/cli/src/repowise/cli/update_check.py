@@ -29,7 +29,10 @@ from repowise.core.upgrade.release import (
     DEFAULT_TTL_HOURS,
     fetch_latest_version,
     is_newer_version,
+    suggest_update_command,
+    upgrade_command_for,
 )
+from repowise.core.upgrade.release import editable_checkout as _editable_checkout
 
 __all__ = [
     "DEFAULT_TTL_HOURS",
@@ -62,24 +65,6 @@ class UpdateCheck:
     error: str | None = None
 
 
-def suggest_update_command(executable: str | None, python: str) -> tuple[str, str]:
-    """Suggest an upgrade command and human-readable install hint.
-
-    Heuristic, based on the resolved executable path. Returns
-    ``(command, hint)``. When the install method is unknown, falls back to a
-    safe ``<python> -m pip install -U repowise``.
-    """
-    path = (executable or "").replace("\\", "/").lower()
-
-    if "pipx" in path:
-        return ("pipx upgrade repowise", "pipx")
-    # uv tool installs live under a uv data dir, e.g.
-    # ~/.local/share/uv/tools/... or a uv-managed bin shim.
-    if "/uv/" in path or "uv/tools" in path or "/uv/tools/" in path:
-        return ("uv tool upgrade repowise", "uv tool")
-    return (f"{python} -m pip install -U repowise", "pip")
-
-
 def windows_upgrade_caveat() -> str | None:
     """Return the pre-upgrade process warning needed on Windows."""
     if sys.platform != "win32":
@@ -89,25 +74,6 @@ def windows_upgrade_caveat() -> str | None:
         "`Repowise: Stop Server` only stops a server started by the VS Code extension; "
         "otherwise close the MCP client or stop the server in its terminal."
     )
-
-
-def _editable_checkout() -> Path | None:
-    """Return the repo root when ``repowise`` is running from a source checkout.
-
-    Detected by the package not living under ``site-packages``/``dist-packages``
-    while a parent directory carries both ``pyproject.toml`` and ``.git``.
-    """
-    try:
-        from repowise.cli import __file__ as cli_file
-    except Exception:
-        return None
-    pkg = Path(cli_file).resolve()
-    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
-        return None
-    for parent in pkg.parents:
-        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
-            return parent
-    return None
 
 
 def get_cli_update_check(timeout: float = 2.0) -> UpdateCheck:
@@ -124,12 +90,7 @@ def get_cli_update_check(timeout: float = 2.0) -> UpdateCheck:
     running = sys.argv[0] if sys.argv else ""
     python = sys.executable or "python"
 
-    checkout = _editable_checkout()
-    if checkout is not None:
-        suggested = f"cd {checkout} && git pull && {python} -m pip install -e ."
-        hint = "editable"
-    else:
-        suggested, hint = suggest_update_command(resolved or running, python)
+    suggested, hint = upgrade_command_for(resolved or running, python, _editable_checkout())
 
     latest, error = fetch_latest_version(timeout=timeout)
     if latest is None:
@@ -169,12 +130,7 @@ def _build_from_cached_latest(latest: str | None, error: str | None) -> UpdateCh
     resolved = shutil.which("repowise")
     running = sys.argv[0] if sys.argv else ""
     python = sys.executable or "python"
-    checkout = _editable_checkout()
-    if checkout is not None:
-        suggested = f"cd {checkout} && git pull && {python} -m pip install -e ."
-        hint = "editable"
-    else:
-        suggested, hint = suggest_update_command(resolved or running, python)
+    suggested, hint = upgrade_command_for(resolved or running, python, _editable_checkout())
     update_available = is_newer_version(latest, current) if latest else None
     return UpdateCheck(
         current_version=current,

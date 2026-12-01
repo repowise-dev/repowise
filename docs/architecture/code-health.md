@@ -506,6 +506,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or

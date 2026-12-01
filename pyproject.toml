@@ -93,7 +93,10 @@ dependencies = [
     "pyyaml>=6.0,<7",
     # Version ordering (PEP 440) for advisory ranges
     "packaging>=23",
-    # Vector search (LanceDB — pure Python wheel)
+    # Vector search: exact cosine over .repowise/vectors
+    "numpy>=1.26,<3",
+    # Read only to convert a LanceDB vector store from an earlier version into
+    # .repowise/vectors (numpy); it pulls in pyarrow. Leaves in 0.64.
     "lancedb>=0.12,<1",
     # CLI
     "click>=8.1,<9",

@@ -2371,6 +2371,26 @@ async def test_a_row_the_projection_cannot_read_is_not_reported_as_unindexed(
 
 
 @pytest.mark.asyncio
+async def test_a_target_the_scope_leaves_out_says_so(setup_mcp, session, populated_db):
+    """An indexed test file named under ``scope="production"`` is out of scope;
+    ``not_indexed`` would send the caller to an update that changes nothing."""
+    from repowise.core.persistence.crud import save_health_metrics
+    from repowise.server.mcp_server import get_health
+
+    await save_health_metrics(
+        session,
+        populated_db,
+        [{"file_path": "tests/test_auth.py", "score": 5.0, "nloc": 100, "is_test": True}],
+    )
+    result = await get_health(targets=["tests/test_auth.py"], scope="production")
+    reasons = {row["target"]: row["reason"] for row in result.get("unresolved", [])}
+    assert reasons.get("tests/test_auth.py") == "out_of_scope"
+
+    everything = await get_health(targets=["tests/test_auth.py"])
+    assert "unresolved" not in everything
+
+
+@pytest.mark.asyncio
 async def test_counts_and_scope_compose(setup_mcp, session, populated_db):
     """Both controls narrow the one population, rather than fighting over it."""
     from repowise.core.persistence.crud import save_health_metrics

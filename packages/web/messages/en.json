@@ -124,6 +124,7 @@
       "highlightsTitle": "Highlights",
       "open": "Open",
       "inEachRepo": "Open a repository to see it",
+      "upgradeToGet": "Run <code>{command}</code> to get this release.",
       "everything": "Everything in this release",
       "sectionCount": "{count, plural, one {# change} other {# changes}}",
       "earlier": "Earlier releases",
