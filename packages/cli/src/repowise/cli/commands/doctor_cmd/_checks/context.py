@@ -53,6 +53,9 @@ class CheckContext:
     invalid_settings: list[str] = field(default_factory=list)
     # Retired config.yaml keys still in the file; ``--repair`` removes them.
     retired_settings: list[str] = field(default_factory=list)
+    # A LanceDB store an earlier version wrote, already converted and no longer
+    # read; ``--repair`` deletes it.
+    legacy_vector_dir: Path | None = None
 
 
 async def open_store(repo_path: Path):

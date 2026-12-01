@@ -291,7 +291,7 @@ workspace overlays, MCP responses, and CLI output.
 | `webhook_events` | Received external events and processing status. | `{provider: "github", event_type: "push", processed: false}` |
 | SQLite `page_fts` | FTS5 mirror of page title/content. | Used by full-text search |
 | Postgres `wiki_pages.embedding` | pgvector embedding column, conditionally added by migration. | 1536-dim vector |
-| LanceDB `wiki_pages` table | Local vector index with page metadata. | `{page_id, vector, title, page_type, target_path}` |
+| `.repowise/vectors/` segments | Local vector index with page metadata, listed by `manifest.json`. | `{page_id, vector, title, page_type, target_path, snippet}` |
 
 ## LLM Cost And Provider Usage
 
@@ -354,7 +354,7 @@ workspace overlays, MCP responses, and CLI output.
 | `repowise costs` | Grouped LLM cost totals. | `group=file_page, calls=45, cost=$1.37` |
 | `repowise export` | Markdown/HTML/JSON export entries, optionally decisions/dead-code/hotspots. | `wiki_pages.json` with page metadata |
 | `repowise update` | File diffs, adaptive cascade budget, affected page plan, regenerated/decayed page counts, dead-code/decision refresh results. | `Adaptive cascade budget: 30` |
-| `repowise reindex` | Embedding/indexing progress and page counts. | `Indexed 430 items -> .repowise/lancedb` |
+| `repowise reindex` | Embedding/indexing progress and page counts. | `Indexed 430 items -> .repowise/vectors` |
 | `repowise watch` | Debounced changed-path batches and forwarded update output. | `Detected 3 changed file(s), updating...` |
 | `repowise workspace` | Workspace repo discovery, config entries, update status, cross-repo hook output. | `Found 2 new repo(s)` |
 | `repowise generate-claude-md` | Editor-file data and rendered `.claude/CLAUDE.md`. | `hotspots`, `key_modules`, `decisions` in markdown |

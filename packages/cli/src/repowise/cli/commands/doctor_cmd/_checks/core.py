@@ -248,6 +248,52 @@ def _wiki_db_free_row(ctx: CheckContext) -> DoctorCheck | None:
     )
 
 
+def _vector_store_readable(store_dir: _DoctorPath) -> bool:
+    """Whether every segment the manifest names loads."""
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    try:
+        NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False)._refresh()
+    except Exception:
+        return False
+    return True
+
+
+def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
+    """The LanceDB store an earlier version wrote, once its vectors were converted.
+
+    Conversion leaves it in place, so a downgrade still finds it. Nothing
+    reads it again, so doctor offers to delete it, and deletes it only under
+    ``--repair``. ``None`` while it is still the only copy.
+    """
+    from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
+
+    legacy = ctx.repowise_dir / LANCEDB_DIRNAME
+    if not legacy.is_dir():
+        return None
+    manifest = read_vector_manifest(ctx.repowise_dir / VECTORS_DIRNAME)
+    if not manifest or not manifest.get("converted_from"):
+        return None
+    if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
+        # The converted copy is damaged: the old store may be the only good one.
+        return None
+    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    ctx.legacy_vector_dir = legacy
+    return _check(
+        "Old vector store",
+        True,
+        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) was converted to "
+        f".repowise/{VECTORS_DIRNAME} and is no longer read; `repowise doctor --repair` "
+        "deletes it",
+        check_id="legacy-vector-store",
+        warn=True,
+        fix="repowise doctor --repair",
+        data={"path": str(legacy), "bytes": size},
+    )
+
+
 def _state_row(ctx: CheckContext) -> DoctorCheck:
     result = read_state(ctx.repo_path)
     ctx.state = result.state
@@ -486,6 +532,9 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
         free_space = _wiki_db_free_row(ctx)
         if free_space is not None:
             checks.append(free_space)
+    legacy_vectors = _legacy_vector_store_row(ctx)
+    if legacy_vectors is not None:
+        checks.append(legacy_vectors)
     checks.append(_state_row(ctx))
     if ctx.state_ok:
         freshness = _index_freshness_row(ctx.repo_path, ctx.state)

@@ -176,7 +176,7 @@ def test_a_store_that_fails_to_close_does_not_lose_the_answer(wired, monkeypatch
     engine, store, _published, repo = wired
 
     async def _explode():
-        raise OSError("lancedb handle already gone")
+        raise OSError("store handle already gone")
 
     monkeypatch.setattr(store, "close", _explode)
 
@@ -214,7 +214,7 @@ def restore_embedder_status(monkeypatch):
     return _state
 
 
-def test_it_falls_back_to_an_in_memory_store_when_the_repo_has_no_lancedb(
+def test_it_falls_back_to_an_in_memory_store_when_the_repo_has_no_vector_store(
     monkeypatch, tmp_path, restore_embedder_status
 ):
     from repowise.core.persistence.vector_store import InMemoryVectorStore

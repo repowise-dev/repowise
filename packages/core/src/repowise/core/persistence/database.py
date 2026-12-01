@@ -183,7 +183,10 @@ DB_FILENAME = "wiki.db"
 REPOWISE_DIRNAME = ".repowise"
 #: Index summary beside the DB: last synced commit, config fingerprint, versions.
 STATE_FILENAME = "state.json"
-#: Repo-local vector store directory.
+#: Repo-local vector store directory (see ``vector_store.numpy_store``).
+VECTORS_DIRNAME = "vectors"
+#: Where an earlier version kept its LanceDB store. Read once, to convert it;
+#: lancedb leaves the dependencies in 0.64.
 LANCEDB_DIRNAME = "lancedb"
 #: Sealed copies of the MCP server's per-index caches, one file per repo and cache.
 MCP_CACHE_DIRNAME = "mcp_cache"

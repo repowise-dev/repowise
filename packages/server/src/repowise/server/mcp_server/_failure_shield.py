@@ -27,9 +27,9 @@ from repowise.server.mcp_server import _code_drift, _state
 
 logger = logging.getLogger(__name__)
 
-# Ceiling on how long a tool call waits for the deferred `import lancedb` to
-# finish. The import is seconds, not minutes; the bound exists only so a
-# pathological environment degrades to a slow answer rather than a stuck one.
+# Ceiling on how long a tool call waits for the deferred `import lancedb` (the
+# one-time LanceDB store conversion) to finish. The import is seconds, not
+# minutes; the bound exists only so a pathological environment degrades to a slow answer rather than a stuck one.
 _WARMUP_TIMEOUT_S = 60.0
 
 # _get_repo raises LookupError with these two message shapes; matching on the
@@ -264,7 +264,9 @@ def _shape_exception(tool: str, exc: Exception, *, long_running: bool = True) ->
 async def _await_import_warmup(tool: str) -> None:
     """Hold a tool call until the deferred ``import lancedb`` has finished.
 
-    That import runs on a worker thread so the loop keeps answering while it
+    It runs only when a served repo's LanceDB store still needs converting
+    (see ``_server._warm_store_converter``); otherwise the event is set at
+    once. That import runs on a worker thread so the loop keeps answering while it
     proceeds. But an import on a worker thread holds Python's import locks, and
     every tool body lazily imports something: when the two overlap they block
     each other and the *event loop itself* stops making progress. Nothing
@@ -275,7 +277,7 @@ async def _await_import_warmup(tool: str) -> None:
     Waiting here, before any handler body runs, keeps the main thread out of
     the import machinery for the duration, which is what breaks the cycle.
     """
-    ready = _state._lancedb_ready
+    ready = _state._converter_import_ready
     if ready is None or ready.is_set():
         return
     try:
