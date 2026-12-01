@@ -589,21 +589,20 @@ _SHADOWED_INSTALL_COMMANDS = {
 }
 
 
+def _not_installed_status(repo_path: Path, hook_name: str, start: str) -> str:
+    install_cmd = _SHADOWED_INSTALL_COMMANDS.get(hook_name, "repowise hook install")
+    shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start, install_command=install_cmd)
+    return f"not installed ({shadowed})" if shadowed else "not installed"
+
+
 def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
     root = _git_root(repo_path)
-    if root is None:
-        return "not a git repository"
-
-    hooks_dir = _hooks_dir(repo_path)
+    hooks_dir = _hooks_dir(repo_path) if root is not None else None
     if hooks_dir is None:
         return "not a git repository"
     hook_path = hooks_dir / hook_name
-    install_cmd = _SHADOWED_INSTALL_COMMANDS.get(hook_name, "repowise hook install")
     if not hook_path.exists():
-        shadowed = _shadowed_sync_hook_reason(
-            repo_path, hook_name, start, install_command=install_cmd
-        )
-        return f"not installed ({shadowed})" if shadowed else "not installed"
+        return _not_installed_status(repo_path, hook_name, start)
 
     try:
         content = hook_path.read_text(encoding="utf-8")
@@ -614,5 +613,4 @@ def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
         state = "installed" if _is_executable(hook_path) else "installed but not executable"
         return f"{state} ({pending})" if pending else state
 
-    shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start, install_command=install_cmd)
-    return f"not installed ({shadowed})" if shadowed else "not installed"
+    return _not_installed_status(repo_path, hook_name, start)

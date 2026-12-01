@@ -114,6 +114,42 @@ def sync_hook_installed(repo_path: Path) -> bool | None:
         return None
 
 
+def _default_hooks_dir(repo_path: Path, root: Path) -> Path | None:
+    """Locate git's unconfigured ``.git/hooks`` (resolving linked worktree common dir)."""
+    from .analysis.git_cli import run_git
+
+    candidate: Path | None = None
+    try:
+        result = run_git(["rev-parse", "--git-common-dir"], repo_path, timeout=10)
+        if result.returncode == 0:
+            common = Path(result.stdout.strip())
+            if not common.is_absolute():
+                common = (repo_path / common).resolve()
+            candidate = common / "hooks"
+    except (OSError, ValueError):
+        candidate = None
+    if candidate is not None and candidate.is_dir():
+        return candidate
+    fallback = root / ".git" / "hooks"
+    return fallback if fallback.is_dir() else None
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return left == right
+
+
+def _contains_marker(path: Path, marker: str) -> bool:
+    if not path.exists():
+        return False
+    try:
+        return marker in path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def shadowed_sync_hook_reason(
     repo_path: Path,
     hook_name: str = "post-commit",
@@ -128,66 +164,23 @@ def shadowed_sync_hook_reason(
     hook under ``.git/hooks`` and looks only in the configured directory.
     """
     root = git_root(repo_path)
-    if root is None:
-        return None
-    configured = hooks_dir(repo_path)
-    if configured is None:
+    configured = hooks_dir(repo_path) if root is not None else None
+    if root is None or configured is None:
         return None
 
-    # Locate git's default hooks directory (the unconfigured .git/hooks).
-    # In a linked worktree, .git is a gitdir file and hooks reside in the
-    # common dir (git rev-parse --git-common-dir).
-    default_dir: Path | None = None
-    try:
-        from .analysis.git_cli import run_git
-
-        result = run_git(["rev-parse", "--git-common-dir"], repo_path, timeout=10)
-        if result.returncode == 0:
-            common = Path(result.stdout.strip())
-            if not common.is_absolute():
-                common = (repo_path / common).resolve()
-            default_dir = common / "hooks"
-    except Exception:
-        pass
-
-    if default_dir is None or not default_dir.is_dir():
-        default_dir = root / ".git" / "hooks"
-    if not default_dir.is_dir():
+    default_dir = _default_hooks_dir(repo_path, root)
+    if default_dir is None or _same_path(default_dir, configured):
         return None
-    try:
-        if default_dir.resolve() == configured.resolve():
-            return None
-    except OSError:
-        if default_dir == configured:
-            return None
-
-    default_hook = default_dir / hook_name
-    if not default_hook.exists():
+    if _contains_marker(configured / hook_name, marker):
+        return None
+    if not _contains_marker(default_dir / hook_name, marker):
         return None
 
-    active_hook = configured / hook_name
     try:
-        if active_hook.exists() and marker in active_hook.read_text(encoding="utf-8"):
-            return None
-    except (OSError, UnicodeDecodeError):
-        pass
-
-    try:
-        content = default_hook.read_text(encoding="utf-8")
-        if marker in content:
-            try:
-                display_path = str(configured.relative_to(root))
-            except ValueError:
-                display_path = str(configured)
-            cmd = install_command or (
-                "repowise hook install --security"
-                if hook_name == "pre-commit"
-                else "repowise hook install"
-            )
-            return (
-                f"{hook_name} hook is in .git/hooks but core.hooksPath is {display_path}; "
-                f"run '{cmd}'"
-            )
-    except (OSError, UnicodeDecodeError):
-        pass
-    return None
+        display_path = str(configured.relative_to(root))
+    except ValueError:
+        display_path = str(configured)
+    cmd = install_command or (
+        "repowise hook install --security" if hook_name == "pre-commit" else "repowise hook install"
+    )
+    return f"{hook_name} hook is in .git/hooks but core.hooksPath is {display_path}; run '{cmd}'"
