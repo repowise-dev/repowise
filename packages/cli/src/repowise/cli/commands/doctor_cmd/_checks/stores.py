@@ -149,9 +149,7 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # embed the stub and quietly burn the retry. FTS still indexes the stub, so
     # this is the vector side only, and only MISSING.
     stub_ids = {p.id for p in pages if _is_stub_fallback_row(p)}
-    return _SqlSide(
-        sql_ids, vector_sql_ids, indexable_ids, indexable_ids - stub_ids, len(stub_ids)
-    )
+    return _SqlSide(sql_ids, vector_sql_ids, indexable_ids, indexable_ids - stub_ids, len(stub_ids))
 
 
 async def _vector_ids(lance_dir: _DoctorPath) -> tuple[set[str], str | None]:
@@ -207,9 +205,7 @@ async def _reconcile(
     fts_ids = await _fts_ids(engine)
     await engine.dispose()
     vectors_expected = lance_dir.exists() or _real_embedder_configured(repo_path)
-    missing_from_vector = (
-        sql.vector_indexable_ids - vs_ids if vectors_expected else set()
-    )
+    missing_from_vector = sql.vector_indexable_ids - vs_ids if vectors_expected else set()
     return (
         StoreDrift(
             # An index on disk that holds none of the indexable pages, or a
@@ -297,7 +293,9 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
     return rows
 
 
-async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, vector_store):
+async def _decision_aware_drift(
+    session, repo_path: _DoctorPath, result: dict, vector_store, *, repo=None
+):
     """Recompute the coordinator's drift with decisions counted on the SQL side.
 
     The vector store also holds decision embeddings ("decision:<id>"), so
@@ -307,7 +305,8 @@ async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, v
     """
     from repowise.core.persistence import get_repository_by_path
 
-    repo = await get_repository_by_path(session, str(repo_path))
+    if repo is None:
+        repo = await get_repository_by_path(session, str(repo_path))
     if repo is None:
         return
     dec_ids = await _decision_vector_ids(session, repo.id)
@@ -328,7 +327,7 @@ async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, v
 async def _coordinator_health(
     repo_path: _DoctorPath, repowise_dir: _DoctorPath, *, empty_vector_store: bool = False
 ) -> dict:
-    from repowise.core.persistence import get_session
+    from repowise.core.persistence import get_repository_by_path, get_session
     from repowise.core.persistence.coordinator import AtomicStorageCoordinator
     from repowise.core.persistence.vector_store import LanceDBVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
@@ -341,13 +340,14 @@ async def _coordinator_health(
             vector_store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
 
     async with get_session(sf) as session:
+        repo = await get_repository_by_path(session, str(repo_path))
         coord = AtomicStorageCoordinator(session, graph_builder=None, vector_store=vector_store)
-        result = await coord.health_check()
+        result = await coord.health_check(repository_id=repo.id if repo is not None else None)
         if vector_store is None and empty_vector_store:
             # A real embedder is configured and indexable pages exist, so a
             # missing directory holds 0 vectors rather than an unknown count.
             result["vector_count"] = 0
-        await _decision_aware_drift(session, repo_path, result, vector_store)
+        await _decision_aware_drift(session, repo_path, result, vector_store, repo=repo)
 
     if vector_store is not None:
         with contextlib.suppress(Exception):

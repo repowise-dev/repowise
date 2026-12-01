@@ -506,6 +506,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -547,9 +550,9 @@ runs it over growing data).
   the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
-- An Extract Method step finds its lines by their start and end text (line numbers move
-  with the first edit); if that text repeats in the file, it says to stay inside the
-  function.
+- An Extract Method step names its span by its lines and the helper it becomes, in one
+  line with no source quoted. The stored plan and its agent prompt keep the span's start
+  and end text for a string-matching edit, since line numbers move with the first edit.
 - An Extract Method step carries the plan's `notes`. A stage that takes the shared parameter
   object shows the object's declaration above its helper and the line building it above
   its call. A plan missing either is not offered as a Fix first step, since its call would
@@ -590,6 +593,13 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   cross-file model index and a lazy relation the query does not eager-load. Its weight
   comes from `details.orm` (`_PERFORMANCE_ORM_WEIGHT`): Django 0.7 (29/32, 90.6% held
   out), SQLAlchemy 0.4 (under 30 labels).
+  A Django manager read that filters, excludes, orders or `get`s per row names
+  `prefetch_related(Prefetch(..., to_attr=...))`, since a plain prefetch cache does not
+  serve it. No finding when no eager load serves the read or would break the query: a
+  filter on the row or a name the loop binds, a per-row `values`, `values_list` or
+  `iterator()`, a key read on rows loaded with `only`/`defer`, a manager read on rows
+  from `iterator()` without `chunk_size`, or one row (a one-row slice, a filter on the
+  primary key).
 - **Dialects.** `perf/dialects/` has 12 dialects over 19 language tags (TS/JS also cover
   Vue, Svelte and Astro scripts; C# covers Razor); C shares the C++ grammar but has no
   dialect, so it emits nothing.

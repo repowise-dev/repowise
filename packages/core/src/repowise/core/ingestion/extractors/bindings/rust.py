@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from tree_sitter import Node
 
 from ...models import Import, NamedBinding
@@ -126,7 +128,8 @@ def macro_mod_imports(token_tree: Node, raw: str) -> list[Import]:
     """One ``mod`` import per module a macro's tokens declare.
 
     ``cfg_if! { if #[cfg(unix)] { mod unix; } }`` declares ``unix`` in the
-    module that makes the call, the same as a ``mod unix;`` item there.
+    module that makes the call, the same as a ``mod unix;`` item there. A
+    ``#[path = "x.rs"]`` on the declaration names its file instead.
     """
     return [
         Import(
@@ -152,7 +155,7 @@ def macro_body_mod_names(token_tree: Node) -> list[str]:
     kids = token_tree.children
     types = [kid.type for kid in kids]
     names = [
-        node_text(kids[i + 1], "")
+        _macro_mod_path(kids, types, i) or node_text(kids[i + 1], "")
         for i in range(len(kids) - 2)
         if types[i : i + 3] == ["mod", "identifier", ";"]
     ]
@@ -160,3 +163,26 @@ def macro_body_mod_names(token_tree: Node) -> list[str]:
         if kid.type == "token_tree" and types[max(i - 2, 0) : i] != ["mod", "identifier"]:
             names.extend(macro_body_mod_names(kid))
     return names
+
+
+#: A ``[path = "x.rs"]`` attribute body, as one macro token tree.
+_PATH_ATTRIBUTE = re.compile(r'\[\s*path\s*=\s*"([^"]+)"\s*\]')
+
+
+def _macro_mod_path(kids: list[Node], types: list[str], mod_at: int) -> str | None:
+    """The ``#[path = "..."]`` on the ``mod`` token at *mod_at*, the nearest one winning.
+
+    Macro tokens are flat: the attributes are ``#`` and a ``[...]`` tree each,
+    read backward past a ``pub`` or ``pub(crate)`` visibility.
+    """
+    at = mod_at - 1
+    if at >= 1 and types[at] == "token_tree" and types[at - 1] == "pub":
+        at -= 2
+    elif at >= 0 and types[at] == "pub":
+        at -= 1
+    while at >= 1 and types[at] == "token_tree" and types[at - 1] == "#":
+        match = _PATH_ATTRIBUTE.fullmatch(node_text(kids[at], ""))
+        if match:
+            return match.group(1)
+        at -= 2
+    return None

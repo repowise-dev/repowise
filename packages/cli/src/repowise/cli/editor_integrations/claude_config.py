@@ -233,9 +233,14 @@ def claude_code_plugin_installed(repo_path: Path | None = None) -> bool:
 
     It ships its own path-less ``repowise`` MCP server. With *repo_path*, a
     plugin installed for another project does not count.
+    ``REPOWISE_CLAUDE_PLUGIN_INSTALLED`` declares a plugin the manifest does
+    not list, such as one the Claude desktop app loads from the account.
     """
     from repowise.cli.agent_targets.targets.claude_code import _plugin_installs
 
+    declared = os.environ.get("REPOWISE_CLAUDE_PLUGIN_INSTALLED", "").strip().lower()
+    if declared not in ("", "0", "false", "no"):
+        return True
     return bool(_plugin_installs(repo_path))
 
 

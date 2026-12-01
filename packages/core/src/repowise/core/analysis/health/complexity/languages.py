@@ -404,6 +404,15 @@ class LanguageNodeMap:
     #     function-kind node is a function.
     local_value: Callable[[Node], object] | None = None
 
+    # -- Extra function units ------------------------------------------------
+    #   * ``extra_unit_kinds`` / ``extra_unit_name`` -- block/call node types
+    #     that are NOT in ``function_kinds`` or ``lambda_kinds`` (because most
+    #     occurrences roll up into the enclosing function, like Ruby ``do_block``
+    #     / ``block``), yet name a function unit when ``extra_unit_name``
+    #     returns a method name (Ruby ``define_method(:name) do ... end``).
+    extra_unit_kinds: frozenset[str] = frozenset()
+    extra_unit_name: Callable[[Node], str | None] | None = None
+
     # -- Early-exit guards (``complexity/dispatch.py``) -----------------------
     #   * ``plain_guard_kinds`` -- conditionals that, with one condition, no
     #     ``else`` and a body that only leaves (``if (!buf) return -1;``, Ruby
@@ -1288,6 +1297,43 @@ _SCALA = LanguageNodeMap(
 )
 
 
+def _ruby_static_method_name(arg: Node) -> str | None:
+    """Extract a static symbol or string name from a ``define_method`` argument."""
+    if arg.type == "simple_symbol":
+        text = (arg.text or b"").decode("utf-8", errors="replace")
+        return text[1:] if text.startswith(":") and len(text) > 1 else None
+    if arg.type not in ("string", "delimited_symbol"):
+        return None
+    if any(child.type != "string_content" for child in arg.named_children):
+        return None
+    name = "".join(
+        (child.text or b"").decode("utf-8", errors="replace") for child in arg.named_children
+    )
+    return name or None
+
+
+def _ruby_define_method_name(node: Node) -> str | None:
+    """Method name for a Ruby ``define_method(:name) do ... end`` block, or ``None``."""
+    call = node.parent
+    if call is None or call.type != "call":
+        return None
+    block = call.child_by_field_name("block")
+    method = call.child_by_field_name("method")
+    receiver = call.child_by_field_name("receiver")
+    if (
+        block is None
+        or block.id != node.id
+        or method is None
+        or method.text != b"define_method"
+        or (receiver is not None and receiver.type != "self")
+    ):
+        return None
+    args = call.child_by_field_name("arguments")
+    if args is None or not args.named_children:
+        return None
+    return _ruby_static_method_name(args.named_children[0])
+
+
 _RUBY = LanguageNodeMap(
     ctor_names=frozenset({"initialize"}),
     # NB (grammar-wide): tree-sitter-ruby names keyword tokens after their
@@ -1295,6 +1341,8 @@ _RUBY = LanguageNodeMap(
     # ``"if"``); the walkers' ``is_named`` guards keep those tokens from
     # double-counting.
     function_kinds=frozenset({"method", "singleton_method"}),
+    extra_unit_kinds=frozenset({"do_block", "block"}),
+    extra_unit_name=_ruby_define_method_name,
     # Only the ``->`` literal is a closure-shaped entry. ``block`` /
     # ``do_block`` are deliberately NOT lambda kinds: Ruby code is block-heavy
     # and every ``items.each do … end`` would otherwise read as a nested

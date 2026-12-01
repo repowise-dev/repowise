@@ -165,7 +165,9 @@ def show_completion(
         stood_out=stood_out,
         pr_bot_url=pr_bot_link_once(),
         first_look=first_look,
+        next_step=_next_step(repo_path),
     )
+    # The commands --progress json lists for an agent; the panel shows only facts.next_step.
     steps = build_contextual_next_steps(
         fast_mode=(run_mode == "fast"), setup=setup, unsynced_sources=_unsynced(Path(repo_path))
     )
@@ -173,7 +175,6 @@ def show_completion(
     print_finish_panel(
         console,
         facts,
-        steps=steps,
         setup=setup,
         repo_path=repo_path,
         files_written=files_written,
@@ -193,6 +194,16 @@ def show_completion(
     if verbose:
         _show_generation_checks(result)
     return Completion(steps, stood_out, facts.first_prompt)
+
+
+def _next_step(repo_path: Path) -> Any:
+    """The one step the panel leads with; a closing panel never fails on reading it."""
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    try:
+        return onboarding_step_at(repo_path)
+    except Exception:
+        return None
 
 
 def _unsynced(repo_path: Path) -> tuple[str, ...]:

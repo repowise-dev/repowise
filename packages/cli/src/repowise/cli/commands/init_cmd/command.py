@@ -113,6 +113,7 @@ def _run_workspace_init(opts: InitOptions, scan: Any) -> None:
         reasoning=opts.reasoning,
         test_run=opts.test_run,
         yes=opts.yes,
+        approve_spend=opts.approve_spend,
         dry_run=opts.dry_run,
         resume=opts.resume,
         force=opts.force,

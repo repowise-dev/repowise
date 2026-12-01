@@ -180,6 +180,7 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
         from repowise.cli.cost_gate import spend_phrase
         from repowise.cli.providers.embedders import resolve_embedding_model
         from repowise.core.cost_estimator import estimate_cost
+        from repowise.core.setup_state import record_docs_priced
 
         from ..decision_lanes import with_lane_plan
 
@@ -206,6 +207,9 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
 
         if est is not None:
+            # Seeing the price settles the onboarding step that asked for it;
+            # a keyless plan has none, so that step stays.
+            record_docs_priced(repo_path)
             _print_page_line(cost_plans, f" with [cyan]{provider.model_name}[/cyan]")
             print_lane_estimate(decisions, provider)
             console.print(f"{spend_phrase(est)}.")

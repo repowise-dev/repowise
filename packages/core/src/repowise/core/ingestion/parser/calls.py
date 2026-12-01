@@ -27,9 +27,12 @@ _node_text = node_text
 
 # ``Outer.Inner``: capitalised names, each after the first holding a lower-case
 # letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
-_JAVA_MEMBER_TYPE_PATH = re.compile(r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+")
+_JAVA_MEMBER_TYPE_PATH = re.compile(
+    r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+"
+)
 
 _KOTLIN_STRING_LITERALS = ("string_literal", "multiline_string_literal")
+
 
 def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     """Describe an inner call captured as another call's receiver.
@@ -46,6 +49,8 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
         and node.child_by_field_name("function") is None
         and node.child_by_field_name("arguments") is None
     ):
+        if any(child.type == "call_suffix" for child in node.named_children):
+            return _swift_call_receiver(node, src)
         return _kotlin_call_receiver(node, src)
     arguments = node.child_by_field_name("arguments")
     argument_count = _count_arguments(arguments) if arguments is not None else None
@@ -83,13 +88,60 @@ def _java_member_type_receiver(node: Node, inner: CallReceiver, src: str) -> Cal
     return replace(inner, receiver_name=path)
 
 
+def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
+    """Describe a Swift call captured as another call's receiver."""
+    named = call.named_children
+    callee = named[0] if named else None
+    suffix = next((child for child in named if child.type == "call_suffix"), None)
+    if callee is None or suffix is None:
+        return None
+    count = _swift_suffix_arg_count(suffix)
+    if count is None:
+        return None
+
+    if callee.type == "simple_identifier":
+        return CallReceiver(_node_text(callee, src).strip(), None, count)
+    if callee.type != "navigation_expression" or len(callee.named_children) != 2:
+        return None
+
+    receiver, nav_suffix = callee.named_children
+    target = next((c for c in nav_suffix.named_children if c.type == "simple_identifier"), None)
+    if target is None:
+        return None
+    receiver_name = _swift_receiver_name(receiver, src)
+    if receiver.type != "call_expression" and receiver_name is None:
+        return None
+    return CallReceiver(_node_text(target, src).strip(), receiver_name, count)
+
+
+def _swift_suffix_arg_count(suffix: Node) -> int | None:
+    """Argument count for a Swift ``call_suffix``, or ``None`` for a ``[...]`` subscript."""
+    value_args = next((c for c in suffix.named_children if c.type == "value_arguments"), None)
+    if value_args is not None:
+        if any(c.type == "[" for c in value_args.children):
+            return None
+        return _count_arguments(value_args)
+    if any(c.type == "lambda_literal" for c in suffix.named_children):
+        return 1
+    return None
+
+
+def _swift_receiver_name(receiver: Node, src: str) -> str | None:
+    """Receiver text for a Swift inner call, or ``None`` when chained or unsupported."""
+    if receiver.type == "call_expression":
+        return None
+    if receiver.type in ("simple_identifier", "self_expression"):
+        return _node_text(receiver, src).strip() or None
+    if receiver.type == "navigation_expression":
+        return _receiver_text("swift", receiver, src)
+    return None
+
+
 def _kotlin_call_receiver(call: Node, src: str) -> CallReceiver | None:
     """Describe a Kotlin call captured as another call's receiver."""
     named = call.named_children
     callee = named[0] if named else None
-    arguments = next(
-        (child for child in named if child.type == "value_arguments"), None
-    )
+    arguments = next((child for child in named if child.type == "value_arguments"), None)
     if callee is None or arguments is None:
         return None
     count = _count_arguments(arguments)
@@ -109,8 +161,7 @@ def _kotlin_call_receiver(call: Node, src: str) -> CallReceiver | None:
         receiver_name = None
     elif receiver.type in ("identifier", "this_expression", *_KOTLIN_STRING_LITERALS) or (
         receiver.type == "navigation_expression"
-        and [child.type for child in receiver.named_children]
-        == ["this_expression", "identifier"]
+        and [child.type for child in receiver.named_children] == ["this_expression", "identifier"]
     ):
         receiver_name = _receiver_text("kotlin", receiver, src)
     else:
@@ -202,7 +253,6 @@ def _dart_argument_count(selector: Node | None) -> int | None:
     return _count_arguments(found[0]) if found else None
 
 
-
 def _dart_receiver_path(head: Node, target: Node, src: str) -> str | None:
     """The Dart receiver as a plain dotted path: ``r``, or ``r.item`` for ``r.item.m()``.
 
@@ -238,6 +288,7 @@ _PATH_RECEIVERS = frozenset(
         ("java", "field_access"),
         ("csharp", "member_access_expression"),
         ("kotlin", "navigation_expression"),
+        ("swift", "navigation_expression"),
     }
 )
 _DOTTED_PATH = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
@@ -305,7 +356,11 @@ def _jsx_supplied_props(site_node: Node, src: str) -> frozenset[str] | None:
     for child in site_node.children:
         if child.type == "jsx_attribute":
             name = next(
-                (sub for sub in child.children if sub.type in ("property_identifier", "identifier")),
+                (
+                    sub
+                    for sub in child.children
+                    if sub.type in ("property_identifier", "identifier")
+                ),
                 None,
             )
             if name is not None:
@@ -442,13 +497,11 @@ def _call_from_match(
     arg_nodes = capture_dict.get("call.arguments", [])
     receiver_call_nodes = capture_dict.get("call.receiver_call", [])
     receiver_call = (
-        _call_receiver_from_node(receiver_call_nodes[0], src)
-        if receiver_call_nodes
-        else None
+        _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
     if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
         receiver_call = _java_member_type_receiver(receiver_call_nodes[0], receiver_call, src)
-    if receiver_call_nodes and receiver_call is None and language == "kotlin":
+    if receiver_call_nodes and receiver_call is None and language in ("kotlin", "swift"):
         # Avoid resolving an unsupported chained call by its bare name.
         return None
     scope_nodes = capture_dict.get("call.scope", [])
@@ -471,9 +524,7 @@ def _call_from_match(
         argument_types=_argument_literal_types(arguments, src, language),
         argument_names=_argument_names(arguments, src),
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else perl_scope,
-        edge_type=(
-            "references" if site_node.type in config.reference_call_node_types else "calls"
-        ),
+        edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
         # own function only (see ``python_tasks``).
@@ -555,7 +606,9 @@ _RUST_ITEM_WORDS = frozenset(
 )
 _RUST_FN_TRAITS = frozenset({"Fn", "FnMut", "FnOnce"})
 # Where a Rust token tree holds no code that runs.
-_RUST_NON_CODE_TOKEN_TREES = frozenset({"macro_definition", "attribute_item", "inner_attribute_item"})
+_RUST_NON_CODE_TOKEN_TREES = frozenset(
+    {"macro_definition", "attribute_item", "inner_attribute_item"}
+)
 
 
 def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | None:

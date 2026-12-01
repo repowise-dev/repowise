@@ -1114,6 +1114,74 @@ def test_ruby_assertion_blocks():
     assert few is not None and few.assertion_blocks == []
 
 
+def test_ruby_singleton_class_and_define_method():
+    src = b"""class Foo
+  def a; @x; end
+  class << self
+    def build; new; end
+  end
+  define_method(:dyn) do |v|
+    if v then 1 else 2 end
+  end
+end
+"""
+    fc = walk_file("foo.rb", "ruby", src)
+    assert [c.name for c in fc.classes] == ["Foo"]
+    foo = fc.classes[0]
+    assert foo.method_count == 3
+    assert {m.name for m in foo.methods} == {"a", "build", "dyn"}
+    assert foo.max_method_ccn == 2
+    dyn = _find(fc.functions, "dyn")
+    assert dyn is not None
+    assert dyn.ccn == 2
+    assert dyn.nloc == 1
+    assert dyn.param_count == 1
+
+
+def test_ruby_define_method_variants_and_non_self_singleton_class():
+    src = b"""class Foo
+  define_method(:dyn2) { |v| v ? 1 : 2 }
+  define_method("dyn3") do |v|
+    v && v > 0 ? 1 : 2
+  end
+  define_method(:alias_only, :a)
+  define_method(dynamic_name) { 1 }
+end
+class << obj
+  def bar; 1; end
+end
+"""
+    fc = walk_file("variants.rb", "ruby", src)
+    classes = {c.name: c for c in fc.classes}
+    assert set(classes) == {"Foo", "obj"}
+    assert {m.name for m in classes["Foo"].methods} == {"dyn2", "dyn3"}
+    assert {m.name for m in classes["obj"].methods} == {"bar"}
+    dyn2 = _find(fc.functions, "dyn2")
+    dyn3 = _find(fc.functions, "dyn3")
+    assert dyn2 is not None and dyn2.ccn == 2 and dyn2.nloc == 1 and dyn2.param_count == 1
+    assert dyn3 is not None and dyn3.ccn == 3 and dyn3.nloc == 1 and dyn3.param_count == 1
+    assert _find(fc.functions, "alias_only") is None
+
+
+def test_ruby_nested_define_method_stays_separate_unit():
+    src = b"""class Meta
+  def install
+    define_method(:dyn) do |v|
+      if v then 1 else 2 end
+    end
+    @done = true
+  end
+end
+"""
+    fc = walk_file("meta.rb", "ruby", src)
+    install = _find(fc.functions, "install")
+    dyn = _find(fc.functions, "dyn")
+    assert install is not None and install.ccn == 1 and install.nloc == 1
+    assert dyn is not None and dyn.ccn == 2 and dyn.nloc == 1
+    assert fc.classes[0].method_count == 1
+    assert [m.name for m in fc.classes[0].methods] == ["install"]
+
+
 def test_php_nesting_and_ccn():
     results = _walk("php/nested.php", "php")
     deep = _find(results, "deeply_nested")
