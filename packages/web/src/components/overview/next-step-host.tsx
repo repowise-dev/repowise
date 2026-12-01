@@ -4,7 +4,8 @@
  * Overview's next setup step, from what Setup already reads: an agent counts
  * as connected once Setup lists one as registered for this repo or the index
  * has served a call, and the docs step applies while under half the pages
- * have model-written prose. The model sheet shows the cost before it runs.
+ * have model-written prose and sync is on, as the setup ladder orders them.
+ * The model sheet shows the cost before it runs.
  */
 
 import Link from "next/link";
@@ -57,7 +58,9 @@ export function NextStepHost({
   // Until Setup answers, the card waits rather than offering a step that may be done.
   if (!data && !error) return null;
   const agentConnected = data ? agentState(data) : null;
-  const wantDocs = docsWanted(pages, prosePages);
+  // The setup ladder puts sync before docs (core `onboarding_step`): while the
+  // post-commit hook is off, Do next opens with it and the card offers no docs step.
+  const wantDocs = docsWanted(pages, prosePages) && data?.sync.installed !== false;
   return (
     <>
       <NextStepCard
