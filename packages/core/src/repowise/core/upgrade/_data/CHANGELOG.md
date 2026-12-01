@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Doctor no longer passes an agent entry that cannot start.** Each agent row now checks that its repowise MCP entry's command can be found (a bare `repowise` on `PATH`, or a pinned path that exists) and warns with the fix instead of saying "wired up". When `repowise` is not on `PATH`, the `CLI version` row warns, and every `PATH` fix doctor gives follows the install method: `uv tool update-shell`, `pipx ensurepath`, or activating the virtual environment. `repowise doctor --help` describes what it checks.
 - **Tertiary text meets AA contrast.** The tertiary text colour, used for 10-12px labels, hints and counts, measured about 3.6:1 on the light page. It is now `#74676f` in light and `#87878d` in dark, at least 4.5:1 on the page, card, raised and inset grounds in both themes, and the contrast check holds it there.
 
 ---
