@@ -1100,10 +1100,16 @@ def _release_meta() -> dict[str, Any]:
     if check.latest_version == _state._release_announced:
         return {}
     _state._release_announced = check.latest_version
+    from repowise.core.platform import telemetry
+    from repowise.core.upgrade.release import running_upgrade_command
+
+    if _state.telemetry_allowed():
+        telemetry.record_event("update_notice_shown", {"surface": "mcp"})
     return {
         "newer_release": (
             f"repowise {check.latest_version} is available, this server runs "
-            f"{check.current_version}; upgrade and restart the MCP server"
+            f"{check.current_version}; upgrade with `{running_upgrade_command()}` "
+            "and restart the MCP server"
         )
     }
 

@@ -33,7 +33,7 @@ Every event, whatever its type, carries the same anonymous envelope:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `event` | `command_run` / `mcp_tool_call` / `view_opened` | Event type |
+| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` | Event type |
 | `anon_id` | `194639…d48a` | Random per-install id (see below) |
 | `session_id` | `e2ecb2…1158` | Random per-process id, groups one run |
 | `cli_version` | `0.62.0` | Version adoption |
@@ -62,6 +62,7 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
+| `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
 `failure_reason` codes include `store_open_failed`, `db_url_unreachable` and
 `workspace_default_failed` for `mcp`, and `no_index`, `no_sync_base`,
@@ -176,6 +177,17 @@ page path, or anything shown on the page**:
 
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
+
+### `update_notice_shown` - once per newer release shown
+
+Emitted when the MCP server names a newer release to the agent, or when the web
+UI shows its upgrade banner, so we can tell whether the notice leads to
+upgrades. The CLI reports the same thing as `update_notice_shown` on
+`command_run`.
+
+| Field | Example | Purpose |
+|---|---|---|
+| `properties.surface` | `mcp` / `web` | Where the notice was shown |
 
 ## What is **never** collected
 
