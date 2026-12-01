@@ -655,8 +655,14 @@ repowise next --horizon quarter --all
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
 - Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
   one has called the index, or, when `init` already connected one, restart it and ask it about the repo; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
-  for documentation built from code, which shows the pages and the cost before anything runs; once a price was
-  shown, writing them is your call and the step moves on), else the first **Improve what Repowise can see** row.
+  for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
+  shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
+  **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass):
+  sync, docs with a model (a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code),
+  coverage, runtime evidence, settings, then decisions and plugin sources. The decisions row counts as done once
+  `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
+  more records or a new setting appear.
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
   `impact`, `command`; `null` once past it).
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.

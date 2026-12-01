@@ -205,8 +205,20 @@ def test_every_setup_rule_is_in_the_vocabulary_and_has_a_setup_prompt() -> None:
     names = {r.__name__ for r in rules.SETUP_RULES}
     assert names <= set(ACTION_RULES)
     assert names | EVIDENCE_RULES == SETUP_STEP_RULES
-    # Ahead of the stored signal rules, so a found report outranks "add a report".
-    assert max(ACTION_RULES.index(n) for n in names) < ACTION_RULES.index("coverage_missing")
+    # A found report outranks "add a report".
+    assert ACTION_RULES.index("coverage_found") < ACTION_RULES.index("coverage_missing")
+
+
+def test_setup_rows_rank_in_ladder_order() -> None:
+    """Index and agent lead (the onboarding step), then sync, docs, coverage, settings."""
+    ladder = [
+        "sync_hook_missing",
+        "docs_model_ready",
+        "coverage_found",
+        "coverage_missing",
+        "settings_suggested",
+    ]
+    assert sorted(ladder, key=ACTION_RULES.index) == ladder
 
 
 def test_an_unread_history_reports_the_settings_step_unavailable() -> None:
@@ -343,3 +355,54 @@ def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
     (tmp_path / ".repowise").mkdir()
     record_docs_priced(tmp_path)
     assert onboarding_step_at(tmp_path).stage == "explore"
+
+
+def test_a_missing_sync_hook_leads_before_the_docs_step():
+    """Sync comes before docs on the ladder: the ranked list, which opens with it, leads."""
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    assert onboarding_step(scope, 1, sync_missing=True).stage == "explore"
+    assert onboarding_step(scope, 1).stage == "write_docs"
+    # Connecting an agent still comes first.
+    assert onboarding_step(scope, 0, sync_missing=True).stage == "connect_agent"
+
+
+def test_decisions_step_is_done_once_discover_ran_until_more_records_appear():
+    """The pass cannot see "left as background", so running the prompt ends the step."""
+    ran = replace(FRESH, ran={"decisions_unchecked": 24})
+    assert "decisions_unchecked" not in _fired(ran)
+    # Records the agent settled lower the count: still done.
+    assert "decisions_unchecked" not in _fired(replace(ran, background_records=10))
+    # More records than it saw bring the row back.
+    assert "decisions_unchecked" in _fired(replace(ran, background_records=30))
+
+
+def test_settings_step_is_done_once_listed_until_a_new_setting_is_suggested():
+    facts = replace(
+        FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d")
+    )
+    assert "settings_suggested" in _fired(facts)
+    listed = replace(facts, ran={"settings_suggested": ["a.b", "c.d"]})
+    assert "settings_suggested" not in _fired(listed)
+    assert "settings_suggested" not in _fired(replace(listed, suggested_settings=("a.b",)))
+    assert "settings_suggested" in _fired(replace(listed, suggested_settings=("a.b", "e.f")))
+
+
+def test_steps_the_pass_ran_let_setup_complete(tmp_path):
+    from repowise.core.setup_state import record_step_ran, steps_ran
+
+    (tmp_path / ".repowise").mkdir()
+    record_step_ran(tmp_path, "decisions_unchecked", 24)
+    record_step_ran(tmp_path, "settings_suggested", ["a.b"])
+    assert steps_ran(tmp_path) == {"decisions_unchecked": 24, "settings_suggested": ["a.b"]}
+    # Every other step done: only the unobservable decisions row was left.
+    facts = replace(
+        FRESH,
+        sync_hook=True,
+        coverage_ingested=True,
+        runtime_stored=True,
+        ran=steps_ran(tmp_path),
+    )
+    view = rank_actions({**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts)
+    assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
