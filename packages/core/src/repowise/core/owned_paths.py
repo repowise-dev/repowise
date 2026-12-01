@@ -159,10 +159,30 @@ def _prune(value: object, location: tuple[str | None, ...]) -> object:
     return dict(kept) if isinstance(value, dict) else [p for _, p in kept]
 
 
+def unpinned_hook_command(command: str) -> str:
+    """*command* with a pinned first word cut to its script name.
+
+    ``/venv/bin/repowise-augment --client codex`` and
+    ``C:/venv/Scripts/repowise-augment.exe --client codex`` both read as
+    ``repowise-augment --client codex``, the shape a repo-shared writer emits
+    when the script is on PATH.
+    """
+    exe, sep, rest = command.strip().partition(" ")
+    name = exe.replace("\\", "/").rsplit("/", 1)[-1]
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    return f"{name}{sep}{rest}"
+
+
 def _is_ours(item: object) -> bool:
     """A list item the writers emit: the recommendation, or a hook running our command."""
     if isinstance(item, dict):
-        return item.get("type") == "command" and item.get("command") in _HOOK_COMMANDS
+        command = item.get("command")
+        return (
+            item.get("type") == "command"
+            and isinstance(command, str)
+            and (command in _HOOK_COMMANDS or unpinned_hook_command(command) in _HOOK_COMMANDS)
+        )
     return item == EXTENSION_ID
 
 
