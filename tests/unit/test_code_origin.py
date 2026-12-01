@@ -12,6 +12,7 @@ from repowise.core.code_origin import (
     is_migration_path,
     is_vendored_or_generated_path,
     ship_rank,
+    unscored_origin,
 )
 
 _JQUERY = (
@@ -1598,3 +1599,13 @@ def test_a_test_under_a_data_folder_stays_a_test(tmp_path) -> None:
     (tmp_path / "backend" / "data" / "test_bank.py").write_text("")
     assert code_origin("backend/data/problems/p0/solutions/go.go", repo_root=tmp_path) == "data"
     assert code_origin("backend/data/test_bank.py", repo_root=tmp_path) == "test"
+
+
+def test_unscored_origin_reads_the_generated_banner_from_the_checkout(tmp_path):
+    rel = "packages/types/src/generated/http.ts"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("// Generated from the OpenAPI schema. Do not edit.\nexport {};\n")
+    assert unscored_origin(rel, tmp_path) == "generated"
+    # No checkout to read: the path alone decides.
+    assert unscored_origin(rel, None) == "production"
+    assert unscored_origin("src/missing.ts", tmp_path) == "production"
