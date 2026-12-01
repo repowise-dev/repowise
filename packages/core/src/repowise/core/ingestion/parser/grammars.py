@@ -577,3 +577,50 @@ def _recover_kotlin_annotated_declarations(
         )
 
     return new_root, blanked, recovered
+
+
+# A type-only ``import(...)`` inside a generic call's type argument:
+# ``typeof import("./m")`` (optionally ``.Member``) or a bare
+# ``import("./m").Member``. A value-position ``import("./m")`` has no member
+# access and no ``typeof`` prefix, so dynamic imports never match.
+_TS_QUOTED_STRING = rb"""(?:"[^"\n]*"|'[^'\n]*')"""
+_TS_INLINE_IMPORT_TYPE_RE = re.compile(
+    rb"typeof\s+import\s*\(\s*" + _TS_QUOTED_STRING + rb"\s*\)"
+    rb"(?:\s*\.\s*[A-Za-z_$][\w$]*)?"
+    rb"|import\s*\(\s*" + _TS_QUOTED_STRING + rb"\s*\)\s*\.\s*[A-Za-z_$][\w$]*"
+)
+
+
+def _recover_ts_inline_import_types(
+    language: Language, root: Node, source: bytes
+) -> tuple[Node, bytes]:
+    """Re-parse a TS file whose only errors come from inline ``import(...)`` types.
+
+    tree-sitter-typescript reads ``load<typeof import("./m")>()`` as a ``<``
+    comparison, so the closing ``>()`` lands in an ERROR node and the file is
+    flagged unparsable even though ``tsc`` accepts it (#6559). The same misread
+    hits ``io<import("./m").T>()`` and the multiline Vitest
+    ``vi.importActual<typeof import('./m')>(...)`` form.
+
+    Like the Kotlin recovery above, only a span on (or just above) a line an
+    ERROR covers is rewritten — to ``any``, padded to the same length so every
+    byte offset survives — and the re-parse is kept only when it errors less.
+    A genuine syntax error keeps its error count, so the original parse stands.
+    """
+    if not root.has_error:
+        return root, source
+    errors = _error_rows(root)
+    masked = bytearray(source)
+    masked_any = False
+    for match in _TS_INLINE_IMPORT_TYPE_RE.finditer(source):
+        row = source.count(b"\n", 0, match.start())
+        if not any(lo - 1 <= row <= hi for lo, hi in errors):
+            continue
+        masked[match.start() : match.end()] = b"any" + b" " * (match.end() - match.start() - 3)
+        masked_any = True
+    if not masked_any:
+        return root, source
+    new_root = Parser(language).parse(bytes(masked)).root_node
+    if len(_collect_error_nodes(new_root)) >= len(_collect_error_nodes(root)):
+        return root, source
+    return new_root, bytes(masked)
