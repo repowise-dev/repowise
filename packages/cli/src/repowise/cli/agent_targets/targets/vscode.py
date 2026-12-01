@@ -346,13 +346,14 @@ class VSCodeTarget:
         The repo-local check earns its place: a workspace with ``.vscode/`` in
         it is worth configuring even from a machine where the ``code`` shim was
         never installed, because the file is committed and read by whoever
-        opens the repo next. A ``.vscode/`` holding only the two files repowise
-        writes there is repowise's own and does not count.
+        opens the repo next. A ``.vscode/`` holding only files repowise writes
+        there is repowise's own and does not count.
         """
         if repo_path is not None:
             ours = {mcp_config_path(repo_path).name, extensions_config_path(repo_path).name}
             try:
-                if any(e.name not in ours for e in (repo_path / ".vscode").iterdir()):
+                names = {e.name for e in (repo_path / ".vscode").iterdir()}
+                if not names or names - ours:
                     return True
             except OSError:
                 pass
