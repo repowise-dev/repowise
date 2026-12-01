@@ -324,14 +324,14 @@ export function NextActions({
     <OverviewSection
       title={defaultOpen ? c.title : c.titleCount(work(horizon), setup(horizon))}
       description={data.summary?.[horizon] ?? fallbackSummary(data, horizon)}
-      // A folded section has no header action slot, so the time frame sits
-      // under the summary, above the list it filters, and the toggle carries
-      // the count.
-      action={defaultOpen ? timeFrame : undefined}
-      collapsible={!defaultOpen}
+      // Always foldable, open unless the host says otherwise. A folding
+      // heading has no action slot (a control inside <summary> would toggle
+      // it), so the time frame sits under the summary, above the list it
+      // filters; folded, the title carries the count.
+      collapsible
       defaultOpen={defaultOpen}
     >
-      {!defaultOpen && timeFrame}
+      {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (
         <p className="py-2 text-sm text-[var(--color-text-secondary)]">
           {c.allAnswered}

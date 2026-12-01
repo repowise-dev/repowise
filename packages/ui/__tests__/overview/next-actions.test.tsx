@@ -177,9 +177,9 @@ describe("NextActions", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders open with the time frame in the header by default", () => {
+  it("renders open but foldable by default, with the time frame under the summary", () => {
     const { container } = render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    expect(container.querySelector("details")).toBeNull();
+    expect(container.querySelector("details")?.hasAttribute("open")).toBe(true);
     expect(screen.getByRole("heading", { name: "Do next" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /This quarter/ })).toBeInTheDocument();
     expect(screen.queryByText(/suggested/)).toBeNull();
