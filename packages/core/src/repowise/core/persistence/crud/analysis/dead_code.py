@@ -14,6 +14,7 @@ from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCod
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
+    ServedFinding,
     is_safe,
     serve_findings,
     split_production,
@@ -346,6 +347,42 @@ async def finding_origins(
     return origins
 
 
+def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:
+    return (
+        DeadCodeFinding.repository_id == repository_id,
+        DeadCodeFinding.status == "open",
+        DeadCodeFinding.kind.not_in(excluded_types(include_provisional=include_unverified)),
+    )
+
+
+async def shown_production_findings(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    include_unverified: bool = False,
+    lookup: CrossRepoLookup | None = None,
+    alias: str | None = None,
+) -> tuple[list[ServedFinding], dict[str, int]]:
+    """The open findings every dead-code count reads: ``(production, {other origin: count})``.
+
+    The Dead code summary and the Ownership page's per-person dead lines both
+    count these, so their totals agree.
+    """
+    result = await session.execute(
+        select(DeadCodeFinding).where(
+            *_shown_scope(repository_id, include_unverified),
+            ungated(
+                "dead_code",
+                DeadCodeFinding.file_path,
+                DeadCodeFinding.kind,
+                include_unverified=include_unverified,
+            ),
+        )
+    )
+    served = serve_findings(list(result.scalars().all()), lookup, alias)
+    return split_production(served, await finding_origins(session, repository_id, served))
+
+
 async def get_dead_code_summary(
     session: AsyncSession,
     repository_id: str,
@@ -362,31 +399,14 @@ async def get_dead_code_summary(
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
-    scope = (
-        DeadCodeFinding.repository_id == repository_id,
-        DeadCodeFinding.status == "open",
-        DeadCodeFinding.kind.not_in(excluded_types(include_provisional=include_unverified)),
-    )
-    result = await session.execute(
-        select(DeadCodeFinding).where(
-            *scope,
-            ungated(
-                "dead_code",
-                DeadCodeFinding.file_path,
-                DeadCodeFinding.kind,
-                include_unverified=include_unverified,
-            ),
-        )
-    )
-    served = serve_findings(list(result.scalars().all()), lookup, alias)
-    findings, outside_production = split_production(
-        served, await finding_origins(session, repository_id, served)
+    findings, outside_production = await shown_production_findings(
+        session, repository_id, include_unverified=include_unverified, lookup=lookup, alias=alias
     )
     gated = await gated_counts(
         session,
         "dead_code",
         DeadCodeFinding,
-        *scope,
+        *_shown_scope(repository_id, include_unverified),
         kind_col=DeadCodeFinding.kind,
         include_unverified=include_unverified,
     )
