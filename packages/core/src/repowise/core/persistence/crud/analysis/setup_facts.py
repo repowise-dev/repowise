@@ -251,18 +251,20 @@ def _model(root: Path) -> dict[str, Any]:
     from repowise.core.providers.llm.subscription import detect_free_route, keyed_model_source
 
     scope = load_index_scope(root)
-    source = keyed_model_source(root) if model_free(scope) else None
-    route = detect_free_route(root)
-    free_route = (
-        (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
-    )
-    if source is None:
+    if not model_free(scope):
+        # Model-written docs but no provider set: answers stay code-only until
+        # one is. Docs written from code get the docs step instead. Cached:
+        # get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        free_route = (
+            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
+        )
         return {"model_source": None, "free_route": free_route}
+    source = keyed_model_source(root)
+    if source is None:
+        return {"model_source": None}
     provider, line = source
-    return {
-        "model_source": (provider, line, f"{model_command(scope)} --provider {provider}"),
-        "free_route": free_route,
-    }
+    return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
 
 
 def with_current_call(facts: SetupFacts) -> SetupFacts:

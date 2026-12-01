@@ -123,27 +123,38 @@ async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
     assert read_setup_state(root)["completed"] is True
 
 
-async def test_setup_facts_loads_free_route_only_when_no_provider_configured(
+async def test_the_cli_probe_runs_once_and_a_set_provider_clears_the_step(
     indexed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from repowise.core.index_scope import FreeRoute
+    """get_overview and the Setup page load these facts per request: the agent
+    CLI is probed once per process, and the provider check stays live."""
     from repowise.core.providers.llm import subscription
 
     root, factory, repo_id = indexed
-    monkeypatch.setattr(
-        subscription,
-        "detect_free_route",
-        lambda _p: FreeRoute(provider="claude_cli", cli_name="Claude Code"),
-    )
-    async with get_session(factory) as session:
-        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
-    assert facts.free_route == (
-        "claude_cli",
-        "Claude Code",
-        "uses your Claude Code sign-in and plan quota",
-    )
+    probes: list[str] = []
+    plan = subscription.CliAuth("Claude max plan: uses your plan quota", plan_quota=True)
 
-    monkeypatch.setattr(subscription, "detect_free_route", lambda _p: None)
+    def _auth(name: str):
+        probes.append(name)
+        return plan if name == "claude_cli" else None
+
+    monkeypatch.setattr(subscription, "agent_cli_auth", _auth)
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.resolve.credentialed_providers", lambda _repo: ()
+    )
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    for _ in range(2):
+        async with get_session(factory) as session:
+            facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        assert facts.free_route == (
+            "claude_cli",
+            "Claude Code",
+            "uses your Claude Code sign-in and plan quota",
+        )
+    assert probes == ["claude_cli"]
+
+    (root / ".repowise" / "config.yaml").write_text("provider: claude_cli\n", encoding="utf-8")
     async with get_session(factory) as session:
         facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
     assert facts.free_route is None
+    assert probes == ["claude_cli"]
