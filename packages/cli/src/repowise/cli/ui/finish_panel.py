@@ -357,6 +357,9 @@ def connected_lines(setup: Any) -> list[RenderableType]:
                 "[bold]repowise agents add --target=<id> --yes[/bold]"
             )
         )
+        from repowise.core.setup_state import SETUP_RUNBOOK_URL
+
+        lines.append(dim_line(f"Or have your agent read {SETUP_RUNBOOK_URL} and finish setup."))
     else:
         lines.append(
             key_value_table([("Connected", escape(", ".join(connected)))], label_width=_AGENT_LABEL)

@@ -212,6 +212,11 @@ def decisions_unchecked(facts: SetupFacts) -> RuleOutcome:
         return _unknown(rule, facts, "decisions")
     if count == 0:
         return RuleOutcome(rule, "evaluated", "No background record waits to be checked.")
+    seen = facts.ran.get(rule)
+    if isinstance(seen, int) and count <= seen:
+        # The pass cannot see "left as background", so it is done once
+        # `decision discover` ran, until more records are mined than it saw.
+        return RuleOutcome(rule, "evaluated", "Checked once `decision discover` ran.")
     return _step(
         rule,
         title=f"Check {plural(count, 'background record')} on the busiest files",
@@ -231,7 +236,9 @@ def docs_model_ready(facts: SetupFacts) -> RuleOutcome:
     rule = "docs_model_ready"
     if facts.model_source is None:
         return RuleOutcome(
-            rule, "evaluated", "A model writes the docs, or no key or local model is set up."
+            rule,
+            "evaluated",
+            "A model writes the docs, or no key, local model or signed-in agent CLI is set up.",
         )
     provider, source, command = facts.model_source
     return _step(
@@ -245,6 +252,28 @@ def docs_model_ready(facts: SetupFacts) -> RuleOutcome:
         surface="setup",
         done_when="A model has written the docs.",
         command=command,
+        marks=(provider,),
+    )
+
+
+def provider_missing(facts: SetupFacts) -> RuleOutcome:
+    rule = "provider_missing"
+    if facts.free_route is None:
+        return RuleOutcome(
+            rule, "evaluated", "A provider is configured, or no signed-in agent CLI was found."
+        )
+    provider, cli_name, quota_note = facts.free_route
+    return _step(
+        rule,
+        title=f"Enable written answers with {cli_name}",
+        impact=(
+            f"Answers are code-only until a provider is set. Configuring {cli_name} "
+            f"{quota_note}, and sends code to the model, so ask first."
+        ),
+        why=(WhyFact("agent CLI found", quota_note),),
+        surface="setup",
+        done_when="A model provider is configured.",
+        command=f"repowise config set provider {provider}",
         marks=(provider,),
     )
 
@@ -264,6 +293,11 @@ def settings_suggested(facts: SetupFacts) -> RuleOutcome:
         return _unknown(rule, facts, "settings")
     if not keys:
         return RuleOutcome(rule, "evaluated", "No setting is suggested for this repository.")
+    seen = facts.ran.get(rule)
+    if isinstance(seen, list) and set(keys) <= set(seen):
+        # "Left as it is" leaves no trace, so the listing counts as the review
+        # until a setting it did not show is suggested.
+        return RuleOutcome(rule, "evaluated", "Reviewed once `config list --suggested` ran.")
     return _step(
         rule,
         title=f"Review {plural(len(keys), 'setting')} that fit{'s' if len(keys) == 1 else ''} this repository",
@@ -348,6 +382,7 @@ SETUP_RULES: tuple[SetupRule, ...] = (
     sources_unsynced,
     decisions_unchecked,
     docs_model_ready,
+    provider_missing,
     settings_suggested,
     always_load_suggested,
     distill_suggested,

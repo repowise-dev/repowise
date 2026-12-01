@@ -179,6 +179,8 @@ Read https://docs.repowise.dev/setup.md and set up Repowise in this repository.
 ```
 
 That runbook follows the steps below. An agent can also follow them directly.
+They run in the order `repowise next` lists setup in: index, agent, sync,
+docs, coverage, settings.
 
 1. **Install** with the first installer that exists: `uv tool install
    repowise`, then `pipx install repowise`, then `python3 -m pip install
@@ -221,17 +223,19 @@ That runbook follows the steps below. An agent can also follow them directly.
    after `/mcp` in Claude Code, so ask once for a restart of the hosts in
    `restart_hosts`. Then call `get_answer` with the summary's `first_prompt`
    (every client lists `get_answer`). Any answer means the setup works.
-6. **Documentation from a model, never spend unasked.** Show the estimate
+6. **Sync on commit.** `init --yes` installs the post-commit hook that keeps
+   the index current. If it was skipped, `repowise hook install`.
+7. **Documentation from a model, never spend unasked.** Show the estimate
    first: `repowise generate --provider claude_cli --dry-run` for a signed-in
    CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate
    --dry-run`. Run `repowise generate --yes` only after the person approves.
    An API key goes in `.repowise/.env`, put there by the person. Never ask for
    a key in the chat.
-7. **Coverage.** `repowise coverage setup` prints how to collect it for this
+8. **Coverage.** `repowise coverage setup` prints how to collect it for this
    repo's tests; run that, then `repowise coverage add`. `repowise next
    --prompt setup` prints one prompt for the rest of the setup pass; if the
    person declines it, run `repowise next --dismiss setup`.
-8. **Suggested settings.** `repowise config list --suggested` lists only the
+9. **Suggested settings.** `repowise config list --suggested` lists only the
    settings worth changing here, each with its command. Ask the person before
    applying any, as with the model. Then run `repowise doctor` again and
    report. `.repowise/` (the local index) and the coverage report show as

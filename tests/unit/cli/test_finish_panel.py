@@ -512,6 +512,7 @@ def test_a_machine_with_no_agent_is_not_told_it_is_connected():
     assert "no coding agent found on this machine" in text
     assert "Config for Claude Code and VS Code is written and loads once installed." in text
     assert "repowise agents add --target=<id> --yes" in text
+    assert "https://docs.repowise.dev/setup.md" in text
     assert "Ask your agent" not in text
 
 

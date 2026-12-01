@@ -108,14 +108,16 @@ def no_signed_in_agent_cli(monkeypatch):
 
     ``status``, ``doctor`` and the MCP keyless line probe for one; a test that
     wants a route patches ``agent_cli_auth`` in the core module itself. The MCP
-    server's per-process probe and overview caches start empty per test.
+    server's probe and overview caches and core's per-process CLI probe start
+    empty per test.
     """
     from repowise.server.mcp_server import _meta
 
     monkeypatch.setattr(
         "repowise.core.providers.llm.subscription.agent_cli_auth", lambda _name: None
     )
-    for name in ("_route_probes", "_routes", "_generate_calls", "_generate_counts"):
+    monkeypatch.setattr("repowise.core.providers.llm.subscription._route_cache", {})
+    for name in ("_route_probes", "_generate_calls", "_generate_counts"):
         monkeypatch.setattr(_meta, name, {})
     monkeypatch.setattr(_meta, "_overview_upgrade_named", set())
 
