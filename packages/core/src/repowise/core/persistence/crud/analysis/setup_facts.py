@@ -253,7 +253,14 @@ def _model(root: Path) -> dict[str, Any]:
 
     scope = load_index_scope(root)
     if not model_free(scope):
-        return {"model_source": None}
+        # Model-written docs but no provider set: answers stay code-only until
+        # one is. Docs written from code get the docs step instead. Cached:
+        # get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        free_route = (
+            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
+        )
+        return {"model_source": None, "free_route": free_route}
     source = keyed_model_source(root)
     if source is None:
         # A signed-in agent CLI on a paid plan writes the docs with no key.

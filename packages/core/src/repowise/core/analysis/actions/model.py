@@ -39,6 +39,7 @@ ActionRule = Literal[
     # stored signal rules interleave by rung.
     "sync_hook_missing",
     "docs_model_ready",
+    "provider_missing",
     "coverage_found",
     "coverage_missing",
     "coverage_stale",
@@ -126,9 +127,7 @@ def effective_value(value: int | None, severity: str) -> int:
     return value if value is not None else SEVERITY_VALUE.get(severity, 1)
 
 
-def shared_priority(
-    value: int | None, severity: str, confidence: str, effort: str
-) -> float:
+def shared_priority(value: int | None, severity: str, confidence: str, effort: str) -> float:
     """The number Do next orders a tier on: the queue's ``value x confidence /
     effort`` (``queue.order.priority``)."""
     # Imported here: the queue chain is heavy, and the overview reads this

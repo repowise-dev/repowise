@@ -123,6 +123,43 @@ async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
     assert read_setup_state(root)["completed"] is True
 
 
+async def test_the_cli_probe_runs_once_and_a_set_provider_clears_the_step(
+    indexed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_overview and the Setup page load these facts per request: the agent
+    CLI is probed once per process, and the provider check stays live."""
+    from repowise.core.providers.llm import subscription
+
+    root, factory, repo_id = indexed
+    probes: list[str] = []
+    plan = subscription.CliAuth("Claude max plan: uses your plan quota", plan_quota=True)
+
+    def _auth(name: str):
+        probes.append(name)
+        return plan if name == "claude_cli" else None
+
+    monkeypatch.setattr(subscription, "agent_cli_auth", _auth)
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.resolve.credentialed_providers", lambda _repo: ()
+    )
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    for _ in range(2):
+        async with get_session(factory) as session:
+            facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        assert facts.free_route == (
+            "claude_cli",
+            "Claude Code",
+            "uses your Claude Code sign-in and plan quota",
+        )
+    assert probes == ["claude_cli"]
+
+    (root / ".repowise" / "config.yaml").write_text("provider: claude_cli\n", encoding="utf-8")
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.free_route is None
+    assert probes == ["claude_cli"]
+
+
 def test_a_signed_in_agent_cli_is_a_model_for_the_docs_step(monkeypatch, tmp_path) -> None:
     """No key, but Claude Code on a paid plan: the docs row names it, probed once per process."""
     import repowise.core.index_scope as index_scope

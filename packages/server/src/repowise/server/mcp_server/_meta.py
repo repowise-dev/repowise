@@ -1125,13 +1125,12 @@ _CALLS_WAIT_S = 5.0
 #: When the count gives up, releasing its DB session.
 _COUNT_CEILING_S = 60.0
 
-# The signed-in agent CLI a keyless line names, probed once per served path in
-# a daemon thread (the probe is a subprocess), and the model calls ``generate``
-# makes, which size its minutes, per repository. Both hold for the process: the line itself
-# says to restart once a model is set up.
+# The signed-in agent CLI a keyless line names, first probed per served path in
+# a daemon thread (the probe is a subprocess, its result cached for the process
+# in core and shared with the setup steps), and the model calls ``generate``
+# makes, which size its minutes, per repository.
 _route_lock = threading.Lock()
 _route_probes: dict[str, threading.Thread] = {}
-_routes: dict[str, FreeRoute | None] = {}
 _generate_calls: dict[str, int] = {}
 _generate_counts: dict[str, asyncio.Task[int | None]] = {}
 #: Served paths whose overview already named the upgrade this process.
@@ -1141,15 +1140,14 @@ _overview_upgrade_named: set[str] = set()
 def _detect_route(local_path: str | None) -> FreeRoute | None:
     from repowise.core.providers.llm.subscription import detect_free_route
 
-    return detect_free_route(local_path)
+    return detect_free_route(local_path, cached=True)
 
 
 def _probe_route(key: str) -> None:
     try:
-        _routes[key] = _detect_route(key or None)
+        _detect_route(key or None)
     except Exception:
         _log.debug("repowise MCP: agent CLI probe failed", exc_info=True)
-        _routes[key] = None
 
 
 def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
@@ -1168,7 +1166,14 @@ def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
     # charge every later response on the path its wait again.
     if started:
         probe.join(wait)
-    return _routes.get(key)
+    if probe.is_alive():
+        return None
+    try:
+        # The probe is cached now; only the provider check runs, so a provider
+        # set since clears the line.
+        return _detect_route(local_path)
+    except Exception:
+        return None
 
 
 async def _upgrade_route(

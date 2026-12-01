@@ -69,6 +69,9 @@ class SetupFacts:
     #: ``(provider, source line, command)`` when a key, a local model or a
     #: signed-in agent CLI on a paid plan could write the docs and none has.
     model_source: tuple[str, str, str] | None = None
+    #: ``(provider, cli_name, quota_note)`` when no provider is configured and a
+    #: signed-in agent CLI on a paid plan is available.
+    free_route: tuple[str, str, str] | None = None
     #: Calls to this index from every agent, and from Claude Code alone.
     agent_calls: int | None = None
     claude_code_calls: int = 0

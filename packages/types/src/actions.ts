@@ -22,6 +22,7 @@ export type ActionRule =
   | "sources_unsynced"
   | "decisions_unchecked"
   | "docs_model_ready"
+  | "provider_missing"
   | "settings_suggested"
   | "always_load_suggested"
   | "distill_suggested"

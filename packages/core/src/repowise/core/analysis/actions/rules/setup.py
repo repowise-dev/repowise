@@ -256,6 +256,28 @@ def docs_model_ready(facts: SetupFacts) -> RuleOutcome:
     )
 
 
+def provider_missing(facts: SetupFacts) -> RuleOutcome:
+    rule = "provider_missing"
+    if facts.free_route is None:
+        return RuleOutcome(
+            rule, "evaluated", "A provider is configured, or no signed-in agent CLI was found."
+        )
+    provider, cli_name, quota_note = facts.free_route
+    return _step(
+        rule,
+        title=f"Enable written answers with {cli_name}",
+        impact=(
+            f"Answers are code-only until a provider is set. Configuring {cli_name} "
+            f"{quota_note}, and sends code to the model, so ask first."
+        ),
+        why=(WhyFact("agent CLI found", quota_note),),
+        surface="setup",
+        done_when="A model provider is configured.",
+        command=f"repowise config set provider {provider}",
+        marks=(provider,),
+    )
+
+
 def settings_suggested(facts: SetupFacts) -> RuleOutcome:
     rule = "settings_suggested"
     if facts.synced_commits is None:
@@ -360,6 +382,7 @@ SETUP_RULES: tuple[SetupRule, ...] = (
     sources_unsynced,
     decisions_unchecked,
     docs_model_ready,
+    provider_missing,
     settings_suggested,
     always_load_suggested,
     distill_suggested,
