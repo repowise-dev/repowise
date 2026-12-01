@@ -5,25 +5,21 @@ import { formatNumber } from "../lib/format";
 export type NextStep = "agent" | "docs";
 
 /**
- * The one step to offer: connect an agent until one is, then write the docs
- * with a model while the index is keyless or mostly built from the index; then
- * nothing. `agentConnected` null means the host cannot tell, so that step is
- * skipped rather than offered to someone who may have done it.
+ * The one step to offer, from the host's setup ladder: connect an agent until
+ * the agent rung is done, then write the docs with a model while that rung is
+ * the next open one; then nothing. `agentConnected` null means the host cannot
+ * tell, so that step is skipped rather than offered to someone who may have
+ * done it.
  */
 export function nextStep({
   agentConnected,
-  docsWanted,
+  docsNext,
 }: {
   agentConnected: boolean | null;
-  docsWanted: boolean;
+  docsNext: boolean;
 }): NextStep | null {
   if (agentConnected === false) return "agent";
-  return docsWanted ? "docs" : null;
-}
-
-/** Whether the docs step applies: no model prose, or under half the pages have it. */
-export function docsWanted(pages: number, prosePages: number | null | undefined): boolean {
-  return pages > 0 && prosePages != null && prosePages * 2 < pages;
+  return docsNext ? "docs" : null;
 }
 
 export interface NextStepCopy {

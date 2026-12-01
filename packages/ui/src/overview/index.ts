@@ -54,7 +54,7 @@ export { LanguageBar } from "./language-bar";
 
 export { OwnershipPosture, ScoreProof, VerdictRead, VERDICT_COPY } from "./verdict-band";
 export type { VerdictCopy } from "./verdict-band";
-export { NextStepCard, NEXT_STEP_COPY, docsWanted, nextStep } from "./next-step-card";
+export { NextStepCard, NEXT_STEP_COPY, nextStep } from "./next-step-card";
 export type { NextStep, NextStepCardProps, NextStepCopy } from "./next-step-card";
 
 export { OverviewBody } from "./overview-body";

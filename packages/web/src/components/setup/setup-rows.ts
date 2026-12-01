@@ -654,6 +654,22 @@ function agentDone(s: SetupResponse): boolean {
   return Boolean(s.calls.first_call_at);
 }
 
+/**
+ * Where this repo stands on the setup ladder (index, agent, sync, docs, ...)
+ * for a surface that offers one step, such as Overview's next-step card:
+ * whether the agent rung is done (null when neither calls nor agents could be
+ * read) and whether docs is the next open rung, i.e. its `docs_model_ready`
+ * row is open and sync, the rung before it, is not (core `onboarding_step`).
+ */
+export function ladderPosition(s: SetupResponse): { agentDone: boolean | null; docsNext: boolean } {
+  const open = new Set((s.setup?.actions ?? []).map((a) => a.rule));
+  const syncOpen = open.has("sync_hook_missing") || s.sync.installed === false;
+  return {
+    agentDone: !s.calls_available && !s.agents_available ? null : agentDone(s),
+    docsNext: open.has("docs_model_ready") && !syncOpen,
+  };
+}
+
 export function deriveSetup(s: SetupResponse, o: DeriveOptions): SetupView {
   const attention: SetupRow[] = [];
   const essentials: SetupRow[] = [];

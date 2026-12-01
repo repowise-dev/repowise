@@ -1,19 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { NextStepCard, docsWanted, nextStep, remoteWebUrl } from "../../src/overview";
+import { NextStepCard, nextStep, remoteWebUrl } from "../../src/overview";
 
 describe("nextStep", () => {
-  it("offers the agent until one is connected, then docs while most pages lack prose, then nothing", () => {
-    expect(nextStep({ agentConnected: false, docsWanted: true })).toBe("agent");
-    expect(nextStep({ agentConnected: true, docsWanted: true })).toBe("docs");
-    expect(nextStep({ agentConnected: true, docsWanted: false })).toBeNull();
+  it("offers the agent until that rung is done, then docs while it is the next open rung, then nothing", () => {
+    expect(nextStep({ agentConnected: false, docsNext: true })).toBe("agent");
+    expect(nextStep({ agentConnected: true, docsNext: true })).toBe("docs");
+    expect(nextStep({ agentConnected: true, docsNext: false })).toBeNull();
     // A host that cannot tell skips the agent step rather than nag.
-    expect(nextStep({ agentConnected: null, docsWanted: false })).toBeNull();
-    expect(docsWanted(100, 0)).toBe(true);
-    expect(docsWanted(100, 49)).toBe(true);
-    expect(docsWanted(100, 50)).toBe(false);
-    expect(docsWanted(100, undefined)).toBe(false);
+    expect(nextStep({ agentConnected: null, docsNext: false })).toBeNull();
   });
 });
 
