@@ -118,6 +118,8 @@ def shadowed_sync_hook_reason(
     repo_path: Path,
     hook_name: str = "post-commit",
     marker: str = SYNC_HOOK_MARKER,
+    *,
+    install_command: str | None = None,
 ) -> str | None:
     """Explain if the sync hook is stranded in .git/hooks while core.hooksPath points elsewhere.
 
@@ -177,7 +179,7 @@ def shadowed_sync_hook_reason(
                 display_path = str(configured.relative_to(root))
             except ValueError:
                 display_path = str(configured)
-            cmd = (
+            cmd = install_command or (
                 "repowise hook install --security"
                 if hook_name == "pre-commit"
                 else "repowise hook install"
