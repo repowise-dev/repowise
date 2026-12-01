@@ -1544,6 +1544,11 @@ def test_the_plan_names_codex_only_when_this_run_writes_it(monkeypatch) -> None:
     assert "Codex CLI" in editor_setup.planned_agents(Path("."), flagged)
     assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), flagged)] == ["cursor"]
 
+    wired = _rows("vscode", "codex", "cursor")
+    wired[3]["registrations"] = ["project"]
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: wired)
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), plain)] == ["codex"]
+
 
 def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) -> None:
     from repowise.cli.agent_targets.targets import claude_code, vscode

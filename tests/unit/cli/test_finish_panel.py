@@ -526,3 +526,16 @@ def test_only_the_agents_present_are_named_connected():
     assert "Connected         VS Code" in text
     assert "Restart VS Code to load the repowise tools." in text
     assert "Claude Code" not in text.split("Restart")[0].split("Connected")[1]
+
+
+def test_an_agent_found_but_not_wired_is_not_called_missing():
+    setup = EditorSetupOutcome(
+        claude_code_connected=True,
+        tool_surfaces=_WIRED,
+        present=frozenset({"codex"}),
+        unconnected=({"id": "codex", "name": "Codex CLI"},),
+    )
+    text = " ".join(_render("built_from_code", setup).split())
+    assert "no coding agent found" not in text
+    assert "none of the agents found here yet" in text
+    assert "repowise agents add --target=codex --yes" in text

@@ -332,9 +332,17 @@ def connected_lines(setup: Any) -> list[RenderableType]:
         # Config was written, but for agents this machine does not have: a
         # headless box, a container, a WSL shell whose editors run on Windows.
         wired = [s["name"] for s in getattr(setup, "tool_surfaces", ())]
+        found = bool(getattr(setup, "present", None))
         lines.append(
             key_value_table(
-                [("Connected", "no coding agent found on this machine")],
+                [
+                    (
+                        "Connected",
+                        "none of the agents found here yet"
+                        if found
+                        else "no coding agent found on this machine",
+                    )
+                ],
                 label_width=_AGENT_LABEL,
             )
         )

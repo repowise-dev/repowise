@@ -108,7 +108,7 @@ def _connect_rows(state: PlanState) -> list[tuple[str, str]]:
 
         names = ", ".join(escape(a["name"]) for a in state.also_installed)
         codex = any(a["id"] == "codex" for a in state.also_installed)
-        hint = "e or --codex connects Codex now; " if codex else ""
+        hint = "--codex connects Codex now; " if codex else ""
         command = escape(connect_command(a["id"] for a in state.also_installed))
         rows.append(
             ("Also installed", f"{names} [dim](not connected: {hint}later {command})[/dim]")

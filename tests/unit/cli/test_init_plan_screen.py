@@ -540,7 +540,7 @@ def test_detected_agents_left_unconnected_get_their_own_row() -> None:
     rows = dict(_connect_rows(state))
     assert rows["Connect"] == "Claude Code, VS Code"
     assert rows["Also installed"].startswith("Codex CLI")
-    assert "e or --codex connects Codex now" in rows["Also installed"]
+    assert "--codex connects Codex now" in rows["Also installed"]
     assert "repowise agents add --target=codex --yes" in rows["Also installed"]
 
 

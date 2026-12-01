@@ -607,8 +607,9 @@ class ClaudeCodeTarget:
 
         Claude Code creates ``~/.claude`` on first run and never removes it, so
         its presence is the cheapest honest signal. ``init`` creates that folder
-        too, for the hooks in ``settings.json``, so a folder holding only that
-        file is repowise's own and does not count: on a machine with no agent
+        too, for the hooks in ``settings.json`` (and ``.claude.json`` under
+        ``$CLAUDE_CONFIG_DIR``), so a folder holding only those is repowise's
+        own and does not count: on a machine with no agent
         it made every later run report Claude Code as installed. Claude Desktop
         is checked separately because it is a different product with the same
         brand and a user can have either.
@@ -619,7 +620,8 @@ class ClaudeCodeTarget:
             return True
         config_dir = _claude_config_dir()
         try:
-            if any(entry.name != "settings.json" for entry in config_dir.iterdir()):
+            ours = {"settings.json", ".claude.json"}
+            if any(entry.name not in ours for entry in config_dir.iterdir()):
                 return True
         except OSError:
             pass

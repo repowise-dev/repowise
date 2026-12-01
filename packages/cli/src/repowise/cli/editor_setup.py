@@ -420,7 +420,7 @@ def unplanned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[dict
     return tuple(
         {"id": row["id"], "name": row["display_name"]}
         for row in all_rows
-        if row["id"] not in planned and (row["present"] or row["registrations"])
+        if row["id"] not in planned and row["present"] and not row["registrations"]
     )
 
 
