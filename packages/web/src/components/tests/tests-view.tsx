@@ -26,13 +26,7 @@ import {
   updateFindingStatus,
 } from "@/lib/api/code-health";
 
-export function TestsView({
-  repoId: id,
-  coverageCommand,
-}: {
-  repoId: string;
-  coverageCommand?: string;
-}) {
+export function TestsView({ repoId: id }: { repoId: string }) {
   const router = useRouter();
   const t = useTranslations("views.tests");
   const prefix = `/repos/${id}`;
@@ -64,11 +58,5 @@ export function TestsView({
     [t],
   );
 
-  return (
-    <CoverageView
-      adapter={adapter}
-      copy={copy}
-      coverageCommand={coverageCommand}
-    />
-  );
+  return <CoverageView adapter={adapter} copy={copy} />;
 }

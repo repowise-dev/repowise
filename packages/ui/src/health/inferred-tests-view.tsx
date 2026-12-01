@@ -45,7 +45,8 @@ import { formatNumber } from "../lib/format";
 
 import { RiskCoverageScatter } from "./risk-coverage-scatter";
 import { scoreBadgeClass } from "./tokens";
-import { COVERAGE_ADD_COMMAND, COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
+import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
+import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 
 /** Below this, a file no test reaches is worth leading with. */

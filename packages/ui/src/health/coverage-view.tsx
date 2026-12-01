@@ -64,7 +64,8 @@ function quietScoreText(score: number): string {
     ? scoreTextColor(score)
     : "text-[var(--color-text-secondary)]";
 }
-import { COVERAGE_ADD_COMMAND, COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
+import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
+import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 
