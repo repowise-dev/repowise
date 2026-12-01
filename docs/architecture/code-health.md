@@ -476,7 +476,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 
 | Reason | What it leaves out |
 |---|---|
-| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below) |
+| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below); `test` also covers a Rust `#[test]` or `#[cfg(test)]` function in a production file (`test_code` on its findings) |
 | `unknown`, `expected`, `no_strategy`, `no_plan` | Performance causes: no classified context, expected repetition, no strategy, no safe plan ([PERFORMANCE.md](../layers/PERFORMANCE.md)) |
 | `below_min_worth` | Under `MIN_WORTH` (0.5) recovered, or no steps |
 | `unmeasured_cost`, `cold_role`, `background_unproven`, `unconfirmed_cost` | Dropped by the default queue, or not confirmed by `perf_confident_verdict` (registry or cold-path growth only, or no role and no reaching entry point) |
