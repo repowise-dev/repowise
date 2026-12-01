@@ -32,6 +32,26 @@ _FIELDS = re.compile(r"(?<!\\)\s+")
 _SECTION = re.compile(r"^\^?\[([^\]]+)\](?:\[\d+\])?(?:\s+(.*))?$")
 
 
+def _shallow_prefix(pattern: str) -> str | None:
+    """Directory prefix of a ``/*`` pattern, or ``None`` for anything else.
+
+    Gitignore semantics make ``docs/*`` own the ``docs`` directory and so every
+    nested file, but CODEOWNERS patterns match files: GitHub documents ``docs/*``
+    as covering ``docs/getting-started.md`` and not ``docs/build-app/…``, and
+    ``/*`` as covering repository-root files only.
+    """
+    if not pattern.endswith("/*") or pattern.endswith("\\/*"):
+        return None
+    prefix = pattern[:-1]  # keep the ``/``, drop the ``*``
+    return prefix.lstrip("/") if prefix != "/" else ""
+
+
+def _is_nested(path: str, prefix: str) -> bool:
+    """Whether ``path`` lies deeper than one level under ``prefix`` (empty: the root)."""
+    rest = path[len(prefix):] if prefix else path
+    return "/" in rest
+
+
 @dataclass(frozen=True)
 class CodeownersRule:
     pattern: str
@@ -76,19 +96,21 @@ class CodeownersMatcher:
     """Owners of a path under one parsed file; patterns compile once."""
 
     def __init__(self, rules: Iterable[CodeownersRule]):
-        self._rules: list[tuple[pathspec.PathSpec, CodeownersRule]] = []
+        self._rules: list[tuple[pathspec.PathSpec, CodeownersRule, str | None]] = []
         for rule in rules:
             try:
                 spec = pathspec.PathSpec.from_lines("gitwildmatch", [rule.pattern])
             except (GitWildMatchPatternError, ValueError):
                 continue  # a pattern git cannot read owns nothing
-            self._rules.append((spec, rule))
+            self._rules.append((spec, rule, _shallow_prefix(rule.pattern)))
 
     def owners(self, path: str) -> tuple[str, ...]:
         """Union of each section's last matching rule's owners, in first-seen order."""
         last: dict[str | None, CodeownersRule] = {}
-        for spec, rule in self._rules:
-            if spec.match_file(path):
+        for spec, rule, shallow in self._rules:
+            if spec.match_file(path) and not (
+                shallow is not None and _is_nested(path, shallow)
+            ):
                 last[rule.section] = rule
         return tuple(dict.fromkeys(o for rule in last.values() for o in rule.owners))
 
