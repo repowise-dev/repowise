@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from repowise.core.setup_state import FINISH_SETUP_OFFER
@@ -130,12 +131,93 @@ def setup_block(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class OnboardingStep:
+    """The one step a person takes next, in the order the layers open.
+
+    Connect an agent, then get the documentation written, then the ranked
+    list. ``init``'s finish panel and ``repowise next`` both lead with it.
+    """
+
+    #: ``connect_agent``, ``build_docs``, ``write_docs`` or ``explore``.
+    stage: str
+    title: str
+    impact: str
+    command: str
+
+
+#: Wires the coding agents installed on this machine to the index.
+CONNECT_COMMAND = "repowise agents add"
+#: Prices the model-written documentation; nothing runs and nothing is spent.
+WRITE_DOCS_COMMAND = "repowise generate --dry-run"
+
+
+def onboarding_step(
+    scope: Mapping[str, Any] | None, agent_calls: int | None, *, docs_priced: bool = False
+) -> OnboardingStep:
+    """The next layer for an index of *scope* that agents have called *agent_calls* times.
+
+    No call yet means no agent reads the index, so connecting one comes
+    first. Then documentation a model writes, priced before anything runs
+    (an Index only repo builds its pages from code first, with no key). Once
+    the price was shown (*docs_priced*), writing them is the person's call
+    and the step moves on: the ranked list.
+    """
+    from repowise.core.index_scope import model_free, upgrade_command
+
+    if not agent_calls:
+        return OnboardingStep(
+            "connect_agent",
+            "Connect your coding agent",
+            "No agent has called this index yet. Connect one, then ask it about this repo.",
+            CONNECT_COMMAND,
+        )
+    build = upgrade_command(scope)
+    if build is not None:
+        return OnboardingStep(
+            "build_docs",
+            "Build the documentation",
+            "This index has no pages yet. Building them from code needs no key.",
+            build,
+        )
+    if model_free(scope) and not docs_priced:
+        return OnboardingStep(
+            "write_docs",
+            "Write the docs with a model",
+            "The pages are built from code. A model adds how and why to each; "
+            "the dry run shows the pages and the cost first and spends nothing.",
+            WRITE_DOCS_COMMAND,
+        )
+    return OnboardingStep(
+        "explore",
+        "See what is worth doing",
+        "The few things worth doing, ranked from the index.",
+        "repowise next",
+    )
+
+
+def onboarding_step_at(root: str | Path) -> OnboardingStep:
+    """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
+    from repowise.core.index_scope import load_index_scope
+    from repowise.core.savings.service import load_agent_usage
+    from repowise.core.setup_state import docs_priced
+
+    usage = load_agent_usage(root) or {}
+    calls = sum(u.calls for u in usage.values())
+    return onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
+
+
 __all__ = [
     "AGENT_CALLS_UNLOCK",
+    "CONNECT_COMMAND",
     "NAMED_FILES",
     "SETUP_STATE_ID",
     "SYNCED_COMMITS_UNLOCK",
+    "WRITE_DOCS_COMMAND",
     "FoundFile",
+    "OnboardingStep",
     "SetupFacts",
+    "onboarding_step",
+    "onboarding_step_at",
     "setup_block",
 ]

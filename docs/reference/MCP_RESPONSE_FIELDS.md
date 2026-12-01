@@ -279,7 +279,7 @@ On a directory or module card: every indexed file under it (git rows and graph f
 
 - `total`, `complete`, `listed_counts` (the listed rows per state, not the whole directory: `tested`, `untested`, `type_only`, `test`, `not_code`), `rows`, `basis`.
 - Over 100 files: the first 100, `complete: false`, `omitted` and a `hint`. A cap cuts test files first; name a subdirectory as a target for the rest.
-- A code row is `{path, has_test}` plus, when found, `named_tests` (test files with its file name, nearest directory first; a test that mirrors the directories of another file with that name goes to that file), `reached_by` (other tests reaching it through calls or imports) and `covered_by` (per-test coverage rows from `repowise coverage add`), 3 each with `*_total` beyond.
+- A code row is `{path, has_test}` plus, when found, `named_tests` (test files with its file name, or with that name plus a qualifier such as `test_analyzer_golden.py` in its folder or under a folder of the same name (only its own folder when that folder is `src`), nearest directory first; a test that mirrors the directories of another file with that name goes to that file), `reached_by` (other tests reaching it through calls or imports) and `covered_by` (per-test coverage rows from `repowise coverage add`), 3 each with `*_total` beyond.
 - `has_test: false` means none of the three exists. `type_only: true` marks a file that declares only types and needs no test.
 - A test file is `{path, is_test: true}`; a file that is not code is `{path, code: false}`.
 - `note` appears when the index holds no test files, so `has_test: false` is not evidence there.
@@ -788,7 +788,8 @@ Per-file `covered_line_count`, `total_coverable_lines` (targeted adds `covered_l
 | `headline` | What is shown, of how many match, and how many were withheld and of which kind |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id`; an empty tier has no `description` |
 | `finding` | With `finding_id`, at any triage status: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days` (the file's age) and `last_meaningful_change` |
-| `summary` | Totals over all open findings; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary` | Totals over all open findings in production code; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary.outside_production` | Open findings outside production code (docs examples, samples, tests, tooling), counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types; ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language; `include_unverified=true` shows them |
 | `summary.call_resolution_basis` | Per language, resolved call edges and guess share; `summary.call_resolution_note` when every language shares one note |

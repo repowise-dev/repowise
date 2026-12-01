@@ -169,7 +169,7 @@ scripts are run, not imported.
 
 `never_flag_path` and `_NEVER_FLAG_PATTERNS` in `constants.py` cover: entry
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
-`asgi.py`, `setup.py`, `main.go`), build files (Gradle, Maven, CMake,
+`asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
 files a CI workflow, task file, manifest or script names by path, framework
 routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,

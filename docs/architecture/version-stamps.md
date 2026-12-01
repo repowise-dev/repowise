@@ -122,6 +122,7 @@ differently say so.
 | `SCHEMA_VERSION` | `core/edit_capture/notes.py` | Versions authorship notes under `refs/notes/ai` | The note format changes |
 | `INDEX_SCOPE_VERSION` | `core/index_scope.py` | Versions `state.json:index_scope` | The projection changes for an existing reader |
 | `INVENTORY_VERSION` | `core/inventory/components.py` | Versions the component inventory payload | The payload changes for an existing reader |
+| `ADVISORY_TIERS_VERSION` | `core/inventory/vuln_reach.py` | Versions what an advisory tier means. Tiers are computed on read here, so nothing recomputes; a reader that stores tiers recomputes them on a mismatch | The tier fold, the production roots, the package linker or the shown policy changes an outcome |
 | `SNAPSHOT_VERSION` | `core/perf_check.py` | Versions the saved exact-metric snapshots under `.repowise/perf/exact/` | The snapshot format changes |
 | `BASELINE_VERSION` | `core/perf_measure.py` | An older `.repowise/perf/<name>.json` baseline is refused rather than misread | A breaking change to the baseline format |
 | `_RECONCILE_LOGIC_VERSION` | `core/persistence/database.py` | Part of the schema reconcile stamp, so stores stamped by older code run the reconcile again | The reconcile learns a repair the model shape alone does not reveal |

@@ -111,6 +111,10 @@ class UnreachableFilePass:
                 continue
             if _is_fixture_path(str(node)):
                 continue
+            # Package managers load manifests by name. Exempt the file from
+            # deletion findings without making its unused symbols flow entries.
+            if REGISTRY.is_package_manifest(str(node)):
+                continue
 
             if is_file_reachable(str(node), self.graph, rescues):
                 continue

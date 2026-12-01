@@ -1714,6 +1714,7 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, unknown>;
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
+  outside_production?: Record<string, unknown>;
 }
 
 /**
@@ -3275,6 +3276,7 @@ export interface MeasuredCallee {
   kind: "own" | "repo" | "wait" | "import" | "native" | "library";
   share: number;
   leaf?: MeasuredLeaf | null;
+  called?: boolean | null;
 }
 
 export interface MeasuredChangedIn {

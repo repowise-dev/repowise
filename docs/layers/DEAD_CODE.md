@@ -132,6 +132,15 @@ stereotypes, and similar). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 The full lists live in [the internals doc](../architecture/dead-code.md).
 
+### Production code only
+
+`get_dead_code`, `repowise dead-code`, the reports and the web list and count
+findings in production code. A docs example a docs build includes by path, a
+sample or an app a test boots reads as unused because nothing in the product
+imports it. Those findings are counted by `code_origin` (`docs_example`,
+`test`, `tooling` and the rest) in `summary.outside_production`, and the CLI
+prints the same count.
+
 ### Empty results
 
 An empty report means no finding cleared the confidence floor, not that the
@@ -179,7 +188,8 @@ The cases where a finding is most likely wrong:
   that deploys (not a war, Spring Boot or `application` module); a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules); a `package.json` that is not `private` and names an
-  entry. Apps in any of these ecosystems keep their findings.
+  entry; a C/C++ library a CMake `install(TARGETS)` installs. Apps in any of
+  these ecosystems keep their findings.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported. There is no "used only in tests" classification.
 

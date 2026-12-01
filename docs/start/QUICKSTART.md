@@ -52,6 +52,13 @@ API key or logged-in agent CLI is named on the model line and used only after
 is built: whether to turn on the hooks that compact what your agent reads
 (default Yes; `--no-distill-hook` leaves them off).
 
+`init` ends on one **Next** step, the first layer not reached yet: connect
+your coding agent (until an agent has called the index), then have a model
+write the documentation (`repowise generate --dry-run` shows the pages and
+the cost first and spends nothing; after that the choice is yours), then
+`repowise next`. One **Also** line
+names `repowise serve`. `repowise next` opens on the same step.
+
 `repowise init --yes --no-prose` does the free run with no questions. Without
 `--no-prose`, `--yes` uses a model when an API key is configured, with the
 cost pre-approved. A logged-in Claude Code, Codex or OpenCode is used only
@@ -63,7 +70,7 @@ with `--provider`.
 repowise serve
 ```
 
-This is the first thing to run after `init`. The API starts on port 7337 and
+The dashboard works at any point after `init`. The API starts on port 7337 and
 the dashboard on port 3000, or the next free port. The dashboard needs
 Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
 `~/.repowise/web/`). The dashboard opens in your browser once it is up;

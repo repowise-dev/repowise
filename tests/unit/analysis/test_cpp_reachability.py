@@ -25,10 +25,11 @@ import fnmatch
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.analyzer import _ENTRY_POINT_SYMBOL_NAMES
-from repowise.core.analysis.dead_code.constants import _NEVER_FLAG_PATTERNS
+from repowise.core.analysis.dead_code.constants import _NEVER_FLAG_PATTERNS, never_flag_path
 from repowise.core.analysis.dead_code.contract_methods import is_contract_method
 from repowise.core.analysis.dead_code.cpp_reachability import (
     build_cpp_package_files,
@@ -383,10 +384,10 @@ class TestCppNeverFlag:
         assert _matches_any("module_wrap.cxx")
 
     def test_external_extern_contrib_submodules_globs(self) -> None:
-        assert _matches_any("external/spdlog/spdlog.cc")
-        assert _matches_any("project/external/fmt/format.h")
-        assert _matches_any("extern/zlib/zlib.h")
-        assert _matches_any("contrib/jemalloc/jemalloc.c")
+        assert never_flag_path("external/spdlog/spdlog.cc")
+        assert never_flag_path("project/external/fmt/format.h")
+        assert never_flag_path("extern/zlib/zlib.h")
+        assert never_flag_path("contrib/jemalloc/jemalloc.c")
         assert _matches_any("submodules/anything/x")
 
     def test_ordinary_source_not_flagged(self) -> None:
@@ -460,6 +461,24 @@ class TestCppEntryPointSymbols:
 
 
 class TestCppEndToEnd:
+    @pytest.mark.parametrize("shelf", ["external", "extern", "contrib"])
+    def test_only_licensed_library_exempt_with_checkout(self, tmp_path: Path, shelf: str) -> None:
+        own = f"libs/{shelf}/own/a.h"
+        copied = f"libs/{shelf}/zlib/a.h"
+        for path in (own, copied):
+            header = tmp_path / path
+            header.parent.mkdir(parents=True)
+            header.write_text("int unused(void);")
+        (tmp_path / copied).with_name("LICENSE").write_text("Library license")
+        graph = _build_graph({own: _cpp_file(), copied: _cpp_file()})
+        report = DeadCodeAnalyzer(graph, repo_root=tmp_path).analyze({"min_confidence": 0.0})
+        unreachable = {
+            f.file_path for f in report.findings if f.kind == DeadCodeKind.UNREACHABLE_FILE
+        }
+        assert own in unreachable
+        assert copied not in unreachable
+        assert never_flag_path(own)
+
     def test_main_carrier_not_flagged_unreachable(self) -> None:
         graph = _build_graph(
             {
