@@ -226,7 +226,19 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
   return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}${setup}.`;
 }
 
-export function NextActions({
+export function NextActions(props: NextActionsProps) {
+  const { data, emptyLine, copy } = props;
+  if (data && emptyLine && workIn(data.horizons.week) === 0 && workIn(data.horizons.quarter) === 0) {
+    return (
+      <OverviewSection title={copy?.title ?? NEXT_ACTIONS_COPY.title}>
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
+      </OverviewSection>
+    );
+  }
+  return <ActionList {...props} />;
+}
+
+function ActionList({
   data,
   hrefFor,
   fileHref,
@@ -236,7 +248,6 @@ export function NextActions({
   showCliCommands,
   defaultOpen = true,
   preview = PREVIEW,
-  emptyLine,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -265,13 +276,6 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
-  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
-    return (
-      <OverviewSection title={c.title}>
-        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
-      </OverviewSection>
-    );
-  }
 
   const h = data.horizons[horizon];
   const shown = expanded ? rows : rows.slice(0, preview);
