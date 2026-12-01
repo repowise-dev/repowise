@@ -857,6 +857,7 @@ async def _write(ctx: IncrementalPersist) -> None:
         refresh_planner_stats,
         upsert_repository,
     )
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
     from repowise.core.persistence.database import resolve_db_url
 
     timings = ctx.timings
@@ -879,6 +880,7 @@ async def _write(ctx: IncrementalPersist) -> None:
                 )
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, INCREMENTAL_STEPS)
+            deleted_decisions = await take_deleted_decision_vector_ids(session)
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -900,8 +902,12 @@ async def _write(ctx: IncrementalPersist) -> None:
         ctx.fts_cleanup_ids = (
             set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | cleanup_debt["fts"]
         )
+        # Decision records the scope purge deleted leave the store with them.
         ctx.vector_cleanup_ids = (
-            set(ctx.tombstoned_page_ids) | set(ctx.deselected_page_ids) | cleanup_debt["vectors"]
+            set(ctx.tombstoned_page_ids)
+            | set(ctx.deselected_page_ids)
+            | cleanup_debt["vectors"]
+            | deleted_decisions
         )
         await run_steps(ctx, CLEANUP_STEPS)
         with timed(timings, "persist.planner_stats"):

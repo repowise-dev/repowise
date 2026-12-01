@@ -785,7 +785,10 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
     if opts.full and opts.repo_alias:
         entry = target.ws_config.get_repo(opts.repo_alias)
         run.repo_path = (target.ws_root / entry.path).resolve()
-        return _full_upgrade(opts, run)
+        outcome = _full_upgrade(opts, run)
+        if not opts.dry_run and outcome == UpdateOutcome.REGENERATED:
+            _sync_workspace_entry(run.repo_path)
+        return outcome
     if opts.full:
         raise reasoned_error(
             "--full upgrades one repo at a time. Run it inside that repo, or pass --repo <alias>.",
@@ -2592,6 +2595,26 @@ def _workspace_alias(ws_root: Path, ws_config: Any, repo_path: Path) -> str | No
     return None
 
 
+def _sync_workspace_entry(repo_path: Path) -> None:
+    """Carry a workspace member's new commit into ``.repowise-workspace.yaml``.
+
+    A whole-workspace update stamps each member it syncs. An update of one
+    member, run inside it or with ``--repo``, left the config on the old commit,
+    and doctor reported that as drift. Best-effort: the config mirrors
+    ``state.json``, and the next workspace command reconciles it anyway.
+    """
+    ws_root = find_workspace_root(repo_path)
+    if ws_root is None:
+        return
+    try:
+        from repowise.core.workspace import WorkspaceConfig
+        from repowise.core.workspace.update import sync_workspace_state_from_disk
+
+        sync_workspace_state_from_disk(ws_root, WorkspaceConfig.load(ws_root))
+    except Exception as exc:
+        log.debug("workspace_entry_sync_skipped", error=str(exc))
+
+
 def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> UpdateOutcome:
     """Record the outcome, then the JSON ``done`` event or the completion panel."""
     elapsed = time.monotonic() - run.start
@@ -2727,6 +2750,7 @@ def run_update(
     outcome = _update_single_repo(opts, run)
     if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
         sync_after_update(run.repo_path)
+        _sync_workspace_entry(run.repo_path)
     return outcome
 
 
