@@ -644,14 +644,17 @@ repowise next --horizon quarter --all
 | `--all` | Up to 20 rows instead of 5. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--format` | `table` or `json` (whole stored view). Hidden alias `--json`. | `table` |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. | |
+| `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
+| `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
 - Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
-  one has called the index; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
+  one has called the index, or, when `init` already connected one, restart it and ask it about the repo; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
   for documentation built from code, which shows the pages and the cost before anything runs; once a price was
   shown, writing them is your call and the step moves on), else the first **Improve what Repowise can see** row.
-  That row is not listed again below.
+  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
+  `impact`, `command`; `null` once past it).
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
