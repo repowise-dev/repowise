@@ -15,8 +15,16 @@ are typed from their declarations. Two members are ranked only on arguments
 both are judged on; an argument one of them cannot judge must meet the same
 parameter type in both, or the pair is not ranked. A tie that remains keeps
 the phases' answer. A name that is neither a builtin nor a repository type
-(an alias such as ``uint32``) is judged only against its own spelling, since
-it may name the type it is compared with.
+is judged only against its own spelling, since it may name the type it is
+compared with. A repository alias every declaration of its name spells alike
+(``using Vec3Arg = const Vec3;``) is read as the type it stands for, in
+parameters and arguments both.
+
+An argument the parser leaves unread is read off the call's source text when
+its shape gives its type: a construction ``T(..)`` or ``T{..}`` is a ``T``
+temporary, an element ``a[i]`` of an array or pointer ``a`` is a named ``T``,
+and a call ``f(..)``, ``A::f(..)``, ``x.f(..)`` whose every candidate returns
+one repository class by value gives a temporary of that class.
 """
 
 from __future__ import annotations
@@ -24,11 +32,13 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from .call_cpp_constructions import _TYPEDEF, _USING_ALIAS
 from .call_overload_selection import _parameter_names
 from .call_receiver_typing._shared import _FUNCTION_KINDS, _TYPE_KINDS
-from .models import CPP_EXPRESSION, CPP_NOT_VA_LIST, CPP_TEMPORARY, CallSite
+from .models import CPP_EXPRESSION, CPP_NOT_VA_LIST, CPP_TEMPORARY, CallSite, Symbol
 from .return_types import signature_parameters
 from .symbol_identity import erased_type, outer_scope
+from .type_names import bare_type_name
 
 # Spellings one type has, as ``erased_type`` writes them, folded to one. The
 # exact-width integers are these types on every data model C++ targets; the
@@ -162,6 +172,25 @@ _NOT_TYPES = frozenset(
 
 # ``this``, ``*this``, ``&x``, ``x.f``, ``x->f``, ``&x->f``, ``this->f``.
 _EXPRESSION = re.compile(r"(?P<amp>&)?(?P<star>\*)?(?P<head>\w+)(?:(?P<op>\.|->)(?P<field>\w+))?")
+
+# What may stand between a call's name and its argument list: template
+# arguments, and the variable of ``T v(..)``.
+_BEFORE_ARGUMENTS = re.compile(rb"\s*(?:<[^;{}()]*>)?\s*(?:[A-Za-z_]\w*\s*)?[({]")
+# An argument list longer than this is not read.
+_ARGUMENTS_SCAN = 4096
+_ARGUMENT_COMMENT = re.compile(rb"//[^\n]*|/\*.*?\*/", re.S)
+# What splitting an argument list reads: brackets and commas, quoted literals skipped whole.
+_ARGUMENT_TOKENS = re.compile(rb'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[()\[\]{},]')
+# ``f``, ``A::f``, ``x.f``, ``x->f``, ``this->f``: what one call in an argument names.
+_CALLEE = re.compile(
+    r"(?:(?P<receiver>\w+)\s*(?P<op>\.|->)\s*)?(?P<scope>(?:[A-Za-z_]\w*\s*::\s*)*)"
+    r"(?P<name>[A-Za-z_]\w*)"
+)
+# ``a[i]``, ``x.f[i]``, ``x->f[i]``: the subscripted value.
+_SUBSCRIPTED = re.compile(r"(?P<base>\w+(?:(?:\.|->)\w+)?)\s*\[")
+# Aliases followed this many hops into one another.
+_ALIAS_HOPS = 4
+_WORD = re.compile(r"(?<![\w:.])[A-Za-z_]\w*")
 
 
 class _Fit(NamedTuple):
@@ -369,10 +398,14 @@ class CppOverloadTypesMixin:
         members = {}
         for member in found:
             symbol = self._symbols_by_id[member]
-            written = signature_parameters(symbol.signature or "") or []
-            parameters = [erased_type(p) for p in written]
             own = frozenset(_TEMPLATE_PARAMETER.findall(symbol.template_parameters or ""))
             template = _Templates(own, self._cpp_template_parameters(outer_scope(member)))
+            shadowed = own | template.enclosing
+            written = [
+                self._cpp_unaliased(p, shadowed)
+                for p in signature_parameters(symbol.signature or "") or []
+            ]
+            parameters = [erased_type(p) for p in written]
             fits = [
                 _cpp_fit(p, w, a, template, known)
                 for p, w, a in zip(parameters, written, argument_types, strict=False)
@@ -407,19 +440,223 @@ class CppOverloadTypesMixin:
         """
         marks = call.argument_types or ()
         names = call.argument_names or ()
-        if not marks and not names:
-            return None
+        count = max(len(marks), len(names), call.argument_count or 0)
         caller_id = call.caller_symbol_id or ""
+        texts: list[str] = []
         types = []
-        for index in range(max(len(marks), len(names))):
+        for index in range(count):
             name = names[index] if index < len(names) else None
             mark = marks[index] if index < len(marks) else None
-            if name:
-                mark = self._cpp_named_argument(file_path, caller_id, name)
-            elif mark and mark.startswith(CPP_EXPRESSION):
-                mark = self._cpp_expression_type(file_path, caller_id, mark[len(CPP_EXPRESSION) :])
-            types.append(mark)
+            if not name and mark in (None, CPP_NOT_VA_LIST):
+                if not texts:
+                    texts = self._cpp_argument_texts(file_path, call) or [""] * count
+                mark = self._cpp_text_argument(file_path, caller_id, texts[index]) or mark
+            else:
+                mark = self._cpp_marked_argument(file_path, caller_id, name, mark)
+            types.append(self._cpp_unaliased_argument(mark) if mark else mark)
         return tuple(types) if any(types) else None
+
+    def _cpp_marked_argument(
+        self, file_path: str, caller_id: str, name: str | None, mark: str | None
+    ) -> str | None:
+        """The type of a named argument, or of one the parser marked for the resolver."""
+        if name:
+            return self._cpp_named_argument(file_path, caller_id, name)
+        if mark and mark.startswith(CPP_EXPRESSION):
+            return self._cpp_expression_type(file_path, caller_id, mark[len(CPP_EXPRESSION) :])
+        return mark
+
+    def _cpp_alias_types(self) -> dict[str, str]:
+        """``{alias name: the type it stands for, as written}`` for the C++ aliases read through.
+
+        Every declaration of the name must write one target, a builtin or a
+        repository class (through at most a few other such aliases), with no
+        template arguments; a name a type also takes is left alone.
+        """
+        found = getattr(self, "_cpp_aliases_read", None)
+        if found is None:
+            written = self._cpp_alias_spellings()
+            known = self._cpp_repo_type_names() | _CPP_ARITHMETIC
+            found = {
+                name: target
+                for name in written
+                if _canonical(erased_type(target := _followed(name, written)).rstrip("*&")) in known
+            }
+            self._cpp_aliases_read = found
+        return found
+
+    def _cpp_alias_spellings(self) -> dict[str, str]:
+        """``{alias name: target}`` for the C++ aliases every declaration of which writes one plain target."""
+        targets: dict[str, set[str]] = {}
+        for symbol in self._symbols_by_id.values():
+            if symbol.language == "cpp" and symbol.kind == "type_alias":
+                targets.setdefault(symbol.name, set()).add(self._cpp_alias_written(symbol) or "")
+        return {
+            name: target
+            for name, spelled in targets.items()
+            if len(spelled) == 1
+            and (target := next(iter(spelled)))
+            and not any(mark in target for mark in "<*")
+            and _plain_target(target)
+            and not self._declared_types_named(name)
+        }
+
+    def _cpp_alias_written(self, alias: Symbol) -> str | None:
+        """The type *alias* stands for, as its ``using`` or ``typedef`` writes it."""
+        path = self._symbol_paths_by_id.get(alias.id)
+        text = " ".join(self._lines_of(path)[alias.start_line - 1 : alias.end_line]) if path else ""
+        for pattern in (_USING_ALIAS, _TYPEDEF):
+            for match in pattern.finditer(text):
+                if match.group("name") == alias.name:
+                    return " ".join(match.group("target").split())
+        return None
+
+    def _cpp_unaliased(self, written: str, shadowed: frozenset[str] = frozenset()) -> str:
+        """The declaration *written* with its type's alias, if one is read through, replaced.
+
+        A name in *shadowed* (a template parameter in scope) is not the alias.
+        """
+        aliases = self._cpp_alias_types()
+        if not aliases:
+            return written
+        return _unalias_head(written, {k: v for k, v in aliases.items() if k not in shadowed})
+
+    def _cpp_unaliased_argument(self, argument: str) -> str:
+        """An argument type (``_cpp_arguments``) whose type is an alias read as its target."""
+        rest = argument.removeprefix(_CONST)
+        base = rest.rstrip("*&")
+        target = self._cpp_alias_types().get(base)
+        if target is None:
+            return argument
+        constant = argument.startswith(_CONST) or _CONST_PARAMETER.search(target) is not None
+        return (_CONST if constant else "") + erased_type(target).rstrip("&") + rest[len(base) :]
+
+    def _cpp_argument_texts(self, file_path: str, call: CallSite) -> list[str] | None:
+        """Each argument of *call* as written, or None when its list cannot be read whole."""
+        if not call.start_byte or not call.argument_count:
+            return None
+        data = self._cpp_bytes_of(file_path)
+        name = call.target_name.encode("utf-8")
+        start = call.start_byte
+        if data[start : start + len(name)] != name:
+            return None
+        # Comments blanked in place first, so none can close or split the list.
+        window = _ARGUMENT_COMMENT.sub(
+            lambda m: b" " * len(m[0]), data[start + len(name) : start + _ARGUMENTS_SCAN]
+        )
+        head = _BEFORE_ARGUMENTS.match(window)
+        parts = _split_arguments(window, head.end() - 1) if head else None
+        if parts is None or len(parts) != call.argument_count:
+            return None
+        return [" ".join(part.decode("utf-8", "replace").split()) for part in parts]
+
+    def _cpp_text_argument(self, file_path: str, caller_id: str, text: str) -> str | None:
+        """The type of an argument written *text*: an element, a construction or a call's result."""
+        if text.endswith("]"):
+            return self._cpp_element_type(file_path, caller_id, text)
+        called = _one_call(text)
+        if called is None:
+            return None
+        parts, count = called
+        name, scope, receiver = parts["name"], parts["scope"], parts["receiver"]
+        if receiver:
+            owner = self._cpp_receiver_class(file_path, caller_id, receiver, parts["op"])
+            candidates = self._cpp_methods_named(owner, name)
+        elif not scope and self._cpp_value_type(file_path, caller_id, name) is not None:
+            return None
+        else:
+            built = self._cpp_built_type(name)
+            if built is not None:
+                return built
+            if scope:
+                candidates = self._cpp_methods_named(bare_type_name(scope.rstrip(": ")), name)
+            else:
+                candidates = self._cpp_bare_callees(caller_id, name)
+        returned = {self._cpp_chain_return_class(sym, count) for sym in candidates}
+        heads = {self._cpp_value_return(sym) for sym in candidates}
+        if len(returned) != 1 or None in returned or heads != {True}:
+            return None
+        return returned.pop()
+
+    def _cpp_value_return(self, sym_id: str) -> bool:
+        """Does *sym_id*'s head, as written before its name, return by value?
+
+        The returned class is read with ``*``, ``&`` and ``const`` dropped, so
+        only a plain value is that class, as a temporary.
+        Ceiling: a head split over lines is read on the name's line only.
+        """
+        symbol = self._symbols_by_id[sym_id]
+        path = self._symbol_paths_by_id.get(sym_id)
+        lines = self._lines_of(path) if path else []
+        line = lines[symbol.start_line - 1] if 0 < symbol.start_line <= len(lines) else ""
+        head, found, _ = line.partition(f"{symbol.name}(")
+        return (
+            bool(found) and not any(mark in head for mark in "*&") and "const" not in head.split()
+        )
+
+    def _cpp_methods_named(self, owner: str | None, name: str) -> list[str]:
+        return [sym for _, sym in self._global_methods.get((owner, name), ())] if owner else []
+
+    def _cpp_built_type(self, name: str) -> str | None:
+        """``T`` for a construction ``T(..)`` of the one repository class *name*, or an alias of one."""
+        target = self._cpp_alias_types().get(name)
+        if target is not None:
+            held = erased_type(target).rstrip("&")
+            return held if _canonical(held) in self._cpp_repo_type_names() else None
+        identities = {identity for _, identity, _ in self._declared_types_named(name)}
+        if len(identities) != 1:
+            return None
+        type_id, arity = identities.pop()
+        if arity != "0" or self._symbols_by_id[type_id].kind not in ("class", "struct"):
+            return None
+        functions = self._global_symbols.get(name, ())
+        if any(self._symbols_by_id[f].kind == "function" for f in functions):
+            return None
+        return name
+
+    def _cpp_bare_callees(self, caller_id: str, name: str) -> list[str]:
+        """The members of the caller's class a bare call *name* may mean, else the free functions.
+
+        Name lookup finds a member first. Ceiling: a member a base class
+        declares is not looked for, so the free functions answer instead.
+        """
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is not None and caller.parent_name:
+            members = self._cpp_methods_named(bare_type_name(caller.parent_name), name)
+            if members:
+                return members
+        return [
+            sym
+            for sym in self._global_symbols.get(name, ())
+            if self._symbols_by_id[sym].kind == "function"
+            and self._symbols_by_id[sym].language == "cpp"
+        ]
+
+    def _cpp_receiver_class(
+        self, file_path: str, caller_id: str, receiver: str, op: str
+    ) -> str | None:
+        """The bare class name of *receiver* in ``receiver.f()`` or ``receiver->f()``."""
+        if receiver == "this":
+            caller = self._symbols_by_id.get(caller_id)
+            return bare_type_name(caller.parent_name or "") if caller and op == "->" else None
+        found = self._cpp_value_type(file_path, caller_id, receiver)
+        if found is None:
+            return None
+        found = self._cpp_unaliased_argument(found).removeprefix(_CONST).rstrip("&")
+        if found.endswith("*") != (op == "->"):
+            return None
+        return found.rstrip("*") or None
+
+    def _cpp_element_type(self, file_path: str, caller_id: str, text: str) -> str | None:
+        """``T&`` for ``a[i]`` where ``a`` (or ``x.a``, ``x->a``) is a ``T`` array or pointer."""
+        match = _SUBSCRIPTED.match(text)
+        if match is None or _closing(text, match.end() - 1) != len(text) - 1:
+            return None
+        found = self._cpp_expression_type(file_path, caller_id, match["base"])
+        if found is None:
+            return None
+        held = found.rstrip("&")
+        return held[:-1] + "&" if held.endswith("*") else None
 
     def _cpp_named_argument(self, file_path: str, caller_id: str, name: str) -> str | None:
         if name in self._cpp_va_list_names(file_path, caller_id):
@@ -530,6 +767,97 @@ class CppOverloadTypesMixin:
             self._symbol_paths_by_id[class_id], class_id, field, body=False
         )
         return _named(spellings.pop()) if len(spellings) == 1 else None
+
+
+def _plain_target(target: str) -> bool:
+    """Is *target* unqualified, or a ``std::`` builtin? Erasing a namespace equates two types."""
+    if "::" not in target:
+        return True
+    return target.replace(" ", "").removeprefix("const").startswith("std::") and (
+        _canonical(erased_type(target).rstrip("&")) in _CPP_ARITHMETIC
+    )
+
+
+# Words a declaration's type may open with that are no type name.
+_QUALIFIERS = frozenset({"const", "volatile", "struct", "class", "union", "enum", "typename"})
+
+
+def _unalias_head(written: str, aliases: dict[str, str]) -> str:
+    """*written* with its type name, the first word past the qualifiers, read through *aliases*."""
+    for match in _WORD.finditer(written):
+        if match[0] in _QUALIFIERS:
+            continue
+        target = aliases.get(match[0])
+        if target is None or ("&" in target and "&" in written[match.end() :]):
+            # ``R&&`` with ``R = A&`` collapses to ``A&``; spliced text would read ``A&&&``.
+            return written
+        return written[: match.start()] + target + written[match.end() :]
+    return written
+
+
+def _followed(name: str, written: dict[str, str]) -> str:
+    """The target of alias *name*, read through the aliases it names in turn."""
+    target = written[name]
+    for _ in range(_ALIAS_HOPS):
+        held = _canonical(erased_type(target).rstrip("*&"))
+        if held not in written or held == name:
+            break
+        target = _unalias_head(target, written)
+    return target
+
+
+def _closing(text: str, opened: int) -> int:
+    """The index of the bracket closing the one at *opened* in *text*, or -1."""
+    depth = 0
+    for index in range(opened, len(text)):
+        if text[index] in "([{":
+            depth += 1
+        elif text[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _one_call(text: str) -> tuple[re.Match[str], int] | None:
+    """``(callee parts, argument count)`` when *text* is one call or construction, whole."""
+    opened = min((i for i in (text.find("("), text.find("{")) if i > 0), default=-1)
+    if opened < 0 or _closing(text, opened) != len(text) - 1:
+        return None
+    parts = _CALLEE.fullmatch(text[:opened].strip())
+    inner = (
+        _split_arguments(text.encode("utf-8"), len(text[:opened].encode("utf-8")))
+        if parts
+        else None
+    )
+    if parts is None or inner is None:
+        return None
+    return parts, len(inner)
+
+
+def _split_arguments(data: bytes, opened: int) -> list[bytes] | None:
+    """The comma-separated parts of the list opening at *opened*, or None when it does not close.
+
+    Brackets and quoted literals are skipped; a ``<`` is not, so a template
+    argument list with a comma splits, and the count check refuses it.
+    """
+    if data[opened : opened + 1] not in (b"(", b"{"):
+        return None
+    depth, start, parts = 0, opened + 1, []
+    end = min(len(data), opened + _ARGUMENTS_SCAN)
+    for token in _ARGUMENT_TOKENS.finditer(data, opened, end):
+        char = token.group()
+        if char in (b"(", b"[", b"{"):
+            depth += 1
+        elif char in (b")", b"]", b"}"):
+            depth -= 1
+            if depth == 0:
+                parts.append(data[start : token.start()].strip())
+                return parts if parts != [b""] else []
+        elif char == b"," and depth == 1:
+            parts.append(data[start : token.start()].strip())
+            start = token.end()
+    return None
 
 
 def _named(erased: str) -> str | None:

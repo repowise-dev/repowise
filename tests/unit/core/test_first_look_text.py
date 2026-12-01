@@ -156,6 +156,22 @@ def test_security_says_rotate_and_prints_no_value() -> None:
     assert "value redacted" in next(iter(prose["items"].values()))
 
 
+def test_a_keyword_secret_says_check_before_rotating() -> None:
+    report = _report([_item("security", "hardcoded_secret", "cfg.py", severity="plan")])
+    prose = template_prose(report)
+    assert prose["sections"]["security"].startswith("1 tracked file holds a hard-coded secret. Check")
+    assert next(iter(prose["items"].values())).startswith(
+        "Check whether the 2 hard-coded secrets (values redacted) are private credentials"
+    )
+
+
+def test_a_provider_key_says_rotate() -> None:
+    report = _report([_item("security", "aws_access_key", "cfg.py", severity="act_now")])
+    prose = template_prose(report)
+    assert "holds an AWS access key. Deleting" in prose["sections"]["security"]
+    assert next(iter(prose["items"].values())).startswith("Rotate the 2 AWS access keys")
+
+
 def test_empty_security_says_no_live_secrets() -> None:
     block = SectionBlock("security", (), {"history_only": 0})
     report = FirstLookReport(Stamp(None, None, "t"), {"name": "r"}, (block,))

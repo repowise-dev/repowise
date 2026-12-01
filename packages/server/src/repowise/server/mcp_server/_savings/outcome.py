@@ -11,25 +11,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from repowise.core.analysis.risk_semantics import (
-    REVIEW_PRIORITY_HIGH_PERCENTILE,
-    REVIEW_PRIORITY_MODERATE_PERCENTILE,
-)
+from repowise.core.analysis.change_risk.normalize import review_priority_band
 
 
 def _count(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
+#: Core's priority band to the ledger's stored level. The ledger keeps
+#: ``medium``: rows already written use it, and get_risk counts share the column.
+_LEDGER_LEVEL = {"high": "high", "moderate": "medium", "low": "low"}
+
+
 def _tercile(percentile: Any) -> str | None:
-    """The review-priority tercile of a 0-100 percentile, as high/medium/low."""
+    """The review-priority tercile of a 0-100 percentile, in the ledger's high/medium/low."""
     if isinstance(percentile, bool) or not isinstance(percentile, (int, float)):
         return None
-    if percentile >= REVIEW_PRIORITY_HIGH_PERCENTILE:
-        return "high"
-    if percentile >= REVIEW_PRIORITY_MODERATE_PERCENTILE:
-        return "medium"
-    return "low"
+    return _LEDGER_LEVEL[review_priority_band(percentile)]
 
 
 def _change_risk(result: dict[str, Any]) -> dict[str, Any]:

@@ -307,7 +307,7 @@ def test_only_a_live_credential_is_critical() -> None:
             for i in range(10)
             for kind in ("performance", "shape")
         ),
-        secrets=(SecretFacts("src/config.py", "hardcoded_secret", 4, 'API_KEY = "sk_live_abc1"'),),
+        secrets=(SecretFacts("src/config.py", "stripe_key", 4, 'API_KEY = "sk_live_abc1"'),),
         fix_first=_fix_items(),
     )
     view = compose_actions(facts, now=NOW)
@@ -506,11 +506,44 @@ def test_fragile_file_does_not_repeat_a_file_fix_first_names() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_secret_in_code_is_act_now_critical() -> None:
-    s = SecretFacts("src/config.py", "hardcoded_secret", 4, 'API_KEY = "sk_live_abc"')
+def test_provider_key_in_code_is_act_now_critical() -> None:
+    s = SecretFacts("src/config.py", "stripe_key", 4, 'API_KEY = "sk_live_abc"')
     (a,) = _run(hygiene.live_secret, _facts(secrets=(s,))).actions
     assert (a.tier, a.severity) == ("act_now", "critical")
-    assert a.title == "Rotate the hard-coded secret in `src/config.py`"
+    assert a.title == "Rotate the Stripe secret key in `src/config.py`"
+    assert a.done_when == "Rotate the credential with its provider, then remove it from the file."
+
+
+def test_keyword_secret_in_code_is_a_plan_check_first() -> None:
+    """A public app key shipped on purpose reads the same as a private one, so
+    the step checks before it rotates."""
+    s = SecretFacts("plugins/catalog.py", "hardcoded_secret", 4, 'API_KEY = "rAz7UQYRao2j"')
+    (a,) = _run(hygiene.live_secret, _facts(secrets=(s,))).actions
+    assert (a.tier, a.severity) == ("plan", "high")
+    assert a.title == (
+        "Check whether the hard-coded secret in `plugins/catalog.py` is a private credential"
+    )
+    assert a.done_when == (
+        "Check whether this is a private credential; if it is, rotate it and move it out of the file."
+    )
+
+
+def test_a_provider_key_leads_a_file_that_also_holds_a_keyword_match() -> None:
+    found = (
+        SecretFacts("src/config.py", "hardcoded_password", 3, 'PASSWORD = "hunter2x9"'),
+        SecretFacts("src/config.py", "aws_access_key", 4, 'KEY = "AKIA****"'),
+    )
+    (a,) = _run(hygiene.live_secret, _facts(secrets=found)).actions
+    assert (a.tier, a.severity) == ("act_now", "critical")
+    assert a.title == "Rotate the AWS access key in `src/config.py`"
+
+
+def test_every_provider_key_format_has_a_label() -> None:
+    from repowise.core.analysis.security.paths import is_provider_key
+    from repowise.core.analysis.security.patterns import SECRET_KINDS as SCANNER_KINDS
+
+    providers = {k for k in SCANNER_KINDS if is_provider_key(k)}
+    assert providers <= set(hygiene.SECRET_KINDS)
 
 
 def test_public_env_secret_is_plan() -> None:
@@ -740,7 +773,7 @@ def _docs(n: int) -> tuple[DriftFacts, ...]:
 def _mixed() -> RepoFacts:
     return _facts(
         _many_files(),
-        secrets=(SecretFacts("src/config.py", "hardcoded_secret", 4, 'KEY = "sk_live_a1b2c3"'),),
+        secrets=(SecretFacts("src/config.py", "stripe_key", 4, 'KEY = "sk_live_a1b2c3"'),),
         drift=_docs(4),
         dead=tuple(DeadFacts(f"d{i}", "src/a.py", f"f{i}", 20) for i in range(3)),
     )

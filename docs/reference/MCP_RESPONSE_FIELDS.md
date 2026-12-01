@@ -279,7 +279,7 @@ On a directory or module card: every indexed file under it (git rows and graph f
 
 - `total`, `complete`, `listed_counts` (the listed rows per state, not the whole directory: `tested`, `untested`, `type_only`, `test`, `not_code`), `rows`, `basis`.
 - Over 100 files: the first 100, `complete: false`, `omitted` and a `hint`. A cap cuts test files first; name a subdirectory as a target for the rest.
-- A code row is `{path, has_test}` plus, when found, `named_tests` (test files with its file name, nearest directory first; a test that mirrors the directories of another file with that name goes to that file), `reached_by` (other tests reaching it through calls or imports) and `covered_by` (per-test coverage rows from `repowise coverage add`), 3 each with `*_total` beyond.
+- A code row is `{path, has_test}` plus, when found, `named_tests` (test files with its file name, or with that name plus a qualifier such as `test_analyzer_golden.py` in its folder or under a folder of the same name (only its own folder when that folder is `src`), nearest directory first; a test that mirrors the directories of another file with that name goes to that file), `reached_by` (other tests reaching it through calls or imports) and `covered_by` (per-test coverage rows from `repowise coverage add`), 3 each with `*_total` beyond.
 - `has_test: false` means none of the three exists. `type_only: true` marks a file that declares only types and needs no test.
 - A test file is `{path, is_test: true}`; a file that is not code is `{path, code: false}`.
 - `note` appears when the index holds no test files, so `has_test: false` is not evidence there.
@@ -456,6 +456,7 @@ With `changed_files`, the response leads with `directive`:
 |-------|---------|
 | `may_break` | Production files in reverse-import reach: review candidates, not proven breakage |
 | `missing_cochanges` | Co-change partners absent from the change |
+| `unresolved_files` | Changed paths in neither the checkout nor the index, left out of test selection; absent when every path resolves. A path the index knows and the checkout lacks reads as deleted |
 | `tests_to_run` | The `repowise impacted-tests` selection, max 10, in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec) |
 | `tests_to_run_basis` | `measured` (coverage decided a file), `inferred` (graph or rule), `none` |
 | `tests_to_run_why` | Per listed file: changed file and evidence |
@@ -491,7 +492,7 @@ In workspace mode the directive adds `will_break_consumers` (structural reach on
 | `health_delta` | What the change newly made worse; see [health_delta](#health_delta) |
 | `risk_percentile` | Diff size and spread against recent commits. Size, not a verdict |
 | `diff_shape` | One sentence on size and spread. The rank is a diff-size statistic: it barely beats churn alone and cannot rank danger |
-| `is_fix` | Only when the change is a bug fix |
+| `is_fix` | Only when the change is a bug fix. A range carries `contains_fix` instead, when any commit in it is a fix |
 | `exclude_patterns` | Only when something was excluded: request patterns plus `.riskignore`, less repowise's own output (always excluded) |
 | `working_tree` | Only without `revspec`: uncommitted work scored, or clean tree fell back to `HEAD` |
 | `fix_history` | Recency-weighted fix record of touched files (no manifests or lockfiles), with `overlap` |
@@ -663,7 +664,7 @@ Opt-in blocks, computed only when named: `outline` (page tree, two levels), `tou
 | `refactoring_evidence`, `performance_evidence` | Paging an opportunity's evidence |
 | `conflict` | Two selectors passed |
 
-- `unresolved` reasons: `not_indexed`, `no_such_path` (with `removed_by_commit` and `moved_to` when git explains it), `excluded`, `not_measured`, `no_such_module` (with `known_modules`).
+- `unresolved` reasons: `not_indexed`, `no_such_path` (with `removed_by_commit` and `moved_to` when git explains it), `excluded`, `not_measured`, `out_of_scope` (indexed, but `scope="production"` leaves it out), `no_such_module` (with `known_modules`).
 - `mode`, `_meta`, `unresolved`, `known_modules` and every kept list's `*_total` survive `only`. `scope` and `counts` are echoed.
 - `_meta.health_analysis`: stored analysis, not recomputed; `status` `available`, `provenance_unknown` (no row recorded the commit) or `unavailable`, with `reason` and `refresh` when not `available`, `analyzer_version`, and `duplication` (`off: ...`) only while `health.duplication.enabled` is false, so a missing DRY violation finding means duplication was not looked for. `_meta.health_analyzed_at` / `_commit` date the pass, which can lag indexing; `_meta.health_analyzed_commits_distinct` when rows span passes.
 
@@ -698,7 +699,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `kpis.band`, `kpis.analysed_share` | Band (`null` under half analysed); scored share when some left out |
 | `unanalysed_file_count` | Files with no health dialect, unscored and excluded; absent when none |
 | `import_cycles` | Stored import cycles in scope, every size (`total`; the first-look report lists only those of 2 to 4 files), and `static_only`: Python cycles made only of `import b` edges whose name no module-level code reads, unlikely to fail at import; absent when none |
-| `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points` |
+| `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points`. An average already at 8.0 carries `target_met: true` with `files_below_target` and `weighted_gross_gap_points` only |
 | `worst_files`, `test_worst_files` | Lowest raw scores, production and test |
 | `high_leverage_files` | By `weighted_deficit`, with `share_of_repo_gap_pct` |
 | `top_findings` / `findings`, `test_findings` | Production and test; totals sum to the open set |
@@ -787,7 +788,8 @@ Per-file `covered_line_count`, `total_coverable_lines` (targeted adds `covered_l
 | `headline` | What is shown, of how many match, and how many were withheld and of which kind |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id`; an empty tier has no `description` |
 | `finding` | With `finding_id`, at any triage status: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days` (the file's age) and `last_meaningful_change` |
-| `summary` | Totals over all open findings; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary` | Totals over all open findings in production code; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary.outside_production` | Open findings outside production code (docs examples, samples, tests, tooling), counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types; ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language; `include_unverified=true` shows them |
 | `summary.call_resolution_basis` | Per language, resolved call edges and guess share; `summary.call_resolution_note` when every language shares one note |

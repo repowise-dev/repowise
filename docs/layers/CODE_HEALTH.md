@@ -93,7 +93,7 @@ gain, the effort and the tests to run.
 
 | Rule | What it means |
 |---|---|
-| Left out, counted by reason | Tests, tooling, generated and vendored code, docs and examples; history-only files; gains under half a point or with no concrete first edit; kinds reviewers rejected; code a sure dead-code finding covers |
+| Left out, counted by reason | Tests (Rust inline `#[test]` and `#[cfg(test)]` functions too), tooling, generated and vendored code, docs and examples; history-only files; gains under half a point or with no concrete first edit; kinds reviewers rejected; code a sure dead-code finding covers |
 | Also left out | Dormant functions (switched off by a constant flag); print and prompt flows; functions under CCN 80 and 200 lines in a quiet file with no bug fixes, which stay in the refactoring list ([every reason](../architecture/code-health.md#63-fix-first-ranking-fix_first-worthpy)) |
 | Ranking | Value first (how far past size and complexity bars), then tier; a frequently changed function beats an equally complex quiet one and says how many commits changed it |
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |

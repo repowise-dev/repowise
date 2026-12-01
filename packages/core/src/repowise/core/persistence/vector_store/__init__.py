@@ -6,9 +6,10 @@ InMemoryVectorStore
     Pure Python, no external dependencies.  Cosine similarity search over
     an in-memory dict.  Suitable for tests and development.
 
-LanceDBVectorStore
-    Embedded vector database stored in a local directory.  Requires the
-    ``repowise-core[search]`` extra (lancedb>=0.12).
+NumpyVectorStore
+    The local store: float32 matrices in ``.repowise/vectors``, exact cosine
+    search with numpy. Converts a LanceDB store from an earlier version once,
+    on first open.
 
 PgVectorStore
     Stores embeddings in the ``wiki_pages.embedding`` pgvector column.
@@ -36,7 +37,7 @@ from ._base import (
     embed_item,
 )
 from .in_memory import InMemoryVectorStore
-from .lancedb_store import LanceDBVectorStore
+from .numpy_store import NumpyVectorStore
 from .pgvector_store import PgVectorStore
 
 __all__ = [
@@ -44,7 +45,7 @@ __all__ = [
     "BatchChunkFailure",
     "BatchEmbeddingError",
     "InMemoryVectorStore",
-    "LanceDBVectorStore",
+    "NumpyVectorStore",
     "PgVectorStore",
     "VectorStore",
     "cap_embed_text",

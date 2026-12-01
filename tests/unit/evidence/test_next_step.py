@@ -1111,3 +1111,15 @@ def test_the_constructor_row_stays_silent_on_a_minor_or_unrelated_driver() -> No
 @pytest.mark.parametrize("stored", [None, "", "not json", "{}", "[]", '[["x"]]', "[[1, 2]]"])
 def test_an_unreadable_or_empty_eager_fact_is_no_fact(stored: str | None) -> None:
     assert eager_default_fact(_WRAP, stored) is None
+
+
+@pytest.mark.parametrize("language", ["c", "cpp"])
+def test_a_c_or_cpp_row_takes_no_step_from_names_other_languages_mean(language: str) -> None:
+    # A content hash a C++ asset cooker computes is its job, not a cache-me hint.
+    row = _row(
+        "src/asset_cooker.cpp::AssetCooker::Cook",
+        [_c("sha256", "library", 0.95, ("sha256_block", "native", 0.95))],
+        klass="entry_point",
+    )
+    assert next_step(row, "javascript") is not None
+    assert next_step(row, language) is None

@@ -571,6 +571,19 @@ def _directive(blast, test_paths=(), **kwargs):
     return response["directive"]
 
 
+def test_a_partner_of_two_changed_files_is_one_missing_cochange():
+    blast = {
+        "cochange_warnings": [
+            {"changed": "src/a.py", "missing_partner": "docs/api.md", "score": 0.9},
+            {"changed": "src/b.py", "missing_partner": "docs/api.md", "score": 0.5},
+            {"changed": "src/a.py", "missing_partner": "src/c.py", "score": 0.4},
+        ]
+    }
+    directive = _directive(blast, tests=_selected(set()))
+    assert directive["missing_cochanges"] == ["docs/api.md", "src/c.py"]
+    assert "2 historical co-changer(s) missing" in directive["summary"]
+
+
 def test_pr_directive_runs_what_the_selection_selects():
     blast = {"transitive_affected": [{"path": "tests/test_api.py"}, {"path": "src/api.py"}]}
     selected = _selected({"tests/test_core.py"})

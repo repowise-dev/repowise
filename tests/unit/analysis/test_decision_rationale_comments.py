@@ -164,6 +164,67 @@ def test_harvest_excludes_docstrings_by_default_but_keeps_line_comments():
     assert len(both) == 2
 
 
+def test_c_family_doc_comments_are_docs_and_skipped_by_default():
+    src = (
+        "////////////////////////////////////////////////////////////\n"
+        "/// \\brief Check the intersection, returns nothing otherwise\n"
+        "///\n"
+        "/// \\param rect Rectangle to test\n"
+        "////////////////////////////////////////////////////////////\n"
+        "bool intersects(Rect rect);\n"
+        "/** Returns the size because callers cache it otherwise. */\n"
+        "int size();\n"
+        "/*! Same in the Qt spelling, used because it is shorter otherwise. */\n"
+        "// Not using std::min to avoid depending on <algorithm>.\n"
+        "int lo = a < b ? a : b;\n"
+    )
+    blocks = extract_comment_blocks(src, "hpp")
+    assert [b.kind for b in blocks] == ["doc", "doc", "doc", "line"]
+    # The doc opener is stripped whole: no stray "/" from "///" in the text.
+    assert blocks[0].text.startswith("\\brief Check")
+    assert " / " not in blocks[0].text
+    kept = harvest_file_rationale(src, "hpp")
+    assert [h.text for h in kept] == ["Not using std::min to avoid depending on <algorithm>."]
+    assert len(harvest_file_rationale(src, "hpp", max_per_file=9, include_docstrings=True)) == 4
+
+
+def test_a_plain_line_run_is_not_glued_to_a_doc_line_run():
+    src = (
+        "/// Draws the shape.\n"
+        "// Batched because each draw call costs a state change otherwise.\n"
+        "void draw();\n"
+    )
+    blocks = extract_comment_blocks(src, "cpp")
+    assert [(b.kind, b.start_line) for b in blocks] == [("doc", 1), ("line", 2)]
+
+
+def test_banner_block_is_not_a_doc_block():
+    blocks = extract_comment_blocks("/*****\n * Kept inline because it is hot.\n *****/\n", "c")
+    assert [b.kind for b in blocks] == ["block"]
+
+
+def test_cpp_fragment_and_objective_c_files_are_mined():
+    src = "// Workaround for the compiler fusing this multiply, otherwise w is not 0.\nx = 1;\n"
+    for ext in ("inl", "ipp", "tpp", "cxx", "hh", "hxx", "mm"):
+        assert harvest_file_rationale(src, ext), ext
+
+
+def test_doc_comments_outside_c_and_cpp_stay_mined():
+    # A JSDoc, KDoc or rustdoc comment is where those languages explain code.
+    src = (
+        "/** Cached because the input stream can be read only once. */\n"
+        "const body = read();\n"
+        "/// Sorted first, otherwise the walk order differs per platform.\n"
+        "fn walk() {}\n"
+    )
+    for ext in ("ts", "kt", "rs"):
+        kept = harvest_file_rationale(src, ext)
+        assert [h.text for h in kept] == [
+            "Cached because the input stream can be read only once.",
+            "Sorted first, otherwise the walk order differs per platform.",
+        ], ext
+
+
 def test_harvest_splits_and_drops_separator_rules():
     src = (
         "# ----------------------------------------------------------------\n"

@@ -180,11 +180,15 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
         from repowise.cli.cost_gate import spend_phrase
         from repowise.cli.providers.embedders import resolve_embedding_model
         from repowise.core.cost_estimator import estimate_cost
+        from repowise.core.setup_state import record_docs_priced
 
         from ..decision_lanes import with_lane_plan
 
         if provider is None:
             _print_unpriced_plan(cost_plans, decisions, repo_path)
+            # With no model there is no price to wait for: the plan was shown,
+            # so the onboarding step that asked for it moves on.
+            record_docs_priced(repo_path)
             console.print("[dim]Dry run, nothing generated.[/dim]")
             telemetry.add_command_outcome(outcome="dry_run")
             return False
@@ -206,6 +210,8 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
 
         if est is not None:
+            # Seeing the price settles the onboarding step that asked for it.
+            record_docs_priced(repo_path)
             _print_page_line(cost_plans, f" with [cyan]{provider.model_name}[/cyan]")
             print_lane_estimate(decisions, provider)
             console.print(f"{spend_phrase(est)}.")
@@ -675,7 +681,7 @@ def _announce_embedder(cfg: dict, repo_path: Path, provider: Any) -> tuple[str |
 def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     """Re-embed the whole wiki after the embedder was upgraded off the mock.
 
-    Switching vector width makes the LanceDB writer drop the old table, so at
+    Switching vector width makes the vector store rebuild at the new width, so at
     this point the store holds only the pages this run happened to write. Every
     page it did not touch is out of semantic search, which is the exact failure
     this command's embedder fix exists to end — leaving the user a note to run

@@ -109,6 +109,7 @@ differently say so.
 
 | Constant | File | What a bump triggers | When to bump |
 |---|---|---|---|
+| `FORMAT_VERSION` | `core/persistence/vector_store/numpy_store.py` | Written into `.repowise/vectors/manifest.json`. A manifest with a higher format is refused as unreadable, and the fix offered is `repowise reindex` (or upgrading repowise) | The on-disk layout of the vector store changes: manifest fields, segment files or their encoding |
 | `MIN_SHOWN_ANALYZER_VERSION` | `core/analysis/history/delta.py` | A display floor, not a stamp on stored data: stored commit deltas written below it read as never scanned. Nothing recomputes | Raise it with an analyzer bump that changes what a finding means |
 | `CLIENT_IDENTITY_MAPPING_VERSION` | `core/agents/identity.py` | Recorded on savings events, so events attributed under different alias rules stay distinguishable | The announced-name alias rules change |
 | `CHANGE_REVIEW_CONTRACT_VERSION` | `core/analysis/change_review/models.py` | Marks a serialized change-review bundle the previous reader cannot read | A field is removed, renamed or changes meaning |
@@ -121,6 +122,7 @@ differently say so.
 | `SCHEMA_VERSION` | `core/edit_capture/notes.py` | Versions authorship notes under `refs/notes/ai` | The note format changes |
 | `INDEX_SCOPE_VERSION` | `core/index_scope.py` | Versions `state.json:index_scope` | The projection changes for an existing reader |
 | `INVENTORY_VERSION` | `core/inventory/components.py` | Versions the component inventory payload | The payload changes for an existing reader |
+| `ADVISORY_TIERS_VERSION` | `core/inventory/vuln_reach.py` | Versions what an advisory tier means. Tiers are computed on read here, so nothing recomputes; a reader that stores tiers recomputes them on a mismatch | The tier fold, the production roots, the package linker or the shown policy changes an outcome |
 | `SNAPSHOT_VERSION` | `core/perf_check.py` | Versions the saved exact-metric snapshots under `.repowise/perf/exact/` | The snapshot format changes |
 | `BASELINE_VERSION` | `core/perf_measure.py` | An older `.repowise/perf/<name>.json` baseline is refused rather than misread | A breaking change to the baseline format |
 | `_RECONCILE_LOGIC_VERSION` | `core/persistence/database.py` | Part of the schema reconcile stamp, so stores stamped by older code run the reconcile again | The reconcile learns a repair the model shape alone does not reveal |

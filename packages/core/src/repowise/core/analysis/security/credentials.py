@@ -72,6 +72,9 @@ _REGEX_VALUE = re.compile(
 _OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-]+")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
+# A dotted lowercase key path of three or more parts, each opening with a letter
+# (``glm4.rope.mrope_section``, a model file's metadata key): a name, not a key.
+_DOTTED_KEY_NAME_VALUE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,}")
 # Uppercase env-var names and sentinels can have short version numbers. Four
 # consecutive digits are credential-shaped, so keep those values reportable.
 _UPPER_KEY_NAME_VALUE = re.compile(r"[A-Z_][A-Z0-9_]*")
@@ -86,6 +89,12 @@ _REFERENCE_PATH_VALUE = re.compile(
     r"|[a-z]+(?:/[a-z]+){2,}"
     r"|[a-z]+(?::[a-z]+){2,}"
 )
+
+
+# Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
+# uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
+# markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
+_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
 
 
 def _is_own_name_value(value: str, name: str) -> bool:
@@ -129,6 +138,7 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     value = val.strip()
     if kind == "hardcoded_secret" and (
         _KEY_NAME_VALUE.fullmatch(value)
+        or _DOTTED_KEY_NAME_VALUE.fullmatch(value)
         or (
             "_" in value
             and _UPPER_KEY_NAME_VALUE.fullmatch(value)
@@ -145,7 +155,23 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _REGEX_VALUE.search(value)
         or _is_plain_word(value)
         or bool(_REFERENCE_PATH_VALUE.fullmatch(value))
+        or bool(_FILLED_IN_VALUE.fullmatch(value))
+        or _is_sentence(value)
         or value.startswith("--")
+    )
+
+
+def _is_sentence(value: str) -> bool:
+    """Three or more plain words, punctuated as prose: a message, not a key.
+
+    ``"Signing configuration password not set."`` The punctuation is what keeps
+    a passphrase (``correct horse battery staple``) a key, as does a digit or a
+    mixed-case word.
+    """
+    words = [word.rstrip(".,;:!?") for word in value.split()]
+    punctuated = value.endswith((".", "!", "?")) or "," in value
+    return punctuated and len(words) >= 3 and all(
+        word.isalpha() and (word.islower() or word.istitle() or word.isupper()) for word in words
     )
 
 
@@ -321,6 +347,10 @@ def holds_secret(text: str) -> bool:
 #: Kinds whose snippet is a credential's own line. ``public_env_secret`` sits
 #: outside ``SECRET_KINDS`` only because its value is found differently.
 _CREDENTIAL_KINDS = SECRET_KINDS | {"public_env_secret"}
+
+#: Public names for out-of-tree callers; in-tree code uses the private ones.
+CREDENTIAL_KINDS = _CREDENTIAL_KINDS
+is_secret_value = _is_secret_value
 
 
 def shown_snippet(kind: str, snippet: str | None) -> str:

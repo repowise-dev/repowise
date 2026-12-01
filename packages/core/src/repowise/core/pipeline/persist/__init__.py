@@ -53,6 +53,7 @@ from .graph import (
     persist_incremental_symbols,
     persist_symbol_analysis,
     prune_absent_graph_rows,
+    prune_absent_symbol_rows,
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
@@ -206,8 +207,9 @@ async def persist_pipeline_result(
 
     Returns
     -------
-    The page ids of stale generated pages swept by this run. Callers should
-    remove them from the FTS index after the session closes.
+    The page ids of stale generated pages swept by this run, plus the
+    ``decision:<id>`` vector ids of decision records it deleted. Callers should
+    remove them from the vector store and, after the session closes, the FTS index.
 
     Note
     ----
@@ -301,4 +303,9 @@ async def persist_pipeline_result(
             "full", result.parsed_files, traversed_paths=frozenset(current_graph_file_paths)
         ),
     )
+    # The purges and folds above deleted decision records; their vectors go
+    # with the swept pages'. A full-text delete of these ids matches nothing.
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+
+    swept_page_ids += sorted(await take_deleted_decision_vector_ids(session))
     return swept_page_ids

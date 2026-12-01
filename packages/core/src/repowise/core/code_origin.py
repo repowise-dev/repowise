@@ -31,7 +31,9 @@ from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
-from .support_paths import EXAMPLE_DIR_TOKENS
+from pathspec.patterns.gitwildmatch import GitWildMatchPattern, GitWildMatchPatternError
+
+from .support_paths import EXAMPLE_DIR_TOKENS, is_compound_example_dir, is_example_app_dir
 from .test_paths import is_test_related_path
 
 __all__ = [
@@ -49,6 +51,7 @@ __all__ = [
     "owes_a_test",
     "path_origin",
     "ship_rank",
+    "unscored_origin",
 ]
 
 CodeOrigin = Literal[
@@ -369,11 +372,16 @@ _WEBPACK_CHUNK_RE = re.compile(
     r"\(\s*(?:self|window|this|globalThis)(?:\.|\[\s*[\"'])webpack(?:Chunk|Jsonp)[\w$]*"
 )
 _WEBPACK_RUNTIME_RE = re.compile(r"\A\s*/\*{6}/.*?__webpack_require__", re.DOTALL)
+# The license comment a minified library keeps at its top (Ace's 25-line BSD
+# text, Highlight.js's banner) is short lines that would pull the mean under
+# the bar, so the mean is taken over the code after it.
+_LEADING_COMMENTS_RE = re.compile(r"\A(?:\s*(?:/\*.*?\*/|//[^\n]*))*\s*", re.DOTALL)
 
 
 def _is_bundler_output(header: str) -> bool:
-    lines = header.count("\n") + 1
-    if len(header) >= _MINIFIED_MIN_HEAD and len(header) > _MINIFIED_MEAN_LINE * lines:
+    code = header[_LEADING_COMMENTS_RE.match(header).end() :]
+    lines = code.count("\n") + 1
+    if len(code) >= _MINIFIED_MIN_HEAD and len(code) > _MINIFIED_MEAN_LINE * lines:
         return True
     return bool(_WEBPACK_CHUNK_RE.search(header) or _WEBPACK_RUNTIME_RE.search(header))
 
@@ -447,6 +455,30 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
     return lowered_name.endswith(_MINIFIED_SUFFIXES) or _in_static_release_dir(dirs)
 
 
+# C and C++ trees shelve hand-copied libraries in a capitalised ``External/``,
+# ``Externals/`` or ``Contrib/`` at any depth, a library directory below it or
+# a single file in it (``TestFramework/External/stb_truetype.h``,
+# ``Demo/Contrib/fastlz/``), with or without a license file. The lower-case
+# names stay with the license rule below: a monorepo keeps its own libraries
+# and feature modules in ``libs/external/`` and ``src/contrib/``. Other
+# languages keep first-party wrappers in an ``External/`` too, so only C and C++
+# count. Ceiling: a C or C++ project that capitalises its own ``External/``
+# module reads as vendored.
+_PASCAL_LIBRARY_SHELVES = frozenset({"External", "Externals", "Contrib"})
+# "External libraries" (``extlibs/headers/stb_image/stb_image.h``), in any case.
+# C and C++ only: a Go module can name its own package ``extlibs``.
+_EXTLIBS_DIR = "extlibs"
+
+
+def _on_native_library_shelf(normalized: str, lowered_name: str) -> bool:
+    if not lowered_name.endswith(_deps_suffixes()):
+        return False
+    segments = normalized.split("/")[:-1]
+    return not _PASCAL_LIBRARY_SHELVES.isdisjoint(segments) or any(
+        s.lower() == _EXTLIBS_DIR for s in segments
+    )
+
+
 # A library unpacked under its release name in a static resource
 # (``staticresources/arbor-v0.92/``). Elsewhere a versioned folder is as often an
 # API version or the repository's own release. Ceiling: a team's own resource
@@ -495,6 +527,72 @@ def _has_license_file(folder: str) -> bool:
     return any(_LICENSE_FILE_RE.match(n) and not n.endswith(code) for n in _entry_names(folder)[0])
 
 
+# The repository's own word, in its root ``.gitattributes``: the
+# ``linguist-vendored`` and ``linguist-generated`` attributes GitHub reads
+# (mkdocs marks its copied ``lunr-language/**`` this way). Set, or any value
+# but ``false``, makes a file vendored or generated whatever its path or head
+# says; unset (``-attr`` or ``attr=false``) keeps the path and content rules
+# from calling it so, as Linguist reads them; ``!attr`` leaves the rules to
+# decide. The last line naming the attribute for a path wins, and a pattern
+# ending in ``/`` matches no file, as in git. Ceiling: nested ``.gitattributes``
+# files, quoted patterns and macro attributes are not read, and the file is
+# read once per root for the process, like ``_has_license_file``.
+_LINGUIST_GENERATED = "linguist-generated"
+_LINGUIST_VENDORED = "linguist-vendored"
+_LinguistRule = tuple[GitWildMatchPattern, str, bool | None]
+
+
+@lru_cache(maxsize=64)
+def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+    try:
+        with open(os.path.join(root, ".gitattributes"), encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ()
+    rules: list[_LinguistRule] = []
+    for line in lines:
+        fields = line.split()
+        if not fields or fields[0].startswith(("#", "[attr]", '"')) or fields[0].endswith("/"):
+            continue
+        for attr in fields[1:]:
+            name, has_value, value = attr.lstrip("-!").partition("=")
+            if name not in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
+                continue
+            flag = (
+                None
+                if attr.startswith("!")
+                else not attr.startswith("-") and not (has_value and value.lower() == "false")
+            )
+            try:
+                rules.append((GitWildMatchPattern(fields[0]), name, flag))
+            except GitWildMatchPatternError:
+                break
+    return tuple(rules)
+
+
+def _linguist_flag(
+    normalized: str, attribute: str, repo_root: str | os.PathLike[str] | None
+) -> bool | None:
+    """True or False where the root ``.gitattributes`` sets or unsets
+    *attribute* for *normalized*, None where it says nothing."""
+    if repo_root is None:
+        return None
+    flag = None
+    for pattern, name, value in _linguist_rules(os.fspath(repo_root)):
+        if name == attribute and _names_file(pattern, normalized):
+            flag = value
+    return flag
+
+
+def _names_file(pattern: GitWildMatchPattern, normalized: str) -> bool:
+    """Whether *pattern* matches the file itself. Unlike ``.gitignore``, a
+    ``.gitattributes`` pattern that matches a directory says nothing about the
+    files below it (``frontend/*`` is the files directly in ``frontend/``);
+    pathspec marks such a match with its ``ps_d`` group."""
+    result = pattern.match_file(normalized)
+    return result is not None and result.match.groupdict().get("ps_d") is None
+
+
 # A copied library is recognisable by its header only in the directories a
 # site serves assets from. Anywhere else a license header is far more often
 # the repository's own.
@@ -538,7 +636,8 @@ _SOURCE_LINK_SEGMENTS = frozenset({"blob", "tree", "src"})
 def _copied_library_scope(name: str, dirs: list[str], project: str | None) -> str | None:
     """``"asset"`` under an asset directory, ``"resource"`` for a script under
     ``resources/``, ``"library"`` for a single-file library shape outside one,
-    or None where the header rule does not run."""
+    ``"script"`` for any other script, or None where the header rule does not
+    run. The last three need the project known."""
     if any(d in _ASSET_DIR_TOKENS for d in dirs):
         return "asset"
     lowered = name.lower()
@@ -547,7 +646,33 @@ def _copied_library_scope(name: str, dirs: list[str], project: str | None) -> st
     shaped = lowered.endswith(_LIBRARY_HEADER_SUFFIXES) or (
         dirs[:1] == [_ROOT_SCRIPTS_DIR] and lowered.endswith(_SCRIPT_SUFFIXES)
     )
-    return "library" if project and shaped else None
+    if project and shaped:
+        return "library"
+    return "script" if project and lowered.endswith(_SCRIPT_SUFFIXES) else None
+
+
+# Any other script counts as a copy only when it opens with its own release
+# banner: the first comment line starts with the file's name and carries a
+# three-part release, and the comments hold an ``@license`` tag (lunr's
+# ``lunr - http://lunrjs.com - ... - 2.3.9`` over ``@license MIT``). A
+# repository's own script is not titled with a release under a license tag, and
+# one that is names the project, which keeps it production.
+_RELEASE_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+_LICENSE_TAG = "@license"
+
+
+def _titled_release(name: str, header: str, project: str) -> bool:
+    lines = [line for line in _comment_lines(header) if line.strip("/*! ")]
+    if not lines or _LICENSE_TAG not in "\n".join(lines).lower():
+        return False
+    title = lines[0].strip("/*! ")
+    names = {_squash(name), _squash(PurePosixPath(name).stem)}
+    return (
+        len(_squash(PurePosixPath(name).stem)) >= _MIN_SELF_NAME
+        and _squash(title.split()[0]) in names
+        and bool(_RELEASE_RE.search(title))
+        and _squash(project) not in _squash("\n".join(lines))
+    )
 
 
 def _homepage_names(stem: str, comments: str) -> bool:
@@ -773,7 +898,7 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # shipped code (an example registry, a runner) as a sample.
 _EXAMPLE_TOKENS = (
     EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
-) | {"sample-app", "sample-apps", "test-app", "playground"}
+) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -856,12 +981,15 @@ def _is_docs_site(folder: str, paired: bool) -> bool:
 def _is_docs_example(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    """A docs root or example folder as the first segment, a build tool's example
-    target, or a docs folder deeper beside a docs-site generator's config. A
+    """A docs root or example folder as the first segment, a compound samples
+    folder (``aeron-samples/``) or a test or sample apps folder at any depth, a build tool's example target, or
+    a docs folder deeper beside a docs-site generator's config. A
     nested ``app/docs/`` with no such config is the product's own docs route."""
-    if bool(
-        dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0]))
-    ) or _is_tool_example(normalized, dirs):
+    if (
+        bool(dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0])))
+        or _is_tool_example(normalized, dirs)
+        or any(is_compound_example_dir(d) or is_example_app_dir(d) for d in dirs)
+    ):
         return True
     if repo_root is None:
         return False
@@ -964,6 +1092,9 @@ _TOOLING_DIR_TOKENS = frozenset(
 _TOOLING_ROOT_DIRS = frozenset(
     {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
 )
+# A root ``cmake/`` holds CMake modules and the scripts they run; a nested one is
+# as often a parser or grammar for the language. Kept apart from the Gradle set.
+_CMAKE_ROOT_DIR = "cmake"
 # Schema migrations: a ``migrations/`` directory (above), or adjacent
 # directories where neither name does alone. Rails keeps them in
 # ``db/migrate``, Alembic in ``alembic/versions``; a bare ``versions/`` is too
@@ -1040,8 +1171,8 @@ def _is_generated_path(name: str, dirs: list[str]) -> bool:
 
 
 @lru_cache(maxsize=65536)
-def is_vendored_or_generated_path(path: str) -> bool:
-    """Whether the path alone marks code nobody here maintains by hand.
+def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | None = None) -> bool:
+    """Whether path rules or a library license in the checkout identify unmaintained code.
 
     For callers with no file content, such as the dead-code passes: a copied
     library or a generator's output is never this repository's dead code.
@@ -1049,8 +1180,19 @@ def is_vendored_or_generated_path(path: str) -> bool:
     split = _split(path)
     if split is None:
         return False
-    _, name, dirs = split
-    return _is_generated_path(name, dirs) or _is_vendored_path(name.lower(), dirs)
+    normalized, name, dirs = split
+    generated = _linguist_flag(normalized, _LINGUIST_GENERATED, repo_root)
+    vendored = _linguist_flag(normalized, _LINGUIST_VENDORED, repo_root)
+    if generated or vendored:
+        return True
+    return (generated is None and _is_generated_path(name, dirs)) or (
+        vendored is None
+        and (
+            _is_vendored_path(name.lower(), dirs)
+            or _on_native_library_shelf(normalized, name.lower())
+            or _in_licensed_library(normalized, name, dirs, repo_root)
+        )
+    )
 
 
 def _is_migration(name: str, dirs: list[str]) -> bool:
@@ -1087,6 +1229,11 @@ _SERVED_SCRIPTS_DIR = "scripts"
 _BENCHMARK_DIR = "benchmark"
 _TOOLS_DIR = "tools"
 _TOOLS_PARENT_DIRS = frozenset({"eng", "hack", "ci", "dev"})
+# PascalCase C++ and C# trees keep developer scripts in ``Tools/`` at any depth.
+# Only scripts count, since such a ``Tools/`` also holds shipped programs; a
+# nested lower-case ``tools/`` is as often a product's Python package.
+_PASCAL_TOOLS_DIR = "Tools"
+_DEV_SCRIPT_SUFFIXES = (".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl")
 # ``build/`` and ``devtools/`` inside a ``src/`` tree are modules of the product:
 # Next.js ships its build pipeline from ``packages/next/src/build``, React its
 # DevTools UI from ``react-devtools-shared/src/devtools``. Outside one (a root
@@ -1108,16 +1255,24 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
-def _is_tooling(name: str, dirs: list[str]) -> bool:
+def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
-        or bool(dirs and dirs[0] in _TOOLING_ROOT_DIRS)
+        or _is_pascal_tools_script(normalized, name, dirs)
+        or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
         or _is_migration(name, dirs)
         or (not dirs and name in _TOOLING_ROOT_NAMES)
         or bool(_TOOLING_NAME_RE.match(name.lower()))
         or _is_benchmark_file(name)
         or _is_dart_tool(name, dirs)
     )
+
+
+def _is_pascal_tools_script(normalized: str, name: str, dirs: list[str]) -> bool:
+    segments = normalized.split("/")[:-1]
+    if not name.lower().endswith(_DEV_SCRIPT_SUFFIXES) or _PASCAL_TOOLS_DIR not in segments:
+        return False
+    return _SERVED_DIRS.isdisjoint(dirs)
 
 
 def _is_dart_tool(name: str, dirs: list[str]) -> bool:
@@ -1204,7 +1359,11 @@ def code_origin(
     when it holds a docs-site generator's config, and a C or C++ library under
     an ``external/``, ``extern/`` or ``contrib/`` shelf count as vendored when
     it carries its own license file. ``None`` skips those checks, so such
-    files stay production and only the path rules apply.
+    files stay production and only the path rules apply. A capitalised
+    ``External/``, ``Externals/`` or ``Contrib/`` shelf needs no license: the
+    path alone makes its C and C++ files vendored. It also reads the root
+    ``.gitattributes``: ``linguist-vendored`` and ``linguist-generated`` set
+    or unset there decide those two origins over every other rule.
     """
     split = _split(path)
     if split is None:
@@ -1212,10 +1371,20 @@ def code_origin(
     normalized, name, dirs = split
     header = _header_text(text)
 
-    if _is_generated_path(name, dirs) or (header and _is_generated_content(name, dirs, header)):
+    # The repository's own attributes come before every rule of ours.
+    generated = _linguist_flag(normalized, _LINGUIST_GENERATED, repo_root)
+    vendored = _linguist_flag(normalized, _LINGUIST_VENDORED, repo_root)
+    if generated:
         return "generated"
-    if (
+    if vendored:
+        return "vendored"
+    if generated is None and (
+        _is_generated_path(name, dirs) or (header and _is_generated_content(name, dirs, header))
+    ):
+        return "generated"
+    if vendored is None and (
         _is_vendored_path(name.lower(), dirs)
+        or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
     ):
@@ -1225,6 +1394,8 @@ def code_origin(
 
 def _copied_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
     scope = _copied_library_scope(name, dirs, project) if header else None
+    if scope == "script":
+        return _titled_release(name, header, project or "")
     return scope is not None and _third_party_header(
         name,
         header,
@@ -1294,7 +1465,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(name, dirs):
+    if _is_tooling(normalized, name, dirs):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"
@@ -1309,6 +1480,24 @@ def path_origin(path: str) -> CodeOrigin:
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
     return code_origin(path)
+
+
+def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
+    """The origin of a file with no stored ``code_origin`` (no health row).
+
+    Reads the file's head from *repo_root*, so a "Generated ... Do not edit"
+    banner counts as it does for a scored file; :func:`path_origin` when the
+    checkout is not there to read.
+    """
+    if repo_root:
+        try:
+            with open(os.path.join(repo_root, path), "rb") as fh:
+                head = fh.read(4096)
+        except OSError:
+            pass
+        else:
+            return code_origin(path, head, repo_root=repo_root)
+    return path_origin(path)
 
 
 def owes_a_test(path: str, origin: str | None = None) -> bool:

@@ -24,10 +24,12 @@ from repowise.core.analysis.dead_code.serving import (
     rollup_by_owner,
     serialize_finding,
     serve_findings,
+    split_production,
     summary_counts,
 )
 from repowise.core.analysis.finding_registry import excluded_types, served_previews
 from repowise.core.persistence.crud import get_dead_code_findings
+from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
@@ -57,7 +59,9 @@ async def _get_dead_code_all_repos(
 ) -> dict:
     """Aggregate dead-code findings across every repo in the workspace."""
 
-    async def _one_repo(ctx: Any) -> tuple[list[dict], dict[str, Any], dict, dict]:
+    async def _one_repo(
+        ctx: Any,
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int]]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
             repo_findings = filter_rows_by_attr(
@@ -67,22 +71,28 @@ async def _get_dead_code_all_repos(
             )
             repo_findings, withheld = filters.split_withheld(repo_findings)
             repo_findings, gated = filters.split_gated(repo_findings)
-        served = serve_findings(repo_findings, **_cross_repo_cut(ctx.alias))
+            origins = await finding_origins(session, repository.id, repo_findings)
+        served, outside = split_production(
+            serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
+        )
         serialized = [
             serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated
+        return serialized, summary_counts(served), withheld, gated, outside
 
     fed = Federation()
     answered = await fed.run(_one_repo)
     merged_findings = merge_findings((ctx.alias, part[0]) for ctx, part in answered)
     merged_withheld: dict[str, dict] = {}
     merged_gated: dict[str, dict] = {}
-    for _, (_, _, withheld, gated) in answered:
+    merged_outside: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside) in answered:
         for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
             for name, entry in held.items():
                 merged = into.setdefault(name, {**entry, "count": 0})
                 merged["count"] += entry["count"]
+        for origin, count in outside.items():
+            merged_outside[origin] = merged_outside.get(origin, 0) + count
 
     summary = build_summary(
         merge_summary_counts([part[1] for _, part in answered]),
@@ -90,6 +100,7 @@ async def _get_dead_code_all_repos(
         filters,
         merged_withheld,
         merged_gated,
+        merged_outside,
     )
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
@@ -168,7 +179,8 @@ async def get_dead_code(
 ) -> dict:
     """Unused exports, unreachable files, zombie packages — tiered by confidence.
 
-    For a cleanup sweep, not a targeted fix.
+    For a cleanup sweep, not a targeted fix. Production code only; the
+    summary counts the rest by origin.
 
     Args:
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
@@ -286,8 +298,11 @@ async def get_dead_code(
         resolution_basis = await call_resolution_bases(
             session, repository.id, cache_key=index_state_key(repository)
         )
+        origins = await finding_origins(session, repository.id, all_findings)
 
-    served = serve_findings(all_findings, **_cross_repo_cut(ctx.alias))
+    served, outside = split_production(
+        serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
+    )
     filtered = apply_filters(served, filters)
     reference_repository = ctx.alias or repository.name
     serialized = [serialize_finding(f, repository=reference_repository) for f in filtered]
@@ -300,7 +315,7 @@ async def get_dead_code(
 
     tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
     counts = summary_counts(served)
-    summary = build_summary(counts, len(serialized), filters, withheld, gated)
+    summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
     if group_by == "directory":
@@ -397,6 +412,8 @@ def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
     held = sum(int(entry.get("count") or 0) for entry in withheld.values())
     if held:
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
+    if outside := sum((summary.get("outside_production") or {}).values()):
+        line += f", {outside} outside production code (see summary.outside_production)"
     return line + "."
 
 

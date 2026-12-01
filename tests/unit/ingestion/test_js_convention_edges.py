@@ -387,3 +387,29 @@ def test_a_root_next_app_does_not_anchor_a_sibling_package_s_app_dir() -> None:
     paths = ["app/layout.tsx", "src/app/(shop)/page.tsx", "packages/ui/app/layout.tsx"]
     assert NEXT_APP.entry_files("", paths) == ["app/layout.tsx", "src/app/(shop)/page.tsx"]
     assert NEXT_APP.entry_files("packages/ui", paths) == ["packages/ui/app/layout.tsx"]
+
+
+def test_a_next_app_s_fronts_are_its_entry_points(tmp_path: Path) -> None:
+    files = {
+        "package.json": _pkg({"next": "15"}),
+        "src/middleware.ts": "export function middleware() { return null; }\n",
+        "src/app/layout.tsx": _NONE,
+        "src/app/page.tsx": _NONE,
+        "src/app/about/page.tsx": _NONE,
+        "src/lib/supabase/server.ts": "export function createClient() { return null; }\n",
+    }
+    graph, _ = _analyze(_write(tmp_path, files))
+    entries = {n for n, d in graph.nodes(data=True) if d.get("is_entry_point")}
+    # The root layout, the home page and the middleware start the app; a
+    # nested page is a route, and a lib helper named ``server`` makes a client.
+    assert entries == {"src/middleware.ts", "src/app/layout.tsx", "src/app/page.tsx"}
+    assert graph.nodes["src/lib/supabase/server.ts"].get("is_reachability_root")
+
+
+def test_a_server_stem_outside_a_next_app_stays_an_entry_point(tmp_path: Path) -> None:
+    files = {
+        "package.json": _pkg({"express": "4"}),
+        "src/lib/server.ts": "export function start() { return null; }\n",
+    }
+    graph, _ = _analyze(_write(tmp_path, files))
+    assert graph.nodes["src/lib/server.ts"].get("is_entry_point")

@@ -62,7 +62,7 @@ the deep `#A16215` = 4.91:1; near-black plum in dark on bright `#F59520` = 8.02:
 | `--color-border-active` | `rgba(192,78,20,.80)` | `rgba(245,149,32,.55)` |
 | `--color-text-primary` | `#241B2C` | `#EEEAF4` |
 | `--color-text-secondary` | `#5E5360` | `#A79DB3` |
-| `--color-text-tertiary` | `#8C7F88` | `#786F84` |
+| `--color-text-tertiary` | `#74676F` | `#87878D` |
 | `--color-text-inverse` | `#FFFFFF` | `#17131D` |
 | `--color-text-on-accent` | `#241B2C` | `#17131D` |
 | `--color-accent-primary` | `#A16215` | `#F59520` |

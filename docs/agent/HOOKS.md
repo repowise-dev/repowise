@@ -75,9 +75,11 @@ and the pinned one is gone, the hook is repointed. `repowise doctor` warns
 be found. That covers these hooks, the plugin's, and the repo's own
 `.claude/settings.local.json` and `.codex/hooks.json` hooks. `repowise agents
 refresh` repoints the hooks in `~/.claude/settings.json` at the install you run
-it from. The plugin and repo-local hooks keep the bare name, since a plugin
-ships without the CLI and repo files may be committed, so for those the fix is
-to put the install's scripts directory on PATH.
+it from. The plugin and the repo's `.claude/settings.local.json` hooks keep
+the bare name, since a plugin ships without the CLI and repo files may be
+committed, so for those the fix is to put the install's scripts directory on
+PATH. The repo's `.codex/hooks.json` uses the bare name only when it is on PATH
+and the absolute path otherwise, the same rule as the repo MCP entries.
 The Codex and Cursor rewrite hooks pin the same way.
 
 `repowise init --no-editor-setup` skips this group, along with the MCP server

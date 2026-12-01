@@ -1,6 +1,6 @@
 # Language Support
 
-**29 languages parsed to a full AST, 43 on the five-rung support ladder, and
+**30 languages parsed to a full AST, 44 on the five-rung support ladder, and
 framework-aware edges where an ecosystem handler exists.** Every language lands
 on one rung, and the rung tells you which parts of the pipeline produce real
 output for it. Files in any other language still appear in the wiki and are
@@ -18,7 +18,7 @@ resolution and health markers are all static.
   <strong>Good tier &nbsp;</strong>
   <img src="https://img.shields.io/badge/C-A8B9CC?style=flat-square&logo=c&logoColor=black" alt="C" /> <img src="https://img.shields.io/badge/Swift-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift" /> <img src="https://img.shields.io/badge/PHP-777BB4?style=flat-square&logo=php&logoColor=white" alt="PHP" /> <img src="https://img.shields.io/badge/Dart-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart" />
   <img src="https://img.shields.io/badge/Delphi-EE1F35?style=flat-square&logo=delphi&logoColor=white" alt="Object Pascal / Delphi" /> <img src="https://img.shields.io/badge/COBOL-005CA5?style=flat-square" alt="COBOL" /> <img src="https://img.shields.io/badge/GDScript-478CBF?style=flat-square&logo=godotengine&logoColor=white" alt="GDScript / Godot" /> <img src="https://img.shields.io/badge/VB.NET-945DB7?style=flat-square&logo=dotnet&logoColor=white" alt="VB.NET" />
-  <img src="https://img.shields.io/badge/Elixir-6E4A7E?style=flat-square&logo=elixir&logoColor=white" alt="Elixir" /> <img src="https://img.shields.io/badge/F%23-378BBA?style=flat-square&logo=fsharp&logoColor=white" alt="F#" /> <img src="https://img.shields.io/badge/Objective--C-438EFF?style=flat-square&logo=apple&logoColor=white" alt="Objective-C" /> <img src="https://img.shields.io/badge/Perl-39457E?style=flat-square&logo=perl&logoColor=white" alt="Perl" />
+  <img src="https://img.shields.io/badge/Elixir-6E4A7E?style=flat-square&logo=elixir&logoColor=white" alt="Elixir" /> <img src="https://img.shields.io/badge/F%23-378BBA?style=flat-square&logo=fsharp&logoColor=white" alt="F#" /> <img src="https://img.shields.io/badge/Objective--C-438EFF?style=flat-square&logo=apple&logoColor=white" alt="Objective-C" /> <img src="https://img.shields.io/badge/Perl-39457E?style=flat-square&logo=perl&logoColor=white" alt="Perl" /> <img src="https://img.shields.io/badge/Tcl-4D4D4D?style=flat-square&logo=tcl&logoColor=white" alt="Tcl" />
 </p>
 <p>
   <strong>Partial tier &nbsp;</strong>
@@ -36,14 +36,14 @@ resolution and health markers are all static.
 | Tier | Languages | What you get |
 |------|-----------|--------------|
 | **Full** (15) | Python, TypeScript, JavaScript, Svelte, Vue, Astro, Java, Kotlin, Go, Rust, C++, C#, Scala, Ruby, Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
-| **Good** (12) | C, Swift, PHP, Dart, Object Pascal, COBOL, GDScript, VB.NET, Elixir, F#, Objective-C, Perl | Everything above except the full health suite. Dart, Object Pascal and PHP get health markers; C, Swift, COBOL, F#, Objective-C and Perl get the complexity-derived ones; the rest get none yet. Elixir and legacy PHP sit lower: Elixir gets symbols, calls and `alias` / `import` / `require` / `use` edges but no heritage and no Phoenix, OTP or Oban edges, and PHP `include` / `require` resolves only an unparenthesized literal path |
+| **Good** (13) | C, Swift, PHP, Dart, Object Pascal, COBOL, GDScript, VB.NET, Elixir, F#, Objective-C, Perl, Tcl | Everything above except the full health suite. Dart, Object Pascal and PHP get health markers; C, Swift, COBOL, F#, Objective-C, Perl and Tcl get the complexity-derived ones; the rest get none yet. Elixir and legacy PHP sit lower: Elixir gets symbols, calls and `alias` / `import` / `require` / `use` edges but no heritage and no Phoenix, OTP or Oban edges, and PHP `include` / `require` resolves only an unparenthesized literal path |
 | **Partial** (2) | Luau / Roblox, Razor / Blazor | Luau: AST symbols and `require()` resolution (Rojo and `.luaurc` aware), no health markers. Razor: a component symbol per file, call edges from `@code` blocks and component tags, C# health markers, no import edges yet |
 | **Lightweight** (6) | Clojure, Haskell, Lean 4, Erlang, HTML, QML | A real file-to-file import graph, no symbol-level claims |
 | **Structural** (8) | R, Zig, Julia, Elm, OCaml, Crystal, Nim, D | Git history only: blame, hotspots, co-change. No AST parsing |
 
-Tree-sitter parsing covers the first three rungs: those are the **29 languages
+Tree-sitter parsing covers the first three rungs: those are the **30 languages
 parsed to a full AST**. The bottom two rungs come from git history and import
-extraction, and all five together make the **43** on the ladder.
+extraction, and all five together make the **44** on the ladder.
 
 [SQL / dbt](#sql--dbt) and [shell](#shell) sit outside the ladder, because
 neither fits a rung: SQL gets symbols and health markers but no call graph, and
@@ -160,6 +160,13 @@ reported as unreachable.
 | GDScript | Godot scenes, autoloads, signal connections, `class_name` |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
+Two bridges cross languages: a C# P/Invoke method (`[DllImport]`,
+`[LibraryImport]`) binds to the C or C++ function it names, and a Java `native`
+or Kotlin `external` method binds to its JNI `Java_*` export. Both draw
+`framework_binds` edges, so a native function a managed caller reaches has
+callers and is not reported as dead. Details in
+[GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
 ## Beyond code files
 
 ### SQL / dbt
@@ -233,6 +240,7 @@ This table is why a language is Full and not Good.
 | Apex | ✅ | ✅ | ✅ | no | no | ✅ | ✅ |
 | Shell | ✅ | n/a | n/a | n/a | n/a | n/a | n/a |
 | Perl | ✅ | no | no | no | no | no | no |
+| Tcl | ✅ | n/a | no | no | no | no | no |
 
 ✅ supported, "no" not available yet, n/a the language cannot carry that metric.
 
@@ -257,7 +265,7 @@ coverage and the commands that profile it; `coverage add` and `evidence add`
 read what they write. A coverage report in lcov, Cobertura, JaCoCo, Clover or
 Go cover profile format is read for any language, from any tool. A profile
 joins to code only for Python, Go, JavaScript, Java, Kotlin, Rust, Object
-Pascal and C# frames.
+Pascal, C# and C/C++ frames.
 
 | Language | Coverage command from setup | Profiles and benchmarks read |
 |----------|-----------------------------|------------------------------|
@@ -272,6 +280,7 @@ Pascal and C# frames.
 | PHP | PHPUnit or Pest | no |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |
 | Object Pascal | DelphiCodeCoverage on a built test program; the report is read | pprof with source lines (Free Pascal built with `-gw3`) |
+| C / C++ | none | pprof with source lines (gperftools `CPUPROFILE` or `perf_to_profile`, symbolised by `pprof -proto` with the binary built with `-g`); collapsed stacks by name (`perf script \| stackcollapse-perf.pl`, VTune or Visual Studio CSV through FlameGraph's collapse scripts) |
 | Every other language | none | no |
 
 Formats, the join rules and the workload classes:
@@ -357,12 +366,15 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
   include-based app has fewer edges than a PSR-4 one.
 - Dead code caps an unreachable file at `0.50`, whatever its git age, in
   every language the registry does not mark as full import support (Scala,
-  Elixir, F#, Perl, Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs)
+  Elixir, F#, Perl, Tcl, Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs)
   and in PHP, Ruby and Swift, where computed
   includes, autoloaded constants and same-module types reach a file with no
   edge. See [DEAD_CODE.md](DEAD_CODE.md#confidence).
 - COBOL dynamic `CALL` targets and free-format source produce no edges.
 - Perl method calls are typed only from `$self`-style invocants, package names and constructor assignments (by variable name within the calling sub, so an inner `my $o` shadowing an outer one is not told apart); `use mro 'c3'` is read as the default depth-first order, and `use Foo;` as importing all of Foo's subs, since its `@EXPORT` list is not read. An imported sub is reached only by its bare name (not as `App::helper()` or as a method of the importing package), and a package's own sub wins over an import of the same name wherever the two sit in the file. Perl 5.38 `class` blocks own their methods, but a `:isa(Parent)` attribute is not read as inheritance.
+- Tcl resolves commands through `namespace eval` and qualified names, and follows
+  literal `source` paths and `package require`; `namespace import` and commands
+  built at run time give no edge. A `.test` file counts as Tcl only when it loads tcltest.
 - C has no performance risk support.
 - Salesforce references are followed when the name is literal: runtime-built
   names and objects with no metadata file in the repository get no edge.
@@ -380,7 +392,7 @@ The full list per language, with the mechanics behind each gap, is in
 | GDScript | Health markers (complexity, performance, dataflow) |
 | COBOL | Dialect coverage, health markers beyond complexity |
 | VB.NET, Elixir | Health markers |
-| F#, Objective-C, Perl | Health markers beyond complexity |
+| F#, Objective-C, Perl, Tcl | Health markers beyond complexity |
 | SQL / dbt | Column-level blast radius |
 | Shell | Shebang detection for extensionless executables |
 

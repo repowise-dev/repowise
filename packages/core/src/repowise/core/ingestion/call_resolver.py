@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 # Moved helpers stay importable from here.
+from ..code_origin import path_origin
 from .call_barrel_forwarding import (  # noqa: F401
     BarrelForwardingMixin,
     _flattened_wildcard_source,
@@ -205,15 +206,16 @@ _MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"python", "dart", "go", "rust"
 _WILDCARD_IMPORTED_NAMES = ["*"]
 
 
-# Kinds that can never be the callee of a call, so the bare-name tiers never
-# offer a data member as a function.
+# Kinds that can never be the callee of a call, so no resolution tier offers
+# a data member or a module as a function.
 #
 # Deliberately NOT the complement of ``_FUNCTION_KINDS``: a ``class`` is a
 # constructor, a ``variable`` may be a rust tuple enum variant or a typescript
 # const holding a function, and a ``type_alias`` is a Go conversion.
-# ``property`` is the only kind that means "data member" and nothing else; every
-# other language spells its fields ``variable``, indistinguishable by kind.
-_NON_CALLABLE_KINDS = frozenset({"property"})
+# ``property`` is the only kind that means "data member" and nothing else (every
+# other language spells its fields ``variable``, indistinguishable by kind), and
+# ``module`` is a module or namespace declaration, never directly callable.
+_NON_CALLABLE_KINDS = frozenset({"property", "module"})
 # Languages whose ``variable`` is always a property (`val`/`var`/`let`): a data
 # member. Calling one invokes the value it holds, which is not this symbol.
 _PROPERTY_VARIABLE_LANGUAGES = frozenset({"kotlin", "swift"})
@@ -356,6 +358,52 @@ def _generator_template(path: str, parsed_files: Mapping[str, object]) -> bool:
     return stem.suffix == ".in" and str(file.with_name(stem.stem + file.suffix)) in parsed_files
 
 
+def is_cpp_header(path: str, language: str | None) -> bool:
+    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
+    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
+
+
+# A header's context is read off at most this many of its units, spread evenly
+# over them in path order. Ceiling: a widely included header's shared reach is
+# taken from the sample, since intersecting every unit's closure for every
+# header grows with units times headers squared.
+_CONTEXT_UNITS = 16
+
+
+def is_test_code(path: str, parsed: ParsedFile | None) -> bool:
+    """Is *path* test code, by its origin or as the traverser read it?"""
+    return path_origin(path) == "test" or bool(parsed and parsed.file_info.is_test)
+
+
+def including_units(
+    header: str, includers: Mapping[str, Iterable[str]], is_test: Callable[[str], bool]
+) -> list[str]:
+    """The C/C++ translation units a header's context is read from, in path order.
+
+    Units that include *header* directly or through other headers, sampled to
+    ``_CONTEXT_UNITS``. Test code is left out, and so is what reaches the
+    header only through it: a test's includes are no context production code
+    is compiled in.
+    """
+    units: set[str] = set()
+    seen, pending = {header}, [header]
+    while pending:
+        for includer in includers.get(pending.pop(), ()):
+            if includer in seen:
+                continue
+            seen.add(includer)
+            lowered = includer.lower()
+            if is_test(includer) or not lowered.endswith(_HEADER_EXTS + _SOURCE_TU_EXTS):
+                continue
+            if lowered.endswith(_HEADER_EXTS):
+                pending.append(includer)
+            else:
+                units.add(includer)
+    ordered = sorted(units)
+    step = max(len(ordered) / _CONTEXT_UNITS, 1)
+    return [ordered[int(i * step)] for i in range(min(len(ordered), _CONTEXT_UNITS))]
+
+
 class CallResolver(
     CobolCallsMixin,
     LanguageStrategiesMixin,
@@ -419,9 +467,14 @@ class CallResolver(
         self._ancestors: dict[str, tuple[str, ...]] = {}
         # C++: {file: files its includes reach}, {class id: template parameter names}.
         self._cpp_include_closures: dict[str, frozenset[str]] = {}
-        self._cpp_included_aliases: dict[tuple[str, str], tuple[str, str] | None] = {}
+        # The same for headers, with what every unit including them reaches.
+        self._cpp_context_closures: dict[str, frozenset[str]] = {}
+        self._cpp_includer_map: dict[str, list[str]] | None = None
+        self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
+        self._cpp_namespace_directives: dict[tuple[str, frozenset[str]], bool] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
+        self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
         self._cpp_va_lists: dict[tuple[str, str], frozenset[str]] = {}
         # {C++ type alias id: whether it names a repository class}, {file: ids in function bodies}.
         self._cpp_alias_classes: dict[str, bool] = {}
@@ -696,7 +749,11 @@ class CallResolver(
             # holding no function is a value: ``x.f()`` never calls it, and a
             # same-named extension or inherited method is what it reaches.
             uncallable = _is_data_member(sym) and not self._holds_function(path, sym)
-            if sym.parent_name and not (uncallable and sym.language in _PROPERTY_VARIABLE_LANGUAGES):
+            if (
+                sym.parent_name
+                and sym.kind != "module"
+                and not (uncallable and sym.language in _PROPERTY_VARIABLE_LANGUAGES)
+            ):
                 key = (sym.parent_name, sym.name)
                 file_methods[key] = index_id
                 self._global_methods[key].append((path, index_id))
@@ -978,6 +1035,44 @@ class CallResolver(
                 reached |= fresh
                 stack.extend(fresh)
         return header in reached
+
+    def _cpp_include_closure(self, file_path: str) -> frozenset[str]:
+        """*file_path* and every repository file its includes reach.
+
+        A header also reaches what every translation unit that includes it
+        does: a precompiled or umbrella header that each unit includes first,
+        or the class header an ``.inl`` is included at the bottom of, supplies
+        names the header itself never includes. Only the header's own reach
+        widens; a file that includes it walks its written includes.
+        Ceiling: what every unit includes after the header counts too.
+        """
+        own = super()._cpp_include_closure(file_path)
+        if not is_cpp_header(file_path, self._language_of(file_path)):
+            return own
+        found = self._cpp_context_closures.get(file_path)
+        if found is None:
+            shared: frozenset[str] | None = None
+            includers = self._cpp_includers()
+            for unit in including_units(file_path, includers, self._is_test_code):
+                # The unit's own declarations follow its includes, out of the header's sight.
+                closure = super()._cpp_include_closure(unit) - {unit}
+                shared = closure if shared is None else shared & closure
+            found = self._cpp_context_closures[file_path] = own | shared if shared else own
+        return found
+
+    def _is_test_code(self, path: str) -> bool:
+        return is_test_code(path, self._parsed_files.get(path))
+
+    def _cpp_includers(self) -> dict[str, list[str]]:
+        """``{file: the repository files whose import targets hold it}``, built once."""
+        if self._cpp_includer_map is None:
+            includers: dict[str, list[str]] = defaultdict(list)
+            for path, targets in self._import_targets.items():
+                for target in targets:
+                    if target != path and target in self._parsed_files:
+                        includers[target].append(path)
+            self._cpp_includer_map = includers
+        return self._cpp_includer_map
 
     @property
     def declaration_definitions(self) -> dict[str, str]:
@@ -1867,7 +1962,7 @@ class CallResolver(
         methods = self._file_methods.get(file_path, {})
         caller_class = _extract_class_from_symbol_id(caller_id)
         while caller_class:
-            own = methods.get((caller_class, call.target_name))
+            own = self._callable_or_none(methods.get((caller_class, call.target_name)))
             if own is not None and (not call.is_construction or self._is_constructible(own)):
                 return own
             caller_class = outer_scope(caller_class)
@@ -1967,13 +2062,13 @@ class CallResolver(
         local = self._import_maps.local_binding(file_path, target_name, call.line)
         if local is not None and local[1]:
             return self._module_star_import_call(file_path, call, caller_id) or _guessed(
-                self._bound_import_call(call, caller_id, local[0])
+                self._bound_import_call(call, caller_id, local[0])[1]
             )
         binding = (
             local[0] if local is not None else self._import_bindings.get(file_path, {}).get(target_name)
         )
-        hit = self._bound_import_call(call, caller_id, binding)
-        if hit is not None:
+        handled, hit = self._bound_import_call(call, caller_id, binding)
+        if handled:
             return hit
         # A static import names one repo type's member, declared or inherited. When
         # that type has none, the name tiers below would find a nested type's.
@@ -2004,9 +2099,11 @@ class CallResolver(
             file_path, call
         ):
             return None
+        handled, hit = self._named_import_call(file_path, call, caller_id, binding)
+        if handled:
+            return hit
         return (
-            self._named_import_call(file_path, call, caller_id, binding)
-            or self._merged_import_call(file_path, call, caller_id)
+            self._merged_import_call(file_path, call, caller_id)
             or self._repo_wide_free_call(file_path, call, caller_id)
         )
 
@@ -2061,7 +2158,7 @@ class CallResolver(
         callee_id = table.get(file_path, {}).get(call.target_name)
         if call.is_construction:
             callee_id = self._constructed_in_file(file_path, call.target_name, callee_id)
-        if callee_id is None:
+        if callee_id is None or callee_id in self._non_callable_ids:
             return False, None
         if own is not None and own != callee_id and self._flat_hit_is_stranger(call, callee_id):
             # Own class first: the flat hit is a stranger.
@@ -2082,7 +2179,11 @@ class CallResolver(
         if call.receiver_name or call.scope_name:
             return None
         item = self._rust_block_item(file_path, call.line, call.target_name)
-        if item is None or not _called_bare_on_line(self._lines_of(file_path), call):
+        if (
+            item is None
+            or item in self._non_callable_ids
+            or not _called_bare_on_line(self._lines_of(file_path), call)
+        ):
             return None
         return item
 
@@ -2216,17 +2317,40 @@ class CallResolver(
         """Does *sym_id* name an anonymous class member?"""
         return sym_id is not None and is_anonymous_member(self._symbols_by_id[sym_id])
 
+    def _callable_or_none(self, sym_id: str | None) -> str | None:
+        return None if sym_id is None or sym_id in self._non_callable_ids else sym_id
+
+    def _resolved_callable(
+        self,
+        caller_id: str,
+        sym_id: str | None,
+        confidence: float,
+        line: int,
+        origin: str,
+    ) -> ResolvedCall | None:
+        target = self._callable_or_none(sym_id)
+        if target is None:
+            return None
+        return ResolvedCall(caller_id, target, confidence, line, origin)
+
+    def _scoped_import_result(
+        self, caller_id: str, line: int, published: str | None
+    ) -> tuple[bool, ResolvedCall | None]:
+        """Accept *published* at ``import_scoped``, or refuse if non-callable."""
+        if published is None:
+            return False, None
+        # Explicit binding claimed the name; refuse without falling through.
+        return True, self._resolved_callable(caller_id, published, 0.90, line, "import_scoped")
+
     def _bound_import_call(
         self,
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
-    ) -> ResolvedCall | None:
+    ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
         published = self._imported_symbol(binding, call.target_name, caller_id)
-        if published is None:
-            return None
-        return ResolvedCall(caller_id, published, 0.90, call.line, "import_scoped")
+        return self._scoped_import_result(caller_id, call.line, published)
 
     def _imported_symbol(
         self, binding: NamedBinding | None, name: str, caller_id: str = ""
@@ -2280,7 +2404,11 @@ class CallResolver(
             if binding is None or binding.is_module_alias:
                 continue
             target_id = self._imported_symbol(binding, name)
-            if target_id is not None and target_id != alias_id:
+            if (
+                target_id is not None
+                and target_id != alias_id
+                and target_id not in self._non_callable_ids
+            ):
                 self._alias_to_target[alias_id] = target_id
 
     def _named_import_call(
@@ -2289,20 +2417,18 @@ class CallResolver(
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
-    ) -> ResolvedCall | None:
+    ) -> tuple[bool, ResolvedCall | None]:
         """2a fallback: plain ``_import_names`` (for imports without binding data)."""
         target_name = call.target_name
         name_to_file = self._import_names.get(file_path, {})
         if target_name not in name_to_file or binding:
-            return None
+            return False, None
         source_file = name_to_file[target_name]
         barrel = self._barrel_origins.get(source_file, {})
         if target_name in barrel:
             source_file = barrel[target_name]
         published = self._published(source_file, target_name)
-        if published is None:
-            return None
-        return ResolvedCall(caller_id, published, 0.90, call.line, "import_scoped")
+        return self._scoped_import_result(caller_id, call.line, published)
 
     def _module_star_import_call(
         self,
@@ -2316,7 +2442,9 @@ class CallResolver(
             if imp.scopes is None and "*" in imp.imported_names and imp.resolved_file:
                 published = self._published(imp.resolved_file, call.target_name)
                 if published is not None:
-                    return ResolvedCall(caller_id, published, 0.85, call.line, "import_merged")
+                    return self._resolved_callable(
+                        caller_id, published, 0.85, call.line, "import_merged"
+                    )
         return None
 
     def _merged_import_call(
@@ -2703,9 +2831,7 @@ class CallResolver(
         if name_file is None:
             return None
         published = self._published_by(name_file, receiver_name, call.target_name)
-        if published is None:
-            return None
-        hit = ResolvedCall(caller_id, published, 0.88, call.line, "module_alias")
+        hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
@@ -2759,7 +2885,7 @@ class CallResolver(
         else:
             published = self._published_by(module_file, call.receiver_name, method_name)
         if published is not None:
-            return ResolvedCall(caller_id, published, 0.88, call.line, "module_alias")
+            return self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         # A namespace over a barrel declares nothing of its own, so chase the
         # re-export map, keyed on the name the declaring file uses: the
         # re-export may rename, and the map records only the file.
@@ -2769,9 +2895,7 @@ class CallResolver(
         binding = self._import_bindings.get(module_file, {}).get(method_name)
         declared_name = (binding.exported_name if binding else None) or method_name
         published = self._published(origin, declared_name, top_level=top_level)
-        if published is None:
-            return None
-        return ResolvedCall(caller_id, published, 0.88, call.line, "module_alias")
+        return self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
 
     def _crate_root_call(self, call: CallSite, caller_id: str) -> ResolvedCall | None:
         """Strategy 1c: Rust crate-scoped reference (e.g. ``my_crate::module``).
@@ -2785,9 +2909,10 @@ class CallResolver(
             crate_root = f"{crate_src}/{root_file}"
             root_syms = self._file_symbols.get(crate_root, {})
             if call.target_name in root_syms:
-                return ResolvedCall(
-                    caller_id, root_syms[call.target_name], 0.88, call.line, "crate_root"
-                )
+                target = root_syms[call.target_name]
+                if target in self._non_callable_ids:
+                    return None
+                return ResolvedCall(caller_id, target, 0.88, call.line, "crate_root")
         return None
 
     def _receiver_class_call(

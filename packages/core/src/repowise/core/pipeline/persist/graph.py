@@ -525,6 +525,39 @@ async def prune_absent_graph_rows(
     return len(stale_edge_ids), len(stale_node_ids)
 
 
+async def prune_absent_symbol_rows(
+    session: Any, repo_id: str, fresh_symbol_ids: set[str], parsed_paths: set[str]
+) -> int:
+    """Drop stale ``wiki_symbols`` rows for *parsed_paths* missing from *fresh_symbol_ids*.
+
+    Uses one repo-wide SELECT and scopes deletion to *parsed_paths* so scoped or
+    resumed runs keep rows for files they did not parse.
+    """
+    from sqlalchemy import delete, select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    if not parsed_paths:
+        return 0
+    rows = (
+        await session.execute(
+            select(WikiSymbol.id, WikiSymbol.symbol_id, WikiSymbol.file_path).where(
+                WikiSymbol.repository_id == repo_id
+            )
+        )
+    ).all()
+    stale = [rid for rid, sid, fp in rows if fp in parsed_paths and sid not in fresh_symbol_ids]
+    for i in range(0, len(stale), _PRUNE_CHUNK):
+        await session.execute(
+            delete(WikiSymbol).where(
+                WikiSymbol.repository_id == repo_id, WikiSymbol.id.in_(stale[i : i + _PRUNE_CHUNK])
+            )
+        )
+    if stale:
+        logger.info("symbol_rows_full_prune", repo_id=repo_id, symbols=len(stale))
+    return len(stale)
+
+
 async def has_graph_edges(session: Any, repo_id: str) -> bool:
     """Whether this repo already has any ``graph_edges`` row."""
     from sqlalchemy import select

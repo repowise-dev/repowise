@@ -310,6 +310,47 @@ class TestSplitConstructs:
         assert lines[1].strip() == b"" and lines[3].strip() == b""
         assert lines[2].startswith(b"__attribute__")
 
+    @pytest.mark.parametrize(
+        "arm",
+        [
+            pytest.param(b"  else if (b)\n    g();\n", id="else-if"),
+            pytest.param(b"  // why\n  else {\n    g();\n  }\n", id="else-block-after-comment"),
+        ],
+    )
+    def test_arm_opening_on_else_loses_only_its_directives(self, arm: bytes) -> None:
+        source = b"void f() {\n  if (a)\n    f();\n#ifdef X\n" + arm + b"#endif\n  h();\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out
+        assert arm in out
+        assert len(out) == len(source)
+
+    def test_nested_groups_opening_on_else_all_lose_their_directives(self) -> None:
+        source = b"void f() {\n  if (a) g();\n#ifdef OUTER\n#ifdef INNER\n  else h();\n#endif\n#endif\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out
+        assert b"  else h();\n" in out
+
+    def test_dead_arm_opening_on_else_goes_whole(self) -> None:
+        source = b"void f() {\n  if (a) g();\n#if 0\n  else h();\n#endif\n  else k();\n}\n"
+        out = blank_unbalanced_preproc_arms(source, split_constructs=True)
+        assert b"#" not in out and b"h()" not in out
+        assert b"  else k();\n" in out and len(out) == len(source)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                b"void f() {\n#ifdef X\n  if (a) g();\n  else h();\n#endif\n}\n", id="else-later"
+            ),
+            pytest.param(
+                "void f() {\n#ifdef X\n  elseé();\n#endif\n}\n".encode(), id="utf8-identifier"
+            ),
+            pytest.param(b"void f() {\n#ifdef X\n  elsewhere();\n#endif\n}\n", id="identifier"),
+        ],
+    )
+    def test_code_not_opening_on_the_else_keyword_is_not_a_split(self, source: bytes) -> None:
+        assert blank_unbalanced_preproc_arms(source, split_constructs=True) is source
+
     def test_split_group_with_a_rival_arm_is_untouched(self) -> None:
         # The live arm may be the second one: keeping the first would drop ``live``.
         source = (

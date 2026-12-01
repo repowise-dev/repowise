@@ -11,6 +11,7 @@ so callers meaning "written to illustrate the subject" want the former.
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -22,8 +23,10 @@ __all__ = [
     "FilePopulation",
     "classification_token",
     "file_population",
+    "is_compound_example_dir",
     "is_config_path",
     "is_doc_or_config_path",
+    "is_example_app_dir",
     "is_example_path",
     "is_support_path",
     "is_test_or_example_path",
@@ -66,6 +69,41 @@ def _has_dir_token(path: str, tokens: frozenset[str]) -> bool:
     return any(s.lower() in tokens for s in PurePosixPath(path).parts[:-1])
 
 
+# A compound directory whose last word is one of these names a module of
+# samples: ``aeron-samples/``, ``spring-boot-examples/``, ``ws_examples/``. The
+# head word decides, as for ``e2e-tests``: ``examples-api/`` is about examples.
+# Plural only, as in the tests rule: a singular head (``hello-example/``) names
+# one thing as often as a set of samples.
+_COMPOUND_EXAMPLE_HEADS = frozenset({"examples", "samples"})
+_SEGMENT_WORDS = re.compile(r"[-_.]+")
+
+
+def _segment_words(segment: str) -> list[str]:
+    """A directory segment's lowercased words (``aeron-samples`` -> aeron, samples)."""
+    return [word for word in _SEGMENT_WORDS.split(segment.lower()) if word]
+
+
+# Apps a test or a guide runs against the system (litestar's ``test_apps/``),
+# matched with any separator.
+_EXAMPLE_APP_DIRS = frozenset({"sample-app", "sample-apps", "test-app", "test-apps"})
+
+
+def is_example_app_dir(segment: str) -> bool:
+    """Whether a directory segment holds sample or test apps (``test_apps``)."""
+    return "-".join(_segment_words(segment)) in _EXAMPLE_APP_DIRS
+
+
+def is_compound_example_dir(segment: str) -> bool:
+    """Whether a directory segment is a compound name for samples (``aeron-samples``).
+
+    Any depth: a flip scan over 155 indexed repos moved 8 folders, every one
+    samples, docs snippets or test data (``aeron-samples/``,
+    ``continue/core/diff/test-examples/``), and no shipped code.
+    """
+    words = _segment_words(segment)
+    return len(words) > 1 and words[-1] in _COMPOUND_EXAMPLE_HEADS
+
+
 _ROOT_BENCHMARK_DIR = "benchmark"
 
 
@@ -82,7 +120,14 @@ def is_example_path(path: str) -> bool:
     grouped with the code it imports it inflates that module, and a large
     example tree can dominate a community's label.
     """
-    return _is_root_benchmark(path) or _has_dir_token(path, EXAMPLE_DIR_TOKENS)
+    return (
+        _is_root_benchmark(path)
+        or _has_dir_token(path, EXAMPLE_DIR_TOKENS)
+        or any(
+            is_compound_example_dir(s) or is_example_app_dir(s)
+            for s in PurePosixPath(path).parts[:-1]
+        )
+    )
 
 
 def is_test_or_example_path(path: str) -> bool:
@@ -167,4 +212,4 @@ def is_support_path(path: str) -> bool:
     points: a reader orienting in the repo must land in the system itself,
     not in its documentation or sample harnesses.
     """
-    return _is_root_benchmark(path) or _has_dir_token(path, EXAMPLE_DIR_TOKENS | DOC_DIR_TOKENS)
+    return is_example_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)

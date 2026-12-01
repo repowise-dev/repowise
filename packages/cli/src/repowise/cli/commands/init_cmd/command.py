@@ -16,6 +16,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._helpers.paths import refuse_user_config_root
 from repowise.cli.errors import reasoned_error
 from repowise.cli.exit_codes import EXIT_CODES_HELP
 from repowise.cli.helpers import console, get_head_commit, get_repowise_dir, resolve_repo_path
@@ -113,6 +114,7 @@ def _run_workspace_init(opts: InitOptions, scan: Any) -> None:
         reasoning=opts.reasoning,
         test_run=opts.test_run,
         yes=opts.yes,
+        approve_spend=opts.approve_spend,
         dry_run=opts.dry_run,
         resume=opts.resume,
         force=opts.force,
@@ -184,8 +186,9 @@ def _check_folder_coverage(
         ".repowise/.env), else built from code; a logged-in Claude Code, Codex "
         "or OpenCode is used only with --provider; the cost confirmation is "
         "accepted; advanced options keep their defaults (standard run mode at "
-        "any size, comprehensive style); the detected agents "
-        "are connected; Claude Code gets a user-level repowise MCP entry in "
+        "any size, comprehensive style); Claude Code and VS Code config is "
+        "written (Codex with --codex; other agents with repowise agents add); "
+        "Claude Code gets a user-level repowise MCP entry in "
         "~/.claude.json that names no repo and serves the repo Claude Code "
         "starts in, added when absent and never moved off another repo it "
         "serves; the post-commit hook and the distill rewrite hook are "
@@ -568,6 +571,7 @@ def _run_init(opts: InitOptions) -> None:
 
     if not repo_path.is_dir():
         raise reasoned_error(f"Not a directory: {repo_path}", reason="invalid_path")
+    refuse_user_config_root(repo_path)
 
     # ---- Workspace detection ----
     # If the path contains multiple git repos (and is not itself a single repo),

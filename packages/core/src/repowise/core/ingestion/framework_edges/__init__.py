@@ -4,7 +4,8 @@ Detects convention-based relationships (Django, FastAPI, Flask, ASP.NET, Rails,
 Laravel, Spring, Express/Nest, Angular, Gin/Echo/Chi, Axum/Actix/Rocket, TYPO3, Godot
 ``class_name`` globals, pytest ``conftest.py``, JS/TS test-runner setup files,
 helpers a test names by path, Alembic migrations a command loads, the
-extension a VS Code extension test runs, and AWS Lambda handlers) and adds
+extension a VS Code extension test runs, AWS Lambda handlers, and P/Invoke and
+JNI declarations bound to C/C++ functions) and adds
 ``edge_type="framework"`` edges that no static import graph captures.
 
 Previously a single ``framework_edges.py`` module; split (PR 3.5) into one
@@ -45,6 +46,7 @@ from . import (
     lwc,
     mainframe,
     micronaut,
+    native_bridges,
     next_app,
     pascal_forms,
     pytest_edges,
@@ -123,6 +125,8 @@ _HANDLERS: list[FrameworkHandler] = [
     *visualforce.HANDLERS,
     # JCL steps to programs and PROCs, COBOL programs to BMS mapsets.
     *mainframe.HANDLERS,
+    # C# P/Invoke and JNI declarations to the C/C++ functions they bind.
+    *native_bridges.HANDLERS,
     # Last, so an LWC or Aura handler's own edge to the same file wins.
     *salesforce_metadata.HANDLERS,
 ]

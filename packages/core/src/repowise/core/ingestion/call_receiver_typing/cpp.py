@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -112,6 +113,10 @@ class CppFieldOwners:
         if not found:
             _, class_id = self._field_owner(path, caller_id, "cpp")
             found = _declared_in(facts.declarations, name, spans.get(class_id, (1, 0)), fields=True)
+        if not found:
+            # A field an ancestor declares: the file's one field of that name.
+            everywhere = _declared_in(facts.declarations, name, (1, sys.maxsize), fields=True)
+            found = everywhere if len(everywhere) == 1 else []
         if len(found) > 1:
             return None
         return found[0] if found else 0
@@ -153,27 +158,70 @@ class CppFieldOwners:
         """
         caller = self._symbols_by_id.get(caller_id)
         caller_path = self._symbol_paths_by_id.get(caller_id, path)
-        if caller is None or self._cpp_template_parameter(caller, caller_path, name):
-            return None
-        target = self._cpp_visible_alias(path, name, position)
-        if target is None:
+        head = scoped_type_segments(name)[0]
+        if caller is None or self._cpp_template_parameter(caller, caller_path, head):
             return None
         reach = self._cpp_include_closure(path)
+        # ``Outer::Alias`` as written starts at its first hop; otherwise an alias
+        # scoped around the declaration, the caller's class, then file or namespace level.
+        if "::" in name:
+            target: tuple[str, str | None] | None = (path, name)
+        elif self._cpp_scoped_alias_at(path, name, position):
+            target = self._cpp_visible_alias(path, name, position)
+        else:
+            target = self._cpp_class_member_alias(path, caller, name)
+            target = target or self._cpp_visible_alias(path, name, position)
+        if target is None:
+            return None
+        reader = (caller_path, caller.start_line)
         for _ in range(16):
             if target is None or target[1] is None:
                 return None
-            found, target = self._cpp_alias_hop(target[0], target[1], reach)
+            found, target = self._cpp_alias_hop(target[0], target[1], reach, reader)
             if found is not None:
                 return found or None
         return None
 
+    def _cpp_scoped_alias_at(self, path: str, name: str, position: int) -> bool:
+        """Does a body or class-body alias *name* of *path* enclose byte *position*?"""
+        return any(
+            a.name == name and a.scope is not None and a.scope[0] <= position < a.scope[1]
+            for a in self._cpp_type_facts(path).aliases
+        )
+
+    def _cpp_class_member_alias(
+        self, path: str, caller: Symbol, name: str
+    ) -> tuple[str, str | None] | None:
+        """``(file, written target)`` of the member alias *name* that *caller*'s class,
+        else one of its bases, declares: what an out-of-line member body reads first.
+
+        Ceiling: a body-local alias of the same name is not looked for ahead of it.
+        """
+        if not caller.parent_name:
+            return None
+        _, class_id = self._field_owner(path, caller.id, "cpp")
+        if getattr(self._symbols_by_id.get(class_id), "kind", None) not in _TYPE_KINDS:
+            return None
+        for scope in ((class_id,), self._ancestors_of(class_id)):
+            found: set[tuple[str, str | None]] = set()
+            for type_id in scope:
+                owner = self._symbols_by_id.get(type_id)
+                file = self._symbol_paths_by_id.get(type_id)
+                if owner is not None and file is not None:
+                    found |= self._cpp_member_aliases(owner.name, name, frozenset({file}))
+            if found:
+                return found.pop() if len(found) == 1 else None
+        return None
+
     def _cpp_alias_hop(
-        self, path: str, written: str, reach: frozenset[str]
+        self, path: str, written: str, reach: frozenset[str], reader: tuple[str, int]
     ) -> tuple[str | None, tuple[str, str | None] | None]:
         """One hop of ``_cpp_alias_class`` from the target *written* in *path*.
 
         ``(class, None)`` at the chain's end, with ``""`` for a refusal, else
-        ``(None, next target)``.
+        ``(None, next target)``. The class is the one *written* names as a
+        class name would: the repository's only one, else the one
+        ``_cpp_classes_meant`` leaves for *reader*.
         """
         *qualifiers, bare = scoped_type_segments(written)
         host = qualifiers[-1] if qualifiers else None
@@ -184,18 +232,75 @@ class CppFieldOwners:
             return None, members.pop() if len(members) == 1 else None
         declared = self._declared_types_named(bare)
         if declared:
-            return (bare if self._cpp_qualified_class(declared, host, reach) else ""), None
-        return None, self._cpp_visible_alias(path, bare, 0)
+            meant = self._cpp_classes_meant(declared, reach, reader)
+            return (bare if self._cpp_qualified_class(meant, host) else ""), None
+        return None, self._cpp_visible_alias(path, bare, 0, repo_wide=not qualifiers)
 
-    def _cpp_qualified_class(
+    def _cpp_classes_meant(
         self,
         declared: list[tuple[str, tuple[str, ...], int]],
-        host: str | None,
         reach: frozenset[str],
+        reader: tuple[str, int],
+    ) -> list[tuple[str, tuple[str, ...], int]]:
+        """The declarations of one class name that code at *reader* (file, line) can mean.
+
+        One class needs no choosing. Several narrow to those the includes
+        *reach*, else to those whose namespace encloses the reader: unqualified
+        lookup only climbs outward, so ``shade::Vec`` is no ``Vec`` to code
+        outside ``shade``. A ``using namespace`` of a dropped class's namespace
+        in the reader's reach keeps them all. Ceiling: a namespace a macro
+        opens is no symbol, so it reads as the global namespace on both sides;
+        and an alias target is judged from the reader, not from where the alias
+        was declared.
+        """
+        if len({identity for _, identity, _ in declared}) <= 1:
+            return declared
+        reached = [d for d in declared if d[0] in reach]
+        if reached:
+            return reached
+        here = self._cpp_namespaces_at(*reader)
+        kept, dropped = [], set()
+        for entry in declared:
+            chain = self._cpp_namespaces_at(entry[0], self._symbols_by_id[entry[1][0]].start_line)
+            if here[: len(chain)] == chain:
+                kept.append(entry)
+            else:
+                dropped.add(re.escape(chain[-1]))
+        if not dropped:
+            return kept
+        key = (reader[0], frozenset(dropped))
+        if key not in self._cpp_namespace_directives:
+            directive = re.compile(
+                rf"\busing\s+namespace\s+(?:::\s*)?(?:\w+\s*::\s*)*(?:{'|'.join(dropped)})\s*;"
+            )
+            self._cpp_namespace_directives[key] = any(
+                directive.search(self._text_of(f)) for f in self._cpp_include_closure(reader[0])
+            )
+        return declared if self._cpp_namespace_directives[key] else kept
+
+    def _cpp_namespaces_at(self, path: str, line: int) -> tuple[str, ...]:
+        """The names of the C++ namespace blocks around *line* of *path*, outermost first."""
+        blocks = self._cpp_file_namespaces.get(path)
+        if blocks is None:
+            parsed = self._parsed_files.get(path)
+            blocks = self._cpp_file_namespaces[path] = sorted(
+                (s.start_line, s.end_line, s.name)
+                for s in (parsed.symbols if parsed else ())
+                if s.kind == "module" and s.language == "cpp"
+            )
+        return tuple(
+            part
+            for start, end, name in blocks
+            if start <= line <= end
+            for part in scoped_type_segments(name)
+        )
+
+    def _cpp_qualified_class(
+        self, declared: list[tuple[str, tuple[str, ...], int]], host: str | None
     ) -> bool:
-        """Is *declared* one class *reach* sees, in a file that opens the namespace *host*?"""
-        files = {file for file, _, _ in declared} & reach
-        if len({identity for _, identity, _ in declared}) != 1 or not files:
+        """Is *declared* one class, in a file that opens the namespace *host*?"""
+        files = {file for file, _, _ in declared}
+        if len({identity for _, identity, _ in declared}) != 1:
             return False
         if not host:
             return True
@@ -204,17 +309,22 @@ class CppFieldOwners:
         opened = re.compile(rf"\bnamespace\s+(?:\w+::)*{re.escape(host)}\b")
         return any(opened.search(self._text_of(f)) for f in files)
 
-    def _cpp_visible_alias(self, path: str, name: str, position: int) -> tuple[str, str] | None:
-        """``(file, written target)`` of the one alias *name* means at *position* in *path*."""
+    def _cpp_visible_alias(
+        self, path: str, name: str, position: int, *, repo_wide: bool = True
+    ) -> tuple[str, str] | None:
+        """``(file, written target)`` of the one alias *name* means at *position* in *path*.
+
+        *repo_wide* lets an alias no include reaches answer, as a class name would.
+        """
         in_scope = [
             a
             for a in self._cpp_type_facts(path).aliases
             if a.name == name and (a.scope is None or a.scope[0] <= position < a.scope[1])
         ]
         if not in_scope:
-            key = (path, name)
+            key = (path, name, repo_wide)
             if key not in self._cpp_included_aliases:
-                self._cpp_included_aliases[key] = self._cpp_included_alias(path, name)
+                self._cpp_included_aliases[key] = self._cpp_included_alias(path, name, repo_wide)
             return self._cpp_included_aliases[key]
         innermost = max(a.scope[0] if a.scope else -1 for a in in_scope)
         return _one_site(
@@ -223,7 +333,7 @@ class CppFieldOwners:
             if (a.scope[0] if a.scope else -1) == innermost
         )
 
-    def _cpp_included_alias(self, path: str, name: str) -> tuple[str, str] | None:
+    def _cpp_included_alias(self, path: str, name: str, repo_wide: bool) -> tuple[str, str] | None:
         """``(file, written target)`` of the one file- or namespace-level alias
         *name* in a file *path* includes, directly or not."""
         # Ceiling: past the direct includes only a ``using`` is found (it is a
@@ -234,14 +344,27 @@ class CppFieldOwners:
             if self._symbols_by_id[sym_id].kind == "type_alias"
         }
         files.discard(path)
-        if not files:
-            return None
-        return _one_site(
+        sites = self._cpp_level_aliases(files & self._cpp_include_closure(path), name)
+        if not sites and repo_wide:
+            # Read as a class name is: the repository's one alias of that name.
+            declared = {
+                self._symbol_paths_by_id.get(sym_id)
+                for sym_id in self._global_symbols.get(name, ())
+                if self._symbols_by_id[sym_id].kind == "type_alias"
+            }
+            sites = self._cpp_level_aliases(declared - {path, None}, name)
+        return _one_site(sites)
+
+    def _cpp_level_aliases(
+        self, files: Iterable[str | None], name: str
+    ) -> list[tuple[str, str | None]]:
+        """``(file, written target)`` of each file- or namespace-level alias *name* in *files*."""
+        return [
             (other, a.written)
-            for other in sorted(files & self._cpp_include_closure(path))
+            for other in sorted(f for f in files if f)
             for a in self._cpp_type_facts(other).aliases
             if a.name == name and not a.nested
-        )
+        ]
 
     def _cpp_member_aliases(
         self, host: str, name: str, reach: frozenset[str]
@@ -818,14 +941,39 @@ class CppFieldOwners:
             return None
         caller_path = self._symbol_paths_by_id.get(caller_id, path)
         reach = self._cpp_include_closure(path) | self._cpp_include_closure(caller_path)
-        declared = [d for d in self._declared_types_named(bare) if d[0] in reach]
+        declared = self._declared_types_named(bare)
+        caller = self._symbols_by_id.get(caller_id)
+        if len({identity for _, identity, _ in declared}) > 1 and caller is not None:
+            declared = self._cpp_classes_meant(declared, reach, (caller_path, caller.start_line))
+        else:
+            declared = [d for d in declared if d[0] in reach]
         host = self._cpp_written_qualifier(path, call.receiver_name or "", bare)
-        if host == "" or not self._cpp_qualified_class(declared, host, reach):
+        if host == "" or not self._cpp_qualified_class(declared, host):
             return None
         own = f"{declared[0][1][0]}::"
         methods = self._global_methods.get((bare, call.target_name), ())
         found = self._collapse_declarations([s for _, s in methods if s.startswith(own)])
         return (found.pop(), "import") if len(found) == 1 else None
+
+    def _cpp_written_scope(self, path: str, receiver: str, bare: str) -> str | None:
+        """Every qualifier *path* writes on *bare* where it declares *receiver* (``a::b``).
+
+        None when the declarations write it bare, disagree or are not found.
+        """
+        if not receiver.isidentifier():
+            return None
+        declared = re.compile(
+            rf"((?:\b\w+\s*::\s*)+)\b{re.escape(bare)}\b(?:\s*<[^;{{}}]*?>)?\s*[*&]*\s*"
+            rf"(?:const\s+)?\b{re.escape(receiver)}\b"
+        )
+        found = set()
+        bare_too = re.search(
+            rf"(?<!::)(?<!:\s)\b{re.escape(bare)}\b\s*[*&]*\s*(?:const\s+)?\b{re.escape(receiver)}\b",
+            self._text_of(path),
+        )
+        for match in declared.finditer(self._text_of(path)):
+            found.add(re.sub(r"\s+", "", match.group(1))[:-2])
+        return found.pop() if len(found) == 1 and bare_too is None else None
 
     def _cpp_written_qualifier(self, path: str, receiver: str, bare: str) -> str | None:
         """The last qualifier *path* writes on *bare* where it declares *receiver*.
@@ -918,6 +1066,7 @@ def _declared_in(
 def _cpp_facts_of(text: str) -> _CppFacts:
     """Parse *text* and collect its aliases and named declarations."""
     # Local import: the parser also imports the receiver-typing modules.
+    from ..lang_helpers.source_prep import prepare_cpp_source
     from ..parser import _get_language
     from ..parser_helpers import _run_query
 
@@ -926,7 +1075,8 @@ def _cpp_facts_of(text: str) -> _CppFacts:
         return _CppFacts()
     if not _CPP_FACT_QUERY:
         _CPP_FACT_QUERY.append(Query(language, _CPP_FACT_PATTERNS))
-    root = Parser(language).parse(text.encode("utf-8")).root_node
+    # The bytes the parser reads: a class-head macro (``class API Foo {``) blanked.
+    root = Parser(language).parse(prepare_cpp_source(text.encode("utf-8"))).root_node
     aliases: list[_CppAlias] = []
     declarations: list[_CppBinding] = []
     for match in _run_query(_CPP_FACT_QUERY[0], root):

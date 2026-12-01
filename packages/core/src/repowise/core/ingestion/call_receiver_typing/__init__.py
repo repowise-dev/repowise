@@ -519,15 +519,35 @@ class ReceiverTypingMixin(
         )
         if position is None:
             return None
-        aliased = self._cpp_aliased_type(file_path, type_name, position)
+        # ``Shape::Result r;`` names the member alias of ``Shape``, not a bare ``Result``.
+        alias = not self._declared_types_named(type_name)
+        receiver = call.receiver_name or ""
+        scope = self._cpp_written_scope(file_path, receiver, type_name) if alias else None
+        aliased = None if scope else self._cpp_aliased_type(file_path, type_name, position)
         found = None
         if aliased is not None:
             found = self._typed_receiver_class_target(file_path, call, caller_id, aliased)
-        if found is None and not self._declared_types_named(type_name):
-            expanded = self._cpp_alias_class(file_path, caller_id, type_name, position)
-            if expanded is not None:
-                found = self._typed_receiver_class_target(file_path, call, caller_id, expanded)
+        if found is None and alias:
+            found = self._cpp_expanded_target(
+                file_path, call, caller_id, type_name, scope, position
+            )
         return found
+
+    def _cpp_expanded_target(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        type_name: str,
+        scope: str | None,
+        position: int,
+    ) -> tuple[str, str] | None:
+        """The member *call* names on the class the alias *type_name*, under *scope*, expands to."""
+        written = f"{scope}::{type_name}" if scope else type_name
+        expanded = self._cpp_alias_class(file_path, caller_id, written, position)
+        if expanded is None:
+            return None
+        return self._typed_receiver_class_target(file_path, call, caller_id, expanded)
 
     def _typed_receiver_class_target(
         self,

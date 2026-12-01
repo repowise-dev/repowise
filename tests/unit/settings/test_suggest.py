@@ -351,6 +351,10 @@ def test_config_list_suggested_json_and_text(repo):
     assert entry["suggested_value"] is True and entry["benefit"] == "tokens"
     code, out = _invoke("config", "list", "--suggested", "--path", path)
     assert "hooks.read_skeleton" in out and "--path" in out
+    from repowise.core.setup_state import steps_ran
+
+    # The listing is the settings setup step: what it showed is recorded.
+    assert steps_ran(repo)["settings_suggested"] == ["hooks.read_skeleton"]
     code, out = _invoke(
         "config", "list", "--suggested", "--area", "decisions", "--path", path, "--format", "json"
     )

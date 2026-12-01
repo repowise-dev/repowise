@@ -90,19 +90,34 @@ def network_switches_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def repo_shared_command_is_bare(monkeypatch):
+    """Repo-shared MCP entries keep the bare ``repowise``, whatever the runner's PATH.
+
+    The real choice reads PATH and ``VIRTUAL_ENV``, which differ between a
+    developer shell and ``uv run`` in CI. ``test_mcp_command_resolution`` tests it.
+    """
+    monkeypatch.setattr(
+        "repowise.cli.mcp_config.repo_shared_repowise_command",
+        lambda script="repowise": script,
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_signed_in_agent_cli(monkeypatch):
     """Keep the upgrade line off the developer's own signed-in agent CLIs.
 
     ``status``, ``doctor`` and the MCP keyless line probe for one; a test that
     wants a route patches ``agent_cli_auth`` in the core module itself. The MCP
-    server's per-process probe and overview caches start empty per test.
+    server's probe and overview caches and core's per-process CLI probe start
+    empty per test.
     """
     from repowise.server.mcp_server import _meta
 
     monkeypatch.setattr(
         "repowise.core.providers.llm.subscription.agent_cli_auth", lambda _name: None
     )
-    for name in ("_route_probes", "_routes", "_generate_calls", "_generate_counts"):
+    monkeypatch.setattr("repowise.core.providers.llm.subscription._route_cache", {})
+    for name in ("_route_probes", "_generate_calls", "_generate_counts"):
         monkeypatch.setattr(_meta, name, {})
     monkeypatch.setattr(_meta, "_overview_upgrade_named", set())
 

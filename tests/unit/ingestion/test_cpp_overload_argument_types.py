@@ -118,15 +118,15 @@ class TestLiteralsAndLocals:
         edges = _edges(tmp_path, {"run.cc": run})
         assert _callees(edges, "run.cc::Run") == {"H#1(double)"}
 
-    def test_an_alias_is_not_ranked_against_another_spelling(self, tmp_path: Path) -> None:
-        # ``uint`` may be ``unsigned int`` itself, so neither member is judged better.
+    def test_an_alias_is_ranked_as_the_type_it_stands_for(self, tmp_path: Path) -> None:
+        # Every declaration of ``uint`` spells ``unsigned int``, so it is that type.
         run = (
             "using uint = unsigned int;\n"
             "void G(float a);\nvoid G(unsigned int a);\n"
             "void Run(uint u) { G(u); }\n"
         )
         edges = _edges(tmp_path, {"run.cc": run})
-        assert _callees(edges, "run.cc::Run") == {"G#1(float)"}
+        assert _callees(edges, "run.cc::Run") == {"G#1(unsigned_int)"}
 
 
 _SHAPES = (

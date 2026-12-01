@@ -10,9 +10,8 @@ from repowise.core.pipeline.incremental import include_reach
 
 
 def include_reach_refusal(graph, seed, parsed, scope=()) -> str | None:
-    verdict = include_reach.include_reach_verdict(graph, seed, parsed, scope)
-    assert verdict.refusal is not None or not verdict.widen, verdict
-    return verdict.refusal
+    """Why only a full build will do; a widened patch still counts as kept."""
+    return include_reach.include_reach_verdict(graph, seed, parsed, scope).refusal
 
 
 _BASES_REASON = "a.cpp: a base of its classes can bind or be followed differently"
@@ -20,7 +19,9 @@ _BASES_REASON = "a.cpp: a base of its classes can bind or be followed differentl
 
 def _parsed(*paths: str, language: str = "cpp") -> dict[str, SimpleNamespace]:
     return {
-        p: SimpleNamespace(file_info=SimpleNamespace(language=language), symbols=[], heritage=[])
+        p: SimpleNamespace(
+            file_info=SimpleNamespace(language=language, is_test=False), symbols=[], heritage=[]
+        )
         for p in paths
     }
 
@@ -270,6 +271,13 @@ def test_every_import_target_edge_type_carries_reach() -> None:
         assert reason == "b.h: the files its includes reach changed", edge_type
 
 
+# a.cpp is the only unit of a.h and of the bridge.h it starts to include, so
+# those headers' context moves with it and they are widened too.
+_SOLE = ("a.h", "bridge.h")
+_SCOPE = ("a.cpp",)
+_ONLY_SOLE = include_reach.ReachVerdict(widen=frozenset(_SOLE))
+
+
 def _verdict(graph, seed, parsed, scope=()):
     return include_reach.include_reach_verdict(graph, seed, parsed, scope)
 
@@ -288,9 +296,9 @@ def test_a_file_that_resolved_into_the_unit_is_re_resolved() -> None:
     graph = _graph(after)
     graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
 
-    verdict = _verdict(graph, seed, parsed)
+    verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
 
-    assert verdict == include_reach.ReachVerdict(widen=frozenset({"main.cpp"}))
+    assert verdict == include_reach.ReachVerdict(widen=frozenset({"main.cpp", "bridge.h"}))
 
 
 def test_a_file_already_in_scope_is_not_widened_again() -> None:
@@ -300,7 +308,7 @@ def test_a_file_already_in_scope_is_not_widened_again() -> None:
     graph = _graph(after)
     graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
 
-    verdict = _verdict(graph, _seed(before), parsed, scope=("a.cpp", "main.cpp"))
+    verdict = _verdict(graph, _seed(before), parsed, scope=("a.cpp", "main.cpp", *_SOLE))
 
     assert verdict == include_reach.ReachVerdict()
 
@@ -314,7 +322,7 @@ def test_file_level_edges_into_the_unit_widen_nothing() -> None:
     graph.add_edge("b.cpp", "a.cpp", edge_type="co_changes")
     graph.add_edge("a.h", "a.cpp", edge_type="imports", hint_source="header_source_pair")
 
-    assert _verdict(graph, _seed(before), parsed) == include_reach.ReachVerdict()
+    assert _verdict(graph, _seed(before), parsed, scope=_SCOPE) == _ONLY_SOLE
 
 
 def test_users_come_from_both_the_seed_and_the_patched_graph() -> None:
@@ -326,9 +334,9 @@ def test_users_come_from_both_the_seed_and_the_patched_graph() -> None:
     graph = _graph(after)
     graph.add_edge("new.cpp::run", "a.cpp::make", edge_type="calls")
 
-    verdict = _verdict(graph, seed, parsed)
+    verdict = _verdict(graph, seed, parsed, scope=_SCOPE)
 
-    assert verdict.widen == frozenset({"old.cpp", "new.cpp"})
+    assert verdict.widen == frozenset({"old.cpp", "new.cpp", *_SOLE})
 
 
 def test_a_call_settled_on_another_overload_of_a_unit_definition_is_a_user() -> None:
@@ -341,7 +349,9 @@ def test_a_call_settled_on_another_overload_of_a_unit_definition_is_a_user() -> 
     graph.add_node("b.cpp::make", name="make", parent_name=None)
     graph.add_edge("main.cpp::run", "b.cpp::make", edge_type="calls")
 
-    assert _verdict(graph, _seed(before), parsed).widen == frozenset({"main.cpp"})
+    assert _verdict(graph, _seed(before), parsed, scope=_SCOPE).widen == frozenset(
+        {"main.cpp", *_SOLE}
+    )
 
 
 def test_a_deleted_include_widens_to_the_units_users() -> None:
@@ -351,7 +361,9 @@ def test_a_deleted_include_widens_to_the_units_users() -> None:
     graph = _graph(after)
     graph.add_edge("main.cpp::run", "a.cpp::make", edge_type="calls")
 
-    assert _verdict(graph, _seed(before), parsed).widen == frozenset({"main.cpp"})
+    assert _verdict(graph, _seed(before), parsed, scope=_SCOPE).widen == frozenset(
+        {"main.cpp", "a.h"}
+    )
 
 
 def test_a_dispatch_edge_is_no_user() -> None:
@@ -362,4 +374,73 @@ def test_a_dispatch_edge_is_no_user() -> None:
     graph = _graph(after)
     graph.add_edge("Base.java::Base::run", "a.cpp::Worker::run", edge_type="dispatches_to")
 
-    assert _verdict(graph, _seed(before), parsed) == include_reach.ReachVerdict()
+    assert _verdict(graph, _seed(before), parsed, scope=_SCOPE) == _ONLY_SOLE
+
+
+# A header reads what every translation unit including it reaches.
+
+
+def _fragment_case(
+    *extra: tuple[str, str, str],
+) -> tuple[nx.DiGraph, dict[str, list], dict[str, SimpleNamespace]]:
+    before = [("a.cpp", "a.h", "imports"), ("a.cpp", "frag.inl", "imports"), *extra]
+    after = [*before, ("a.cpp", "bridge.h", "imports")]
+    files = {"a.cpp", "a.h", "frag.inl", "bridge.h"} | {n for e in extra for n in e[:2]}
+    return _graph(after), _seed(before), _parsed(*sorted(files))
+
+
+def test_the_headers_a_moved_unit_alone_includes_are_widened() -> None:
+    graph, seed, parsed = _fragment_case()
+
+    verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
+
+    assert verdict.widen == frozenset({"a.h", "frag.inl", "bridge.h"})
+
+
+def test_a_header_another_unit_includes_without_the_new_file_keeps_its_context() -> None:
+    """The units' shared reach is what moves, and the other unit lacks bridge.h."""
+    graph, seed, parsed = _fragment_case(("b.cpp", "frag.inl", "imports"))
+
+    verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
+
+    assert verdict.widen == frozenset({"a.h", "bridge.h"})
+
+
+def test_a_header_whose_other_unit_already_reached_the_file_is_widened() -> None:
+    graph, seed, parsed = _fragment_case(
+        ("b.cpp", "frag.inl", "imports"), ("b.cpp", "bridge.h", "imports")
+    )
+
+    verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
+
+    # bridge.h reads frag.inl through its own context: both its units reach it.
+    assert verdict.widen == frozenset({"a.h", "frag.inl", "b.cpp", "bridge.h"})
+
+
+def test_a_test_unit_moves_no_context() -> None:
+    before = [("tests/a_test.cpp", "frag.inl", "imports")]
+    after = [*before, ("tests/a_test.cpp", "bridge.h", "imports")]
+    parsed = _parsed("tests/a_test.cpp", "frag.inl", "bridge.h")
+
+    verdict = _verdict(_graph(after), _seed(before), parsed, scope=("tests/a_test.cpp",))
+
+    assert verdict == include_reach.ReachVerdict()
+
+
+def test_the_headers_includers_and_users_are_widened_too() -> None:
+    """Another file reads the header's context for a receiver declared there."""
+    graph, seed, parsed = _fragment_case(("main.cpp", "a.h", "imports"))
+    graph.add_edge("util.cpp::run", "frag.inl::make", edge_type="calls")
+    parsed |= _parsed("util.cpp")
+
+    verdict = _verdict(graph, seed, parsed, scope=("a.cpp",))
+
+    assert verdict.widen == frozenset({"frag.inl", "bridge.h", "util.cpp"})
+
+
+def test_a_header_whose_base_enters_its_context_refuses() -> None:
+    graph, seed, parsed = _fragment_case(("frag.inl::Derived", "bridge.h::Base", "extends"))
+
+    reason = include_reach_refusal(graph, seed, parsed, scope=("a.cpp",))
+
+    assert reason == "frag.inl: a base of its classes can be followed differently"

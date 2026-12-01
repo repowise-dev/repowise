@@ -145,7 +145,8 @@ def test_completion_leads_with_the_hotspot_and_asks_about_it(monkeypatch, tmp_pa
         "Before I change auth/session.py, use Repowise to tell me what depends on it, "
         "who knows it best, and what tends to break with it."
     )
-    assert "Then ask your agent" in out
+    assert "Next" in out and "Ask your agent" not in out  # no agent wired in this run
+    assert "repowise agents add connects your coding agent; then ask it" in out
     assert [c for c, _ in completion.steps] == ["repowise serve"]
     assert completion.steps[0][1].startswith("open the dashboard (keeps running")
     assert "Add a model" not in out

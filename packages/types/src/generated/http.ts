@@ -1186,8 +1186,8 @@ export interface CommitDetailResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1303,8 +1303,8 @@ export interface CommitResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1714,6 +1714,7 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, unknown>;
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
+  outside_production?: Record<string, unknown>;
 }
 
 /**
@@ -3275,6 +3276,7 @@ export interface MeasuredCallee {
   kind: "own" | "repo" | "wait" | "import" | "native" | "library";
   share: number;
   leaf?: MeasuredLeaf | null;
+  called?: boolean | null;
 }
 
 export interface MeasuredChangedIn {
@@ -4258,6 +4260,7 @@ export interface ReachSummary {
   modules: number;
   max_depth: number;
   imported: string[];
+  by_depth?: number[];
 }
 
 /** What the ``fix_first`` scope leaves out of a page's filtered set. */
@@ -4678,15 +4681,14 @@ export interface RiskHistogramBucket {
 }
 
 /**
- * Change-risk report for a live ``base..head`` git range.
+ * Change-risk report for a live ``base..head`` git range, or one commit.
  *
- * Scored on demand from the working tree rather than the indexed commit
- * table, so it works for ranges that haven't been indexed yet (an open PR
- * branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
- * field.
+ * Scored on demand from the checkout rather than the indexed commit table,
+ * so it works for ranges that haven't been indexed yet (an open PR branch).
+ * Mirrors ``repowise risk <base>..<head> --format json`` field for field.
  */
 export interface RiskRangeResponse {
-  base: string;
+  base: string | null;
   head: string;
   fix_history: FixHistoryResponse;
   risk_authority: RiskAuthority;
@@ -4700,6 +4702,10 @@ export interface RiskRangeResponse {
   is_fix: boolean;
   features: ChangeFeaturesResponse;
   drivers: RiskDriverResponse[];
+  baseline_sample_size?: number;
+  exclude_patterns?: string[];
+  history_ref?: string | null;
+  baseline_as_of?: string | null;
 }
 
 export interface RiskScalarSemantics {

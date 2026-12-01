@@ -39,10 +39,12 @@ from .decision_identity import (  # noqa: F401
 )
 from .decision_ingest import bulk_upsert_decisions  # noqa: F401
 from .decision_repairs import (  # noqa: F401
+    note_deleted_decisions,
     purge_proposed_decisions_by_source,
     purge_proposed_decisions_outside_files,
     reconcile_decision_confidence,
     reconcile_source_ranks,
+    take_deleted_decision_vector_ids,
     unretire_auto_superseded,
 )
 from .decision_review_meta import _write_candidate_meta
@@ -604,4 +606,5 @@ async def delete_decision(session: AsyncSession, decision_id: str) -> bool:
         return False
     await session.delete(rec)
     await session.flush()
+    note_deleted_decisions(session, [decision_id])
     return True

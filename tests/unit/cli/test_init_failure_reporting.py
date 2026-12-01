@@ -609,11 +609,11 @@ def test_run_repo_generation_uses_exact_job_id_when_provided(tmp_path, monkeypat
 
 
 class TestInitClosingKeylessNote:
-    """A keyless index closes with its search note, never a model line.
+    """A keyless index closes on its one next step, never a model line or a search hint.
 
-    The model offer moved to the setup steps (``repowise next`` and the
-    dashboard), so the closing panel no longer names ``repowise generate``.
-    The search note must not depend on editor setup.
+    The model offer is the onboarding step once an agent has called the index,
+    so a first init does not name ``repowise generate``. The Search row says
+    full-text only; the reindex hint is left to ``repowise status``.
     """
 
     def _output(self, monkeypatch, *, setup, pages, state=None, terminal=False) -> str:
@@ -664,8 +664,8 @@ class TestInitClosingKeylessNote:
         # At a terminal: off one, editor setup off is a server run (below).
         out = self._output(monkeypatch, setup=setup, pages=[_page("file_page:a")], terminal=True)
         assert "repowise generate" not in out
-        assert "Semantic search is off: repowise reindex turns it on" in out
-        assert "--embedder ..." not in out
+        assert "full-text only" in out
+        assert "Semantic search is off" not in out
 
     def test_a_server_run_drops_the_reindex_hint(self, monkeypatch):
         setup = SimpleNamespace(editor_setup_disabled=True)

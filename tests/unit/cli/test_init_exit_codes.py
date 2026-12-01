@@ -141,6 +141,27 @@ def test_no_gaps_returns_and_any_gap_exits_degraded():
     with pytest.raises(SystemExit) as exc:
         exit_on_gaps(gaps)
     assert exc.value.code == EXIT_DEGRADED
+    assert exc.value.status == "degraded"
+
+
+def test_each_gap_reports_a_fixed_kind():
+    from repowise.cli.commands.init_cmd._exit import COST_UNCONFIRMED_BUILT, gap_kind
+    from repowise.cli.platform import telemetry
+    from repowise.cli.providers import embed_failure_message
+
+    pages_gap = run_gaps(failed_page_ids=["module_page:a"], embed_error=None)[0]
+    assert gap_kind(pages_gap) == "pages_failed"
+    assert gap_kind(embed_failure_message("openai", 3)) == "embed_failed"
+    assert gap_kind(f"api: {COST_UNCONFIRMED_BUILT}") == "cost_unconfirmed"
+    assert gap_kind("api: documentation not written (failed to generate)") == "docs_failed"
+    assert gap_kind("2 warning(s) while indexing (see above)") == "index_warnings"
+    assert gap_kind("1 repo(s) failed to index (api)") == "repos_failed"
+    assert gap_kind("something new") == "other"
+
+    telemetry.drain_command_outcome()
+    with pytest.raises(SystemExit):
+        exit_on_gaps(["2 warning(s) while indexing (see above)", COST_UNCONFIRMED_BUILT])
+    assert telemetry.drain_command_outcome() == {"gap_kinds": "cost_unconfirmed,index_warnings"}
 
 
 def test_a_first_interrupt_stops_at_the_next_step_start_but_lets_a_checkpoint_run():

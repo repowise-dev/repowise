@@ -236,7 +236,8 @@ def test_a_class_local_to_a_member_body_lends_no_constructor(tmp_path: Path) -> 
         '#include "t.h"\nT Copy(const T& x) { return T(x); }\nT Make() { return T(); }\n'
     )
     graph = _build(tmp_path)
-    assert _callees_of(graph, "use.cc::Copy") == set()
+    # A copy of a T runs T's implicit copy constructor, which the class names.
+    assert _callees_of(graph, "use.cc::Copy") == {"t.h::T"}
     assert _callee_lines(graph, "use.cc::Make") == {("method", 8)}
 
 

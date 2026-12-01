@@ -33,7 +33,7 @@ Every event, whatever its type, carries the same anonymous envelope:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `event` | `command_run` / `mcp_tool_call` / `view_opened` | Event type |
+| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` | Event type |
 | `anon_id` | `194639…d48a` | Random per-install id (see below) |
 | `session_id` | `e2ecb2…1158` | Random per-process id, groups one run |
 | `cli_version` | `0.62.0` | Version adoption |
@@ -58,16 +58,24 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` | Success, failure, a mis-invocation (bad/unknown flag), or user-cancelled (Ctrl-C) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
+| `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
 `failure_reason` codes include `store_open_failed`, `db_url_unreachable` and
 `workspace_default_failed` for `mcp`, and `no_index`, `no_sync_base`,
 `no_provider_configured` and `embed_failed` for `update`. An `mcp` run also
 reports `served_no_index` (`true` when it serves a directory with no index),
 and an `update` that defers to one already running reports `outcome: deferred`.
+
+`init` exiting 2 reports `gap_kinds`, the fixed labels of what it left undone
+(`pages_failed`, `embed_failed`, `cost_unconfirmed`, `docs_failed`,
+`index_warnings`, `repos_failed`, `other`). A `distill` whose wrapped command
+exits non-zero reports `status: ok` with `child_exit_nonzero: true`. Any
+command whose output reader closed early (`repowise status | head`) reports
+`status: ok` with `pipe_closed: true`.
 
 `coverage add` reports how the ingest ended as `outcome`. Coverage was stored
 for `ingested` and `partial` (a fragment kept with `--allow-partial`). Nothing
@@ -177,6 +185,17 @@ page path, or anything shown on the page**:
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
 
+### `update_notice_shown` - once per newer release shown
+
+Emitted when the MCP server names a newer release to the agent, or when the web
+UI shows its upgrade banner, so we can tell whether the notice leads to
+upgrades. The CLI reports the same thing as `update_notice_shown` on
+`command_run`.
+
+| Field | Example | Purpose |
+|---|---|---|
+| `properties.surface` | `mcp` / `web` | Where the notice was shown |
+
 ## What is **never** collected
 
 - Source code or file contents
@@ -233,7 +252,7 @@ Any one of these disables all telemetry:
 ```bash
 repowise telemetry disable        # persisted to ~/.repowise/platform.json
 export REPOWISE_TELEMETRY_DISABLED=1
-export DO_NOT_TRACK=1             # the cross-tool standard (https://consoledonottrack.com)
+export DO_NOT_TRACK=1             # the cross-tool standard (https://consoledonottrack.com); also skips the PyPI release check
 export REPOWISE_OFFLINE=1         # also skips the PyPI release check and agent-CLI login probes
 ```
 

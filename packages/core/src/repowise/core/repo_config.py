@@ -99,6 +99,30 @@ def get_repowise_dir(repo_path: Path | str) -> Path:
     return Path(repo_path) / ".repowise"
 
 
+def user_config_dir() -> Path:
+    """The user-level ``~/.repowise``: machine-wide config and caches (not created)."""
+    return Path.home() / ".repowise"
+
+
+def is_user_config_dir(path: Path | str) -> bool:
+    """Whether *path* is :func:`user_config_dir`, which is never a repository index."""
+    from repowise.core.git_head import same_path
+
+    return same_path(path, user_config_dir())
+
+
+def has_repo_index(repo_path: Path | str) -> bool:
+    """Whether *repo_path* holds its own ``.repowise/`` index directory.
+
+    The home folder's ``.repowise/`` is :func:`user_config_dir`, so a server
+    started in home, or a walk up that reaches it, finds no index there. A
+    repository rooted at home itself would share that directory, so it has
+    no index of its own.
+    """
+    index_dir = get_repowise_dir(repo_path)
+    return index_dir.is_dir() and not is_user_config_dir(index_dir)
+
+
 def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
     """Load ``.repowise/config.yaml`` or return an empty dict if absent."""
     config_path = get_repowise_dir(repo_path) / CONFIG_FILENAME
@@ -361,6 +385,13 @@ def config_dependency_fingerprints(
     }
     grouped["other"] = {key: config[key] for key in sorted(config) if key not in known}
 
+    # The stored commit rows are scored without the ``.riskignore`` paths, so an
+    # edit to it re-walks the commit window. Added only when it has patterns, so
+    # a repository without one keeps the bucket hash it had.
+    riskignore = _riskignore_for_fingerprint(repo_path)
+    if riskignore:
+        grouped["git_history"] = {**grouped["git_history"], ".riskignore": list(riskignore)}
+
     rules_path = get_repowise_dir(repo_path) / "health-rules.json"
     grouped["health"] = {
         "config": grouped["health"],
@@ -375,6 +406,18 @@ def config_dependency_fingerprints(
         ).hexdigest()
         for name, value in grouped.items()
     }
+
+
+def _riskignore_for_fingerprint(repo_path: Path | str) -> tuple[str, ...]:
+    """The repository's ``.riskignore`` patterns; none when git cannot say where the root is."""
+    import subprocess
+
+    from repowise.core.analysis.change_risk.service import user_riskignore_patterns
+
+    try:
+        return user_riskignore_patterns(str(repo_path))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ()
 
 
 def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[str] | None:

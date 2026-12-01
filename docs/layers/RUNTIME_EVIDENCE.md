@@ -401,7 +401,7 @@ migration.
 | `cpuprofile` | `node --cpu-prof`, as `setup` prints, or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
 | `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
 | `jfr` | `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
-| `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads), jfrconv, or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
+| `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
 
 - **Clock.** A profile needs `cpu` or `wall`. pyinstrument, cProfile and `.cpuprofile`
@@ -665,7 +665,7 @@ they are joined.
 
 | Kind | Entry fields |
 |---|---|
-| `profile` | location (`function` `<module>` with no `line` is the file's import time); `self` (what the function costs, waits excluded) and `total` (inclusive) in `unit` (one required); `self_samples`, `total_samples`; `calls` from deterministic tracers only; optional `inside` (up to 3 of `{name, kind, share}`, each with an optional `leaf` of the same shape) and `drivers` (up to 3 of `{function, share}`, plus `path` and `line` for a repo caller), shares of `total` |
+| `profile` | location (`function` `<module>` with no `line` is the file's import time); `self` (what the function costs, waits excluded) and `total` (inclusive) in `unit` (one required); `self_samples`, `total_samples`; `calls` from deterministic tracers only; optional `inside` (up to 3 of `{name, kind, share}`, each with an optional `leaf` of the same shape; a `<module>` entry's `library` item may carry `called: false`) and `drivers` (up to 3 of `{function, share}`, plus `path` and `line` for a repo caller), shares of `total` |
 | `benchmark` | `name` (one per run, parameters included); optional location; `unit`, `lower_is_better`, `median`, `mean`, `min`, `max`, `stddev`, `rounds`, `iterations`, `allocs_per_op`, `bytes_per_op` (one value required) |
 | `test_timing` | `id` (`path::qualname`); optional location; `duration_s` and `outcome` (`passed`, `failed`, `skipped`, `error`; one required); optional `classname` (a dotted name, placed on its file at ingest, when there is no `path`) and `first_in_class` |
 | `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location, or no `site` and the statement's `query` text, which joins to the one function the statement sites name (else the entry is skipped as `ambiguous_statement` or `no_statement_site`); `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
@@ -714,7 +714,7 @@ is counted there as `unplaced`.
 - **Two signals.** The line must fall in an indexed function, and a second
   signal from the frame must agree: the qualified name for Python, the start
   line for Go, the start line and column for JavaScript, the name in any case
-  for Object Pascal.
+  for Object Pascal, the demangled name and class for C and C++.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
   `unsupported_language`, `bad_line`, `dirty`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
@@ -730,9 +730,25 @@ is counted there as `unplaced`.
   the outermost one, with the libraries and standard-library modules they load
   named by package in `inside` (`sqlalchemy`, `json`). A module a function
   imports starts its own row, driven by that function; a library a function
-  imports stays that function's cost. The row takes no next step: whether the
-  run needed the import is not in the profile. Go package `init`, the
-  CommonJS wrapper and Pascal blocks have no row yet; their self time is reported under
+  imports stays that function's cost. An installed library's item
+  (`site-packages`; never the standard library) of an imported module (not
+  the entry script) carries `called: false` when no sample of the run entered
+  that package from code: the run paid to load it and never ran it. The row's
+  next step says to import that library inside the functions that call it,
+  only when it is the row's heaviest item, holds at least a quarter of the
+  import, every production call site the index proved is in a function or
+  method body, and every production file importing it at its top level holds
+  one of those functions. A package called at import time (a module-level
+  logger, a decorator, a class body, a default value), read by an importer
+  outside its functions (`Client = dep.Client`, `__all__`, a bare
+  decorator), reached from import-time code through a repo function
+  (`setup()` at the top level), imported by a file that never calls it, or
+  with no proven call site stays silent. So does one whose calling function
+  ran in the same run (a C extension's call has no frame of the package's),
+  or whose run was cut by the row cap, a standard-library module whatever the
+  document says, and every other import row. A call too short to take a sample reads as
+  never run. Fix first lists an import row only when it has that step. Go
+  package `init`, the CommonJS wrapper and Pascal blocks have no row yet; their self time is reported under
   `self_unattributed` as `module_body`, never dropped. An import row measured
   at another commit than the indexed one reads stale, as a module's top level
   has no stored body to compare.
@@ -773,8 +789,13 @@ is counted there as `unplaced`.
   write, a database write per request, or `runtime.cgocall` time with no
   database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
-  driver; a static finding on the function itself becomes the `why` when its
-  boundary agrees with the callee. In Python, a value built as a `setdefault`
+  driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
+  function itself over model rows and the measured database time matches its
+  access kind (a forward foreign key read for `select_related`, a related
+  manager frame for `prefetch_related`): the step then names
+  that eager load; a lone foreign key read with no such loop stays silent. A
+  static finding on the function itself becomes the `why` when its boundary
+  agrees with the callee. In Python, a value built as a `setdefault`
   default (`d.setdefault(key, Tracker())` builds one on every call, even when
   the key is there) gets "build it only when the key is missing" when that
   build holds at least half of the function's time, or, on the constructor's
@@ -967,8 +988,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   indexed file its package and class name spell; a .NET frame on the one
   indexed `.cs` file whose namespaces and types spell its type). What does not join is counted by reason, and a value that was not
   measured is unknown, never zero.
-- A profile joins to code for Python, Go, JavaScript, Java, Kotlin, Rust, Object Pascal
-  and C# frames.
+- A profile joins to code for Python, Go, JavaScript, Java, Kotlin, Rust, Object Pascal,
+  C# and C/C++ frames.
   A JVM frame joins by its line to the method holding it, with the method name
   and class checked; without a line, by name only when one method fits.
   Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
@@ -981,6 +1002,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   type checked for a method or trait impl; closures and async bodies charge
   the function around them, and code an attribute macro such as
   `#[instrument]` writes joins the function the attribute sits on.
+  A C or C++ frame (pprof with DWARF lines) joins by its line and demangled
+  name, with the class checked for a method; template instantiations share
+  their template's one symbol, a lambda or a local class's method charges the
+  function around it, and a frame on line 0 (optimised code) is placed by its
+  function's declaration line. A C++ frame that names no file (collapsed
+  stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
+  Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
+  `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
+  indexed definition with its name and class, then checked the same way.
+  The index keeps no namespaces, so a frame is placed only under a
+  namespace the run shows is the repo's (two indexed classes' methods sit in
+  it, or it is nested in one): `std::sort` never lands on the repo's own
+  `sort`. Overloads, one name defined twice (a vendored copy included), a
+  name without a `::` scope, and a repository that also indexes Rust, Ruby
+  or PHP leave the frame outside the checkout. C and C++ rows take no next step
+  yet: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame
   writes. Lambdas, local functions and async or iterator state machines

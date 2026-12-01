@@ -102,6 +102,10 @@ indexes, editor files, MCP server, hooks.
 
 Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes, contracts, package deps), workspace CLAUDE.md.
 
+**The finish panel** gives the result (a keyless run reads `N pages built from code, not written by a model`), one
+**Next** step (the one `repowise next` opens on: connect your agent, then documentation a model writes, priced first
+by `repowise generate --dry-run`, then `repowise next`) and one **Also** line for `repowise serve`.
+
 **Model, content and scope**
 
 | Flag | What it does | Default |
@@ -126,7 +130,7 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 | `--skip-tests` | No docs for test files. | off |
 | `--skip-infra` | No docs for infra (Dockerfiles, Makefiles, Terraform). | off |
 | `--include-submodules` | Include git submodules. | excluded |
-| `--coverage-report` | LCOV, Cobertura, Clover, JaCoCo, Go coverprofile, DelphiCodeCoverage XML, Salesforce Apex JSON. Repeatable. Feeds code health only; every code file is documented regardless. | auto-discovered |
+| `--coverage-report` | LCOV, Cobertura, Clover, repowise JSON, JaCoCo, Go coverprofile, DelphiCodeCoverage XML, Salesforce Apex JSON. Repeatable. Feeds code health only; every code file is documented regardless. | auto-discovered |
 | `--commit-limit` | Newest commits read for file history and co-change. Above the commit count reads the full history. Saved. | `5000` |
 | `--follow-renames` | Track renames via `git log --follow` (slower, more accurate). Saved. | off |
 | `--resume` | Continue a previous run; see notes. | off |
@@ -140,7 +144,7 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 |------|--------------|---------|
 | `--no-claude-md` | Skip `CLAUDE.md`; saves `editor_files.claude_md: false`. | generated |
 | `--agents` / `--no-agents` | Managed Codex `AGENTS.md`. Persists. | config, else on |
-| `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | prompt if Codex CLI is logged in |
+| `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | off; the plan screen's `e` checklist offers it when Codex is installed |
 | `--distill-hook` / `--no-distill-hook` | Distill hooks (Claude Code PreToolUse) compacting what the agent sees; notes, [DISTILL.md](../agent/DISTILL.md). | on; interactive prompt (default Yes) |
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook; see notes. | on |
 | `--editor-setup` / `--no-editor-setup` | Editor wiring; see notes. | on |
@@ -174,6 +178,8 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 - **Workspace.** `--distill-hook` and `--hook` apply to every selected repo.
 - **`--editor-setup`.** Machine-wide: Claude Code (`~/.claude.json`) and Claude Desktop MCP entry, Claude Code
   PostToolUse/SessionStart hooks (`~/.claude/settings.json`). Repo: `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`.
+  - Repo-shared MCP entries use the bare `repowise` when it is on PATH, else the absolute path of the running install (also when only an activated virtualenv puts it on PATH).
+  - The finish panel names as connected only the agents found on this machine; with none, it says so and gives `repowise agents add --target=<id> --yes`.
 - **`--no-editor-setup`.** Writes only `.repowise/` (scratch checkouts, throwaway venvs, worktrees, CI); skips the post-commit hook (git hooks dir) and `--distill-hook` offer (user-level hook).
   - One `repowise` MCP key per config, so a second `init` repoints it; `repowise agents print-config <agent>` prints config for manual setup.
   - `--no-distill-hook`, `--no-claude-md`, `--no-agents` still save to repo config: they mean "never".
@@ -184,12 +190,14 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
   - Adds a `.gitignore` line, so use `--no-save-key` for `--no-editor-setup`'s nothing-in-the-repo guarantee.
 - **`--yes`.** Model docs only with a configured provider (key in env or `.repowise/.env`), else from code; logged-in
   Claude Code, Codex or OpenCode needs `--provider`; `--no-prose` guarantees no model calls.
-  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); connects detected agents; adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
-  - Installs the post-commit hook, not distill. With `--no-prose`, replaces model-written docs unasked.
+  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); writes Claude Code and VS Code config (Codex with `--codex`, other agents with `repowise agents add`); adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
+  - Installs the post-commit hook and the distill rewrite hook, each printing its undo. With `--no-prose`, replaces model-written docs unasked.
 - **`--repos`.** Alias, directory name, or relative path (for duplicates). First listed is a new workspace's primary; existing ones keep theirs. Unknown names stop the run, listing options.
 
 **Plan screen.** TTY runs without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` show scan, ETA, plan,
-and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults. Keys:
+and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults; a later `[Y/n]` question that reads
+EOF takes the shown default. `Connect` lists the agents Enter writes; detected agents it leaves out (Codex without `--codex`,
+Cursor and the rest) are listed under `Also installed` with their `repowise agents add` command. Keys:
 
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files, off).
@@ -207,7 +215,7 @@ and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then de
 
 - `0` ready; `130` interrupted (`repowise init --resume`); other non-zero: failure.
 - `2`: gaps, all saved; the last line names the gap and fix (e.g. docs from code as the cost prompt needed a terminal: re-run with `--yes`). Also usage errors, before running.
-- Real-embedder vector-write failure (e.g. broken LanceDB): pages and full-text kept, index scope gets `search.semantic:
+- Real-embedder vector-write failure (e.g. an unreadable vector store): pages and full-text kept, index scope gets `search.semantic:
   unavailable`, exit `2` names the fix (reinstall, `repowise reindex`). Keyless `mock` never fails so.
 - Workspace `init` exits `2` after saving every repo, naming those with gaps. `update` exits `1` on a failed embed.
 
@@ -221,7 +229,9 @@ and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then de
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`).
+  `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
+  long-running commands).
 
 </details>
 
@@ -431,7 +441,7 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else API-only. UI sources, in precedence:
 
-1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer.
+1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer. Each npm step prints a line, then the time the build took.
 2. **Cached download** at `~/.repowise/web/`, keyed by CLI version in `.version`.
 3. **Fresh download** of `repowise-web.tar.gz` from the matching GitHub release.
 
@@ -640,9 +650,23 @@ repowise next --horizon quarter --all
 | `--all` | Up to 20 rows instead of 5. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--format` | `table` or `json` (whole stored view). Hidden alias `--json`. | `table` |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. | |
+| `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
+| `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
+- Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
+  one has called the index, or, when `init` already connected one, restart it and ask it about the repo; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
+  for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
+  shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
+  **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass):
+  sync, docs with a model (a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code),
+  coverage, runtime evidence, settings, then decisions and plugin sources. The decisions row counts as done once
+  `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
+  more records or a new setting appear.
+  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
+  `impact`, `command`; `null` once past it).
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
@@ -781,7 +805,7 @@ repowise risk main..HEAD -x 'tests/' -x '*.spec.ts'
 repowise risk --fail-above-percentile 95 --format github
 ```
 
-**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change. `base...head`: from the merge-base, excluding commits landed on `base`.
+**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change; once `base` has moved past the fork it is read as `base...head`, with a note on stderr, in every command that takes a REVSPEC. `base...head`: from the merge-base, excluding commits landed on `base`.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
@@ -977,7 +1001,7 @@ coverage gradient, function/ownership/churn/change-entropy organizational risk, 
 | `--counts` | `everything` or `code_shape` (drops the git-derived half, which rises as a file is worked on: is the code itself improving?). | `everything` |
 | `--refactoring-targets` | Stored queue: per file, graph-aware plans (Extract Class / Helper / Method, Move Method, Split File) as ordered steps, Break Cycle advisory; MCP and web UI order. Needs `repowise init`; [REFACTORING.md](../layers/REFACTORING.md). | off |
 | `--recompute` | Analyze the working tree in-process (slow on large repos; needed without an index); see notes. | off |
-| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`. | |
+| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`, `clone_coverage` (files the index's clone state holds and left unread, by code origin, when it scored clones against the index). | |
 | `--against <rev>` | With `--score`: before, after, change, nloc-weighted average at `<rev>`. | |
 | `--generate-code <selector>` | Patch for one `path::symbol` target; the only LLM flag (needs a provider). | |
 | `--plan <id>` | Stored plan as an agent prompt; JSON: recipe (preconditions, steps, postconditions). Reads the index. | |
@@ -2483,7 +2507,7 @@ Support matrix: [Agent integrations](../agent/INTEGRATIONS.md).
 
 ### `repowise reindex [PATH]`
 
-Re-embed all wiki pages; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record.
+Re-embed all wiki pages into `.repowise/vectors`; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record. It is also the fix when a vector store from an earlier version cannot be converted (conversion itself runs on first use and makes no calls).
 
 ```bash
 repowise reindex --embedder gemini --batch-size 50
@@ -2496,7 +2520,9 @@ repowise reindex --embedder gemini --batch-size 50
 
 ### `repowise doctor [PATH]`
 
-Health-check the setup.
+Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
+sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
+(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1; a `warn` does not.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2541,12 +2567,22 @@ repowise doctor --workspace --repair
   `.repowise/wiki.db` is free pages (left by deletes; SQLite reuses them but never shrinks the file). It warns with
   the one-line `VACUUM` to run as its fix. Doctor never runs it: a VACUUM rewrites the whole file, needs free disk the
   size of the file, and blocks every other writer, so close MCP sessions, `serve` and any update first.
-- **Vector store** fails when `.repowise/lancedb` won't open, naming the error. An open store with no indexable pages
+- **Vector store** fails when `.repowise/vectors` won't open, naming the error. A `.repowise/lancedb` folder left from an
+  earlier version is reported once its vectors are converted; `--repair` removes it. An open store with no indexable pages
   reports all missing; `--repair` won't re-embed it with a paid embedder, it prints the count and points to `repowise
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,
   `python -m pip install -U repowise`), the `repowise` on `PATH` and the launching command. Never updates, never fails
-  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**.
+  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**. Warns when `repowise` is not on `PATH`,
+  with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
+  virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
+  rewrite-hook and hook-script rows give the same fix.
+- **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
+  can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
+  is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
+  missing path in a repo file). The command is looked up on doctor's own `PATH`, which can differ from
+  the one a GUI editor sees. Disabled and remote entries, relative paths and host variables such as
+  `${workspaceFolder}` are not judged. Nothing is launched.
 - **Distill:** validates `distill:` (unknown keys, bad permission values, unknown filters, non-positive store sizing);
   shows omission store size vs cap and whether the rewrite hook is installed (absence passes).
 

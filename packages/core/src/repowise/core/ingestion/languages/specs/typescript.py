@@ -72,6 +72,9 @@ SPEC = LanguageSpec(
         {"class_declaration", "abstract_class_declaration", "interface_declaration"}
     ),
     entry_point_patterns=("index.ts", "main.ts", "app.ts", "server.ts"),
+    # A bundler's ``entry.ts``: flagged (dead-code exempt) but ranked neutral,
+    # since it is as often a module defining ``class Entry`` as a front door.
+    entry_flag_stems=("entry",),
     manifest_files=("package.json",),
     lock_files=NODE_LOCK_FILES,
     generated_suffixes=("_pb.ts",),

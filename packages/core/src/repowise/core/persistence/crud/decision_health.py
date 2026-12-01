@@ -16,8 +16,9 @@ from repowise.core.analysis.decisions.lifecycle import (
 )
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS, stored_origin
+from repowise.core.code_origin import unscored_origin
 
-from ..models import DecisionRecord, GitMetadata, HealthFileMetric
+from ..models import DecisionRecord, GitMetadata, HealthFileMetric, Repository
 from .decision_staleness import is_stale
 
 
@@ -173,14 +174,25 @@ _PATH_CHUNK = 500
 def _with_origin(stmt: Select[Any]) -> Select[Any]:
     """*stmt* over git rows, plus each file's stored origin columns (outer-joined)."""
     h = HealthFileMetric
-    return stmt.add_columns(h.code_origin, h.is_test).outerjoin(
+    return stmt.add_columns(h.file_path, h.code_origin, h.is_test).outerjoin(
         h, and_(h.repository_id == GitMetadata.repository_id, h.file_path == GitMetadata.file_path)
     )
 
 
-def _shown(code_origin: Any, is_test: Any) -> bool:
-    """A hotspot the Code Health list shows by default: its origin is not held."""
-    return stored_origin(code_origin, is_test) not in MAP_HELD_ORIGINS
+async def _repo_root(session: AsyncSession, repository_id: str) -> str | None:
+    repo = await session.get(Repository, repository_id)
+    return getattr(repo, "local_path", None)
+
+
+def _shown(path: str, row: tuple[Any, Any, Any], root: str | None) -> bool:
+    """A hotspot the Code Health list shows by default: its origin is not held.
+
+    *row* is ``_with_origin``'s columns. A file health stored no row for is
+    judged from its path and head (:func:`unscored_origin`).
+    """
+    health_path, code_origin, is_test = row
+    origin = stored_origin(code_origin, is_test) if health_path else unscored_origin(path, root)
+    return origin not in MAP_HELD_ORIGINS
 
 
 async def decision_hotspot_files(
@@ -203,6 +215,7 @@ async def decision_hotspot_files(
     }
     wanted = sorted({f for files in named.values() for f in files})
     hot: set[str] = set()
+    root = await _repo_root(session, repository_id)
     for start in range(0, len(wanted), _PATH_CHUNK):
         result = await session.execute(
             _with_origin(select(GitMetadata.file_path)).where(
@@ -211,7 +224,7 @@ async def decision_hotspot_files(
                 GitMetadata.file_path.in_(wanted[start : start + _PATH_CHUNK]),
             )
         )
-        hot.update(path for path, origin, is_test in result.all() if _shown(origin, is_test))
+        hot.update(path for path, *row in result.all() if _shown(path, row, root))
     out: dict[str, list[str]] = {}
     for decision_id, files in named.items():
         hits = [f for f in files if f in hot]
@@ -243,10 +256,11 @@ async def _ungoverned_hotspots(
             GitMetadata.is_hotspot == True,  # noqa: E712
         )
     )
+    root = await _repo_root(session, repository_id)
     hotspot_rows = {
         path: (score, churn)
-        for path, score, churn, origin, is_test in hotspot_result.all()
-        if _shown(origin, is_test)
+        for path, score, churn, *row in hotspot_result.all()
+        if _shown(path, row, root)
     }
 
     def _hotspot_rank(file_path: str) -> tuple[bool, float, float, str]:

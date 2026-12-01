@@ -118,6 +118,9 @@ class RevisionAnalysis:
     #: Where clones came from: "index" (partners outside *sources* counted),
     #: "analyzed_files" (only among *sources*), None when duplication was off.
     clone_source: str | None = None
+    #: With ``clone_source`` "index": how much of the repo the index's clone
+    #: state holds (``complete`` false when its window budget cut it short).
+    clone_coverage: dict[str, Any] | None = None
 
     def findings_for(self, paths: set[str]) -> list[HealthFindingData]:
         return [f for f in self.findings if f.file_path in paths]
@@ -183,6 +186,7 @@ class RevisionHealthAnalyzer:
         result.symbols = {pf.file_info.path: pf.symbols for pf in parsed}
         result.metrics = {m.file_path: m for m in report.metrics}
         result.clone_source = analyzer.clone_source
+        result.clone_coverage = analyzer.clone_coverage
         return result
 
     # -- internals ----------------------------------------------------------

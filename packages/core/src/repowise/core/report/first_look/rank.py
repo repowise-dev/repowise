@@ -15,14 +15,16 @@ from collections.abc import Iterable, Sequence
 
 from repowise.core.analysis.actions.model import RULE_RANK, fingerprint
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
+from repowise.core.analysis.security.paths import is_provider_key
 
 from .model import BASES, SECTIONS, SEVERITIES, Item, PromptRef, SectionBlock, item_id, locations
 
 #: Rules one fix covers, by family. A section's items in one family merge into
 #: one item, whose id is the family's (no path, no line), so it holds while
-#: files join or leave the group.
+#: files join or leave the group. A provider key format and a keyword match
+#: never share one: the first is rotated, the second checked first.
 RULE_FAMILIES: dict[str, str] = {
-    **dict.fromkeys(SECRET_KINDS, "credentials"),
+    **{k: "provider_keys" if is_provider_key(k) else "credentials" for k in SECRET_KINDS},
     PUBLIC_ENV_KIND: "public_env_secrets",
 }
 
