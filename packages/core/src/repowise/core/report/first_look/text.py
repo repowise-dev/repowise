@@ -22,6 +22,7 @@ from typing import Any
 from repowise.core.analysis.actions.rules._text import code, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
+from repowise.core.analysis.security.paths import is_provider_key
 
 from .model import FirstLookReport, Item, SectionBlock
 
@@ -41,6 +42,11 @@ TITLES: dict[str, str] = {
 }
 
 _ROTATE = "Deleting the line is not enough: it stays in git history. Rotate {it} with its provider first."
+_CHECK = (
+    "Check whether {it} is a private credential first: a public app key is shipped on "
+    "purpose. Rotate a private one with its provider, since deleting the line leaves it "
+    "in git history."
+)
 
 
 def _num(value: Any) -> str:
@@ -75,6 +81,17 @@ def _secret(item: Item) -> str:
     rules = item.rules or (item.rule,)
     label = SECRET_KINDS.get(item.rule, "credential") if len(rules) == 1 else "hard-coded credential"
     count = int(f.get("locations") or len(item.locations) or 1)
+    if not any(is_provider_key(r) for r in rules):
+        # A keyword match: a public app key reads the same, so check before rotating.
+        if count == 1:
+            return (
+                f"Check whether the {label} (value redacted) is a private credential; if it "
+                "is, rotate it and read it from an environment variable."
+            )
+        return (
+            f"Check whether the {_num(count)} {label}s (values redacted) are private "
+            "credentials; rotate any that are and read them from environment variables."
+        )
     if count == 1:
         return (
             f"Rotate the {label} (value redacted), then read it from an environment variable."
@@ -293,12 +310,15 @@ def _security_intro(block: SectionBlock) -> str:
         return "No live secrets in tracked files." + also
     kinds = {r for i in block.items for r in (i.rules or (i.rule,))}
     if len(kinds) == 1 and next(iter(kinds)) in SECRET_KINDS:
-        held = f"a {SECRET_KINDS[next(iter(kinds))]}"
+        label = SECRET_KINDS[next(iter(kinds))]
+        held = f"{'an' if label[0] in 'AEIOU' else 'a'} {label}"
     else:
         held = "a credential"
     files = len(_secret_files(block))
     verb = "holds" if files == 1 else "hold"
-    rotate = _ROTATE.format(it="it" if files == 1 else "each one")
+    # One keyword match in the block and the intro checks first; each item says its own step.
+    step = _ROTATE if all(is_provider_key(k) for k in kinds) else _CHECK
+    rotate = step.format(it="it" if files == 1 else "each one")
     return f"{plural(files, 'tracked file')} {verb} {held}. {rotate}{also}"
 
 

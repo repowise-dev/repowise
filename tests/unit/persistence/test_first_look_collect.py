@@ -136,13 +136,13 @@ async def test_every_section_reads_the_rows_next_reads(async_session) -> None:
     assert report.stamp.generator == "template"
     assert report.unavailable == {}
 
-    # One fix (rotate, read from the environment) covers both files: one item.
+    # One fix (check it is private, then rotate) covers both files: one item.
     (secret,) = sections["security"]
     assert [loc.path for loc in secret.locations] == ["scripts/tool.py", "src/settings.py"]
     assert secret.id == item_id("security", "credentials", "")
     assert secret.rules == ("hardcoded_password",)
     assert secret.title_facts["files"] == 2
-    assert secret.severity == "act_now"
+    assert secret.severity == "plan"
     assert [m.store for m in secret.members] == ["action", "action"]
     assert report.item(report.top[0]).section == "security"
 

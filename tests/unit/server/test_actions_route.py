@@ -24,7 +24,7 @@ async def _seed_secret(session_factory, repo_id: str) -> None:
             SecurityFinding(
                 repository_id=repo_id,
                 file_path="src/settings.py",
-                kind="hardcoded_secret",
+                kind="stripe_key",
                 severity="high",
                 snippet='TOKEN = "sk_live_123"',
                 line_number=4,
