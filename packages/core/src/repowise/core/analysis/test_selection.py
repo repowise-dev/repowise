@@ -67,6 +67,7 @@ a pipeline must branch on the run-all flag rather than rely on the sentinel.
 from __future__ import annotations
 
 import functools
+import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -259,8 +260,7 @@ class TestSelectionConfig:
         unknown = sorted(set(block) - {"full_run_on", "always_run"})
         if unknown:
             raise ValueError(
-                f"tests.{unknown[0]} is not a setting; use tests.full_run_on or "
-                "tests.always_run."
+                f"tests.{unknown[0]} is not a setting; use tests.full_run_on or tests.always_run."
             )
         return cls(
             full_run_on=_string_list(block, "full_run_on"),
@@ -440,12 +440,12 @@ def _named_in(
             continue
         written = mentions(text, name) if exact and any(exact(f) for f in same) else []
         docs = [f for f in same if _filed_doc(f)]
-        local = mentions(_URL.sub("", text), name) if docs else []
+        local = mentions(_URL.sub("", text), name) if docs and test_code else []
         for f in same:
             if f == path:
                 continue
             if f in docs:
-                if _names_doc(text, local, f, test_code):
+                if _names_doc(text, local, f) if test_code else _reaches_doc(text, path, f):
                     out.append(f)
             elif not (exact and exact(f)) or any_may_mean(written, f):
                 out.append(f)
@@ -457,31 +457,50 @@ _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s'\"`<>()]*", re.IGNORECASE)
 
 
 def _filed_doc(path: str) -> bool:
-    """Documentation below the root (``docs/**``), named only by its path."""
+    """Documentation below the root (``docs/**``), named only by its path.
+
+    Test code names it per :func:`_names_doc`, production code per
+    :func:`_reaches_doc`.
+    """
     return "/" in path and is_documentation(path)
 
 
-def _names_doc(text: str, written: list[str | None], doc: str, test_code: bool) -> bool:
-    """Whether *text* names *doc* by a path that can mean it, not by its name alone.
+# A path written relative to the file holding it: ``"../docs/guide.md"``.
+_SOURCE_RELATIVE = re.compile(r"(?<![\w./-])\.\.?/[\w./-]+")
+
+
+def _reaches_doc(text: str, path: str, doc: str) -> bool:
+    """Whether production code *text* at *path* names *doc* by a path relative to itself.
+
+    Only such a path is this checkout's file for certain
+    (``include_str!("../docs/guide.md")``). A root-relative
+    ``"docs/README.md"`` is as often the analysed or served repository's
+    file, and the tests reaching such a reader are most of the suite. Ceiling:
+    code reading its own repository's doc by a root-relative path at run time
+    runs no test for the doc; a test naming the doc does.
+    """
+    base = posixpath.dirname(path)
+    return any(
+        posixpath.normpath(posixpath.join(base, m.group())) == doc
+        for m in _SOURCE_RELATIVE.finditer(_URL.sub("", text))
+    )
+
+
+def _names_doc(text: str, written: list[str | None], doc: str) -> bool:
+    """Whether test code *text* names *doc* by a path that can mean it, not by its name alone.
 
     *written* are the mentions outside URLs. A doc's name is shared with the
-    files a scanner or a fixture tree names (``"README.md"``,
-    ``"index.md"``), so a bare name is another file. A test may build the
-    path from parts (``ROOT / "docs" / "README.md"``), so in test code a bare
-    name counts when each directory of *doc* is also written as a path part.
-    Ceiling: production code building a doc's path from parts is not seen.
+    files a fixture tree names (``"README.md"``, ``"index.md"``), so a bare
+    name is another file, unless each directory of *doc* is also written as a
+    path part (``ROOT / "docs" / "README.md"``).
     """
     from .namer_paths import any_may_mean
 
     if any_may_mean([w for w in written if w is not None], doc):
         return True
-    return (
-        test_code
-        and None in written
-        and all(
-            re.search(rf"[\"'/]{re.escape(part)}[\"'/]", text, re.IGNORECASE)
-            for part in PurePosixPath(doc).parent.parts
-        )
+    return None in written and all(
+        re.search(rf"[\"'/]{re.escape(part)}[\"'/]", text, re.IGNORECASE)
+        for part in PurePosixPath(doc).parent.parts
     )
 
 

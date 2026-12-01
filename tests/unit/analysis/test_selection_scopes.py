@@ -185,6 +185,18 @@ def test_prose_no_code_names_and_no_package_holds_needs_no_tests() -> None:
     assert _scopes(["web/notes.md"])["web/notes.md"].basis == "owner-package"
 
 
+def test_site_mdx_and_a_migration_no_code_names_need_no_tests() -> None:
+    skipped = ["content/docs/cli/health.mdx", "migrations/001_initial_schema.sql"]
+    sel = _select(skipped)
+    assert not sel.run_all
+    assert sel.skipped_files == tuple(sorted(skipped))
+    # A migration beside code (a runner embedding its directory) and one a
+    # file names keep their rules.
+    assert _select(["src/migrations/001_init.sql"]).run_all
+    named = _scopes(["migrations/002.sql"], {"migrations/002.sql": ["src/other.py"]})
+    assert named["migrations/002.sql"].namers == ("src/other.py",)
+
+
 def test_a_query_file_runs_the_tests_of_the_spec_naming_it() -> None:
     query = "src/pkg/queries/python.scm"
     scope = _scopes([query], {query: ["src/pkg/specs/python.py"]})[query]
@@ -247,6 +259,7 @@ def test_a_doc_under_docs_is_named_by_its_path_not_its_name() -> None:
         # A scanner's "README.md" is the analysed repository's, not this doc.
         ("src/scan.py", 'WELL_KNOWN = ("README.md", "CHANGELOG.md")\n'),
         ("src/digest.py", 'DOCS = ("docs/README.md",)\n'),
+        ("src/rel.py", 'GUIDE = "../docs/README.md"\n'),
         # A link to a hosted copy reads no file.
         ("src/link.ts", 'const HREF = "https://github.com/o/r/blob/main/docs/README.md"\n'),
         # A fixture tree's README is another file.
@@ -255,10 +268,13 @@ def test_a_doc_under_docs_is_named_by_its_path_not_its_name() -> None:
         ("tests/test_guide.py", 'read("docs/README.md")\n'),
     ]
     assert file_namers(["docs/README.md", "README.md"], sources) == {
-        "docs/README.md": ["src/digest.py", "tests/test_docs.py", "tests/test_guide.py"],
+        # The digest reads the analysed repository's docs/README.md; only
+        # tests, and code writing a path relative to itself, name this one.
+        "docs/README.md": ["src/rel.py", "tests/test_docs.py", "tests/test_guide.py"],
         "README.md": [
             "src/digest.py",
             "src/link.ts",
+            "src/rel.py",
             "src/scan.py",
             "tests/test_docs.py",
             "tests/test_guide.py",
@@ -278,7 +294,9 @@ def test_a_mention_in_a_comment_or_docstring_names_nothing() -> None:
         ("src/lib.rs", '#![doc = include_str!("../docs/support.md")]\n'),
     ]
     assert file_namers(["docs/support.md", "q/rules.scm"], sources) == {
-        "docs/support.md": ["src/lib.rs", "src/read.ts"],
+        # A root-relative read may be another repository's file; the include
+        # relative to its own file is this one.
+        "docs/support.md": ["src/lib.rs"],
         "q/rules.scm": ["src/glob.ts", "src/spec.py"],
     }
 
@@ -326,7 +344,10 @@ def test_a_namer_no_test_reaches_runs_everything() -> None:
 
 def test_a_changed_package_init_runs_the_tests_that_import_the_package_itself() -> None:
     """``import pkg`` reaches only ``__init__.py``; its rows come from the change's own walk."""
-    tiers = _tiers(("src/pkg/__init__.py", "tests/test_imports_pkg.py"), ("src/pkg/core.py", "tests/test_core.py"))
+    tiers = _tiers(
+        ("src/pkg/__init__.py", "tests/test_imports_pkg.py"),
+        ("src/pkg/core.py", "tests/test_core.py"),
+    )
     sel = _select(["src/pkg/__init__.py"], tiers)
     assert not sel.run_all, sel.reasons
     assert sel.test_files == ("tests/test_imports_pkg.py", "tests/test_core.py")
@@ -374,7 +395,7 @@ def _namer_checkout(tmp_path):
         "web/src/app.ts": "import pkg from '../package.json'\n",
         "web/src/app.test.ts": "readFileSync('package.json')\n",
         "tools/build.py": "print('web/package.json', 'README.md')\n",
-        "tools/data.py": "open('docs/data.md')\n",
+        "tools/data.py": "open('../docs/data.md')\n",
         "tools/upper.py": "open('WEB/PACKAGE.JSON')\n",
         "docs/a.md": "# a\n",
         "docs/data.md": "# data\n",

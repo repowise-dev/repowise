@@ -74,6 +74,13 @@ _HTML_ANCHOR_RE = re.compile(
     re.I,
 )
 
+# A heading attribute block, ``### Format Strings {#format-strings}``
+# (VitePress, VuePress, markdown-it-attrs, kramdown, Pandoc, Hugo). The ``#id``
+# is the anchor those renderers give the heading; GitHub renders the braces as
+# text. Both readings are registered, so the id resolves wherever it is written
+# and the slug of the text before it still resolves on GitHub.
+_HEADING_ATTRS_RE = re.compile(r"\s*\{[^{}]*?#([^\s{}]+)[^{}]*\}\s*$")
+
 
 @dataclass
 class Resolution:
@@ -181,7 +188,10 @@ class RepoIndex:
         )
 
     def doc_anchors(self, rel: str) -> frozenset[str]:
-        """Every anchor *rel* declares: heading slugs plus explicit HTML ids.
+        """Every anchor *rel* declares: heading slugs plus explicit ids.
+
+        Slugged by the renderer that publishes *rel*; ``{#id}`` heading
+        attributes and HTML ``id``/``name`` attributes count as declared ids.
 
         Read through :func:`~.extractor.prose_lines`, the same filter the
         extraction side uses. Scanning the raw text instead made the two halves
@@ -203,13 +213,22 @@ class RepoIndex:
         # heading (``## Usage 1`` already took ``usage-1``) skips to the next
         # free number rather than registering a slug GitHub never renders.
         occurrences: dict[str, int] = {}
+        slug = self.renderers.slugger(rel)
+
+        def heading(text: str) -> None:
+            attrs = _HEADING_ATTRS_RE.search(text)
+            if attrs:
+                found.add(attrs.group(1).lower())
+                text = text[: attrs.start()]
+            found.add(_unique_slug(slug(text), occurrences))
+
         previous = ""
         for _lineno, line in prose_lines(self._doc_text.get(rel, "")):
             m = _HEADING_RE.match(line)
             if m:
-                found.add(_unique_slug(github_slug(m.group(1)), occurrences))
+                heading(m.group(1))
             elif previous.strip() and _SETEXT_UNDERLINE_RE.match(line):
-                found.add(_unique_slug(github_slug(previous), occurrences))
+                heading(previous)
             for groups in _HTML_ANCHOR_RE.findall(line):
                 value = next((g for g in groups if g), "")
                 found.add(value.strip().lower())
@@ -464,7 +483,8 @@ def _resolve_anchor(idx: RepoIndex, ref: DocReference) -> Resolution:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unresolved")
     if target not in idx._doc_text:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unread")
-    if github_slug(frag) in idx.doc_anchors(target):
+    anchors = idx.doc_anchors(target)
+    if github_slug(frag) in anchors or frag.lower() in anchors:
         return Resolution(ref, DriftVerdict.RESOLVED, "heading", resolved_target=target)
     return Resolution(ref, DriftVerdict.MISSING, "no-heading", "anchor_no_heading")
 
