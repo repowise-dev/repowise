@@ -506,3 +506,45 @@ async def test_scoped_token_cannot_read_other_repo_omission_ref(located_ws):
         assert "error" in res
     finally:
         auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_allows_bare_symbol_in_sole_non_default_allowed_repo(located_ws):
+    """A principal scoped to a single non-default repo still resolves bare symbols in it."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        (route,) = await route_targets(["only_fe"])
+        assert route.repo == "frontend"
+        assert route.routed
+
+        (denied_route,) = await route_targets(["backend_probe"])
+        assert denied_route.repo is None
+        assert "outside" in (denied_route.refusal or "")
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_cannot_read_default_repo_omission_ref(located_ws):
+    """When the default repo is outside scope, get_symbol must not read its omission store."""
+    from repowise.core.distill.store import OmissionStore, default_store_path
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server import get_symbol
+
+    backend_store = OmissionStore(default_store_path(located_ws.workspace_root / "backend"))
+    ref = backend_store.put(
+        "secret backend payload", source="mcp:get_context", original_tokens=9, kept_tokens=1
+    )
+    backend_store.close()
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        res = await get_symbol(f"repowise#{ref}")
+        assert res.get("content") != "secret backend payload"
+        assert "error" in res
+    finally:
+        auth.current_principal.reset(reset)

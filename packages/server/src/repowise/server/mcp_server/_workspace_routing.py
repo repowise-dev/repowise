@@ -137,7 +137,7 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
     default = registry.get_default_alias()
     routes = [_route_one(t, roots, visible_roots, default, paths_only, allowed) for t in targets]
     names = [r.target for r in routes if r.name]
-    if names and len(visible_roots) > 1:
+    if names and (len(visible_roots) > 1 or (visible_roots and default not in visible_roots)):
         owners = await _symbol_owners(names, visible_roots, default)
         routes = [_route_name(r, owners, visible_roots, default) if r.name else r for r in routes]
     if allowed is not None:
@@ -330,6 +330,17 @@ async def run_grouped(
     response = {"targets": cards, **merged}
     hint_misses(response, routes)
     return federation.annotate(response)
+
+
+def default_repo_in_scope() -> bool:
+    """True when no repo scope restriction blocks the default workspace repo."""
+    registry = _state._registry
+    if registry is None:
+        return True
+    allowed = _allowed_aliases()
+    if allowed is None:
+        return True
+    return registry.get_default_alias() in allowed
 
 
 def other_repo_roots() -> list[tuple[str, Path]]:
