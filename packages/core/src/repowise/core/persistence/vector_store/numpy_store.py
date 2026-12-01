@@ -1485,6 +1485,22 @@ class NumpyVectorStore(VectorStore):
         """
         return await asyncio.to_thread(self._reset_sync)
 
+    async def reclaim(self) -> None:
+        """Delete segment files no manifest names, under the writer lock.
+
+        For ``reindex`` before it writes: a write killed before its first commit
+        leaves segments with no manifest, which only a later successful write
+        would sweep. Checked under the lock, so a manifest another writer
+        publishes meanwhile keeps its segments.
+        """
+        if self._dir.is_dir():
+            await asyncio.to_thread(self._reclaim_sync)
+
+    def _reclaim_sync(self) -> None:
+        with _writer_lock(self._dir):
+            manifest = self._read_manifest_strict() or _empty_manifest(generation=0)
+            self._sweep_after_commit({str(s["name"]) for s in manifest["segments"]})
+
     def _reset_sync(self) -> list[Path]:
         # The refresh lock is held throughout (taken before the writer lock,
         # the order a converting refresh uses), so this instance cannot map the
