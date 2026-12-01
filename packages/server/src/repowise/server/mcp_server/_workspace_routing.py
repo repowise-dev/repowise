@@ -52,6 +52,39 @@ _TARGET_KINDS = frozenset({"component", "change", "module", "package"})
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 
 
+_DENIED_REPO_MSG = "Repository is outside this credential's scope."
+
+
+def _allowed_aliases() -> set[str] | None:
+    """Aliases the current principal may read, or None when no repo gate applies."""
+    from repowise.server.auth import (
+        Action,
+        authorize_repo,
+        checks_repo_access,
+        current_principal,
+        get_authorizer,
+    )
+
+    principal = current_principal.get()
+    registry = _state._registry
+    if principal is None or registry is None:
+        return None
+    authorizer = get_authorizer()
+    if not checks_repo_access(principal, authorizer):
+        return None
+    repo_id_fn = getattr(registry, "repo_id", None)
+    return {
+        alias
+        for alias in registry.get_all_aliases()
+        if authorize_repo(
+            principal,
+            (repo_id_fn(alias) if callable(repo_id_fn) else None, alias),
+            Action.READ,
+            authorizer,
+        )
+    }
+
+
 @dataclass(frozen=True)
 class Route:
     """Where one caller target is served."""
@@ -63,9 +96,12 @@ class Route:
     candidates: tuple[str, ...] = ()  # set when several repos have the path or name
     missed: bool = False  # no repo has the path; served by the default repo
     name: bool = False  # a bare symbol name, still to be looked up
+    denial: str | None = None  # set when target resolves outside caller's scope
 
     @property
     def refusal(self) -> str | None:
+        if self.denial is not None:
+            return self.denial
         if self.repo is not None or not self.candidates:
             return None
         listed = ", ".join(self.candidates)
@@ -82,9 +118,7 @@ class Route:
         return entry
 
 
-async def route_targets(
-    targets: Sequence[str], *, paths_only: bool = False
-) -> list[Route] | None:
+async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> list[Route] | None:
     """One :class:`Route` per target, or None outside workspace mode.
 
     ``paths_only`` reads every target without a path shape as a path anyway
@@ -94,12 +128,25 @@ async def route_targets(
     if registry is None:
         return None
     roots = _repo_roots()
+    allowed = _allowed_aliases()
+    visible_roots = (
+        {alias: root for alias, root in roots.items() if alias in allowed}
+        if allowed is not None
+        else roots
+    )
     default = registry.get_default_alias()
-    routes = [_route_one(t, roots, default, paths_only) for t in targets]
+    routes = [_route_one(t, roots, visible_roots, default, paths_only, allowed) for t in targets]
     names = [r.target for r in routes if r.name]
-    if names and len(roots) > 1:
-        owners = await _symbol_owners(names, roots, default)
-        routes = [_route_name(r, owners, roots, default) if r.name else r for r in routes]
+    if names and len(visible_roots) > 1:
+        owners = await _symbol_owners(names, visible_roots, default)
+        routes = [_route_name(r, owners, visible_roots, default) if r.name else r for r in routes]
+    if allowed is not None:
+        routes = [
+            Route(r.target, r.local, None, denial=_DENIED_REPO_MSG)
+            if r.repo is not None and r.repo not in allowed
+            else r
+            for r in routes
+        ]
     return routes
 
 
@@ -157,6 +204,14 @@ def settle_missing(routes: list[Route], changed: Collection[str]) -> list[Route]
     default = registry.get_default_alias()
     repos = {r.repo for r in routes if r.repo is not None and not r.missed}
     home = next(iter(repos)) if len(repos) == 1 else default
+    allowed = _allowed_aliases()
+    if allowed is not None and home not in allowed:
+        return [
+            replace(r, repo=None, missed=False, denial=_DENIED_REPO_MSG)
+            if r.missed and r.target in changed
+            else r
+            for r in routes
+        ]
     return [
         replace(r, repo=home, routed=home != default, missed=False)
         if r.missed and r.target in changed
@@ -189,6 +244,9 @@ def _miss_hint(target: str) -> str:
     if Path(target).is_absolute() or PureWindowsPath(target).drive:
         return _MISS_HINT
     aliases = registry.get_all_aliases()
+    allowed = _allowed_aliases()
+    if allowed is not None:
+        aliases = [a for a in aliases if a in allowed]
     if head.casefold() in {alias.casefold() for alias in aliases}:
         return _MISS_HINT
     return f"Unknown repository alias '{head}'. Available aliases: {', '.join(aliases)}."
@@ -202,8 +260,10 @@ def hint_misses(response: dict[str, Any], routes: list[Route]) -> None:
     cards = response.get("targets")
     if isinstance(cards, dict):
         for key, card in cards.items():
-            if key in missed and isinstance(card, dict) and (
-                card.get("error") or card.get("unresolved_reason")
+            if (
+                key in missed
+                and isinstance(card, dict)
+                and (card.get("error") or card.get("unresolved_reason"))
             ):
                 card["hint"] = missed[key]
     for item in response.get("unresolved") or ():
@@ -278,7 +338,12 @@ def other_repo_roots() -> list[tuple[str, Path]]:
     if registry is None:
         return []
     default = registry.get_default_alias()
-    return [(alias, root) for alias, root in _repo_roots().items() if alias != default]
+    allowed = _allowed_aliases()
+    return [
+        (alias, root)
+        for alias, root in _repo_roots().items()
+        if alias != default and (allowed is None or alias in allowed)
+    ]
 
 
 # -- internals ---------------------------------------------------------------
@@ -292,11 +357,20 @@ def _repo_roots() -> dict[str, Path]:
     return {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
 
 
-def _route_one(target: str, roots: dict[str, Path], default: str, paths_only: bool) -> Route:
+def _route_one(
+    target: str,
+    roots: dict[str, Path],
+    visible_roots: dict[str, Path],
+    default: str,
+    paths_only: bool,
+    allowed: set[str] | None,
+) -> Route:
     if target.partition(":")[0].casefold() in _TARGET_KINDS:
         return Route(target, target, default)
     alias, local = _split_prefix(target, roots)
     if alias is not None:
+        if allowed is not None and alias not in allowed:
+            return Route(target, local, None, denial=_DENIED_REPO_MSG)
         return Route(target, local, alias, routed=True)
     file_part = _LINE_SUFFIX_RE.sub("", target.split("::", 1)[0])
     if not file_part or file_part.startswith("repowise#"):
@@ -305,10 +379,12 @@ def _route_one(target: str, roots: dict[str, Path], default: str, paths_only: bo
         return Route(target, target, default, name=bool(_IDENTIFIER_RE.fullmatch(target)))
 
     if Path(file_part).is_absolute():
-        return _route_absolute(target, file_part, roots, default)
-    if _exists(roots.get(default), file_part):
+        return _route_absolute(target, file_part, roots, default, allowed)
+    if _exists(visible_roots.get(default), file_part):
         return Route(target, target, default)
-    owners = tuple(a for a, root in roots.items() if a != default and _exists(root, file_part))
+    owners = tuple(
+        a for a, root in visible_roots.items() if a != default and _exists(root, file_part)
+    )
     if len(owners) == 1:
         return Route(target, target, owners[0], routed=True)
     if len(owners) > 1:
@@ -386,13 +462,22 @@ def _owners_from_store(
     return owners
 
 
-def _route_absolute(target: str, file_part: str, roots: dict[str, Path], default: str) -> Route:
+def _route_absolute(
+    target: str,
+    file_part: str,
+    roots: dict[str, Path],
+    default: str,
+    allowed: set[str] | None,
+) -> Route:
     """An absolute path belongs to the repo whose checkout contains it."""
     path = Path(os.path.normpath(file_part))
     # Deepest root first: a nested repo owns its own files.
     for alias, root in sorted(roots.items(), key=lambda kv: -len(kv[1].parts)):
         if not _contains(root, path):
             continue
+        if allowed is not None and alias not in allowed:
+            local = path.relative_to(root).as_posix() + target[len(file_part) :]
+            return Route(target, local, None, denial=_DENIED_REPO_MSG)
         if alias == default:
             return Route(target, target, default)
         local = path.relative_to(root).as_posix() + target[len(file_part) :]
