@@ -35,7 +35,7 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 
-**Your first `update` does the rest once, on its own.** It re-scores health (analyzer 46 to 47, performance model 4 to 5, Fix first 3 to 4), refreshes the parse cache (parser schema 14 to 15), walks git history once to recompute ownership (git history 5 to 6), rescans security (scanner 7 to 8), rebuilds the graph once to record calls into third-party packages, and re-extracts contracts and routes (contracts 17 to 18). That first update took 21 s, 44 s and 102 s on repositories of 265, 567 and 2,997 files. Database migrations 0141 to 0156 apply automatically. Nothing needs re-indexing: the store format is unchanged.
+**Your first `update` does the rest once, on its own.** It re-scores health (analyzer 46 to 47, performance model 4 to 5, Fix first 3 to 4), refreshes the parse cache (parser schema 14 to 15), walks git history once to recompute ownership (git history 5 to 6), rescans security (scanner 7 to 8), rebuilds the graph once to record calls into third-party packages, and re-extracts contracts and routes (contracts 17 to 18). That first update took 21 s, 44 s and 102 s on repositories of 265, 567 and 2,997 files; a long git history adds to it. Database migrations 0141 to 0156 apply automatically. Nothing needs re-indexing: the store format is unchanged.
 
 **What you may notice:**
 
