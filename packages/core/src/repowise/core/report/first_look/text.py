@@ -515,26 +515,28 @@ def _start_with(item: Item) -> str:
     return f"Start with {name}, {why}." if why else f"Start with {name}."
 
 
-def _risk_line(report: FirstLookReport) -> str:
-    """Where the risk sits: live secrets first, else the measured defect line.
+def _need(n: int) -> str:
+    return "needs" if n == 1 else "need"
 
-    A provider key format is rotated; a keyword match is checked first, as its
-    section says, so the two are counted apart.
-    """
+
+def _secret_risk(report: FirstLookReport) -> str:
+    """The security half of the risk line. A provider key format is rotated; a
+    keyword match is checked first, as its section says, so the two are
+    counted apart."""
     security = next((b for b in report.sections if b.key == "security"), None)
-    items = security.items if security else ()
-    keys = sum(max(i.locations_total, 1) for i in items if _is_provider_item(i))
-    matches = sum(max(i.locations_total, 1) for i in items if not _is_provider_item(i))
-    if keys:
-        need = "needs" if keys == 1 else "need"
-        line = f"{plural(keys, 'live secret')} in tracked files {need} rotating first"
-        if matches:
-            verb = "needs" if matches == 1 else "need"
-            line += f", and {plural(matches, 'hard-coded credential')} {verb} checking"
-        return line + "."
-    if matches:
-        need = "needs" if matches == 1 else "need"
-        return f"{plural(matches, 'hard-coded credential')} in tracked files {need} checking first."
+    counts = {True: 0, False: 0}
+    for i in security.items if security else ():
+        counts[_is_provider_item(i)] += max(i.locations_total, 1)
+    keys, matches = counts[True], counts[False]
+    check = f"{plural(matches, 'hard-coded credential')}"
+    if not keys:
+        return f"{check} in tracked files {_need(matches)} checking first." if matches else ""
+    line = f"{plural(keys, 'live secret')} in tracked files {_need(keys)} rotating first"
+    return line + (f", and {check} {_need(matches)} checking." if matches else ".")
+
+
+def _defect_risk(report: FirstLookReport) -> str:
+    """The measured defect half of the risk line."""
     for fact in report.repo.get("headline_facts") or ():
         if fact.get("id") == "defect_accuracy" and fact.get("k"):
             hits, k = int(fact["hits"]), int(fact["k"])
@@ -544,6 +546,11 @@ def _risk_line(report: FirstLookReport) -> str:
                 f"needed a bug fix in the last {_months(fact.get('window_days'))}."
             )
     return ""
+
+
+def _risk_line(report: FirstLookReport) -> str:
+    """Where the risk sits: secrets first, else the measured defect line."""
+    return _secret_risk(report) or _defect_risk(report)
 
 
 def _summary(report: FirstLookReport) -> str:
