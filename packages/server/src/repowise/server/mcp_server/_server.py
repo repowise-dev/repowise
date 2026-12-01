@@ -39,6 +39,7 @@ from repowise.core.providers.embedding.base import (
 from repowise.core.providers.embedding.caching import CachingEmbedder
 from repowise.core.providers.embedding.registry import install_spec
 from repowise.core.registry.instructions import server_instructions
+from repowise.core.repo_config import has_repo_index, is_user_config_dir
 from repowise.server import __version__
 from repowise.server.mcp_server import _code_drift, _state
 from repowise.server.mcp_server._checkout import close_own_index_contexts
@@ -397,13 +398,14 @@ async def _open_single_repo_store(
             db_path = get_repo_db_path(_state._repo_path)
             repowise_dir = db_path.parent
             store_location = str(repowise_dir)
-            if not repowise_dir.exists():
+            if not repowise_dir.exists() or is_user_config_dir(repowise_dir):
                 # An unindexed directory, often just wherever a globally
                 # installed plugin was launched. Exiting here made the host
                 # respawn the server in a loop and the agent never saw why.
                 # Serve an empty in-memory store instead, so every tool returns
                 # the "no index, run repowise init" notice, without leaving a
-                # stray .repowise/ on disk (#3163).
+                # stray .repowise/ on disk (#3163). The user config dir, met
+                # when the server starts in home, is no index either.
                 _log.warning(
                     "No %s in %s; run 'repowise init'", repowise_dir.name, repowise_dir.parent
                 )
@@ -985,7 +987,7 @@ def _has_index(repo_path: str | None, *, workspace: bool) -> bool | None:
     # An unreadable member does not hide an indexed one after it.
     unknown = False
     for path in paths:
-        found = _store_has_repository(get_repo_db_path(path))
+        found = has_repo_index(path) and _store_has_repository(get_repo_db_path(path))
         if found:
             return True
         unknown = unknown or found is None

@@ -40,6 +40,7 @@ from repowise.core.index_scope import (
     load_index_scope,
     upgrade_line,
 )
+from repowise.core.repo_config import has_repo_index
 from repowise.server.mcp_server import _checkout, _code_drift
 from repowise.server.mcp_server._rounding import round_float
 
@@ -121,7 +122,7 @@ def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | No
         and getattr(repository, "id", None) == _state._served_repo_id
     ):
         root = Path(served)
-        if (root / ".repowise").is_dir() and (root / ".git").exists():
+        if has_repo_index(root) and (root / ".git").exists():
             return str(root)
     # Ceiling: a workspace server keeps each repo's stored path; giving it
     # the same override needs the registry to record each store's one row.

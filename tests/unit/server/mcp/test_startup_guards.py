@@ -70,6 +70,29 @@ async def test_a_store_that_cannot_open_is_served_with_the_path_and_the_fix(
 
 
 @pytest.mark.asyncio
+async def test_a_server_started_in_home_serves_no_index_and_writes_nothing_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/.repowise`` is the user config dir, even when a stray wiki.db sits in it."""
+    home = tmp_path / "home"
+    config_dir = home / ".repowise"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("provider: none\n")
+    (config_dir / "wiki.db").write_bytes(b"")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _single_repo(monkeypatch, home)
+    before = sorted(p.name for p in config_dir.rglob("*"))
+
+    async with _server._lifespan(_server.mcp):
+        result = await _tool_answer()
+        assert _state._serving_no_index is True
+
+    assert "no repowise index" in result["error"].lower()
+    assert sorted(p.name for p in config_dir.rglob("*")) == before
+    assert _server._has_index(str(home), workspace=False) is False
+
+
+@pytest.mark.asyncio
 async def test_a_store_served_as_unavailable_does_not_outlive_its_lifespan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

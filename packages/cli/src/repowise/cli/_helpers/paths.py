@@ -24,14 +24,19 @@ def resolve_repo_path(path: str | None) -> Path:
 
 
 def find_repowise_repo_root(start: Path | None = None) -> Path | None:
-    """Walk upward from *start* looking for a repo with ``.repowise``."""
+    """Walk upward from *start* looking for a repo with ``.repowise``.
+
+    Stops at home, and never takes the user config dir for an index
+    (:func:`repowise.core.repo_config.has_repo_index`).
+    """
+    from repowise.core.repo_config import has_repo_index
 
     current = (start or Path.cwd()).resolve()
     home = Path.home().resolve()
     for candidate in (current, *current.parents):
         if _same_path(candidate, home):
             return None
-        if (candidate / REPOWISE_DIR).is_dir():
+        if has_repo_index(candidate):
             return candidate
     return None
 
@@ -98,7 +103,9 @@ def user_global_dir() -> Path:
     PyPI update-check cache, and the last-seen release marker. Distinct from a
     repo's local ``.repowise/`` store.
     """
-    d = Path.home() / REPOWISE_DIR
+    from repowise.core.repo_config import user_config_dir
+
+    d = user_config_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
 

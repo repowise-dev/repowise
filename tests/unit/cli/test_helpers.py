@@ -28,6 +28,7 @@ from repowise.cli.helpers import (
     validate_provider_config,
     warn,
 )
+from repowise.core.repo_config import has_repo_index
 
 # ---------------------------------------------------------------------------
 # run_async
@@ -155,6 +156,27 @@ class TestFindRepowiseRepoRoot:
         (root / "vendor" / "dep" / ".git").mkdir()
 
         assert find_repowise_repo_root(nested) == root.resolve()
+
+    def test_never_resolves_the_user_config_dir(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".repowise").mkdir(parents=True)
+        (home / "projects" / "notes").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        assert find_repowise_repo_root(home / "projects" / "notes") is None
+        assert find_repowise_repo_root(home) is None
+        assert not has_repo_index(home)
+
+    def test_a_repo_under_home_still_resolves(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".repowise").mkdir(parents=True)
+        repo = home / "code" / "app"
+        (repo / ".repowise").mkdir(parents=True)
+        (repo / "src").mkdir()
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        assert find_repowise_repo_root(repo / "src") == repo.resolve()
+        assert has_repo_index(repo)
 
 
 # ---------------------------------------------------------------------------
