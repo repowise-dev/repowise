@@ -121,7 +121,7 @@ def _note(s: Setting, r: Resolved) -> str:
 def _ollama_dimension_warning(root: Path) -> str | None:
     """Flag an effective override above a known model's limit."""
     from repowise.core.providers.embedding.ollama import (
-        DEFAULT_OLLAMA_EMBEDDING_MODEL,
+        _DEFAULT_MODEL,
         known_model_dimensions,
     )
     from repowise.core.providers.embedding.resolve import (
@@ -135,7 +135,7 @@ def _ollama_dimension_warning(root: Path) -> str | None:
     if override is None or resolve_reindex_embedder(root)[0] != "ollama":
         return None
     var, width = override
-    model = embedding_model_for("ollama", root) or DEFAULT_OLLAMA_EMBEDDING_MODEL
+    model = embedding_model_for("ollama", root) or _DEFAULT_MODEL
     limit = known_model_dimensions(model)
     if limit is None or width <= limit:
         return None

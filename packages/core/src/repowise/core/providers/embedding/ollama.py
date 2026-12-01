@@ -16,7 +16,7 @@ import httpx
 from repowise.core.providers.embedding.base import resolve_embedding_timeout
 
 _DEFAULT_BASE_URL = "http://localhost:11434"
-DEFAULT_OLLAMA_EMBEDDING_MODEL = "embeddinggemma"
+_DEFAULT_MODEL = "embeddinggemma"
 _DEFAULT_TIMEOUT = 30.0
 # Extra seconds per input character when no timeout is configured. A CPU-only
 # Ollama measured ~0.8 ms/char on a full 16-page chunk (171.6s for ~210k chars),
@@ -127,7 +127,7 @@ class OllamaEmbedder:
             model
             or os.environ.get("OLLAMA_EMBEDDING_MODEL")
             or os.environ.get("REPOWISE_EMBEDDING_MODEL")
-            or DEFAULT_OLLAMA_EMBEDDING_MODEL
+            or _DEFAULT_MODEL
         )
         self._base_url = _normalize_base_url(
             base_url or os.environ.get("OLLAMA_BASE_URL") or _DEFAULT_BASE_URL
