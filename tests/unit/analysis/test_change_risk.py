@@ -242,6 +242,17 @@ def test_init_files_at_the_root_do_not_hide_a_package_s_change(git_repo: Path) -
     assert working_tree_is_dirty(str(git_repo / "pkg"))
 
 
+def test_a_line_ending_only_change_does_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """status lists a file autocrlf normalises back to HEAD; git diff does not."""
+    _git(["config", "core.autocrlf", "true"], git_repo)
+    _commit(git_repo, {"a.py": "x = 1\ny = 2\n"}, "feat: a")
+    # Mixed endings: status keeps listing the file, the content is HEAD's.
+    (git_repo / "a.py").write_bytes(b"x = 1\r\ny = 2\n")
+    assert not working_tree_is_dirty(str(git_repo))
+    (git_repo / "a.py").write_bytes(b"x = 1\r\ny = 3\n")
+    assert working_tree_is_dirty(str(git_repo))
+
+
 def test_extract_commit_features_counts_diffusion(git_repo: Path) -> None:
     _commit(
         git_repo,

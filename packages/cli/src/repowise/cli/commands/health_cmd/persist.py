@@ -123,6 +123,17 @@ def _read_beside_score(repo_path: object, read: Any, empty: Any) -> Any:
         return empty
 
 
+def _load_agent_hidden_count(repo_path: object) -> int:
+    """Open measured hotspots with no next step (``crud.agent_hidden``): counted
+    here, left out of ``get_health``; 0 when the store cannot answer."""
+    from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
+
+    async def _read(session: Any, repo_id: str) -> int:
+        return len(await measured_hotspot_ids(session, repo_id, without_step=True))
+
+    return _read_beside_score(repo_path, _read, 0)
+
+
 def _load_short_history(repo_path: object) -> set[str]:
     """Files whose recorded history is too thin to count; empty when the store cannot answer."""
     from repowise.core.persistence.crud import get_short_history_paths

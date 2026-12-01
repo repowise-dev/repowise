@@ -254,10 +254,13 @@ def _render_footer(
 
     from repowise.core.analysis.actions.rules._text import plural
 
-    total = h.get("total", len(h["actions"])) - (lead in h["actions"])
-    if total > len(shown):
+    # The setup row that leads is in the header's count and on screen, so both
+    # numbers carry it: the footer counts the list the header counts.
+    listed = len(shown) + (lead in h["actions"])
+    total = h.get("total", len(h["actions"]))
+    if total > listed:
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."
-        console.print(f"[dim]Showing {len(shown)} of {total}.{more}[/dim]")
+        console.print(f"[dim]Showing {listed} of {total}.{more}[/dim]")
     if h.get("hidden"):
         console.print(f"[dim]{plural(h['hidden'], 'action')} dismissed, snoozed or done.[/dim]")
     if _offers_setup_prompt(view, [lead, *shown] if lead is not None else shown):

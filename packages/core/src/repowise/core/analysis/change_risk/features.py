@@ -30,6 +30,7 @@ from ..git_cli import (  # noqa: F401
     _git,
     generated_worktree_paths,
     path_filter,
+    run_git,
     split_revspec,
 )
 
@@ -244,17 +245,31 @@ def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
     # real git error with its own revspec in the message.
     # The exclude pathspec is relative to repo_path, so a package's .repowise/
     # inside a larger git repo is the one left out.
-    status = _git(["status", "--porcelain", "--", ":(exclude).repowise"], repo_path, check=False)
-    if not status.strip():
+    if not _holds_changes(repo_path, (":(exclude).repowise",)):
         return None
     generated = generated_worktree_paths(repo_path)
     ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated]
     if not ours:
         return generated
-    status = _git(
-        ["status", "--porcelain", "--", ":(exclude).repowise", *ours], repo_path, check=False
-    )
-    return generated if status.strip() else None
+    return generated if _holds_changes(repo_path, (":(exclude).repowise", *ours)) else None
+
+
+def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
+    """Whether *pathspecs* hold a change the uncommitted-change score would read.
+
+    ``git status`` alone is not the answer: it lists a file whose only
+    difference is line endings ``core.autocrlf`` normalises away, which
+    ``git diff HEAD`` (what the score reads) shows as no change at all. Status
+    stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
+    """
+    status = _git(["status", "--porcelain", "--", *pathspecs], repo_path, check=False)
+    if not status.strip():
+        return False
+    if any(line.startswith("??") for line in status.splitlines()):
+        return True
+    # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
+    # status's word standing.
+    return run_git(["diff", "HEAD", "--quiet", "--", *pathspecs], repo_path).returncode != 0
 
 
 def extract_worktree_features(

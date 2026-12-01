@@ -43,6 +43,18 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
             console.print(line)
 
 
+def _render_agent_hidden_line(hidden: int) -> None:
+    """Name the measured hotspots this report counts and ``get_health`` does
+    not (``crud.agent_hidden``), so the two surfaces' totals read as different
+    things rather than a disagreement."""
+    if hidden:
+        console.print(
+            f"[dim]Fix first and the causes above count {hidden} measured hotspot"
+            f"{'s' if hidden != 1 else ''} with no next step yet (profile first); "
+            "get_health leaves those out.[/dim]"
+        )
+
+
 def _measure_lines(measure: dict[str, Any] | None) -> list[str]:
     """How a performance item is re-measured (``verify.measure``): the baseline
     before the edit, the comparison after it, from the directory it runs in."""

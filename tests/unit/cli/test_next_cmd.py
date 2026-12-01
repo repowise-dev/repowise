@@ -165,6 +165,18 @@ def test_all_widens_the_preview(canned, tmp_path: Path) -> None:
     assert "Showing" not in out
 
 
+def test_the_footer_counts_the_setup_row_that_leads(canned, tmp_path: Path) -> None:
+    """The header counts the leading setup row, so the footer counts it too."""
+    rows = [_action(0, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(1, 8)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first")
+    assert "Task number 5" in out and "Task number 6" not in out
+    assert "Showing 6 of 8. --all shows up to 20." in out
+
+
 def test_json_dumps_the_raw_view(canned, tmp_path: Path) -> None:
     view = _view([_action(1, "act_now", "Fix `a`")], [], unavailable={"performance": "x"})
     canned(view)
