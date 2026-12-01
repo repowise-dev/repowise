@@ -74,6 +74,11 @@ _HEURISTIC_SECRET_KINDS = frozenset(
 )
 
 
+def is_provider_key(kind: str) -> bool:
+    """Whether *kind* is a provider's own key format, as opposed to a heuristic secret."""
+    return kind in SECRET_KINDS and kind not in _HEURISTIC_SECRET_KINDS
+
+
 def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
     """Test, fixture, docs and sample material never carries a shipped sink or a real heuristic secret.
 
@@ -82,7 +87,7 @@ def _is_low_for_path(kind: str, is_low_sev_file: bool, origin: str) -> bool:
     every origin.
     """
     if kind in SECRET_KINDS:
-        return is_low_sev_file and kind in _HEURISTIC_SECRET_KINDS
+        return is_low_sev_file and not is_provider_key(kind)
     return is_low_sev_file or origin in _NON_SHIPPING_ORIGINS
 
 

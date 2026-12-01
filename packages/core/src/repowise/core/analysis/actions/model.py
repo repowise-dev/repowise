@@ -15,7 +15,10 @@ from repowise.core.analysis.next_call import ActionCommand
 
 #: Bumped when a rule's output changes meaning or shape; stored views built
 #: under another version are rebuilt.
-ACTIONS_MODEL_VERSION = 3
+#:
+#: 4 (0.63): a hard-coded secret matched by keyword is a plan-tier check
+#: before any rotation; a provider key format is the act-now rotation.
+ACTIONS_MODEL_VERSION = 4
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3

@@ -59,6 +59,9 @@ facts (or, for an intro, in that section's counts or facts).
 the "file" value you were given.
 - Never invent an item or an id. Copy ids exactly.
 - Never describe a secret's value; say where it is and what to do.
+- A hardcoded_secret or hardcoded_password item is a keyword match, not a \
+provider's key format: say to check whether it is a private credential before \
+rotating it.
 - Do not reorder sections or items.
 
 Style: say what to do first, why it matters and how big the job is. Second \
@@ -66,11 +69,11 @@ person. No em dashes. Never write "consider", "might want to", "perhaps" or \
 "may".
 
 Example item in:
-{"id": "fl_3a91c0d2e4f1", "rule": "hardcoded_password", "file": \
-"seed_admin.py", "facts": {"kind": "hardcoded_password", "locations": 1}, \
+{"id": "fl_3a91c0d2e4f1", "rule": "stripe_key", "file": \
+"seed_admin.py", "facts": {"kind": "stripe_key", "locations": 1}, \
 "basis": "measured", "confidence": "high", "severity": "act_now", "effort": "S"}
 Its text out:
-{"id": "fl_3a91c0d2e4f1", "text": "seed_admin.py has a password written \
+{"id": "fl_3a91c0d2e4f1", "text": "seed_admin.py has a Stripe secret key written \
 into the script. Rotate it, then read it from the environment: deleting the line \
 is not enough, because it stays in git history."}
 """
