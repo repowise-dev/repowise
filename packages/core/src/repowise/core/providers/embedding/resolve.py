@@ -295,6 +295,27 @@ def ollama_dimension_override(
     return None
 
 
+def ollama_dimension_warning(repo_path: Path | str) -> str | None:
+    """Flag an effective override above a known model's limit."""
+    from repowise.core.providers.embedding.ollama import (
+        _DEFAULT_MODEL,
+        known_model_dimensions,
+    )
+
+    override = ollama_dimension_override(repo_getenv(repo_path), warn_invalid=False)
+    if override is None or resolve_reindex_embedder(repo_path)[0] != "ollama":
+        return None
+    var, width = override
+    model = embedding_model_for("ollama", repo_path) or _DEFAULT_MODEL
+    limit = known_model_dimensions(model)
+    if limit is None or width <= limit:
+        return None
+    return (
+        f"{var}={width} exceeds the {limit}-dimension limit for {model}. "
+        f"Set {var} to {limit} or less, or remove the dimension overrides."
+    )
+
+
 def _ollama_kwargs(repo_path: Path | str | None = None) -> dict[str, Any]:
     lookup = repo_getenv(repo_path)
     kwargs: dict[str, Any] = {}
@@ -363,6 +384,7 @@ __all__ = [
     "embedder_reason",
     "embedding_model_for",
     "global_config_embedder",
+    "ollama_dimension_warning",
     "read_global_embedder_config",
     "resolve_embedder_key",
     "resolve_embedder_name",

@@ -118,33 +118,6 @@ def _note(s: Setting, r: Resolved) -> str:
     return ""
 
 
-def _ollama_dimension_warning(root: Path) -> str | None:
-    """Flag an effective override above a known model's limit."""
-    from repowise.core.providers.embedding.ollama import (
-        _DEFAULT_MODEL,
-        known_model_dimensions,
-    )
-    from repowise.core.providers.embedding.resolve import (
-        embedding_model_for,
-        ollama_dimension_override,
-        resolve_reindex_embedder,
-    )
-    from repowise.core.providers.llm.resolve import repo_getenv
-
-    override = ollama_dimension_override(repo_getenv(root), warn_invalid=False)
-    if override is None or resolve_reindex_embedder(root)[0] != "ollama":
-        return None
-    var, width = override
-    model = embedding_model_for("ollama", root) or _DEFAULT_MODEL
-    limit = known_model_dimensions(model)
-    if limit is None or width <= limit:
-        return None
-    return (
-        f"{var}={width} exceeds the {limit}-dimension limit for {model}. "
-        f"Set {var} to {limit} or less, or remove the dimension overrides."
-    )
-
-
 @config_group.command(name="list")
 @click.option("--area", type=click.Choice(list(AREAS)), default=None, help="Only this area.")
 @click.option("--changed", "only_changed", is_flag=True, help="Only settings not at their default.")
@@ -178,7 +151,11 @@ def config_list(
         for s, r in zip(settings, _resolve_all(root, settings, fmt), strict=True)
         if not only_changed or _changed(s, r)
     ]
-    warning = _ollama_dimension_warning(root) if area in (None, "generation") else None
+    warning = None
+    if area in (None, "generation"):
+        from repowise.core.providers.embedding.resolve import ollama_dimension_warning
+
+        warning = ollama_dimension_warning(root)
     _emit_list(rows, root=root, fmt=fmt, warning=warning)
 
 
