@@ -548,3 +548,26 @@ async def test_scoped_token_cannot_read_default_repo_omission_ref(located_ws):
         assert "error" in res
     finally:
         auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_settles_deleted_changed_file_to_visible_repo(located_ws):
+    """Deleted changed files settle to the batch's single visible repo instead of being denied."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server._workspace_routing import settle_missing
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        routes = await route_targets(["frontend:src/only_fe.py", "src/deleted.py"])
+        settled = settle_missing(routes, {"src/only_fe.py", "src/deleted.py"})
+        assert [r.repo for r in settled] == ["frontend", "frontend"]
+        assert settled[1].routed is True
+        assert settled[1].denial is None
+
+        ambiguous = await route_targets(["src/deleted.py"])
+        unsettled = settle_missing(ambiguous, {"src/deleted.py"})
+        assert unsettled[0].repo is None
+        assert "outside" in (unsettled[0].refusal or "")
+    finally:
+        auth.current_principal.reset(reset)

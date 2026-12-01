@@ -145,7 +145,7 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
         routes = [_route_name(r, owners, visible_roots, default) if r.name else r for r in routes]
     if allowed is not None:
         routes = [
-            Route(r.target, r.local, None, denial=_DENIED_REPO_MSG)
+            Route(r.target, r.local, None, missed=r.missed, denial=_DENIED_REPO_MSG)
             if r.repo is not None and r.repo not in allowed
             else r
             for r in routes
@@ -216,7 +216,7 @@ def settle_missing(routes: list[Route], changed: Collection[str]) -> list[Route]
             for r in routes
         ]
     return [
-        replace(r, repo=home, routed=home != default, missed=False)
+        replace(r, repo=home, routed=home != default, missed=False, denial=None)
         if r.missed and r.target in changed
         else r
         for r in routes
@@ -257,7 +257,7 @@ def _miss_hint(target: str) -> str:
 
 def hint_misses(response: dict[str, Any], routes: list[Route]) -> None:
     """Add an alias or search hint to each missed target's not-found answer."""
-    missed = {r.target: _miss_hint(r.target) for r in routes if r.missed}
+    missed = {r.target: _miss_hint(r.target) for r in routes if r.missed and r.denial is None}
     if not missed:
         return
     cards = response.get("targets")
