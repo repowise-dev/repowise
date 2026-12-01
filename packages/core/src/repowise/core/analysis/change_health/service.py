@@ -672,7 +672,8 @@ def _status_for(
         return (
             "partial",
             f"Compared {scope.analyzed} of {scope.changed} changed files; "
-            f"{code_skipped} that may hold code were not analysed.",
+            f"{code_skipped} that may hold code "
+            f"{'was' if code_skipped == 1 else 'were'} not analysed.",
         )
     if not findings:
         return (
