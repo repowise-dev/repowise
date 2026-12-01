@@ -77,8 +77,8 @@ _HTML_ANCHOR_RE = re.compile(
 # A heading attribute block, ``### Format Strings {#format-strings}``
 # (VitePress, VuePress, markdown-it-attrs, kramdown, Pandoc, Hugo). The ``#id``
 # is the anchor those renderers give the heading; GitHub renders the braces as
-# text. Both readings are registered, so the id resolves wherever it is written
-# and the slug of the text before it still resolves on GitHub.
+# text. The id is registered on every renderer, so it resolves wherever it is
+# written, beside the heading slug the document's renderer really produces.
 _HEADING_ATTRS_RE = re.compile(r"\s*\{[^{}]*?#([^\s{}]+)[^{}]*\}\s*$")
 
 
@@ -214,12 +214,15 @@ class RepoIndex:
         # free number rather than registering a slug GitHub never renders.
         occurrences: dict[str, int] = {}
         slug = self.renderers.slugger(rel)
+        # GitHub slugs the braces in; an attribute-reading renderer drops them.
+        keeps_attrs = slug is github_slug
 
         def heading(text: str) -> None:
             attrs = _HEADING_ATTRS_RE.search(text)
             if attrs:
                 found.add(attrs.group(1).lower())
-                text = text[: attrs.start()]
+                if not keeps_attrs:
+                    text = text[: attrs.start()]
             found.add(_unique_slug(slug(text), occurrences))
 
         previous = ""

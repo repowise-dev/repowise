@@ -178,19 +178,28 @@ def _anchor(frag: str, doc: str = "docs/config/README.md") -> DocReference:
     return DocReference(DriftKind.ANCHOR, f"#{frag}", f"{doc}#{frag}", doc, 1, "c")
 
 
-@pytest.mark.parametrize("tracked", [set(), {"docs/.vitepress/config.mts"}])
-def test_heading_attribute_id_is_a_declared_anchor(tracked):
+@pytest.mark.parametrize(
+    ("tracked", "heading_slugs", "never"),
+    [
+        # GitHub renders the braces as text and slugs them in.
+        (set(), ("custom-commands-custom-cls",), "custom-commands"),
+        # VitePress reads the block and drops it from the text.
+        ({"docs/.vitepress/config.mts"}, ("custom-commands",), "custom-commands-custom-cls"),
+    ],
+)
+def test_heading_attribute_id_is_a_declared_anchor(tracked, heading_slugs, never):
     """``### Format Strings {#format-strings}`` declares ``format-strings``
-    on every renderer, and the text before the braces still slugs."""
+    on every renderer, beside the heading slug that renderer produces."""
     doc = "docs/config/README.md"
     text = (
         "# Config\n\n### Format Strings {#format-strings}\n\n"
         "### Custom commands {#custom .cls}\n\nSetext {#setext-id}\n-----\n"
     )
     idx = RepoIndex.build(tracked_paths={doc, *tracked}, doc_text={doc: text}, manifest_text={})
-    for frag in ("format-strings", "custom", "setext-id", "custom-commands"):
+    for frag in ("format-strings", "custom", "setext-id", *heading_slugs):
         assert resolve(idx, _anchor(frag)).verdict is DriftVerdict.RESOLVED, frag
-    assert resolve(idx, _anchor("gone")).verdict is DriftVerdict.MISSING
+    for frag in ("gone", never):
+        assert resolve(idx, _anchor(frag)).verdict is DriftVerdict.MISSING, frag
 
 
 def test_translated_heading_without_its_id_is_still_reported():
