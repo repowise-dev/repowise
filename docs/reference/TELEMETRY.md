@@ -58,7 +58,7 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` | Success, failure, a mis-invocation (bad/unknown flag), or user-cancelled (Ctrl-C) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
@@ -69,6 +69,13 @@ agent such as `opencode` (`unknown` when nothing matches).
 `no_provider_configured` and `embed_failed` for `update`. An `mcp` run also
 reports `served_no_index` (`true` when it serves a directory with no index),
 and an `update` that defers to one already running reports `outcome: deferred`.
+
+`init` exiting 2 reports `gap_kinds`, the fixed labels of what it left undone
+(`pages_failed`, `embed_failed`, `cost_unconfirmed`, `docs_failed`,
+`index_warnings`, `repos_failed`, `other`). A `distill` whose wrapped command
+exits non-zero reports `status: ok` with `child_exit_nonzero: true`. Any
+command whose output reader closed early (`repowise status | head`) reports
+`status: ok` with `pipe_closed: true`.
 
 `coverage add` reports how the ingest ended as `outcome`. Coverage was stored
 for `ingested` and `partial` (a fragment kept with `--allow-partial`). Nothing

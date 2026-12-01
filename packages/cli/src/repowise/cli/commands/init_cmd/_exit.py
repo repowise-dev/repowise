@@ -7,7 +7,7 @@ from typing import NoReturn
 
 from rich.markup import escape
 
-from repowise.cli.exit_codes import EXIT_DEGRADED, EXIT_INTERRUPTED
+from repowise.cli.exit_codes import EXIT_DEGRADED, EXIT_INTERRUPTED, IntendedExit
 from repowise.cli.helpers import console
 from repowise.cli.ui import WARN
 
@@ -39,10 +39,31 @@ def exit_on_gaps(gaps: list[str]) -> None:
     """Exit degraded when any gap is left; everything is already saved."""
     if not gaps:
         return
+    from repowise.cli.platform import telemetry
+
+    telemetry.add_command_outcome(gap_kinds=",".join(sorted({gap_kind(g) for g in gaps})))
     # Escaped: a gap can quote a page id, and a path such as ``app/[slug]``
     # would otherwise be read as markup and drop out of the fix command.
     console.print(f"[{WARN}]Finished with gaps:[/] {escape('; '.join(gaps))}.", highlight=False)
-    raise SystemExit(EXIT_DEGRADED)
+    raise IntendedExit(EXIT_DEGRADED, "degraded")
+
+
+#: Gap text -> the fixed label telemetry reports, first match wins. Read from
+#: the phrases this package writes, so the label never carries the gap's text.
+#: ``docs_failed`` is checked first: its line quotes an exception message.
+_GAP_KINDS = (
+    ("documentation not written (", "docs_failed"),
+    (_NO_TERMINAL, "cost_unconfirmed"),
+    ("failed to generate", "pages_failed"),
+    ("Embedding failed", "embed_failed"),
+    ("warning(s) while indexing", "index_warnings"),
+    ("repo(s) failed to index", "repos_failed"),
+)
+
+
+def gap_kind(gap: str) -> str:
+    """The fixed telemetry label for one gap line, ``other`` when none fits."""
+    return next((kind for marker, kind in _GAP_KINDS if marker in gap), "other")
 
 
 #: Up to this many failed pages are named one by one in the fix command.

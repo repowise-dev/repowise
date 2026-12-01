@@ -13,11 +13,40 @@ registered subcommand of a group.
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import os
 import re
 import sys
 import time
 
 import click
+
+from repowise.cli.exit_codes import IntendedExit
+
+
+def _stdout_closed(exc: BaseException) -> bool:
+    """True when *exc* is a write to a stdout pipe whose reader has exited.
+
+    POSIX raises ``BrokenPipeError``. Windows raises a plain ``OSError`` with
+    ``EINVAL`` from the flush instead (seen on ``repowise config list | head``),
+    so that form counts too, but only when it names no file: an ``EINVAL`` from
+    opening a bad path carries its filename. Either way stdout must not be a
+    terminal, since only a redirected stdout can lose its reader.
+    """
+    windows_form = (
+        sys.platform == "win32"
+        and isinstance(exc, OSError)
+        and exc.errno == errno.EINVAL
+        and exc.filename is None
+    )
+    if not (isinstance(exc, BrokenPipeError) or windows_form):
+        return False
+    try:
+        return not sys.stdout.isatty()
+    except (OSError, ValueError):
+        return False
+
 
 #: A well-formed long option name, e.g. ``--provider`` or ``--no-cost-tracking``.
 _LONG_OPT = re.compile(r"--[A-Za-z][\w-]*")
@@ -174,6 +203,8 @@ class InstrumentedGroup(click.Group):
                 status = "ok"
             elif exc.code == 130:
                 status = "interrupted"
+            elif isinstance(exc, IntendedExit):
+                status = exc.status
             else:
                 status = "error"
                 # Mirror the ``Exit`` branch above and name the class, or this
@@ -218,6 +249,14 @@ class InstrumentedGroup(click.Group):
                 telemetry.add_command_outcome(failure_reason=reason)
             raise
         except Exception as exc:
+            if _stdout_closed(exc):
+                # The reader went away (``repowise status | head``): the command
+                # did its job. Python's documented fix: point stdout at devnull
+                # so the flush at exit cannot raise again, then exit 1.
+                telemetry.add_command_outcome(pipe_closed=True)
+                with contextlib.suppress(OSError, ValueError):
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                raise SystemExit(1) from None
             status = "error"
             error_type = type(exc).__name__
             # A task-group crash raises one leaf and stamps the class names of
