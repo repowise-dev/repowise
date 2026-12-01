@@ -82,6 +82,17 @@ _SOURCES_OF_EMITTED = {
 }
 
 
+def _append_unique_project(
+    projects: list[ProjectConfig],
+    seen_configs: set[Path],
+    project: ProjectConfig,
+) -> None:
+    """Append *project* unless its config path has already been recorded."""
+    if project.config.config_path not in seen_configs:
+        seen_configs.add(project.config.config_path)
+        projects.append(project)
+
+
 def source_names_of_written(path: str) -> tuple[str, ...]:
     """The source files a path written with an emitted extension may name, in probe order.
 
@@ -401,7 +412,6 @@ class TsconfigResolver:
             return [], frozenset({config_path})
         if config_path in self._ref_projects_cache:
             return self._ref_projects_cache[config_path], frozenset()
-        next_visited = visited | {config_path}
 
         data = self._read_config(config_path)
         references = data.get("references") if data else None
@@ -411,43 +421,56 @@ class TsconfigResolver:
 
         projects: list[ProjectConfig] = []
         seen_configs: set[Path] = set()
-
-        def _append_unique(project: ProjectConfig) -> None:
-            if project.config.config_path not in seen_configs:
-                seen_configs.add(project.config.config_path)
-                projects.append(project)
-
         own = self._project(config)
         if own is not None and (own.files or own.include is not None):
-            _append_unique(own)
+            _append_unique_project(projects, seen_configs, own)
 
-        # Track strict ancestors hit by cycle back-edges so partial results
-        # from a truncated traversal are never poisoned into the global cache.
-        blocked: set[Path] = set()
-        for reference in references:
-            ref_path = reference.get("path") if isinstance(reference, dict) else None
-            if not isinstance(ref_path, str):
-                continue
-            target = (config_path.parent / ref_path).resolve()
-            if target.is_dir():
-                target = target / "tsconfig.json"
-            if not target.is_file():
-                continue
-            resolved = self._load_and_resolve(target, visited=frozenset())
-            if resolved is None:
-                continue
-            nested, child_blocked = self._expand_references(resolved, next_visited)
-            blocked.update(child_blocked)
-            if nested:
-                for nested_project in nested:
-                    _append_unique(nested_project)
-            elif (ref_project := self._project(resolved)) is not None:
-                _append_unique(ref_project)
-
+        blocked = self._collect_child_references(
+            config_path.parent, references, visited | {config_path}, projects, seen_configs
+        )
         blocked.discard(config_path)
         if not blocked:
             self._ref_projects_cache[config_path] = projects
         return projects, frozenset(blocked)
+
+    def _collect_child_references(
+        self,
+        config_dir: Path,
+        references: list[Any],
+        visited: frozenset[Path],
+        projects: list[ProjectConfig],
+        seen_configs: set[Path],
+    ) -> set[Path]:
+        """Collect unique referenced projects and ancestor cycle hits for *references*."""
+        # Track strict ancestors hit by cycle back-edges so partial results
+        # from a truncated traversal are never poisoned into the global cache.
+        blocked: set[Path] = set()
+        for reference in references:
+            resolved = self._resolve_reference_target(config_dir, reference)
+            if resolved is None:
+                continue
+            nested, child_blocked = self._expand_references(resolved, visited)
+            blocked.update(child_blocked)
+            if nested:
+                for nested_project in nested:
+                    _append_unique_project(projects, seen_configs, nested_project)
+            elif (ref_project := self._project(resolved)) is not None:
+                _append_unique_project(projects, seen_configs, ref_project)
+        return blocked
+
+    def _resolve_reference_target(
+        self, config_dir: Path, reference: object
+    ) -> ResolvedConfig | None:
+        """Resolve one tsconfig ``references`` entry to its :class:`ResolvedConfig`."""
+        ref_path = reference.get("path") if isinstance(reference, dict) else None
+        if not isinstance(ref_path, str):
+            return None
+        target = (config_dir / ref_path).resolve()
+        if target.is_dir():
+            target = target / "tsconfig.json"
+        if not target.is_file():
+            return None
+        return self._load_and_resolve(target, visited=frozenset())
 
     def _project(self, config: ResolvedConfig) -> ProjectConfig | None:
         """Build the :class:`ProjectConfig` for *config* from its file lists."""
@@ -546,35 +569,15 @@ class TsconfigResolver:
             return None, frozenset()
 
         config_dir = config_path.parent
-        compiler_options = data.get("compilerOptions", {})
-        if not isinstance(compiler_options, dict):
-            compiler_options = {}
-
-        # Resolve parent first.
         parent: ResolvedConfig | None = None
         parent_blocked: frozenset[Path] = frozenset()
         extends_val = data.get("extends")
         if isinstance(extends_val, str):
             parent, parent_blocked = self._resolve_extends(extends_val, config_dir, next_visited)
 
-        # Own baseUrl.
-        own_base_url_str: str | None = compiler_options.get("baseUrl")
-        if own_base_url_str is not None:
-            effective_base_url: Path | None = (config_dir / own_base_url_str).resolve()
-        elif parent is not None:
-            effective_base_url = parent.base_url
-        else:
-            effective_base_url = None
-
-        # Own paths (child completely overrides parent per TS spec).
-        own_paths = compiler_options.get("paths")
-        if own_paths is not None and isinstance(own_paths, dict):
-            path_entries = self._build_path_entries(own_paths, effective_base_url, config_dir)
-        elif parent is not None and parent.path_entries:
-            path_entries = parent.path_entries
-        else:
-            path_entries = []
-
+        effective_base_url, path_entries = self._effective_compiler_options(
+            data, config_dir, parent
+        )
         resolved = ResolvedConfig(
             config_path=config_path,
             base_url=effective_base_url,
@@ -584,6 +587,33 @@ class TsconfigResolver:
         if not blocked:
             self._resolved_configs[config_path] = resolved
         return resolved, blocked
+
+    def _effective_compiler_options(
+        self,
+        data: dict[str, Any],
+        config_dir: Path,
+        parent: ResolvedConfig | None,
+    ) -> tuple[Path | None, list[tuple[str, list[str]]]]:
+        """Compute ``baseUrl`` and ``paths`` after inheriting from *parent*."""
+        compiler_options = data.get("compilerOptions", {})
+        if not isinstance(compiler_options, dict):
+            compiler_options = {}
+
+        own_base_url_str: str | None = compiler_options.get("baseUrl")
+        if own_base_url_str is not None:
+            effective_base_url: Path | None = (config_dir / own_base_url_str).resolve()
+        else:
+            effective_base_url = parent.base_url if parent is not None else None
+
+        own_paths = compiler_options.get("paths")
+        if isinstance(own_paths, dict):
+            path_entries = self._build_path_entries(own_paths, effective_base_url, config_dir)
+        elif parent is not None:
+            path_entries = parent.path_entries
+        else:
+            path_entries = []
+
+        return effective_base_url, path_entries
 
     def _resolve_extends(
         self,

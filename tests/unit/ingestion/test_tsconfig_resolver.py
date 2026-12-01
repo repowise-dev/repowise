@@ -816,9 +816,9 @@ class TestProjectReferences:
         """Diamond DAG project references must stay linear in distinct configs."""
 
         class _CountingResolver(TsconfigResolver):
-            def __init__(self, *args: object, **kwargs: object) -> None:
+            def __init__(self, repo_path: Path, path_set: set[str]) -> None:
                 self.reads = 0
-                super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+                super().__init__(repo_path=repo_path, path_set=path_set)
 
             def _read_config(self, config_path: Path) -> dict | None:
                 self.reads += 1
