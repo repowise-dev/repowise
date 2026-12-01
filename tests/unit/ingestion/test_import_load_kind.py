@@ -95,6 +95,8 @@ elif TYPE_CHECKING:
 from typing import TYPE_CHECKING as TC
 if TC:
     from .aliased import A
+if settings.TC:
+    from .settings_attr import S
 if False:
     from .never import N
 else:
@@ -118,6 +120,7 @@ if 0:
         (".negated_attr", (False, False)),
         (".elif_branch", (True, False)),
         (".aliased", (True, False)),  # `from typing import TYPE_CHECKING as TC`
+        (".settings_attr", (False, False)),  # `settings.TC` is not the alias
         (".never", (True, False)),  # `if False:` never runs
         (".never_else", (False, False)),  # its else branch runs
         (".zero", (True, False)),  # `if 0:` never runs

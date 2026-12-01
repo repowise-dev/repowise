@@ -259,6 +259,7 @@ def _is_type_checking_flag(condition: Node | None, src: str) -> bool:
     """
     if condition is None:
         return False
+    bare = condition.type == "identifier"
     if condition.type == "attribute":
         condition = condition.child_by_field_name("attribute")
     if condition is None:
@@ -270,7 +271,8 @@ def _is_type_checking_flag(condition: Node | None, src: str) -> bool:
         return False
     if text == "TYPE_CHECKING":
         return True
-    return text in _type_checking_aliases(_module_root(condition), src)
+    # ``settings.TC`` is an ordinary attribute even when ``TC`` is an alias.
+    return bare and text in _type_checking_aliases(_module_root(condition), src)
 
 
 def _is_type_checking_branch(node: Node, child: Node, src: str) -> bool:
