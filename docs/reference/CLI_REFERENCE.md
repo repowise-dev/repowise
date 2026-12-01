@@ -191,7 +191,7 @@ by `repowise generate --dry-run`, then `repowise next`) and one **Also** line fo
 - **`--yes`.** Model docs only with a configured provider (key in env or `.repowise/.env`), else from code; logged-in
   Claude Code, Codex or OpenCode needs `--provider`; `--no-prose` guarantees no model calls.
   - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); writes Claude Code and VS Code config (Codex with `--codex`, other agents with `repowise agents add`); adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
-  - Installs the post-commit hook, not distill. With `--no-prose`, replaces model-written docs unasked.
+  - Installs the post-commit hook and the distill rewrite hook, each printing its undo. With `--no-prose`, replaces model-written docs unasked.
 - **`--repos`.** Alias, directory name, or relative path (for duplicates). First listed is a new workspace's primary; existing ones keep theirs. Unknown names stop the run, listing options.
 
 **Plan screen.** TTY runs without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` show scan, ETA, plan,
@@ -229,7 +229,9 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`).
+  `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
+  long-running commands).
 
 </details>
 

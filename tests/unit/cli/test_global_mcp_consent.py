@@ -760,6 +760,7 @@ def test_claude_config_dir_moves_every_claude_code_file(
     assert claude_code.plugin_manifest_path() == custom / "plugins" / "installed_plugins.json"
     assert not (home / ".claude").exists()
     # Only what repowise wrote is there yet; a folder Claude Code made counts.
+    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
     assert not claude_code.ClaudeCodeTarget().is_present()
     (custom / "projects").mkdir()
     assert claude_code.ClaudeCodeTarget().is_present()

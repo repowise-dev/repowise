@@ -19,6 +19,7 @@ descriptor file and a registry line.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -83,8 +84,8 @@ def repo_shared_repowise_command(script: str = "repowise") -> str:
     ``.codex/config.toml``) may be committed, so the bare name is preferred:
     every contributor's own install answers it. It is only a preference. When
     the bare name finds nothing on PATH, or only finds this install because a
-    virtualenv is activated in this shell (an editor started from the desktop
-    does not inherit that), the entry would never start, so it gets the
+    virtualenv or conda environment is activated in this shell (an editor
+    started from the desktop does not inherit that), the entry would never start, so it gets the
     absolute path from :func:`resolve_repowise_command`. These files already
     name this checkout by absolute path, so the pinned command adds no new
     machine-specific detail.
@@ -98,10 +99,13 @@ def repo_shared_repowise_command(script: str = "repowise") -> str:
     found = shutil.which(script)
     if found is None:
         return pinned
-    venv = os.environ.get("VIRTUAL_ENV", "").strip()
-    if venv:
+    # An activated virtualenv or conda environment is on this shell's PATH only.
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env = os.environ.get(name, "").strip()
+        if not env:
+            continue
         try:
-            if Path(found).resolve().is_relative_to(Path(venv).resolve()):
+            if Path(found).resolve().is_relative_to(Path(env).resolve()):
                 return pinned
         except (OSError, ValueError):
             pass
@@ -139,6 +143,17 @@ def hook_direct_command(script: str, args: str) -> str:
     return f"{script if ' ' in pinned else pinned} {args}"
 
 
+def repo_shared_hook_command(script: str, args: str) -> str:
+    """*script* plus *args* for a repo-shared hook file, such as ``.codex/hooks.json``.
+
+    The script follows :func:`repo_shared_repowise_command`: bare when PATH
+    finds it, else pinned. Unquoted, as :func:`hook_direct_command` is, so a
+    pinned path with a space falls back to the bare name.
+    """
+    command = repo_shared_repowise_command(script)
+    return f"{script if ' ' in command else command} {args}"
+
+
 def refreshed_direct_command(command: str, script: str, args: str, *, repin: bool) -> str | None:
     """The command to write in place of a :func:`hook_direct_command` one, or None.
 
@@ -166,6 +181,11 @@ def hook_script_resolves(command: str, script: str) -> bool:
 
     if any(Path(p).is_file() for p in hook_pinned_paths(command)):
         return True
+    # An unquoted pinned path, as hook_direct_command and repo_shared_hook_command
+    # write, runs that path or nothing: there is no PATH fallback behind it.
+    first = command.split(maxsplit=1)[0] if command.strip() else ""
+    if re.search(r"[\\/]", first):
+        return Path(first).is_file()
     return shutil.which(script) is not None
 
 
