@@ -155,11 +155,7 @@ def _unlaunchable_entries(
     """
     import shutil
 
-    from repowise.cli.agent_targets.formats.server_entry import (
-        LOCAL_NAME,
-        local_servers,
-        remote_url,
-    )
+    from repowise.cli.agent_targets.formats.server_entry import LOCAL_NAME, local_servers
     from repowise.cli.update_check import path_fix
 
     try:
@@ -171,23 +167,12 @@ def _unlaunchable_entries(
     for server_map in maps:
         path = str(server_map.config_path)
         for server in local_servers(server_map.servers):
-            entry = server_map.servers[server]
             if any(path in issue and server in issue for issue in issues):
                 continue
-            if entry.get("enabled") is False or entry.get("disabled") is True:
-                continue
-            if remote_url(entry) is not None:
-                continue
-            command = entry.get("command")
-            if isinstance(command, list):  # OpenCode: one list, command first
-                command = command[0] if command else None
-            if not isinstance(command, str) or not command or "$" in command:
+            command = _judged_command(server_map.servers[server])
+            if command is None or shutil.which(command):
                 continue
             pinned = "/" in command or "\\" in command
-            if pinned and not _DoctorPath(command).is_absolute():
-                continue
-            if shutil.which(command):
-                continue
             source = (
                 f"the {server_map.name_prefix}{server} server ({path})"
                 if server_map.name_prefix
@@ -207,6 +192,29 @@ def _unlaunchable_entries(
                 scope = "project" if in_repo else "user"
                 fix = f"repowise agents add --target={target.id} --scope={scope}"  # type: ignore[attr-defined]
     return notes, fix
+
+
+def _judged_command(entry: dict) -> str | None:
+    """The command *entry* launches, or None when doctor cannot judge it.
+
+    None for an entry the host skips (disabled, or remote) and for a command
+    that resolves against what only the host knows: a relative path (its
+    ``cwd``) or a host variable (``${workspaceFolder}``).
+    """
+    from repowise.cli.agent_targets.formats.server_entry import remote_url
+
+    if entry.get("enabled") is False or entry.get("disabled") is True:
+        return None
+    if remote_url(entry) is not None:
+        return None
+    command = entry.get("command")
+    if isinstance(command, list):  # OpenCode: one list, command first
+        command = command[0] if command else None
+    if not isinstance(command, str) or not command or "$" in command:
+        return None
+    if ("/" in command or "\\" in command) and not _DoctorPath(command).is_absolute():
+        return None
+    return command
 
 
 def _registered_mcp_entry() -> dict | None:
