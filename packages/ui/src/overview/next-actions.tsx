@@ -493,7 +493,7 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-start gap-3 px-1 py-3.5 sm:gap-4 ${
+      className={`${CLICKABLE_ROW_CLS} group group/row flex items-center gap-3 px-1 py-2.5 sm:gap-4 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
@@ -516,28 +516,11 @@ export function ActionRow({
             {location}
           </p>
         ) : null}
-        <p className="mt-1 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+        {/* One line of impact; the figures behind it (gain, finding, size,
+            severity) live in the drawer the row opens, so the list stays a scan. */}
+        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
           {renderActionTitle(action.impact)}
         </p>
-        <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-          {action.why.map((w) => (
-            <div key={w.label} className="flex min-w-0 items-baseline gap-1.5">
-              <dt>{w.label}</dt>
-              <dd
-                className={`min-w-0 font-mono tabular-nums [overflow-wrap:anywhere] ${
-                  w.basis === "unknown"
-                    ? "text-[var(--color-text-tertiary)]"
-                    : "text-[var(--color-text-secondary)]"
-                }`}
-              >
-                {w.value}
-                {w.basis === "inferred" && (
-                  <span className="ml-1 font-sans text-[var(--color-text-tertiary)]">{c.inferred}</span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="text-xs text-[var(--color-text-tertiary)]">

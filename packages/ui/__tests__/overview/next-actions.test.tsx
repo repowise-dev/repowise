@@ -83,7 +83,8 @@ describe("NextActions", () => {
       "aria-checked",
       "true",
     );
-    expect(screen.getByText("Unknown, no report")).toBeInTheDocument();
+    // The why figures live in the drawer, not on the row.
+    expect(within(row).queryByText("Unknown, no report")).toBeNull();
   });
 
   it("switches horizon with the segmented control", () => {
@@ -383,12 +384,14 @@ describe("the fix_first rule", () => {
     ],
   });
 
-  it("renders title, file:line and why on the row", () => {
+  it("keeps the row to title and file:line, and opens the why in the drawer", async () => {
     render(<NextActions data={response([fixFirst], [])} hrefFor={() => null} />);
     const row = screen.getByRole("listitem", { name: /Open Extract lines 60-122/ });
     expect(within(row).getByText("packages/cli/src/repowise/cli/ui/repo_scanner.py:60")).toBeInTheDocument();
-    expect(within(row).getByText(/CCN 15, 44 lines/)).toBeInTheDocument();
-    expect(within(row).getByText("+1.7 health on this file")).toBeInTheDocument();
+    expect(within(row).queryByText("+1.7 health on this file")).toBeNull();
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("+1.7 health on this file")).toBeInTheDocument();
   });
 
   it("hands the item to the host's prompt, and no hot-path copy remains", async () => {
