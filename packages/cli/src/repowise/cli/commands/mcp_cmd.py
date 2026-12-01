@@ -94,6 +94,8 @@ def _print_network_startup(
             f"Default repo: {workspace['default_repo'] or 'none'}\n"
             f"Repos: {repo_list or 'none'}"
         )
+        if transport == "streamable-http":
+            console.print(f"Per-project URL: http://{host}:{port}/{endpoint}?repo=<alias>")
     else:
         console.print(f"Repo: {repo_path}")
 

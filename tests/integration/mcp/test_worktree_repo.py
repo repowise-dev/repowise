@@ -63,14 +63,26 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-async def _call(server_path: Path, calls: list[tuple[str, dict]], *, workspace: bool) -> list[Any]:
+async def _call(
+    server_path: Path,
+    calls: list[tuple[str, dict]],
+    *,
+    workspace: bool,
+    roots: list[Path] | None = None,
+) -> list[Any]:
     from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp.types import ListRootsResult, Root
 
     from repowise.server.mcp_server import create_mcp_server
 
+    async def list_roots(_ctx: Any) -> ListRootsResult:
+        return ListRootsResult(roots=[Root(uri=r.as_uri()) for r in roots or ()])
+
     server = create_mcp_server(str(server_path), workspace_mode=workspace)
     out: list[Any] = []
-    async with create_connected_server_and_client_session(server._mcp_server) as client:
+    async with create_connected_server_and_client_session(
+        server._mcp_server, list_roots_callback=list_roots if roots else None
+    ) as client:
         for tool, args in calls:
             result = await client.call_tool(tool, args)
             out.append(json.loads(result.content[0].text))
@@ -99,6 +111,7 @@ def layout(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         mp.setenv("DO_NOT_TRACK", "1")
         mp.setenv(WORKSPACE_CEILING_ENV_VAR, str(root))
         _index(repo)
+        _index(other)
     # A worktree one commit ahead, editing calc.py and leaving util.py alone.
     wt = root / "repo-wt"
     _git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
@@ -255,3 +268,59 @@ def test_scoped_token_reaches_a_worktree_path_of_its_repo(layout, monkeypatch) -
     assert _http_auth._call_targets({"repo": "."}) == [("rid", "repo")]
     other = str(layout["other"])
     assert _http_auth._call_targets({"repo": other}) == [(other,)]
+
+
+def test_repo_less_calls_follow_the_callers_roots(layout) -> None:
+    """#6468: a repo-less call answers about the member, or worktree, the client's roots name."""
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    repo, wt, other, root = layout["repo"], layout["wt"], layout["other"], layout["root"]
+    WorkspaceConfig(
+        repos=[
+            RepoEntry(path="repo", alias="repo", is_primary=True),
+            RepoEntry(path="other", alias="other"),
+        ]
+    ).save(root)
+    calc = ("get_context", {"targets": ["pkg/calc.py"]})
+    try:
+        (in_other,) = asyncio.run(
+            _call(repo, [("get_context", {"targets": ["x.py"]})], workspace=True, roots=[other])
+        )
+        by_root, routed, repos, risk, mixed, mixed_reversed = asyncio.run(
+            _call(
+                repo,
+                [
+                    calc,
+                    ("get_context", {"targets": ["other:x.py"]}),
+                    ("list_repos", {}),
+                    ("get_risk", {"targets": ["repo:pkg/calc.py"]}),
+                    ("get_context", {"targets": ["pkg/calc.py", "other:x.py"]}),
+                    ("get_context", {"targets": ["other:x.py", "pkg/calc.py"]}),
+                ],
+                workspace=True,
+                roots=[wt],
+            )
+        )
+        (explicit,) = asyncio.run(
+            _call(
+                repo,
+                [("get_context", {"targets": ["pkg/calc.py"], "repo": str(wt)})],
+                workspace=True,
+            )
+        )
+    finally:
+        (root / ".repowise-workspace.yaml").unlink(missing_ok=True)
+    assert "error" not in in_other and "x.py" in in_other["targets"], in_other
+    # A root in the worktree is served like repo=<worktree path>.
+    assert "error" not in by_root, by_root
+    for key in ("served_checkout", "stale_warning"):
+        assert by_root["_meta"][key] == explicit["_meta"][key]
+    # The budget lookup resolves the caller's worktree; that must not leak onto
+    # a response about another repo, or about none.
+    assert "served_checkout" not in routed["_meta"], routed
+    assert "served_checkout" not in repos.get("_meta", {}), repos
+    # A batch spanning repos keeps the worktree's, whichever repo answers last.
+    for batch in (mixed, mixed_reversed):
+        assert batch["_meta"].get("served_checkout") == by_root["_meta"]["served_checkout"], batch
+    # A routed alias:path for the caller's own member reaches its worktree in every tool.
+    assert _same(risk["_meta"]["served_checkout"], repo), risk

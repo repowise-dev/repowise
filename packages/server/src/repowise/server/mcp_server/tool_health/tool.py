@@ -39,6 +39,7 @@ from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
     one_repo_refusal,
+    repo_arg,
     route_targets,
     single_repo,
 )
@@ -195,7 +196,7 @@ async def get_health(
         routed_repo = single_repo(routes)
         if routed_repo is None:
             return {**one_repo_refusal("get_health", routes), "_meta": _build_meta()}
-        targets, repo = [r.local for r in routes], routed_repo
+        targets, repo = [r.local for r in routes], repo_arg(routed_repo)
     req = HealthRequest(
         targets=targets,
         include=include,
