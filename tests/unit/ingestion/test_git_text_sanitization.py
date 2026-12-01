@@ -14,7 +14,7 @@ from repowise.core.ingestion.git_indexer import GitIndexer, GitIndexTier
 from repowise.core.ingestion.git_indexer.function_blame import _parse_porcelain
 
 _SHA = "a" * 40
-_REPLACEMENT = "\ufffd"
+_ESCAPED_BYTES = "\\xd1\\xf7"
 
 
 def _git(repo, *args: str, input: bytes | None = None) -> bytes:
@@ -57,16 +57,28 @@ def _commit_with_raw_identity(repo_path) -> bytes:
     return commit
 
 
-def test_clean_git_text_replaces_surrogate_escaped_bytes() -> None:
+def test_clean_git_text_escapes_surrogate_escaped_bytes() -> None:
     raw = b"\xd1\xf7@example.com"
     value = raw.decode("utf-8", "surrogateescape")
 
     cleaned = clean_git_text(value)
-    assert cleaned == f"{_REPLACEMENT}{_REPLACEMENT}@example.com"
+    assert cleaned == f"{_ESCAPED_BYTES}@example.com"
     assert cleaned is not None
     cleaned.encode("utf-8")
     assert clean_git_text(None) is None
     assert clean_git_text("valid ✓") == "valid ✓"
+
+
+def test_clean_git_text_preserves_distinct_invalid_identities() -> None:
+    first = "иван@example.com".encode("cp1251").decode("utf-8", "surrogateescape")
+    second = "олег@example.com".encode("cp1251").decode("utf-8", "surrogateescape")
+
+    cleaned_first = clean_git_text(first)
+    cleaned_second = clean_git_text(second)
+
+    assert cleaned_first == "\\xe8\\xe2\\xe0\\xed@example.com"
+    assert cleaned_second == "\\xee\\xeb\\xe5\\xe3@example.com"
+    assert cleaned_first != cleaned_second
 
 
 def test_parse_porcelain_cleans_surrogate_escaped_identity() -> None:
@@ -83,8 +95,8 @@ def test_parse_porcelain_cleans_surrogate_escaped_identity() -> None:
     _lines, authors, _boundaries = _parse_porcelain(raw)
     name, email = authors[_SHA]
 
-    assert name == f"Legacy {_REPLACEMENT}{_REPLACEMENT}"
-    assert email == f"{_REPLACEMENT}{_REPLACEMENT}@example.com"
+    assert name == f"Legacy {_ESCAPED_BYTES}"
+    assert email == f"{_ESCAPED_BYTES}@example.com"
     name.encode("utf-8")
     email.encode("utf-8")
 
@@ -96,10 +108,10 @@ async def test_index_repo_cleans_a_non_utf8_author_identity(tmp_path) -> None:
     summary, results = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("repo1")
 
     meta = next(row for row in results if row["file_path"] == "legacy.py")
-    expected_email = f"{_REPLACEMENT}{_REPLACEMENT}@example.com"
+    expected_email = f"{_ESCAPED_BYTES}@example.com"
     assert meta["primary_owner_email"] == expected_email
     assert summary.commit_rows[0]["author_email"] == expected_email
-    assert summary.commit_rows[0]["author_name"] == f"Legacy {_REPLACEMENT}{_REPLACEMENT}"
+    assert summary.commit_rows[0]["author_name"] == f"Legacy {_ESCAPED_BYTES}"
     assert all(
         value.encode("utf-8")
         for value in (
@@ -127,4 +139,4 @@ def test_init_completes_with_a_non_utf8_author_identity(tmp_path) -> None:
         email = conn.execute(
             "SELECT primary_owner_email FROM git_metadata WHERE file_path = 'legacy.py'"
         ).fetchone()[0]
-    assert email == f"{_REPLACEMENT}{_REPLACEMENT}@example.com"
+    assert email == f"{_ESCAPED_BYTES}@example.com"

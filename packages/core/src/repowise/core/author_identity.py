@@ -44,10 +44,10 @@ _LOCAL_HOST_LABELS = frozenset({"local", "localdomain", "localhost", "lan", "hom
 
 
 def clean_git_text(value: str | None) -> str | None:
-    """Replace undecodable bytes from a GitPython string with U+FFFD."""
+    """Escape undecodable bytes from a GitPython string without merging identities."""
     if value is None:
         return None
-    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
 def canonicalize_author_email(email: str | None) -> str | None:
