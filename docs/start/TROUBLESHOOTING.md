@@ -111,6 +111,15 @@ you hit provider rate limits.
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
 
+If that host's `Agent:` row in `repowise doctor` warns that its config file
+launches `repowise`, which is not on PATH, the host cannot start the server.
+An entry that names the bare `repowise` needs it on the `PATH` the host sees:
+run the fix the row gives (`uv tool update-shell` for a uv tool install,
+`pipx ensurepath` for pipx, or activate the virtual environment), then restart
+the host. A pinned path that no longer exists in a repo file is repointed by
+`repowise agents refresh`. Doctor looks the command up on its own `PATH`,
+which can differ from the one an editor started from the desktop sees.
+
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
 `repowise update`. To stop it recurring, keep the post-commit hook `init`

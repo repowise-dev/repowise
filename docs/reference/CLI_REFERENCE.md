@@ -2509,7 +2509,9 @@ repowise reindex --embedder gemini --batch-size 50
 
 ### `repowise doctor [PATH]`
 
-Health-check the setup.
+Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
+sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
+(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1; a `warn` does not.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2560,7 +2562,16 @@ repowise doctor --workspace --repair
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,
   `python -m pip install -U repowise`), the `repowise` on `PATH` and the launching command. Never updates, never fails
-  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**.
+  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**. Warns when `repowise` is not on `PATH`,
+  with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
+  virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
+  rewrite-hook and hook-script rows give the same fix.
+- **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
+  can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
+  is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
+  missing path in a repo file). The command is looked up on doctor's own `PATH`, which can differ from
+  the one a GUI editor sees. Disabled and remote entries, relative paths and host variables such as
+  `${workspaceFolder}` are not judged. Nothing is launched.
 - **Distill:** validates `distill:` (unknown keys, bad permission values, unknown filters, non-positive store sizing);
   shows omission store size vs cap and whether the rewrite hook is installed (absence passes).
 
