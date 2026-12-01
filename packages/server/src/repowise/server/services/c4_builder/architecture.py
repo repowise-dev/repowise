@@ -31,8 +31,8 @@ from repowise.core.persistence.crud import (
     upsert_kg_project_meta,
     upsert_kg_tour_steps,
 )
-from repowise.core.persistence.crud.analysis.shown import ungated
-from repowise.core.persistence.models import DeadCodeFinding, GitMetadata, Page
+from repowise.core.persistence.crud.analysis.dead_code import dead_file_paths
+from repowise.core.persistence.models import GitMetadata, Page
 
 from .models import (
     ArchEdge,
@@ -529,15 +529,7 @@ async def _load_enrichment(
     )
     git_by_path = {row[0]: _GitFacts(*row) for row in git_result}
 
-    dead_result = await session.execute(
-        select(DeadCodeFinding.file_path).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-            DeadCodeFinding.kind == "unreachable_file",
-        )
-    )
-    dead_files: set[str] = {row[0] for row in dead_result.all()}
+    dead_files = await dead_file_paths(session, repo_id)
 
     page_result = await session.execute(
         select(Page.target_path, Page.summary).where(

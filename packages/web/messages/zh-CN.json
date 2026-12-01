@@ -856,7 +856,7 @@
         "colSoleOwner": "独有",
         "colSoleOwnerHint": "没有其他人改动过的拥有文件",
         "colDeadLines": "死代码行",
-        "colDeadLinesHint": "仍归属于此人的不可达代码行",
+        "colDeadLinesHint": "此人名下未处理的死代码发现中的行数，仅计生产代码",
         "colLastTouched": "最近改动",
         "kindPerson": "人员",
         "kindBot": "机器人",
