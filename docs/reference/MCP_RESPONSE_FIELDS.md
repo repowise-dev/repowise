@@ -492,7 +492,7 @@ In workspace mode the directive adds `will_break_consumers` (structural reach on
 | `health_delta` | What the change newly made worse; see [health_delta](#health_delta) |
 | `risk_percentile` | Diff size and spread against recent commits. Size, not a verdict |
 | `diff_shape` | One sentence on size and spread. The rank is a diff-size statistic: it barely beats churn alone and cannot rank danger |
-| `is_fix` | Only when the change is a bug fix |
+| `is_fix` | Only when the change is a bug fix. A range carries `contains_fix` instead, when any commit in it is a fix |
 | `exclude_patterns` | Only when something was excluded: request patterns plus `.riskignore`, less repowise's own output (always excluded) |
 | `working_tree` | Only without `revspec`: uncommitted work scored, or clean tree fell back to `HEAD` |
 | `fix_history` | Recency-weighted fix record of touched files (no manifests or lockfiles), with `overlap` |
@@ -699,7 +699,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `kpis.band`, `kpis.analysed_share` | Band (`null` under half analysed); scored share when some left out |
 | `unanalysed_file_count` | Files with no health dialect, unscored and excluded; absent when none |
 | `import_cycles` | Stored import cycles in scope, every size (`total`; the first-look report lists only those of 2 to 4 files), and `static_only`: Python cycles made only of `import b` edges whose name no module-level code reads, unlikely to fail at import; absent when none |
-| `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points` |
+| `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points`. An average already at 8.0 carries `target_met: true` with `files_below_target` and `weighted_gross_gap_points` only |
 | `worst_files`, `test_worst_files` | Lowest raw scores, production and test |
 | `high_leverage_files` | By `weighted_deficit`, with `share_of_repo_gap_pct` |
 | `top_findings` / `findings`, `test_findings` | Production and test; totals sum to the open set |

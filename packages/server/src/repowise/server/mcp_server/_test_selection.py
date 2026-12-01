@@ -617,7 +617,10 @@ def too_large_block(count: int, max_files: int) -> dict[str, Any]:
     """The tests block for a change too wide to select from: run every test."""
     return unselected_block(
         "too_large",
-        f"{count} changed files exceeds the {max_files}-file ceiling for selecting tests.",
+        # A rename is a removal plus an addition here (``ChangeSet``), so the
+        # count says paths: it can exceed the changed-file count beside it.
+        f"{count} changed paths (a rename counts twice) exceed the {max_files}-path "
+        "ceiling for selecting tests.",
     )
 
 

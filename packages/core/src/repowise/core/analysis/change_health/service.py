@@ -287,8 +287,10 @@ class ChangeHealthDeltaService:
         if scope.eligible > MAX_CHANGED_FILES:
             return _unavailable(
                 "too_large",
-                f"{scope.eligible} changed files exceeds the {MAX_CHANGED_FILES}-file "
-                "ceiling for a two-sided analysis.",
+                # Named as the scored subset of the change, so it never reads
+                # as a second, contradicting count of the changed files.
+                f"{scope.eligible} health-scored files of {scope.changed} changed exceed "
+                f"the {MAX_CHANGED_FILES}-file ceiling for a two-sided analysis.",
                 base=base_id,
                 head=head_id,
                 scope=scope,

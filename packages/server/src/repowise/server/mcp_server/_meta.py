@@ -337,6 +337,7 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
             if res.returncode == 0:
                 entries = res.stdout.decode("utf-8", errors="replace").split("\0")
                 paths: set[str] = set()
+                worktree_only: list[str] = []
                 i = 0
                 while i < len(entries):
                     entry = entries[i]
@@ -344,18 +345,53 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
                     if len(entry) < 4:
                         continue
                     paths.add(entry[3:])
+                    if entry[:2] == " M":
+                        worktree_only.append(entry[3:])
                     if entry[0] in "RC" and i < len(entries):
                         # The rename or copy source follows; it is gone or
                         # changed in the working tree too.
                         paths.add(entries[i])
                         i += 1
-                dirty = frozenset(paths)
+                dirty = frozenset(paths - _line_ending_only(local_path, worktree_only))
         except Exception:
             dirty = None
     if len(_dirty_paths_cache) >= _DIRTY_PATHS_CACHE_MAX:
         _dirty_paths_cache.clear()
     _dirty_paths_cache[local_path] = (now, dirty)
     return dirty
+
+
+def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
+    """Of *paths* (modified in the working tree only), those ``git diff`` shows
+    no change in: status lists a file whose only difference is line endings
+    ``core.autocrlf`` normalises away, and that is not an edit."""
+    # Past the cap the command line grows too long to pass; those stay dirty,
+    # the side that never hides an edit.
+    if not paths or len(paths) > _UNTRACKED_DIR_FILE_CAP:
+        return set()
+    import subprocess
+
+    res = subprocess.run(
+        [
+            "git",
+            "--literal-pathspecs",
+            "-C",
+            local_path,
+            "--no-pager",
+            "diff",
+            "--name-only",
+            "-z",
+            "--",
+            *paths,
+        ],
+        capture_output=True,
+        timeout=_DIRTY_PATHS_TIMEOUT_S,
+        stdin=subprocess.DEVNULL,
+    )
+    if res.returncode != 0:
+        return set()
+    changed = set(res.stdout.decode("utf-8", errors="replace").split("\0"))
+    return {p for p in paths if p not in changed}
 
 
 def _working_tree_record(local_path: str) -> tuple[frozenset[str], float] | None:

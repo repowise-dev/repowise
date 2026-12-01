@@ -223,9 +223,9 @@ def test_gap_analysis_needs_no_file_when_the_average_is_at_target():
     gap = _gap_analysis(
         [SimpleNamespace(score=7.0, nloc=10), SimpleNamespace(score=9.0, nloc=100)]
     )
-    assert gap["weighted_gap_points"] == 0
-    assert gap["files_to_reach_target"] == 0
-    assert gap["files_for_half_gap"] == 0
+    assert gap["target_met"] is True
+    assert "files_to_reach_target" not in gap
+    assert "weighted_gap_points" not in gap
     assert gap["files_below_target"] == 1
     assert gap["weighted_gross_gap_points"] == 10
 
@@ -787,7 +787,7 @@ async def test_high_leverage_rows_sum_to_100_with_negative_net_gap(session, setu
     # Gross deficits: (8-6)*400=800, (8-7)*200=200, (8-7.5)*100=50 → 1050.
     assert gap["weighted_gross_gap_points"] == 1050
     # Net gap is negative: 8*1900 - (6*400+7*200+7.5*100+9*1200) = 15200 - 15350.
-    assert gap["weighted_gap_points"] == 0
+    assert gap["target_met"] is True
     # Rows are distinct (ranking survives) and bounded, summing to 100%.
     shares = {r["file_path"]: r["share_of_repo_gap_pct"] for r in rows}
     assert shares == pytest.approx(

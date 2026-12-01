@@ -52,6 +52,7 @@ from repowise.core.persistence.crud.analysis.health import open_finding_count
 from .codegen import _generate_refactoring_code
 from .persist import (
     _cite_linked_issues,
+    _load_agent_hidden_count,
     _load_evidence_freshness,
     _load_fix_first,
     _load_measured_costs,
@@ -70,6 +71,7 @@ from .refactoring_targets import (
     _render_stored_refactoring_targets,
 )
 from .summary import (
+    _render_agent_hidden_line,
     _render_badge,
     _render_connect_line,
     _render_defect_accuracy_line,
@@ -617,6 +619,8 @@ def _render_table(
     narrowed = bool(opts.file_filter or opts.module_filter)
     causes = None if narrowed else _load_perf_causes(repo_path, coverage.covered_nloc)
     _render_performance_section(report, coverage, causes)
+    if causes is not None:
+        _render_agent_hidden_line(_load_agent_hidden_count(repo_path))
     measured = None if narrowed else _load_measured_costs(repo_path)
     _render_measured_costs(measured)
     listed, left_out = _ranked_rows(metrics_sorted, narrowed)

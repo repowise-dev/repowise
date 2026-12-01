@@ -305,3 +305,16 @@ def test_the_performance_line_leads_with_the_causes_worth_fixing_now() -> None:
         "4 causes worth fixing now · 415 open in production code · 926 overall · "
         "9.03/10K covered LOC · avg score 9.7/10" in out
     )
+
+
+def test_the_report_names_the_measured_hotspots_get_health_leaves_out() -> None:
+    """The CLI counts them and get_health does not, so the gap is labelled."""
+    from repowise.cli.commands.health_cmd.summary import _render_agent_hidden_line
+
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_agent_hidden_line(0)
+        assert console.file.getvalue() == ""
+        _render_agent_hidden_line(2)
+    assert "count 2 measured hotspots with no next step" in console.file.getvalue()
+    assert "get_health leaves those out" in console.file.getvalue()
