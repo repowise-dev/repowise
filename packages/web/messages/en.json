@@ -563,11 +563,11 @@
       "indexed": "Indexed {date}",
       "notIndexed": "Not indexed yet",
       "snapshots": "{count, plural, one {# snapshot} other {# snapshots}}",
-      "performanceNoticeLead": "New: measured costs on the Performance tab.",
+      "performanceNoticeLead": "New: each measured function names its next step.",
       "coChangeNoticeTitle": "Scores also changed in this release.",
       "coChangeNoticeMore": "What changed",
       "coChangeNoticeLess": "Hide",
-      "coChangeNoticeBody": "Some scores and findings moved. Code a data folder holds for the product to read, such as reference solutions, generators and sample inputs, has its own origin, data, and is left out of the queues, the area map and dead code, like tests and vendored code. A named arrow function with an expression body is measured as its own unit, so its branches leave the function around it. A test named for a file pairs with that file even when it imports only its test framework, so more files count as tested. Performance reads the runtime evidence you store: a measured run confirms the causes it reaches, keeps a cause its name or role would have held back and lets it lead Fix first, and a function a leading run measured with no static cause becomes a work item of its own. A cause with no fix strategy is listed as an observation and leaves every queue count. Repos with data folders, expression-bodied arrows or stored runtime evidence can move either way; other repos keep their scores.",
+      "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
         "performance": "Performance",
         "findings": "Findings",
