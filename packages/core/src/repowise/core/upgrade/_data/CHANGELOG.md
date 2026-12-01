@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`repowise next` matches what setup did.** Right after `init` connected an agent that has not called the index yet, `next` asks you to restart it and ask it about the repo, as the init panel does, instead of telling you to connect one again. `next --format json` carries that first step as `onboarding`, so an agent reads what a person sees. The distill row no longer comes back after a rewrite hook declined at init (`distill.commands.enabled: false`). An MCP reply from a repository with no index now tells the agent to call repowise again once the user has indexed and restarted the server, not to stop for the rest of the session.
 - **Tertiary text meets AA contrast.** The tertiary text colour, used for 10-12px labels, hints and counts, measured about 3.6:1 on the light page. It is now `#74676f` in light and `#87878d` in dark, at least 4.5:1 on the page, card, raised and inset grounds in both themes, and the contrast check holds it there.
 
 ---
