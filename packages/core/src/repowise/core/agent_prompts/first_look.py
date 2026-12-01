@@ -16,7 +16,8 @@ from .sections import and_more, bullet_list, closing_sections, count, join_secti
 
 #: What finished looks like, per item rule family or rule; one not listed reads the default.
 DONE_WHEN: dict[str, str] = {
-    "credentials": "Each private credential is rotated with its provider and read from the environment; a public app key shipped on purpose stays.",
+    "provider_keys": "Each credential is rotated with its provider and read from the environment; no file holds a value.",
+    "credentials": "Each value is checked: a private credential is rotated with its provider and read from the environment; a public app key shipped on purpose stays.",
     "public_env_secrets": "Each secret is read only from a server-side variable.",
     "import_cycle": "The files no longer import each other, directly or through one another.",
     "vendored_in_tree": "Each vendored file sits under a vendor or third_party folder, or is gone.",

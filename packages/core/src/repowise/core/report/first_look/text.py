@@ -316,7 +316,8 @@ def _security_intro(block: SectionBlock) -> str:
         held = "a credential"
     files = len(_secret_files(block))
     verb = "holds" if files == 1 else "hold"
-    step = _ROTATE if any(is_provider_key(k) for k in kinds) else _CHECK
+    # One keyword match in the block and the intro checks first; each item says its own step.
+    step = _ROTATE if all(is_provider_key(k) for k in kinds) else _CHECK
     rotate = step.format(it="it" if files == 1 else "each one")
     return f"{plural(files, 'tracked file')} {verb} {held}. {rotate}{also}"
 
