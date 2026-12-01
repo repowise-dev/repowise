@@ -42,7 +42,7 @@ _CLASS_DECL_RE = re.compile(
 )
 
 _ROUTE_PREFIX_RE = re.compile(
-    r"""\b(?:RoutePrefix|Route)\s*\(\s*(?:template\s*=\s*)?['"]([^'"]+)['"]""",
+    r"""\b(?:RoutePrefix|Route)\s*\(\s*(?:template\s*[=:]\s*)?['"]([^'"]+)['"]""",
     re.IGNORECASE,
 )
 
@@ -51,13 +51,13 @@ _ROUTE_PREFIX_RE = re.compile(
 # Group 2 is the argument list's paren, group 3 a literal path argument.
 _ASPNET_VERB_ATTR_RE = re.compile(
     r"""(?<=[\[,])\s*Http(Get|Post|Put|Delete|Patch)\b"""
-    r"""(?:(\s*\()\s*(?:template\s*=\s*)?(?:['"]([^'"]*)['"])?)?""",
+    r"""(?:(\s*\()\s*(?:template\s*[=:]\s*)?(?:['"]([^'"]*)['"])?)?""",
     re.IGNORECASE,
 )
 
 # Action-level [Route("path")] in an attribute list
 _ASPNET_ACTION_ROUTE_RE = re.compile(
-    r"""\bRoute\s*\(\s*(?:template\s*=\s*)?['"]([^'"]+)['"]""",
+    r"""\bRoute\s*\(\s*(?:template\s*[=:]\s*)?['"]([^'"]+)['"]""",
     re.IGNORECASE,
 )
 

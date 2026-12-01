@@ -280,3 +280,18 @@ public record BController
 }
 """
     assert set(_extract(content)) == {"http::GET::/api/a/x", "http::GET::/api/b/y"}
+
+
+def test_named_template_argument_with_colon():
+    content = """\
+[Route(template: "api/r")]
+public class RController : ControllerBase
+{
+    [HttpGet(template: "x")]
+    public IActionResult X() => Ok();
+
+    [HttpPost, Route(template: "z")]
+    public IActionResult Z() => Ok();
+}
+"""
+    assert set(_extract(content)) == {"http::GET::/api/r/x", "http::POST::/api/r/z"}
