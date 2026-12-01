@@ -179,6 +179,28 @@ class TestFindRepowiseRepoRoot:
         assert has_repo_index(repo)
 
 
+@pytest.mark.parametrize("command", ["init", "update"])
+def test_indexing_the_home_folder_is_refused(tmp_path, monkeypatch, command):
+    """Home's ``.repowise/`` is the user config dir: no index goes in it."""
+    from click.testing import CliRunner
+
+    from repowise.cli.main import cli
+
+    home = tmp_path / "home"
+    config_dir = home / ".repowise"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("provider: none\n")
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    result = CliRunner().invoke(cli, [command, str(home), "--no-workspace"])
+
+    assert result.exit_code != 0
+    assert "home folder" in result.output
+    assert "project folder" in result.output
+    # platform.json is the CLI's own user-level state; no index file lands here.
+    assert {p.name for p in config_dir.iterdir()} <= {"config.yaml", "platform.json"}
+
+
 # ---------------------------------------------------------------------------
 # .repowise/ directory
 # ---------------------------------------------------------------------------

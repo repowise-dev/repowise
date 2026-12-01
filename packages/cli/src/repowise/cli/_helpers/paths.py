@@ -110,6 +110,23 @@ def user_global_dir() -> Path:
     return d
 
 
+def refuse_user_config_root(repo_path: Path) -> None:
+    """Refuse to index *repo_path* when its ``.repowise/`` is the user config dir.
+
+    That is the home folder: an index there would mix with config and caches,
+    and no reader serves it (:func:`repowise.core.repo_config.has_repo_index`).
+    """
+    from repowise.cli.errors import reasoned_error
+    from repowise.core.repo_config import get_repowise_dir, is_user_config_dir
+
+    if is_user_config_dir(get_repowise_dir(repo_path)):
+        raise reasoned_error(
+            f"{repo_path} is your home folder, whose .repowise/ holds Repowise's user "
+            "config, so it cannot hold an index. Run this in a project folder instead.",
+            reason="home_folder",
+        )
+
+
 def ensure_repowise_dir(repo_path: Path) -> Path:
     """Create the ``.repowise/`` directory if it does not exist and return it."""
     d = get_repowise_dir(repo_path)
