@@ -30,11 +30,11 @@ Semantic search runs on a numpy vector store: the same results in about a millis
 
 In the 9 days since 0.62.0:
 
-- **400 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
-- **2,037 files** changed, **+160,848 / -58,194** lines
-- **217 fixes, 116 features, 32 performance changes**, 2 refactors and 10 documentation changes
-- **823 test files** touched, **284** of them new
-- **81 issues** closed
+- **416 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
+- **2,112 files** changed, **+164,592 / -58,632** lines
+- **230 fixes, 118 features, 32 performance changes**, 2 refactors and 11 documentation changes
+- **848 test files** touched, **290** of them new
+- **82 issues** closed
 
 Thank you to everyone who built this release with us.
 
