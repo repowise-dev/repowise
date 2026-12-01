@@ -149,6 +149,28 @@ describe("NextActions", () => {
     await waitFor(() => expect(screen.getByText(/Raise test coverage/)).toBeInTheDocument());
   });
 
+  it("shows the top rows first, then Show all", () => {
+    const many = [1, 2, 3, 4].map((n) => action({ id: `a${n}`, title: `Fix item ${n}`, horizons: ["week"] }));
+    render(<NextActions data={response(many, [])} hrefFor={() => null} preview={3} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 4" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  it("says so in one line when no time frame holds work, setup steps aside", () => {
+    const setupOnly = action({ id: "s1", tier: "improve_signal", horizons: ["week", "quarter"] });
+    render(
+      <NextActions
+        data={response([setupOnly], [setupOnly])}
+        hrefFor={() => null}
+        emptyLine="Nothing to do this week."
+      />,
+    );
+    expect(screen.getByText("Nothing to do this week.")).toBeInTheDocument();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
   it("renders nothing for a server that predates actions", () => {
     const { container } = render(<NextActions data={null} hrefFor={() => null} />);
     expect(container).toBeEmptyDOMElement();

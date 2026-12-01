@@ -41,16 +41,19 @@ builds it. Every upgrade works in place, with no re-index from scratch.
 
 **Answers:** what is this repo, and what should I look at first?
 
-The landing view. It opens on a verdict: the health score and band, the
-measured proof beside it (how many of the lowest-scoring files went on to need
-a bug fix, against the baseline), how many components rest on one person, the
-documentation split and what moved since the previous index. **Start here**
-follows with the repo report's top three open items, each with a "Copy prompt"
-button, plus Open report and Share report; mark one done and the next moves up.
-The full **Do next** list stays folded under it, then one next setup step
-(connect your agent, then write the docs with a model, cost shown first),
-Explore rows with a figure and its denominator, the ask box, and everything
-found, folded. A live banner shows while an index or generation job runs.
+The landing view. It opens on a snapshot of where the codebase stands: the
+health score and band, with the measured proof as a caption (how many times
+the baseline rate the lowest-scoring files went on to need a bug fix), then
+hotspot health, security findings in shipped source, test coverage, files with
+a single author and documentation pages, each linking to its page. One line
+under it says what moved in the last 7 days: health against the daily trend,
+findings resolved and added, and the week's biggest single cleanup by name.
+While an essential setup step is open, one compact card follows (connect your
+agent, or ask it about the repo once it is connected, then turn on sync).
+Optional steps sit on the figure they would fill, such as "add one" beside a
+missing coverage report. Then the ask box, **Do next** with its top three
+items and a "Copy prompt" button on each, Show all for the rest, and Explore.
+A live banner shows while an index or generation job runs.
 
 ## Docs
 

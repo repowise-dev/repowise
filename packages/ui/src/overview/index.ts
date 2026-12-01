@@ -52,8 +52,10 @@ export type { ExploreCard, ExploreCardsProps } from "./explore-cards";
 export type { ExploreEntry } from "./explore-list";
 export { LanguageBar } from "./language-bar";
 
-export { OwnershipPosture, ScoreProof, VerdictRead, VERDICT_COPY } from "./verdict-band";
-export type { VerdictCopy } from "./verdict-band";
+export { Snapshot, SNAPSHOT_COPY, buildSnapshotFigures } from "./snapshot";
+export type { SnapshotCopy, SnapshotFigure, SnapshotPrompt, SnapshotPrompts, SnapshotProps } from "./snapshot";
+export { WeekChangeLine, WEEK_CHANGE_COPY, weekChange, weekMoved, weekStart } from "./week-change";
+export type { WeekChange, WeekChangeCopy } from "./week-change";
 export { NextStepCard, NEXT_STEP_COPY, nextStep } from "./next-step-card";
 export type { NextStep, NextStepCardProps, NextStepCopy } from "./next-step-card";
 

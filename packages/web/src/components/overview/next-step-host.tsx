@@ -3,16 +3,15 @@
 /**
  * Overview's next setup step, read from the setup ladder Setup and
  * `repowise next` share (`ladderPosition`): the agent step until the agent
- * rung is done, then docs while that rung is the next open one. The model
- * sheet shows the cost before it runs.
+ * rung is done (asking for a restart and a question once an agent is
+ * connected and has not called), then sync while the hook is off, then
+ * nothing. Optional steps sit on the figures they would fill.
  */
 
 import Link from "next/link";
 import { useMemo } from "react";
-import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { NextStepCard, nextStep, type NextStepCopy } from "@repowise-dev/ui/overview";
-import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
 import { ladderPosition } from "@/components/setup/setup-rows";
 import { useSetupData } from "@/components/setup/use-setup";
 
@@ -22,50 +21,39 @@ function useNextStepCopy(): NextStepCopy {
     () => ({
       next: t("next"),
       stepOf: (step, total) => t("stepOf", { step, total }),
-      agentConnected: t("agentConnected"),
       agentTitle: t("agentTitle"),
       agentBody: t("agentBody"),
       agentAction: t("agentAction"),
+      agentWaitingTitle: t("agentWaitingTitle"),
+      agentWaitingBody: t("agentWaitingBody"),
+      agentWaitingAction: t("agentWaitingAction"),
       agentThen: t("agentThen"),
-      docsTitle: t("docsTitle"),
-      docsBody: (pages) => t("docsBody", { pages }),
-      docsAction: t("docsAction"),
+      syncTitle: t("syncTitle"),
+      syncBody: t("syncBody"),
+      syncAction: t("syncAction"),
     }),
     [t],
   );
 }
 
-export function NextStepHost({
-  repoId,
-  pages,
-  prosePages,
-}: {
-  repoId: string;
-  pages: number;
-  prosePages: number | null | undefined;
-}) {
+export function NextStepHost({ repoId }: { repoId: string }) {
   const copy = useNextStepCopy();
-  const router = useRouter();
-  const { data, error } = useSetupData(repoId);
-  const upgrade = useModelUpgrade(repoId, { onGenerated: () => router.refresh() });
+  const { data } = useSetupData(repoId);
   // Until Setup answers, the card waits rather than offering a step that may be done.
-  if (!data && !error) return null;
-  const { agentDone: agentConnected, docsNext } = data
-    ? ladderPosition(data)
-    : { agentDone: null, docsNext: false };
+  if (!data) return null;
+  const { agentDone, agentWaiting, syncOpen } = ladderPosition(data);
+  const setup = `/repos/${repoId}/settings/setup`;
   return (
-    <>
-      <NextStepCard
-        step={nextStep({ agentConnected, docsNext })}
-        docsNext={docsNext}
-        agentConnected={agentConnected}
-        pagesFromIndex={Math.max(0, pages - (prosePages ?? 0))}
-        agentHref={`/repos/${repoId}/settings/setup`}
-        onWriteDocs={upgrade.openSheet}
-        LinkComponent={Link}
-        copy={copy}
-      />
-      {upgrade.sheet}
-    </>
+    <NextStepCard
+      step={nextStep({ agentConnected: agentDone, syncOpen })}
+      agentWaiting={agentWaiting}
+      syncOpen={syncOpen}
+      agentConnected={agentDone}
+      // Setup's rows carry their ids as anchors.
+      agentHref={`${setup}#agent`}
+      syncHref={`${setup}#sync`}
+      LinkComponent={Link}
+      copy={copy}
+    />
   );
 }

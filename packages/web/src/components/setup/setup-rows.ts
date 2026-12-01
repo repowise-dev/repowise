@@ -656,17 +656,31 @@ function agentDone(s: SetupResponse): boolean {
 
 /**
  * Where this repo stands on the setup ladder (index, agent, sync, docs, ...)
- * for a surface that offers one step, such as Overview's next-step card:
- * whether the agent rung is done (null when neither calls nor agents could be
- * read) and whether docs is the next open rung, i.e. its `docs_model_ready`
- * row is open and sync, the rung before it, is not (core `onboarding_step`).
+ * for Overview, which offers the two essentials in its next-step card and the
+ * optional docs step on the documentation figure: whether the agent rung is
+ * done (null when neither calls nor agents could be read), whether an agent
+ * is connected but has not called yet (the step then asks for a restart and
+ * a question, as core's `onboarding_step` words it), whether sync is open
+ * (the `sync_hook_missing` row, or the hook read as off), and whether the
+ * `docs_model_ready` row is open.
+ *
+ * Mirrors core's `onboarding_step` from the Setup rows rather than reading
+ * it. Upgrade path (0.64): serve `onboarding_step` in the Setup payload and
+ * read the step from there, so this copy of the ladder's order goes.
  */
-export function ladderPosition(s: SetupResponse): { agentDone: boolean | null; docsNext: boolean } {
+export function ladderPosition(s: SetupResponse): {
+  agentDone: boolean | null;
+  agentWaiting: boolean;
+  syncOpen: boolean;
+  docsOpen: boolean;
+} {
   const open = new Set((s.setup?.actions ?? []).map((a) => a.rule));
-  const syncOpen = open.has("sync_hook_missing") || s.sync.installed === false;
+  const done = !s.calls_available && !s.agents_available ? null : agentDone(s);
   return {
-    agentDone: !s.calls_available && !s.agents_available ? null : agentDone(s),
-    docsNext: open.has("docs_model_ready") && !syncOpen,
+    agentDone: done,
+    agentWaiting: done === false && (s.agents ?? []).some((a) => a.connected),
+    syncOpen: open.has("sync_hook_missing") || s.sync.installed === false,
+    docsOpen: open.has("docs_model_ready"),
   };
 }
 

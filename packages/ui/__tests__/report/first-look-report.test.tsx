@@ -5,7 +5,7 @@ import type {
   FirstLookLivingReport,
 } from "@repowise-dev/types/first-look";
 
-import { FirstLookReport, RepoReportCard, StartHereBlock, contourPaths } from "../../src/report/first-look";
+import { FirstLookReport, RepoReportCard, contourPaths } from "../../src/report/first-look";
 
 function item(id: string, section: string, over: Partial<FirstLookLivingItem> = {}): FirstLookLivingItem {
   return {
@@ -424,29 +424,5 @@ describe("Report fixes: names, lists and the ribbon", () => {
   it("prints where the copy came from", () => {
     renderReport();
     expect(screen.getByText(/acme-web · main @ c120332 · generated/)).toHaveClass("print:block");
-  });
-});
-
-describe("StartHereBlock", () => {
-  it("lists the report's top items with their places and opens each one's prompt", async () => {
-    const loadPrompt = vi.fn().mockResolvedValue("PROMPT");
-    const onShare = vi.fn();
-    render(<StartHereBlock report={report()} href="/r/report" loadPrompt={loadPrompt} onShare={onShare} />);
-    const rows = screen.getAllByRole("listitem");
-    expect(rows).toHaveLength(3);
-    expect(rows[0]).toHaveTextContent("Rotate 2 hard-coded credentials.");
-    expect(rows[0]).toHaveTextContent("scripts/seed.py:20");
-    expect(screen.getByRole("link", { name: /Open report/ })).toHaveAttribute("href", "/r/report");
-    fireEvent.click(screen.getByRole("button", { name: "Share report" }));
-    expect(onShare).toHaveBeenCalledOnce();
-    expect(screen.getByText(/resolved since/)).toBeInTheDocument();
-    fireEvent.click(within(rows[0]!).getByRole("button", { name: /^Copy prompt/ }));
-    await waitFor(() => expect(loadPrompt).toHaveBeenCalledWith("fl_secret", expect.any(String)));
-  });
-
-  it("follows the report's top: a closed item core dropped is not shown", () => {
-    render(<StartHereBlock report={report({ top: ["fl_fn0"] })} href="/r/report" loadPrompt={vi.fn()} />);
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Share report" })).toBeNull();
   });
 });

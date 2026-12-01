@@ -376,13 +376,16 @@ describe("ladderPosition", () => {
       model: { docs_mode: "llm", active_provider: "openai", configured_providers: ["openai"] },
       setup: steps("coverage_found", "settings_suggested", "decisions_unchecked"),
     });
-    expect(ladderPosition(s)).toEqual({ agentDone: true, docsNext: false });
+    expect(ladderPosition(s)).toEqual({ agentDone: true, agentWaiting: false, syncOpen: false, docsOpen: false });
   });
 
-  it("offers docs while its row is open and sync, the rung before it, is on", () => {
-    expect(ladderPosition(doneFixture({ setup: steps("docs_model_ready") })).docsNext).toBe(true);
+  it("reads sync and docs from their Setup rows", () => {
+    expect(ladderPosition(doneFixture({ setup: steps("docs_model_ready") }))).toMatchObject({
+      syncOpen: false,
+      docsOpen: true,
+    });
     const syncOff = doneFixture({ setup: steps("sync_hook_missing", "docs_model_ready") });
-    expect(ladderPosition(syncOff).docsNext).toBe(false);
+    expect(ladderPosition(syncOff)).toMatchObject({ syncOpen: true, docsOpen: true });
   });
 
   it("agrees with the agent row: done once an agent has called, unknown when nothing reads", () => {
@@ -391,5 +394,11 @@ describe("ladderPosition", () => {
     expect(
       ladderPosition(setupFixture({ calls_available: false, agents_available: false })).agentDone,
     ).toBeNull();
+  });
+
+  it("is waiting while a registered agent has not called, as core's onboarding step says", () => {
+    expect(ladderPosition(setupFixture()).agentWaiting).toBe(true);
+    expect(ladderPosition(doneFixture()).agentWaiting).toBe(false);
+    expect(ladderPosition(setupFixture({ agents: [] })).agentWaiting).toBe(false);
   });
 });

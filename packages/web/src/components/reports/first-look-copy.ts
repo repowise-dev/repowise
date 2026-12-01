@@ -84,10 +84,6 @@ export function useFirstLookCopy(): FirstLookCopy {
       healthTile: s("healthTile"),
       showingOf: (shown, total) => t("showingOf", { shown, total }),
       generatedOn: (date) => t("generatedOn", { date }),
-      startHereLede: s("startHereLede"),
-      resolvedSince: (n, date) => t("resolvedSince", { n, date }),
-      shareReport: s("shareReport"),
-      copyPrompt: s("copyPrompt"),
     };
   }, [t]);
 }

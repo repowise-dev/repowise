@@ -54,6 +54,14 @@ export interface NextActionsProps {
    * would push everything else below the fold. Defaults to open.
    */
   defaultOpen?: boolean;
+  /** Rows shown before "Show all". Defaults to 5. */
+  preview?: number;
+  /**
+   * When set, a view with no work in either time frame renders only the title
+   * and this one quiet line, instead of the time frames and an empty list.
+   * Setup steps do not count as work: the host's setup card offers them.
+   */
+  emptyLine?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -227,6 +235,8 @@ export function NextActions({
   unavailableHint,
   showCliCommands,
   defaultOpen = true,
+  preview = PREVIEW,
+  emptyLine,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -255,9 +265,16 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
+  if (emptyLine && work("week") === 0 && work("quarter") === 0) {
+    return (
+      <OverviewSection title={c.title}>
+        <p className="m-0 text-sm text-[var(--color-text-secondary)]">{emptyLine}</p>
+      </OverviewSection>
+    );
+  }
 
   const h = data.horizons[horizon];
-  const shown = expanded ? rows : rows.slice(0, PREVIEW);
+  const shown = expanded ? rows : rows.slice(0, preview);
   const total = h.total - (h.actions.length - rows.length);
   const unavailable = Object.keys(data.unavailable);
 
@@ -347,7 +364,7 @@ export function NextActions({
       )}
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-        {rows.length > PREVIEW && (
+        {rows.length > preview && (
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}

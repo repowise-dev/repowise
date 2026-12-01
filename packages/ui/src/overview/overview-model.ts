@@ -216,6 +216,10 @@ export interface OverviewRoutes {
   /** The tests and coverage page, `${base}/tests` by default. `null` means the
    *  host has no such page, and the Tests card is not rendered. */
   tests?: string | null;
+  /** The repo report, linked from the snapshot. Absent, no link is shown. */
+  report?: string;
+  /** The security page, `${base}/security` by default. */
+  security?: string;
   /** The command the Tests card offers when no coverage report exists,
    *  {@link COVERAGE_ADD_COMMAND} by default. */
   coverageCommand?: string;
@@ -241,6 +245,8 @@ export function resolveOverviewRoutes(routes: OverviewRoutes) {
     settings: routes.settings,
     costs: routes.costs,
     tests: routes.tests === undefined ? `${base}/tests` : routes.tests,
+    report: routes.report,
+    security: routes.security ?? `${base}/security`,
     coverageCommand: routes.coverageCommand ?? COVERAGE_ADD_COMMAND,
   };
 }

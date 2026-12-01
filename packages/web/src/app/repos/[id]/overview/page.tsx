@@ -8,8 +8,11 @@ import { ApiClientError } from "@/lib/api/client";
 import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 import { getActions } from "@/lib/api/actions";
 import { getProviders } from "@/lib/api/providers";
-import { OwnershipPostureHost, StartHereHost } from "@/components/reports/start-here-host";
+import { getCommitHealthSummary } from "@/lib/api/git";
+import { getWins } from "@/lib/api/history";
 import { NextStepHost } from "@/components/overview/next-step-host";
+import { getRepoSetup } from "@/lib/api/setup";
+import { ladderPosition } from "@/components/setup/setup-rows";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
@@ -23,8 +26,9 @@ import {
   OverviewBody,
   OverviewSection,
   RepoIdentityHeader,
-  docPageCount,
+
   remoteWebUrl,
+  weekStart,
   type OverviewRoutes,
   type RepoIdentityMeta,
 } from "@repowise-dev/ui/overview";
@@ -96,7 +100,9 @@ export default async function OverviewPage({ params }: Props) {
   // Every fetch the page needs, in one wave, on the server. Nothing below
   // renders client-side: this is a static read, so a hydration boundary would
   // only buy a slower first paint and worse indexability.
-  const [summary, providers, actions] = await Promise.all([
+  const now = new Date();
+  const since = new Date(weekStart(now)).toISOString();
+  const [summary, providers, actions, week, weekWins, setup] = await Promise.all([
     // Only a 404 means the repo is gone; any other failure reaches the route
     // error boundary instead of reading as "not found".
     getOverviewSummary(id).catch((err: unknown) => {
@@ -105,6 +111,13 @@ export default async function OverviewPage({ params }: Props) {
     }),
     safeFetch(() => getProviders()),
     safeFetch(() => getActions(id)),
+    // The change line's findings: the Commits page's summary for
+    // its "week" window, the same window the line's health trend reads.
+    safeFetch(() => getCommitHealthSummary(id, { since })),
+    // Its biggest single cleanup, named as the Commits page names it.
+    safeFetch(() => getWins(id, { since, top: 1 })),
+    // The Setup page's payload, for the optional steps the figures carry.
+    safeFetch(() => getRepoSetup(id)),
   ]);
   if (!summary) notFound();
 
@@ -166,12 +179,27 @@ export default async function OverviewPage({ params }: Props) {
   // Coupling and the language graph take the shared defaults; `chat` is absent
   // because this app answers that need with the ask box below instead of a
   // route.
-  const routes: OverviewRoutes = { base, costs: `${base}/costs` };
+  const routes: OverviewRoutes = { base, costs: `${base}/costs`, report: `${base}/report` };
 
   return (
     <OverviewBody
       summary={summary}
       routes={routes}
+      week={week}
+      weekWins={weekWins}
+      snapshotPrompts={{
+        // Optional steps on the figure each would fill; Setup's rows carry their ids as anchors.
+        tests: { label: tOverview("snapshot.addCoverage"), href: `${base}/settings/setup#coverage` },
+        ...(setup && ladderPosition(setup).docsOpen
+          ? {
+              docs: {
+                label: tOverview(stats.doc_prose_page_count ? "snapshot.writeRest" : "snapshot.writeDocs"),
+                href: `${base}/settings/setup#model`,
+              },
+            }
+          : {}),
+      }}
+      now={now}
       LinkComponent={Link}
       copy={await overviewBodyCopy()}
       slots={{
@@ -190,17 +218,15 @@ export default async function OverviewPage({ params }: Props) {
             />
           </>
         ),
-        // The ask box sits under Explore, with the "Your change" line after it.
+        // The ask box sits above the work list, with the "Your change" line after it.
         ask: (
           <>
             <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview)} />
             <ReviewNudgeHost repoId={id} />
           </>
         ),
-        posture: <OwnershipPostureHost repoId={id} />,
-        startHere: <StartHereHost repoId={id} />,
         nextStep: (
-          <NextStepHost repoId={id} pages={docPageCount(summary)} prosePages={stats.doc_prose_page_count} />
+          <NextStepHost repoId={id} />
         ),
         beforeExplore: <PublishOverviewSection repoId={id} />,
         // A server that predates actions returns 404; the page then keeps the

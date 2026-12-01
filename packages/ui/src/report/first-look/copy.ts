@@ -105,14 +105,6 @@ export interface FirstLookCopy {
   showingOf: (shown: string, total: string) => string;
   /** Print only: "generated {date}" in the provenance footer. */
   generatedOn: (date: string) => string;
-  /** Overview's Start here: the line under the heading. */
-  startHereLede: string;
-  /** Overview's Start here: "{n} resolved since {date}". */
-  resolvedSince: (n: string, date: string) => string;
-  /** Overview's Start here: the button that copies the report's link. */
-  shareReport: string;
-  /** Overview's Start here: the hand-off button on each row. */
-  copyPrompt: string;
 }
 
 export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
@@ -223,8 +215,4 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   healthTile: "Health",
   showingOf: (shown, total) => `Showing ${shown} of ${total}`,
   generatedOn: (date) => `generated ${date}`,
-  startHereLede: "Work you can finish today. Mark one done and the next moves up.",
-  resolvedSince: (n, date) => `${n} resolved since ${date}`,
-  shareReport: "Share report",
-  copyPrompt: "Copy prompt",
 };

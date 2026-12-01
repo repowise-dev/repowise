@@ -1301,12 +1301,7 @@
         "costUnder": "under {cost}",
         "healthTile": "Health",
         "showingOf": "Showing {shown} of {total}",
-        "generatedOn": "generated {date}",
-        "startHereLede": "Work you can finish today. Mark one done and the next moves up.",
-        "resolvedSince": "{n} resolved since {date}",
-        "shareReport": "Share report",
-        "copyPrompt": "Copy prompt",
-        "linkCopied": "Link copied"
+        "generatedOn": "generated {date}"
       },
       "markFailed": "Couldn't save the mark"
     }
@@ -2531,20 +2526,9 @@
       "exploreMore": "Also"
     },
     "changeLine": {
-      "since": "Since the previous index, {when}",
       "files": "{count, plural, one {file} other {files}}",
       "codeHealth": "code health",
       "hotspotHealth": "hotspot health"
-    },
-    "healthLede": {
-      "label": "Code health",
-      "unit": "out of 10",
-      "reportLink": "Full health report",
-      "empty": "Health scores land with the first index: complexity, duplication, coverage, churn and ownership across every file.",
-      "hint": "Average code health of every scored file, from 1 to 10.",
-      "hintHotspots": "Average code health of every scored file, from 1 to 10. Hotspots are the {hotspots} of {files} files that git history changes and fixes most.",
-      "hotspotsHealthy": "Hotspots average <score></score>, as healthy as the rest of the code.",
-      "hotspotsPayoff": "Hotspots average <score></score>, the place fixes pay off most."
     },
     "reads": {
       "docsLabel": "Documentation",
@@ -2673,27 +2657,58 @@
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
       "openRow": "Open {title}",
-      "moreFor": "More for {title}"
-    },
-    "verdict": {
-      "proofLabel": "The score predicts bugs",
-      "proofBaseline": "the {pct}% baseline",
-      "proofSentence": "{all, select, true {All } other {}}{hits, number} of the {k, number} lowest-scoring files needed a bug fix in the last {months, plural, one {month} other {# months}}.",
-      "ownershipLabel": "Ownership",
-      "ownershipSentence": "{single, number} of {components, number} {components, plural, one {component rests} other {components rest}} on one person.",
-      "ownershipLink": "Who owns what"
+      "moreFor": "More for {title}",
+      "empty": "Nothing to do this week."
     },
     "nextStep": {
       "next": "Next",
       "stepOf": "Step {step} of {total}",
-      "agentConnected": "Agent connected",
       "agentTitle": "Connect your agent",
       "agentBody": "Your coding agent reads this index over MCP: who calls a function, what a change risks, which decisions govern a file, before it edits.",
       "agentAction": "Connect agent",
-      "agentThen": "Then: write the docs with a model",
-      "docsTitle": "Write the documentation with your model",
-      "docsBody": "{pages, plural, one {# page is} other {# pages are}} built from the index. Your model writes the prose for the pages people and agents read most. You see the cost before anything runs.",
-      "docsAction": "Write with a model"
+      "agentThen": "Then: turn on sync",
+      "agentWaitingTitle": "Ask your agent about this repo",
+      "agentWaitingBody": "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
+      "agentWaitingAction": "Agent setup",
+      "syncTitle": "Keep this index current",
+      "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
+      "syncAction": "Turn on sync"
+    },
+    "snapshot": {
+      "label": "Where the codebase stands",
+      "health": "Code health",
+      "healthUnit": "/ 10",
+      "healthEmpty": "Scores land with the first health run.",
+      "proofLift": "Predicts bugs: {lift}× the {pct}% baseline",
+      "proofHits": "{hits, number} of the {k, number} lowest-scoring files needed a bug fix",
+      "healthReport": "Full health report",
+      "openReport": "Open report",
+      "hotspots": "Hotspots",
+      "hotspotsCaption": "average of the {count, number} {count, plural, one {file} other {files}} changed and fixed most",
+      "security": "Security",
+      "securityCaption": "{high, plural, =0 {in shipped source} other {in shipped source, # high}}",
+      "tests": "Tests",
+      "testsCaption": "of lines covered",
+      "testsNone": "No coverage report yet",
+      "ownership": "Ownership",
+      "ownershipCaption": "of {total, number} files {files, plural, one {has} other {have}} a single author",
+      "docs": "Documentation",
+      "docsCaption": "{pages, plural, one {page} other {pages}}",
+      "docsIndexOnly": "pages, all built from the index",
+      "docsProse": "pages, {prose, number} with model-written prose",
+      "addCoverage": "add one",
+      "writeRest": "write the rest",
+      "writeDocs": "write them with a model"
+    },
+    "week": {
+      "label": "Last 7 days",
+      "health": "Health {score} ({delta})",
+      "healthSteady": "Health {score} (no change)",
+      "hotspots": "hotspots {score} ({delta})",
+      "hotspotsSteady": "hotspots {score} (no change)",
+      "firstWeek": "First week: changes show from next week.",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "nothing": "Nothing changed this week."
     }
   },
   "risk": {

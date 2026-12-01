@@ -1,54 +1,41 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
 
 import { NextStepCard, nextStep, remoteWebUrl } from "../../src/overview";
 
 describe("nextStep", () => {
-  it("offers the agent until that rung is done, then docs while it is the next open rung, then nothing", () => {
-    expect(nextStep({ agentConnected: false, docsNext: true })).toBe("agent");
-    expect(nextStep({ agentConnected: true, docsNext: true })).toBe("docs");
-    expect(nextStep({ agentConnected: true, docsNext: false })).toBeNull();
+  it("offers the agent until that rung is done, then sync while it is open, then nothing", () => {
+    expect(nextStep({ agentConnected: false, syncOpen: true })).toBe("agent");
+    expect(nextStep({ agentConnected: true, syncOpen: true })).toBe("sync");
+    expect(nextStep({ agentConnected: true, syncOpen: false })).toBeNull();
     // A host that cannot tell skips the agent step rather than nag.
-    expect(nextStep({ agentConnected: null, docsNext: false })).toBeNull();
+    expect(nextStep({ agentConnected: null, syncOpen: false })).toBeNull();
   });
 });
 
 describe("NextStepCard", () => {
+  const hrefs = { agentHref: "/r/setup#agent", syncHref: "/r/setup#sync" };
+
   it("is step 1 of 2 with the agent link, and names what follows", () => {
-    render(
-      <NextStepCard
-        step="agent"
-        docsNext
-        agentConnected={false}
-        pagesFromIndex={900}
-        agentHref="/r/settings/setup"
-        onWriteDocs={vi.fn()}
-      />,
-    );
+    render(<NextStepCard step="agent" syncOpen agentConnected={false} {...hrefs} />);
     expect(screen.getByText("Step 1 of 2")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Connect agent" })).toHaveAttribute("href", "/r/settings/setup");
-    expect(screen.getByText("Then: write the docs with a model")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connect agent" })).toHaveAttribute("href", "/r/setup#agent");
+    expect(screen.getByText("Then: turn on sync")).toBeInTheDocument();
   });
 
-  it("opens the model sheet for the docs step and renders nothing when every step is done", () => {
-    const onWriteDocs = vi.fn();
-    const { rerender, container } = render(
-      <NextStepCard
-        step="docs"
-        docsNext
-        agentConnected
-        pagesFromIndex={900}
-        agentHref="/r"
-        onWriteDocs={onWriteDocs}
-      />,
-    );
-    expect(screen.getByText("Agent connected")).toBeInTheDocument();
-    expect(screen.getByText(/900 pages are built from the index/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Write with a model" }));
-    expect(onWriteDocs).toHaveBeenCalledOnce();
-    rerender(
-      <NextStepCard step={null} docsNext={false} agentConnected pagesFromIndex={0} agentHref="/r" onWriteDocs={vi.fn()} />,
-    );
+  it("asks for a restart and a question once an agent is connected and has not called", () => {
+    render(<NextStepCard step="agent" agentWaiting syncOpen={false} agentConnected={false} {...hrefs} />);
+    expect(screen.getByRole("heading", { name: "Ask your agent about this repo" })).toBeInTheDocument();
+    expect(screen.getByText(/Restart it to load the repowise tools/)).toBeInTheDocument();
+    expect(screen.queryByText("Connect agent")).toBeNull();
+    expect(screen.queryByText("Step 1 of 2")).toBeNull();
+  });
+
+  it("offers sync as step 2 of 2, and renders nothing once both essentials are done", () => {
+    const { rerender, container } = render(<NextStepCard step="sync" syncOpen agentConnected {...hrefs} />);
+    expect(screen.getByText("Step 2 of 2")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Turn on sync" })).toHaveAttribute("href", "/r/setup#sync");
+    rerender(<NextStepCard step={null} syncOpen={false} agentConnected {...hrefs} />);
     expect(container).toBeEmptyDOMElement();
   });
 });

@@ -1115,12 +1115,7 @@
         "costUnder": "不到 {cost}",
         "healthTile": "健康度",
         "showingOf": "显示 {shown} / {total} 项",
-        "generatedOn": "生成于 {date}",
-        "startHereLede": "今天就能完成的工作。标记一项完成，下一项会顶上来。",
-        "resolvedSince": "自 {date} 以来已解决 {n} 项",
-        "shareReport": "分享报告",
-        "copyPrompt": "复制提示词",
-        "linkCopied": "链接已复制"
+        "generatedOn": "生成于 {date}"
       },
       "markFailed": "无法保存标记"
     }
@@ -2344,20 +2339,9 @@
       "exploreMore": "更多："
     },
     "changeLine": {
-      "since": "较上次索引（{when}）",
       "files": "个文件",
       "codeHealth": "代码健康",
       "hotspotHealth": "热点健康"
-    },
-    "healthLede": {
-      "label": "代码健康",
-      "unit": "/ 10",
-      "reportLink": "查看完整健康报告",
-      "empty": "首次索引完成后即可看到健康分，涵盖每个文件的复杂度、重复度、覆盖率、变更频率和所有权。",
-      "hint": "所有已评分文件的平均代码健康分，范围 1 到 10。",
-      "hintHotspots": "所有已评分文件的平均代码健康分，范围 1 到 10。热点是 git 历史中改动和修复最多的 {hotspots} 个文件（共 {files} 个文件）。",
-      "hotspotsHealthy": "热点平均 <score></score> 分，和其余代码一样健康。",
-      "hotspotsPayoff": "热点平均 <score></score> 分，修复这里收益最大。"
     },
     "reads": {
       "docsLabel": "文档",
@@ -2486,27 +2470,58 @@
       "worthCheck": "建议核实",
       "inferred": "（推断）",
       "openRow": "打开：{title}",
-      "moreFor": "{title} 的更多操作"
-    },
-    "verdict": {
-      "proofLabel": "评分能预测缺陷",
-      "proofBaseline": "基线为 {pct}%",
-      "proofSentence": "得分最低的 {k, number} 个文件中，{all, select, true {全部} other {有 {hits, number} 个}}在过去 {months, number} 个月内需要修复缺陷。",
-      "ownershipLabel": "所有权",
-      "ownershipSentence": "{components, number} 个组件中有 {single, number} 个只由一人负责。",
-      "ownershipLink": "谁负责什么"
+      "moreFor": "{title} 的更多操作",
+      "empty": "本周没有需要处理的事项。"
     },
     "nextStep": {
       "next": "下一步",
       "stepOf": "第 {step} 步，共 {total} 步",
-      "agentConnected": "代理已连接",
       "agentTitle": "连接你的代理",
       "agentBody": "你的编码代理通过 MCP 读取此索引：在修改之前就知道谁调用了某个函数、改动有什么风险、哪些决策约束着某个文件。",
       "agentAction": "连接代理",
-      "agentThen": "然后：用模型撰写文档",
-      "docsTitle": "用你的模型撰写文档",
-      "docsBody": "{pages, number} 个页面直接从索引生成。你的模型会为人和代理最常阅读的页面撰写正文。开始之前你会先看到费用。",
-      "docsAction": "用模型撰写"
+      "agentThen": "然后：开启同步",
+      "agentWaitingTitle": "向你的代理询问这个仓库",
+      "agentWaitingBody": "你的代理已连接，但尚未调用此索引。重启它以加载 repowise 工具，然后向它询问这个仓库。",
+      "agentWaitingAction": "代理设置",
+      "syncTitle": "让此索引保持最新",
+      "syncBody": "安装同步钩子，让索引、这些数字和最近 7 天的变化在每次提交后更新。",
+      "syncAction": "开启同步"
+    },
+    "snapshot": {
+      "label": "代码库现状",
+      "health": "代码健康度",
+      "healthUnit": "/ 10",
+      "healthEmpty": "首次健康分析完成后显示评分。",
+      "proofLift": "预测缺陷：基线 {pct}% 的 {lift} 倍",
+      "proofHits": "得分最低的 {k, number} 个文件中有 {hits, number} 个后来需要修复缺陷",
+      "healthReport": "完整健康报告",
+      "openReport": "打开报告",
+      "hotspots": "热点",
+      "hotspotsCaption": "改动和修复最多的 {count, number} 个文件的平均分",
+      "security": "安全",
+      "securityCaption": "{high, plural, =0 {位于发布的源码中} other {位于发布的源码中，# 个高危}}",
+      "tests": "测试",
+      "testsCaption": "的代码行被覆盖",
+      "testsNone": "尚无覆盖率报告",
+      "ownership": "归属",
+      "ownershipCaption": "（共 {total, number} 个文件）只有一位作者",
+      "docs": "文档",
+      "docsCaption": "页",
+      "docsIndexOnly": "页，全部由索引生成",
+      "docsProse": "页，其中 {prose, number} 页有模型撰写的内容",
+      "addCoverage": "添加一份",
+      "writeRest": "撰写其余页面",
+      "writeDocs": "用模型撰写"
+    },
+    "week": {
+      "label": "最近 7 天",
+      "health": "健康度 {score}（{delta}）",
+      "healthSteady": "健康度 {score}（无变化）",
+      "hotspots": "热点 {score}（{delta}）",
+      "hotspotsSteady": "热点 {score}（无变化）",
+      "firstWeek": "第一周：从下周开始显示变化。",
+      "findings": "{better, number} 个发现已解决，新增 {worse, number} 个",
+      "nothing": "本周没有变化。"
     }
   },
   "risk": {
