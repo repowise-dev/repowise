@@ -36,7 +36,7 @@ function releaseParts(version: string): number[] | null {
   return /^\d+(\.\d+)*$/.test(version) ? version.split(".").map(Number) : null;
 }
 
-function isNewer(next: string, prev: string): boolean {
+export function isNewer(next: string, prev: string): boolean {
   const a = releaseParts(next);
   const b = releaseParts(prev);
   if (!a || !b) return false;

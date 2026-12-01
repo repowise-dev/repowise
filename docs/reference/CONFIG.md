@@ -1673,7 +1673,7 @@ any truthy value turns it off (cross-tool convention).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
-| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. |
+| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
 | `REPOWISE_NO_SAVE_KEY` | off | on when set, unless `0`, `false`, `no` | Do not copy an API key into the repo's .repowise/.env. For CI and shared machines. |
@@ -1681,8 +1681,9 @@ any truthy value turns it off (cross-tool convention).
 <!-- END GENERATED settings:env-account -->
 
 `REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs (`DO_NOT_TRACK` and `REPOWISE_TELEMETRY_DISABLED` turn
-those off too).
+of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
+check, so upgrade notices still show with telemetry off.
 
 ### Editor setup
 

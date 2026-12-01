@@ -124,6 +124,7 @@
       "highlightsTitle": "亮点",
       "open": "打开",
       "inEachRepo": "打开一个仓库即可查看",
+      "upgradeToGet": "运行 <code>{command}</code> 获取此版本。",
       "everything": "本次发布的全部改动",
       "sectionCount": "{count, plural, other {# 项改动}}",
       "earlier": "更早的版本",
