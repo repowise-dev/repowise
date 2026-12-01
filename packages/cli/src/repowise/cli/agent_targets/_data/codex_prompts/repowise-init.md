@@ -155,7 +155,7 @@ Recovery:
 Every path reaches this step. It is about the repo, not the provider.
 
 By default `init` writes project files into this repo (`.claude/CLAUDE.md`,
-`.vscode/mcp.json`, `.github/copilot-instructions.md`, and `.mcp.json` when no
+`.vscode/mcp.json`, Copilot instructions under `.github/`, and `.mcp.json` when no
 user-level entry or plugin already serves it) and adds the global
 repowise MCP entry (in `~/.claude.json` and Claude Desktop's config)
 when there is none. The Claude Code entry serves whichever repo Claude Code is
