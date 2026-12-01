@@ -84,9 +84,15 @@ def convert_lancedb_store(
             return [], [], None, "lancedb (mock vectors dropped)"
         store_dir.mkdir(parents=True, exist_ok=True)
         meta = _copy_table(table, store_dir, name, source_rows, dim, lance_dir)
-    except (VectorStoreUnreadableError, OSError, MemoryError):
+    except (VectorStoreUnreadableError, OSError):
         _remove_segment(store_dir, name)  # a failed parity check leaves no copy behind
         raise
+    except MemoryError as exc:
+        _remove_segment(store_dir, name)
+        # reindex builds the store without converting, so it is the way out.
+        raise VectorStoreUnreadableError(
+            f"converting the LanceDB store at {lance_dir} ran out of memory"
+        ) from exc
     except Exception as exc:
         _remove_segment(store_dir, name)
         raise VectorStoreUnreadableError(

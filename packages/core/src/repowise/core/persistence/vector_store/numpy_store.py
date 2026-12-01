@@ -936,6 +936,15 @@ class NumpyVectorStore(VectorStore):
                     "switching embedders)"
                 )
             k = min(limit, n)
+            q_norm = float(np.linalg.norm(q))
+            # The matrix product rounds a row's score differently depending on
+            # how many rows share its segment, so two identical vectors can
+            # score 1 ulp apart and a merge would change which one wins a tie.
+            # The product only picks candidates, with a margin far wider than
+            # that error; the candidates are then scored row by row in float64,
+            # which depends on the row alone, before the tie-break.
+            margin = 1e-4 * q_norm
+            q64 = q.astype(np.float64)
             scores, owners, locals_ = [], [], []
             for pi, part in enumerate(parts):
                 s = part.seg.vectors @ q
@@ -947,13 +956,20 @@ class NumpyVectorStore(VectorStore):
                 s[~np.isfinite(s)] = -np.inf
                 take = min(k, len(s))
                 if take < len(s):
-                    # Every row tied with the part's k-th score goes on, so the
+                    # Every row near the part's k-th score goes on, so the
                     # position order below decides ties as one global sort would.
                     kth = s[np.argpartition(-s, take - 1)[take - 1]]
-                    idx = np.flatnonzero(s >= kth)
+                    idx = np.flatnonzero(s >= kth - margin)
                 else:
                     idx = np.arange(len(s))
-                scores.append(s[idx])
+                rows = idx if part.rows is None else part.rows[idx]
+                v = np.asarray(part.seg.vectors[rows], dtype=np.float64)
+                norms = np.sqrt((v * v).sum(axis=1))
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    exact = (v * q64).sum(axis=1) / (norms * (q_norm or 1.0))
+                exact[norms == 0] = 0.0
+                exact[~np.isfinite(exact)] = -np.inf
+                scores.append(exact)
                 owners.append(np.full(len(idx), pi))
                 locals_.append(idx)
             all_scores = np.concatenate(scores)
@@ -963,13 +979,11 @@ class NumpyVectorStore(VectorStore):
                 [parts[o].order[i] for o, i in zip(all_owners, all_locals, strict=True)]
             )
             order = np.lexsort((position, -all_scores))[:k]
-            q_norm = float(np.linalg.norm(q))
-            scale = 1.0 / q_norm if q_norm > 0 else 1.0
             return [
                 self._result(
                     parts[int(all_owners[i])],
                     int(all_locals[i]),
-                    float(all_scores[i] * scale),
+                    float(all_scores[i]),
                     query,
                 )
                 for i in order
@@ -1215,6 +1229,10 @@ class NumpyVectorStore(VectorStore):
         manifest = self._manifest_for_write()
         entries = manifest["segments"]
         names = [str(s["name"]) for s in entries]
+        if self._manifest_stat() is not None:
+            # Files no manifest names (a killed writer's) are reclaimed before
+            # this write needs the space, not only after it succeeds.
+            self._sweep_after_commit(set(names))
         dim = manifest.get("dim") if names else None
         identity = manifest.get("embedder") if names else None
         if rows:
@@ -1230,21 +1248,40 @@ class NumpyVectorStore(VectorStore):
         store_id = manifest.get("store_id") or uuid.uuid4().hex
         generation = int(manifest.get("generation") or 0) + 1
         name = _segment_name(store_id, generation)
-        new_meta = _write_segment(self._dir, name, unique_rows, effective_deletes, dim)
-        self._metas[name] = new_meta
-        names.append(name)
-        metas.append(new_meta)
-        names, metas = self._maybe_compact(names, metas, dim, store_id, generation)
-        self._write_manifest(
-            {
-                **_manifest_for(names, metas, dim=dim, generation=generation),
-                "store_id": store_id,
-                "embedder": identity,
-                **{k: manifest[k] for k in ("converted_from",) if k in manifest},
-            }
-        )
+        try:
+            new_meta = _write_segment(self._dir, name, unique_rows, effective_deletes, dim)
+            self._metas[name] = new_meta
+            names.append(name)
+            metas.append(new_meta)
+            names, metas = self._maybe_compact(names, metas, dim, store_id, generation)
+            self._write_manifest(
+                {
+                    **_manifest_for(names, metas, dim=dim, generation=generation),
+                    "store_id": store_id,
+                    "embedder": identity,
+                    **{k: manifest[k] for k in ("converted_from",) if k in manifest},
+                }
+            )
+        except BaseException:
+            # Every segment this generation wrote (a merge's too) shares the
+            # name up to its random part; unpublished, each retry would add more.
+            self._remove_unpublished(name[: name.rindex("-") + 1])
+            raise
         _fsync_dir(self._dir)
         self._sweep_after_commit(set(names))
+
+    def _remove_unpublished(self, prefix: str) -> None:
+        """Delete segment files named *prefix*... that no manifest names. Under the lock."""
+        manifest = read_vector_manifest(self._dir)
+        segments = manifest.get("segments") if manifest else []
+        if not isinstance(segments, list) or (manifest is None and self._manifest_stat()):
+            return  # an unreadable manifest might name them: leave everything
+        named = {str(s.get("name")) for s in segments if isinstance(s, dict)}
+        for path in self._dir.glob(f"{prefix}*"):
+            if path.name.split(".", 1)[0] not in named:
+                self._metas.pop(path.name.split(".", 1)[0], None)
+                with contextlib.suppress(OSError):
+                    path.unlink()
 
     def _holds_anything(self) -> bool:
         """Whether a store exists here, or a LanceDB one this store will convert."""
@@ -1462,28 +1499,27 @@ class NumpyVectorStore(VectorStore):
         from .lancedb_convert import convert_lancedb_store
 
         store_id = uuid.uuid4().hex
-        # No manifest yet, so a first-generation segment here is left from a
-        # conversion that failed or was killed; without this each retry would
-        # add a copy. Later generations are left alone.
-        for path in self._dir.glob("seg-00000001-*"):
-            with contextlib.suppress(OSError):
-                path.unlink()
+        name = _segment_name(store_id, 1)
         try:
             names, metas, dim, source = convert_lancedb_store(
-                _legacy_dir(self._dir), self._dir, _segment_name(store_id, 1)
+                _legacy_dir(self._dir), self._dir, name
+            )
+            for meta in metas:
+                self._metas[meta.name] = meta
+            self._write_manifest(
+                {
+                    **_manifest_for(names, metas, dim=dim, generation=1),
+                    "store_id": store_id,
+                    "embedder": None,
+                    "converted_from": source,
+                }
             )
         except BaseException:
             self._metas.clear()
+            # Only this attempt's files (its store id is new): a segment an
+            # earlier store committed may still be recovered. A killed attempt's
+            # copy is swept once a conversion succeeds.
+            self._remove_unpublished(name[: name.rindex("-") + 1])
             raise
-        for meta in metas:
-            self._metas[meta.name] = meta
-        self._write_manifest(
-            {
-                **_manifest_for(names, metas, dim=dim, generation=1),
-                "store_id": store_id,
-                "embedder": None,
-                "converted_from": source,
-            }
-        )
         _fsync_dir(self._dir)
         self._sweep_after_commit(set(names))

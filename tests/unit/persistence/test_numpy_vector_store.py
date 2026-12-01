@@ -902,3 +902,72 @@ async def test_ties_break_the_same_way_before_and_after_a_merge(tmp_path):
         await store.upsert_vectors([(f"n{i}", [0, 0, 1.0, 0], {})])
     after = (await store.search_by_vector(e, limit=1))[0].page_id
     assert before == after == "A"
+
+
+async def test_identical_vectors_tie_the_same_way_in_any_segment_layout(tmp_path):
+    """A matrix product rounds by segment shape; the tie-break must not see it."""
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        v = rng.normal(size=384).astype(np.float32).tolist()
+        q = rng.normal(size=384).astype(np.float32).tolist()
+        store = NumpyVectorStore(tmp_path / f"v{seed}", _VecEmbedder({"q": q}))
+        await store.upsert_vectors([("first", v, {})])
+        await store.upsert_vectors([(f"p{i}", v, {}) for i in range(9)])
+        before = [h.page_id for h in await store.search_by_vector(q, limit=2)]
+        for i in range(numpy_store._MAX_SEGMENTS + 2):  # through a merge
+            await store.upsert_vectors([(f"n{i}", [-x for x in q], {})])
+        after = [h.page_id for h in await store.search_by_vector(q, limit=2)]
+        assert before == after == ["first", "p0"], seed
+
+
+async def test_a_failed_publication_leaves_no_segment_behind(tmp_path, monkeypatch):
+    store_dir = tmp_path / "vectors"
+    store = _store(store_dir, dim=8)
+    await store.upsert_vectors(_rows(4, 8))
+    # A killed writer's segment: reclaimed before the next write needs the space.
+    for path in list(store_dir.glob("seg-*")):
+        stem, ext = path.name.split(".", 1)
+        (store_dir / f"seg-00000099-{stem[13:21]}-dead00.{ext}").write_bytes(path.read_bytes())
+    published = {p.name for p in store_dir.glob("seg-*") if "dead00" not in p.name}
+
+    def refused(self, manifest):
+        raise PermissionError("simulated: manifest replace refused")
+
+    monkeypatch.setattr(NumpyVectorStore, "_write_manifest", refused)
+    for i in range(3):
+        with pytest.raises(PermissionError):
+            await store.upsert_vectors(_rows(1, 8, seed=10 + i, prefix=f"r{i}-"))
+    assert {p.name for p in store_dir.glob("seg-*")} == published
+    monkeypatch.undo()
+    assert len(await _store(store_dir, dim=8).list_page_ids()) == 4
+
+
+async def test_a_failed_conversion_keeps_a_segment_another_store_committed(tmp_path):
+    repowise_dir = tmp_path / ".repowise"
+    store_dir = repowise_dir / "vectors"
+    await _store(store_dir).upsert_vectors(_rows(3, 16))
+    (store_dir / MANIFEST_NAME).unlink()
+    committed = {p.name for p in store_dir.glob("seg-*")}
+    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
+    table_dir.mkdir(parents=True)
+    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
+    for _ in range(2):
+        with pytest.raises(VectorStoreUnreadableError):
+            await _store(store_dir).open()
+    assert {p.name for p in store_dir.glob("seg-*")} == committed
+
+
+async def test_running_out_of_memory_converting_asks_for_reindex(tmp_path, monkeypatch):
+    pytest.importorskip("lancedb")
+    from repowise.core.persistence.vector_store import lancedb_convert
+
+    repowise_dir = tmp_path / ".repowise"
+    _make_lance(repowise_dir, _lance_rows(20, 16))
+
+    def oom(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(lancedb_convert, "_copy_table", oom)
+    with pytest.raises(VectorStoreUnreadableError, match="out of memory") as caught:
+        await _store(repowise_dir / "vectors").open()
+    assert "reindex" in store_open_fix_hint(caught.value)
