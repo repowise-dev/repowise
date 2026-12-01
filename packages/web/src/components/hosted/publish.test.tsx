@@ -14,7 +14,9 @@ vi.mock("@/lib/hooks/use-hosted-identity", () => ({
 }));
 vi.mock("@/lib/api/platform", () => ({ publishRepo: mocks.publishRepo }));
 
-import { PublishPanel } from "./publish";
+import { NextIntlClientProvider } from "next-intl";
+import enMessages from "../../../messages/en.json";
+import { PublishOverviewSection, PublishPanel } from "./publish";
 
 const BUTTON = "Publish to repowise.dev";
 
@@ -110,5 +112,30 @@ describe("PublishPanel", () => {
     mocks.identity.mockReturnValue(null);
     const { container } = render(<PublishPanel repoId="r1" />);
     expect(container.textContent).toBe("");
+  });
+});
+
+describe("PublishOverviewSection", () => {
+  const renderCard = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PublishOverviewSection repoId="r1" />
+      </NextIntlClientProvider>,
+    );
+
+  it("lists what hosted adds and links to it, with the publish button when signed in", async () => {
+    renderCard();
+    expect(await screen.findByText("Indexed on every push")).toBeTruthy();
+    expect(screen.getByText("Pull request reviews")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See what hosted adds" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: BUTTON })).toBeTruthy();
+  });
+
+  it("offers Start free and the login command when signed out", async () => {
+    mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
+    renderCard();
+    expect(await screen.findByRole("link", { name: "Start free" })).toBeTruthy();
+    expect(screen.getByText("repowise login")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
   });
 });

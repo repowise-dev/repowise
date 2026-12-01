@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { OverviewSection } from "@repowise-dev/ui/overview";
+import { Check } from "lucide-react";
 import { SettingsRow } from "@repowise-dev/ui/settings";
 import { useTranslations } from "next-intl";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@repowise-dev/ui/ui/confirm-dialog";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { publishRepo, type PublishResult } from "@/lib/api/platform";
 import { config } from "@/lib/config";
+import { homeLink, hostedLink } from "@/lib/hosted";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
 
 /** Runs `repowise publish` for one repo through the local server, after the
@@ -131,19 +132,76 @@ export function PublishRow({ repoId }: { repoId: string }) {
   );
 }
 
-/** The panel as a repo overview section. Unlike repo settings, the overview
- *  is not where someone goes to publish, so it follows the tips switches. */
+/** What hosted adds, the same four lines the Setup page's hosted card lists. */
+const HOSTED_ITEMS = ["push", "reviews", "dashboard", "webApps"] as const;
+const OVERVIEW_SURFACE = "overview_publish";
+
+/** The panel as a repo overview card: what publishing gets you, then the one
+ *  action. Unlike repo settings, the overview is not where someone goes to
+ *  publish, so it follows the tips switches. */
 export function PublishOverviewSection({ repoId }: { repoId: string }) {
+  const t = useTranslations("setup.hosted");
   const { identity } = useHostedIdentity();
+  const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
   // Off until read after mount, so SSR and the first client render agree.
   const [tipsShown, setTipsShown] = useState(false);
   useEffect(() => setTipsShown(!config.getHostedTipsHidden()), []);
   if (!identity?.hints_enabled || !tipsShown) return null;
 
   return (
-    <OverviewSection title="Publish on repowise.dev">
-      <PublishPanel repoId={repoId} />
-    </OverviewSection>
+    <section
+      aria-labelledby="publish-overview-title"
+      className="rounded-[10px] border border-[var(--color-border-default)] px-4 py-4 sm:px-5"
+    >
+      <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]">
+        {t("eyebrow")}
+      </span>
+      <h2
+        id="publish-overview-title"
+        className="mt-1 text-[15px] font-semibold text-[var(--color-text-primary)]"
+      >
+        Put this repo on repowise.dev
+      </h2>
+      <p className="text-xs text-[var(--color-text-secondary)]">
+        Indexed from its GitHub remote. Nothing on this machine is uploaded.
+      </p>
+      <ul className="my-3 grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs text-[var(--color-text-secondary)] sm:grid-cols-2">
+        {HOSTED_ITEMS.map((item) => (
+          <li key={item} className="flex items-center gap-2">
+            <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+            {t(`items.${item}`)}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {identity.signed_in ? (
+          <Button size="sm" onClick={ask} disabled={busy}>
+            {busy ? "Publishing…" : "Publish to repowise.dev"}
+          </Button>
+        ) : (
+          <Button asChild size="sm">
+            <a href={homeLink(OVERVIEW_SURFACE)} target="_blank" rel="noopener noreferrer">
+              {t("start")}
+            </a>
+          </Button>
+        )}
+        <a
+          href={hostedLink(OVERVIEW_SURFACE)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+        >
+          {t("see")}
+        </a>
+      </div>
+      {!identity.signed_in && (
+        <p className="mt-2 text-xs text-[var(--color-text-tertiary)]">{SIGN_IN_FIRST}</p>
+      )}
+      <div className="mt-2">
+        <PublishOutcome result={result} error={error} />
+      </div>
+      {confirmDialog}
+    </section>
   );
 }
 
