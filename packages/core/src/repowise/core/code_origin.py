@@ -578,9 +578,18 @@ def _linguist_flag(
         return None
     flag = None
     for pattern, name, value in _linguist_rules(os.fspath(repo_root)):
-        if name == attribute and pattern.match_file(normalized) is not None:
+        if name == attribute and _names_file(pattern, normalized):
             flag = value
     return flag
+
+
+def _names_file(pattern: GitWildMatchPattern, normalized: str) -> bool:
+    """Whether *pattern* matches the file itself. Unlike ``.gitignore``, a
+    ``.gitattributes`` pattern that matches a directory says nothing about the
+    files below it (``frontend/*`` is the files directly in ``frontend/``);
+    pathspec marks such a match with its ``ps_d`` group."""
+    result = pattern.match_file(normalized)
+    return result is not None and result.match.groupdict().get("ps_d") is None
 
 
 # A copied library is recognisable by its header only in the directories a

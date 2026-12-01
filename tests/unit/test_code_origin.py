@@ -1446,6 +1446,13 @@ def test_linguist_attributes_decide_vendored_and_generated(tmp_path) -> None:
     assert not is_vendored_or_generated_path("pkg/theme/js/base.js", repo_root=root)
 
 
+def test_linguist_pattern_on_a_directory_leaves_its_files_alone(tmp_path) -> None:
+    _gitattributes(tmp_path, "frontend/* linguist-vendored\nlib/** linguist-vendored\n")
+    assert code_origin("frontend/.eslintrc.js", repo_root=tmp_path) == "vendored"
+    assert code_origin("frontend/src/App.vue", repo_root=tmp_path) == "production"
+    assert code_origin("lib/a/b.js", repo_root=tmp_path) == "vendored"
+
+
 def test_linguist_vendored_false_overrides_a_vendor_dir(tmp_path) -> None:
     _gitattributes(tmp_path, "vendor/acme/** linguist-vendored=false\n")
     assert code_origin("vendor/acme/lib.go", repo_root=tmp_path) == "production"
