@@ -32,6 +32,7 @@ def _no_real_calls(monkeypatch) -> None:
     # git stays real: the fixtures build actual repositories.
     guard_real_calls(monkeypatch, allow_git=True)
 
+
 KEPT = "file_page:kept.py"
 ALSO = "file_page:also.py"
 GHOST = "file_page:ghost.py"
@@ -147,7 +148,9 @@ def env(monkeypatch) -> dict:
         "_agent_target_checks",
         lambda _p: ([_check("<agent>", not st["refresh"], "", check_id="agent")], st["refresh"]),
     )
-    monkeypatch.setattr(_render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>"))
+    monkeypatch.setattr(
+        _render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>")
+    )
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: None)
     monkeypatch.setattr(
         repo_checks.console, "print", lambda *a, **_k: st["printed"].append(" ".join(map(str, a)))
@@ -390,9 +393,7 @@ def mock_embedder(monkeypatch) -> None:
     from repowise.core.providers.embedding.base import MockEmbedder
 
     monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "mock")
-    monkeypatch.setattr(
-        "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()
-    )
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
 
 
 def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
@@ -506,9 +507,7 @@ def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_pat
 
     monkeypatch.setattr(LanceDBVectorStore, "embed_and_upsert", _record)
     monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai")
-    monkeypatch.setattr(
-        "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()
-    )
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
     _repair(repo)
     assert embedded == [ALSO]
     assert "  [dim]Embedding 1 missing page(s) with openai.[/dim]" in _texts(env)
@@ -532,9 +531,7 @@ def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) ->
             {"id": "claude", "writes": {"repo": {"files": [{"action": "kept", "path": "a.json"}]}}}
         ],
     }
-    monkeypatch.setattr(
-        "repowise.cli.commands.agents_cmd.refresh_wired_agents", lambda _p: payload
-    )
+    monkeypatch.setattr("repowise.cli.commands.agents_cmd.refresh_wired_agents", lambda _p: payload)
     monkeypatch.setattr(
         "repowise.cli.editor_integrations.claude_config.register_with_claude_code",
         lambda _p: "~/.claude.json",
@@ -545,7 +542,7 @@ def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) ->
     start = out.index("\n[bold]Refreshing agent integrations...[/bold]")
     assert out[start + 1] == "  claude [repo]: kept a.json"
     assert out[start + 2].startswith("[yellow]Nothing moved.")
-    assert out[start + 3:] == [
+    assert out[start + 3 :] == [
         "[bold green]Re-registered the Claude Code MCP entry (~/.claude.json).[/bold green]"
     ]
     # The "Nothing to repair" lines are skipped when agents or registration need work.
@@ -584,3 +581,46 @@ def test_coordinator_drift_is_colored_in_table(env, monkeypatch, tmp_path) -> No
     repo_checks._run_repo_checks(repo, repair=False)
     coord = next(r for r in rows if r[0] == "Coordinator drift")
     assert coord[2] == "SQL=2, Vector=1, Drift=[red]50.0%[/red]"
+
+
+def test_coordinator_drift_ignores_other_repos_in_shared_db(env, tmp_path) -> None:
+    """In a shared wiki.db, doctor's Coordinator drift counts only the checked repo (#6749)."""
+    from repowise.cli.commands.doctor_cmd._checks.stores import _coordinator_health, open_store
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.crud import upsert_page, upsert_repository
+
+    repo = asyncio.run(_build(tmp_path))
+
+    async def _add_other_repo() -> None:
+        engine, sf = await open_store(repo)
+        try:
+            async with get_session(sf) as session:
+                other = await upsert_repository(
+                    session,
+                    name="other",
+                    local_path=str(tmp_path / "other"),
+                    url="https://github.com/example/other",
+                )
+                await upsert_page(
+                    session,
+                    page_id="file_page:other.py",
+                    repository_id=other.id,
+                    page_type="file_page",
+                    title="File: other.py",
+                    content="body",
+                    target_path="other.py",
+                    source_hash="h",
+                    model_name="mock",
+                    provider_name="mock",
+                    input_tokens=1,
+                    output_tokens=1,
+                )
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_add_other_repo())
+    result = asyncio.run(_coordinator_health(repo, repo / ".repowise"))
+    assert result["sql_pages"] == 1
+    assert result["vector_count"] == 1
+    assert result["drift"] == 0.0
