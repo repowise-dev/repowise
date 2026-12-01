@@ -89,9 +89,10 @@ The CLI reports anonymous, opt-out usage telemetry so we can prioritize work. It
 is documented field by field in
 [docs/reference/TELEMETRY.md](../reference/TELEMETRY.md).
 
-**What is collected:** three event types, `command_run` (once per CLI
-command), `mcp_tool_call` (once per MCP tool call) and `view_opened` (once per
-local web UI view). Each carries an anonymous envelope (`anon_id`,
+**What is collected:** four event types, `command_run` (once per CLI
+command), `mcp_tool_call` (once per MCP tool call), `view_opened` (once per
+local web UI view) and `update_notice_shown` (once per newer release named by
+the MCP server or the web banner, carrying only where it was shown). Each carries an anonymous envelope (`anon_id`,
 `session_id`, `cli_version`, `os`, `arch`, `python_version` at major.minor
 only, `is_ci`) and a `client` label naming the host that ran Repowise
 (`vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`, `terminal`, or for an MCP
