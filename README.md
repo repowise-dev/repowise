@@ -76,6 +76,9 @@ repowise init --yes --no-prose    # graph, git, health, dead code, docs. No key,
 repowise serve                    # local dashboard (needs Node 20+; first run downloads the UI)
 ```
 
+If `repowise` is not found after installing, run `uv tool update-shell` (or `pipx ensurepath`)
+and open a new shell.
+
 `serve` opens the dashboard in your browser. After a first index it starts with a short
 guided tour, and Setup is where you connect agents, turn on sync and add coverage or a model.
 
