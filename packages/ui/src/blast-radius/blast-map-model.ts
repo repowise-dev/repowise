@@ -51,6 +51,15 @@ export interface Reach {
   maxHop: number;
   /** Changed files something imports directly. */
   imported: Set<string>;
+  /** Source files per import step, one step away first; empty when the server did not count them. */
+  byDepth: number[];
+}
+
+/** Source files per import step, one step away first. */
+function countByDepth(files: ReachedFile[]): number[] {
+  const out: number[] = [];
+  for (const f of files) if (f.depth >= 1) out[f.depth - 1] = (out[f.depth - 1] ?? 0) + 1;
+  return Array.from(out, (n) => n ?? 0);
 }
 
 /** Whether a server sent one page of the reached files rather than all of them. */
@@ -170,6 +179,7 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     modules: new Set(files.map((f) => f.module)).size,
     maxHop: files.reduce((m, f) => Math.max(m, f.depth), 0),
     imported: new Set(files.filter((f) => f.depth === 1 && f.via).map((f) => f.via!)),
+    byDepth: countByDepth(files),
   };
   const all = result.reach_summary;
   if (!all) return loaded;
@@ -185,6 +195,8 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     modules: all.modules,
     maxHop: all.max_depth,
     imported,
+    // A page alone cannot count the steps; an older server leaves them uncounted.
+    byDepth: all.by_depth ?? [],
   };
 }
 

@@ -275,6 +275,9 @@ class ReachSummary(BaseModel):
     max_depth: int
     #: Changed files something imports directly.
     imported: list[str]
+    #: Source files per import step, one step away first, so a page can say
+    #: how the reach spreads without reading every file.
+    by_depth: list[int] = Field(default_factory=list)
 
 
 class ChangeRiskBlock(BaseModel):
@@ -313,7 +316,7 @@ class ChangeTestsBlock(BaseModel):
     empty ``tests_to_run`` means no test needs to run. ``status`` is
     ``selected``, ``run_all``, ``degraded`` (the index lags the checkout and the
     list holds most of the suite), or why no selection was made (``no_index``,
-    ``unknown``, ``timeout``, ``busy``, ``config_invalid``).
+    ``unknown``, ``timeout``, ``busy``, ``config_invalid``, ``too_large``).
     """
 
     status: str

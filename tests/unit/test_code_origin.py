@@ -1,4 +1,4 @@
-"""One origin per file: production, test, vendored, docs_example, generated, tooling, build."""
+"""One origin per file: production, test, vendored, docs_example, generated, tooling, build, data."""
 
 from __future__ import annotations
 
@@ -47,6 +47,13 @@ _OWN_HEADER = (
         ("pkg/external/client.go", "production"),  # external/ only at the root
         ("tests/test_app.py", "test"),
         ("src/app.test.ts", "test"),
+        ("tests-build/src/lib.rs", "test"),
+        ("tests-integration/src/lib.rs", "test"),
+        ("tests-integration/tests/macros.rs", "test"),
+        ("app/tests_results/service.py", "production"),
+        ("lab/tests_catalog/models.py", "production"),
+        ("src/tests-ui/app.ts", "production"),
+        ("internal/tests_api/handler.go", "production"),
         (
             "packages/codemods/src/v5/remove-overloads/__testfixtures__/default-import.input.tsx",
             "test",
@@ -71,6 +78,11 @@ _OWN_HEADER = (
         ("third_party/zlib/inflate.c", "vendored"),
         ("src/thirdparty/docopt.py", "vendored"),
         ("external/abseil/str.cc", "vendored"),
+        ("extlibs/headers/stb_image/stb_image.h", "vendored"),
+        ("extlibs/headers/miniaudio/miniaudio.c", "vendored"),
+        ("deps/ExtLibs/glad/include/glad/gl.h", "vendored"),
+        ("src/extlib/parser.cpp", "production"),  # singular: not the convention
+        ("extlibs/pathlib.go", "production"),  # a Go module's own package
         # cloned reference checkouts in a root .repos/ are someone else's code
         (".repos/foo/src/index.ts", "vendored"),
         (".repos/foo/packages/a/src/x.ts", "vendored"),
@@ -95,6 +107,15 @@ _OWN_HEADER = (
         ("samples/hello/Program.cs", "docs_example"),
         ("tutorials/part1/app.js", "docs_example"),
         ("tutorial_01/app.py", "docs_example"),
+        ("sample-app/src/Main.kt", "docs_example"),
+        ("sample-apps/demo/App.tsx", "docs_example"),
+        ("test-app/src/Main.kt", "docs_example"),
+        ("test_apps/openapi_test_app/main.py", "docs_example"),
+        ("aeron-samples/src/main/java/io/aeron/samples/Ping.java", "docs_example"),
+        ("modules/foo-examples/a.ts", "docs_example"),
+        ("src/examples-api/a.ts", "production"),
+        ("playground/a.py", "docs_example"),
+        ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
         (".github/scripts/label.js", "tooling"),
         # Browser scripts a served static tree ships are product code.
@@ -107,12 +128,51 @@ _OWN_HEADER = (
         ("ci/tools/lint.py", "tooling"),
         ("Tools/Gen/Program.cs", "tooling"),
         ("build/tools/gen.py", "tooling"),
+        # ``build/`` and ``devtools/`` are tooling outside a ``src/`` tree only.
+        ("build/build.ts", "tooling"),
+        ("tools/build/release.py", "tooling"),
+        ("scripts/build/bundle.js", "tooling"),
+        ("packages/build/index.ts", "tooling"),
+        ("build/cucumber-test-runner/src/com/x/Main.java", "tooling"),
+        ("buildSrc/src/main/java/org/x/build/Conventions.java", "tooling"),
+        ("devtools/cypress/support.js", "tooling"),
+        ("packages/next/src/build/x.ts", "production"),
+        ("src/node/build/build.ts", "production"),
+        ("crates/turbopack-cli/src/build/mod.rs", "production"),
+        ("lib/src/backends/build/analyzer.dart", "production"),
+        ("src/main/java/org/apache/commons/io/build/AbstractOrigin.java", "production"),
+        ("packages/react-devtools-shared/src/devtools/ContextMenu.js", "production"),
+        ("drift/lib/src/runtime/devtools/devtools.dart", "production"),
+        ("Src/Build/Compiler.cs", "production"),
+        ("src/build/scripts/bundle.py", "tooling"),
+        ("src/build/generated/x.ts", "generated"),
+        ("src/build/__tests__/a.ts", "test"),
         # A ``tools/`` folder inside the product is its own code.
         ("lib/ai/tools/get-weather.ts", "production"),
         ("src/tools/search.py", "production"),
         ("pkg/tools/client.go", "production"),
         ("src/main/java/com/x/tools/HttpUtil.java", "production"),
         ("modal_app/security/tools/gitleaks.py", "production"),
+        ("libs/core/core_lib/tools/base.py", "production"),  # an agent's tools package
+        ("agent/tools/search.sh", "production"),
+        # A script under a capitalised ``Tools/`` at any depth is a developer's.
+        ("Code/Tools/ShaderCompiler/Source/export_keywords.py", "tooling"),
+        ("Plugins/Art/Interface/Tools/DCC/Blender/start.py", "tooling"),
+        ("Engine/Tools/Deploy/run.bat", "tooling"),
+        ("Code\\Tools\\Gen\\gen.py", "tooling"),
+        ("Engine/Tools/tests/test_gen.py", "test"),
+        ("public/Tools/install.sh", "production"),  # served to users
+        ("Engine/tools/gen.py", "production"),
+        ("Code/Tools/AssetProcessor/Native/main.cpp", "production"),  # a shipped program
+        ("Source/Tools/Inspector.cs", "production"),
+        # A root ``cmake/`` holds the build's helpers, whatever their language.
+        ("cmake/Tools/Platform/Android/android_support.py", "tooling"),
+        ("cmake/check_include_style.py", "tooling"),
+        ("CMake/install_test_project/test.sh", "tooling"),
+        ("cmake/detect_libcpp_version.cpp", "tooling"),
+        ("cmake/FindFoo.cmake", "build"),
+        ("internal/grammars/cmake/parser.c", "production"),  # a CMake grammar
+        ("src/cmake/__init__.py", "production"),
         # Dart's ``tool/`` (flutter samples' CI scripts), but not a shipped one.
         ("tool/ci_script.dart", "tooling"),
         ("desktop_photo_search/material/tool/grind.dart", "tooling"),
@@ -123,6 +183,8 @@ _OWN_HEADER = (
         ("src/cmd/go/internal/tool/tool.go", "production"),
         ("tool/release.py", "production"),
         ("benchmarks/bench_app.py", "tooling"),
+        ("benchmark/run.py", "tooling"),
+        ("include/benchmark/benchmark.h", "production"),
         ("app/migrations/0001_initial.py", "tooling"),
         ("db/alembic/versions/abc_add.py", "tooling"),
         ("setup.py", "build"),
@@ -132,6 +194,14 @@ _OWN_HEADER = (
         ("db/migrate/20240101_add_users.rb", "tooling"),
         ("db/data_migrations/20240101_backfill.rb", "tooling"),
         ("src/django_test_migrations/logic.py", "production"),
+        # A singular migration/ directory counts when its entries are numbered.
+        ("packages/database/migration/20240101_add_x/migration.ts", "tooling"),
+        ("src/migration/1700000000000-Init.ts", "tooling"),
+        ("src/main/resources/db/migration/V2__backfill.java", "tooling"),
+        ("modules/migration/comment.go", "production"),
+        # Semgrep rule targets are written to break the rule they test.
+        (".semgrep/authz.py", "test"),
+        ("semgrep/authz.py", "production"),
         ("src/__generated__/schema.ts", "generated"),
         ("api/user_pb2.py", "generated"),
         ("api/user_grpc.pb.go", "generated"),
@@ -168,7 +238,7 @@ _OWN_HEADER = (
         # external/ is vendored at the root or as a native tree's library shelf
         ("src/external/foo.cpp", "production"),
         ("libs/external/x/a.h", "production"),
-        ("a/b/External/Foo.cpp", "production"),
+        ("a/b/External/Foo.cs", "production"),  # a C# wrapper beside the native copy
         ("src/native/external/zlib.cmake", "build"),  # no library directory: a CMake module
         # a bare generated/ only as a build output
         ("app/generated/handlers.py", "production"),
@@ -201,7 +271,7 @@ def test_path_rules(path: str, expected: str) -> None:
     assert code_origin(path) == expected
 
 
-def test_every_answer_is_one_of_the_seven() -> None:
+def test_every_answer_is_one_of_the_eight() -> None:
     assert set(CODE_ORIGINS) == {
         "production",
         "test",
@@ -210,6 +280,7 @@ def test_every_answer_is_one_of_the_seven() -> None:
         "generated",
         "tooling",
         "build",
+        "data",
     }
 
 
@@ -592,6 +663,195 @@ def test_bundled_and_extern_count_only_for_c_and_cpp() -> None:
     assert code_origin("include/foo/extern/api.h") == "production"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "thirdparty/zstd/common/zstd_common.c",
+        "Engine/Source/ThirdParty/zlib/zlib-1.2.13/zlib.h",
+        "Engine/Plugins/Media/Foo/Source/ThirdParty/Bar/bar.h",
+        "Code/3rdParty/rapidxml/rapidxml.hpp",
+        "modules/text/third_party/icu/icu.cpp",
+    ],
+)
+def test_engine_third_party_trees_are_vendored_at_any_depth(path: str) -> None:
+    assert code_origin(path) == "vendored"
+
+
+def _library(root, path: str, license_dir: str | None) -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("int x;\n")
+    if license_dir is not None:
+        (root / license_dir).mkdir(parents=True, exist_ok=True)
+        (root / license_dir / "LICENSE.txt").write_text("MIT\n")
+
+
+@pytest.mark.parametrize(
+    ("path", "license_dir"),
+    [
+        ("libs/extern/zstd/lib/zstd.c", "libs/extern/zstd"),
+        ("src/contrib/minizip/unzip.c", "src/contrib/minizip"),
+        ("contrib/boost/libs/core/x.hpp", "contrib/boost"),
+        ("libs/external/x/a.h", "libs/external/x"),
+    ],
+)
+def test_licensed_library_under_an_external_shelf_is_vendored(
+    tmp_path, path: str, license_dir: str
+) -> None:
+    _library(tmp_path, path, license_dir)
+    assert code_origin(path, repo_root=tmp_path) == "vendored"
+    # The path alone cannot see the license, so it keeps the path rules' answer.
+    assert code_origin(path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "license_dir"),
+    [
+        # A monorepo's own library directory carries no license of its own.
+        ("libs/external/x/a.h", None),
+        ("contrib/pg_stat_statements/pg_stat_statements.c", None),
+        # A file directly in a lower-case shelf is the repository's own glue.
+        ("a/b/external/Foo.cpp", "a/b/external"),
+        # The repository's license sits above the shelf, not in a library under it.
+        ("src/external/api/client.cpp", ""),
+        # Only C and C++ trees copy libraries in by hand like this.
+        ("src/external/sdk/client.py", "src/external/sdk"),
+        ("src/main/java/org/x/external/http/Sender.java", "src/main/java/org/x/external/http"),
+    ],
+)
+def test_external_shelf_without_a_licensed_library_stays_production(
+    tmp_path, path: str, license_dir: str | None
+) -> None:
+    _library(tmp_path, path, license_dir)
+    assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Plugins/Overlay/External/ImGui/v1.82/imgui/imgui.cpp",
+        "Engine/Core/External/TaskDeque/Deque.h",
+        "TestFramework/External/stb_truetype.h",
+        "TestFramework/External/Perlin.cpp",
+        "Demo/Contrib/fastlz/fastlz.c",
+        "Demo/Contrib/stb_truetype.h",
+        "Code/Externals/md5/md5.h",
+        r"Engine\External\zlib\inflate.c",
+    ],
+)
+def test_c_and_cpp_under_a_capitalised_library_shelf_are_vendored(path: str) -> None:
+    # No license file needed: the capitalised shelf name is the evidence.
+    assert code_origin(path) == "vendored"
+    assert is_vendored_or_generated_path(path)
+
+
+def test_generator_output_on_a_library_shelf_stays_generated() -> None:
+    assert code_origin("Plugins/X/External/Lib/moc_window.cpp") == "generated"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/contrib/feature/module.cpp",  # lower case: a project's own module
+        "libs/external/net/client.h",
+        "Game/External/Wrapper.cs",  # other languages keep first-party code there
+        "apps/desktop/src/Contrib/hooks/use.ts",
+        "Engine/External/notes.md",
+    ],
+)
+def test_other_shelves_and_languages_stay_production(path: str) -> None:
+    assert code_origin(path) != "vendored"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        # A source file named like a license is the library's own code.
+        ("contrib/mymod/other.cpp", "contrib/mymod/license_check.cpp"),
+        ("libs/external/net/x.cpp", "libs/external/net/license.h"),
+        # A license above an inner shelf belongs to the outer module, not the library.
+        ("contrib/ours/external/lib/a.c", "contrib/ours/LICENSE"),
+    ],
+)
+def test_license_marker_must_be_a_license_under_the_innermost_shelf(
+    tmp_path, path: str, marker: str
+) -> None:
+    _library(tmp_path, path, None)
+    (tmp_path / marker).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / marker).write_text("x")
+    assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Source/Game/Public/MyActor.generated.h",
+        "Source/Game/Private/MyActor.gen.cpp",
+        "Intermediate/Build/Win64/UnrealEditor/Inc/Game/UHT/MyActor.gen.cpp",
+        "Plugins/Foo/Intermediate/Build/Win64/UE4Editor/Inc/Foo/Foo.init.gen.cpp",
+        "Intermediate/Build/Win64/UnrealEditor/Inc/Game/UHT/Game.init.cpp",
+        "src/moc_mainwindow.cpp",
+        "src/qrc_resources.cpp",
+        "src/mainwindow.moc",
+    ],
+)
+def test_unreal_and_qt_generator_output_is_generated(path: str) -> None:
+    assert code_origin(path) == "generated"
+    assert is_vendored_or_generated_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # uic's ``ui_<form>.h`` needs its banner: games keep hand-written ui_*.h.
+        "code/ui/ui_local.h",
+        "code/ui/ui_main.c",
+        "src/ui_mainwindow.h",
+        "src/moc_utils.py",
+        "src/intermediate/lower.cpp",
+    ],
+)
+def test_generator_like_names_stay_production(path: str) -> None:
+    assert code_origin(path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (
+            "src/ui_mainwindow.h",
+            "/********************************************************************************\n"
+            "** Form generated from reading UI file 'mainwindow.ui'\n"
+            "**\n** Created by: Qt User Interface Compiler version 6.5.0\n",
+        ),
+        (
+            "src/moc/widget.cpp",
+            "/****************************************************************************\n"
+            "** Meta object code from reading C++ file 'widget.h'\n",
+        ),
+        (
+            "src/resources.cpp",
+            "/****************************************************************************\n"
+            "** Resource object code\n**\n** Created by: The Resource Compiler for Qt\n",
+        ),
+        (
+            "Source/Game/MyActor.cpp",
+            "/*===========================================================================\n"
+            "\tGenerated code exported from UnrealHeaderTool.\n"
+            "\tDO NOT modify this manually! Edit the corresponding .h files instead!\n",
+        ),
+    ],
+)
+def test_unreal_and_qt_banners_are_generated(path: str, text: str) -> None:
+    assert code_origin(path, text) == "generated"
+
+
+def test_qt_banner_wording_in_prose_stays_production() -> None:
+    text = "// This widget shows the form generated from reading UI file input.\nint x;\n"
+    assert code_origin("src/form_view.cpp", text) == "production"
+    banner = "/*****\n** Form generated from reading UI file 'a.ui'\n"
+    assert code_origin("src/form.py", banner) == "production"
+
+
 _RAGEL_C = (
     "\n"
     '#line 1 "ext/puma_http11/http11_parser.rl"\n'
@@ -902,7 +1162,7 @@ def test_build_files_by_type(path: str) -> None:
         # Near misses: code named like a build step, which ships.
         ("src/build.rs", "production"),  # a ``mod build;``, not a Cargo build script
         ("homeassistant/setup.py", "production"),  # a nested setup.py is a module
-        ("src/build/compiler.ts", "tooling"),  # the build/ directory rule, not the type
+        ("src/build/compiler.ts", "production"),  # a build/ module of the source tree
         ("src/builder.py", "production"),
         ("src/gradle/GradlePlugin.java", "production"),
         ("lib/webpack.js", "production"),
@@ -934,6 +1194,17 @@ def test_migration_paths() -> None:
     assert is_migration_path("alembic/versions/abc.py")
     assert not is_migration_path("api/versions/v1.py")
     assert not is_migration_path("src/migrate.py")
+
+
+def test_singular_migration_dir_needs_numbered_entries() -> None:
+    assert is_migration_path("packages/database/migration/20240101_add_x/migration.ts")
+    assert is_migration_path("src/migration/1700000000000-Init.ts")
+    assert is_migration_path("db/migration/V1__init.java")
+    # An importer that migrates a user's data from another service ships.
+    assert not is_migration_path("modules/migration/comment.go")
+    assert not is_migration_path("src/migration/index.ts")
+    assert not is_migration_path("src/migration.ts")
+    assert not is_migration_path("src/migration/1password.ts")
 
 
 def test_prefixed_migration_dirs_under_db() -> None:
@@ -1192,4 +1463,54 @@ def test_a_path_only_origin_reads_python_t_tree_as_tests() -> None:
     # them as tests, and a caller holding only the path now agrees.
     assert code_origin("t/smoke/workers/dev.py") == "test"
     assert code_origin("t/smoke/tasks.py") == "test"
-    assert code_origin("t/basic.pl") == "production"
+    assert code_origin("t/basic.rb") == "production"
+
+
+def _bank(root, problems: int = 4) -> None:
+    """``backend/data``: per-problem JSON plus a solution in three languages."""
+    for i in range(problems):
+        item = root / "backend" / "data" / "problems" / f"p{i}"
+        (item / "solutions").mkdir(parents=True)
+        for n in range(12):
+            (item / f"case{n}.json").write_text("{}")
+        for name in ("python.py", "Solution.java", "go.go"):
+            (item / "solutions" / name).write_text("")
+
+
+def test_code_in_a_data_folder_of_mostly_data_in_several_languages_is_data(tmp_path) -> None:
+    _bank(tmp_path)
+    assert code_origin("backend/data/problems/p0/solutions/python.py", repo_root=tmp_path) == "data"
+    assert code_origin("backend/data/problems/p1/solutions/go.go", repo_root=tmp_path) == "data"
+
+
+def test_data_needs_the_folder_on_disk(tmp_path) -> None:
+    _bank(tmp_path)
+    assert code_origin("backend/data/problems/p0/solutions/python.py") == "production"
+
+
+def test_a_data_folder_of_one_language_stays_production(tmp_path) -> None:
+    # ``lib/data/*.ts`` beside JSON is an app's own data modules, imported as code.
+    data = tmp_path / "frontend" / "lib" / "data"
+    data.mkdir(parents=True)
+    for i in range(12):
+        (data / f"set{i}.json").write_text("{}")
+    for name in ("index.ts", "loader.ts"):
+        (data / name).write_text("")
+    assert code_origin("frontend/lib/data/index.ts", repo_root=tmp_path) == "production"
+
+
+def test_a_data_folder_mostly_of_code_stays_production(tmp_path) -> None:
+    data = tmp_path / "app" / "data"
+    data.mkdir(parents=True)
+    for name in ("repo.py", "models.ts", "Store.java", "seed.json"):
+        (data / name).write_text("")
+    assert code_origin("app/data/repo.py", repo_root=tmp_path) == "production"
+
+
+def test_a_test_under_a_data_folder_stays_a_test(tmp_path) -> None:
+    _bank(tmp_path)
+    for n in range(10):  # keep the folder a bank with the test file in it
+        (tmp_path / "backend" / "data" / f"extra{n}.json").write_text("{}")
+    (tmp_path / "backend" / "data" / "test_bank.py").write_text("")
+    assert code_origin("backend/data/problems/p0/solutions/go.go", repo_root=tmp_path) == "data"
+    assert code_origin("backend/data/test_bank.py", repo_root=tmp_path) == "test"

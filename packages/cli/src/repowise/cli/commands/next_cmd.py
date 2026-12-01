@@ -33,17 +33,50 @@ ALL = 20
 _TIER_COLOUR = {"act_now": "red", "plan": "yellow", "improve_signal": "cyan"}
 
 
+#: The one prompt that hands every setup step to the agent.
+PROMPT_LINE = "repowise next --prompt setup"
+
+
+def _rewrite_hook() -> bool | None:
+    """Whether Claude Code's distill rewrite hook is installed; ``None`` when unreadable."""
+    try:
+        from repowise.cli.editor_integrations.claude_config import (
+            claude_code_rewrite_hook_installed,
+        )
+
+        return claude_code_rewrite_hook_installed()
+    except Exception:
+        return None
+
+
 async def _read_view(root: Path) -> dict[str, Any] | None:
-    """The actions view for *root*, or ``None`` when there is no index to read."""
+    """The actions view for *root* with the live setup steps, or ``None`` with no index."""
     from repowise.cli._helpers.paths import find_workspace_root
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
+    from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
 
     async with repo_index_session(root) as opened:
         if opened is None:
             return None
         session, repo_id = opened
         cut = cross_repo_cut_inputs(root, find_workspace_root(root))
-        return await load_actions_view(session, repo_id, **cut)
+        setup = await load_setup_facts(session, repo_id, root, rewrite_hook=_rewrite_hook())
+        return await load_actions_view(session, repo_id, setup=setup, **cut)
+
+
+async def _dismiss_setup(root: Path) -> bool:
+    """Record the declined pass in the index; ``False`` with no index to write."""
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_setup
+    from repowise.core.setup_state import write_setup_state
+
+    async with repo_index_session(root) as opened:
+        if opened is None:
+            return False
+        session, repo_id = opened
+        await dismiss_setup(session, repo_id)
+        await session.commit()
+    write_setup_state(root, dismissed=True, offer=None)
+    return True
 
 
 def load_view(root: Path) -> dict[str, Any] | None:
@@ -105,15 +138,41 @@ def _render_action(action: dict[str, Any]) -> None:
         console.print(f"    [green]$ {escape(action['command'])}[/green]")
 
 
-def render(view: dict[str, Any], horizon: str, limit: int) -> None:
+def lead_step(view: dict[str, Any], root: Path, horizon: str) -> dict[str, Any] | None:
+    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+
+    The onboarding layer not reached yet (connect an agent, then documentation
+    a model writes) comes first, the same step ``init`` ends on. Past those,
+    the first setup row of the ranked list.
+    """
+    from repowise.core.analysis.actions.setup import onboarding_step
+    from repowise.core.index_scope import load_index_scope
+    from repowise.core.setup_state import docs_priced
+
+    calls = (view.get("setup") or {}).get("agent_calls")
+    step = onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
+    if step.stage != "explore":
+        return {"title": step.title, "impact": step.impact, "command": step.command}
+    actions = view["horizons"][horizon]["actions"]
+    return next((a for a in actions if a["tier"] == "improve_signal"), None)
+
+
+def render(
+    view: dict[str, Any], horizon: str, limit: int, lead: dict[str, Any] | None = None
+) -> None:
+    """The ranked list, opening with *lead* (see :func:`lead_step`) under its own heading."""
     from rich.markup import escape
 
     from repowise.core.analysis.actions import TIER_LABELS
-    from repowise.core.analysis.actions.rules._text import plural
 
     h = view["horizons"][horizon]
+    if lead is not None:
+        console.print("[bold]Finish setup first[/bold]")
+        _render_action(lead)
+        console.print()
     console.print(f"[bold]{escape(sentence(view, horizon))}[/bold]")
-    shown = h["actions"][:limit]
+    # A setup row that leads is not listed twice.
+    shown = [a for a in h["actions"] if a is not lead][:limit]
     for tier, heading in TIER_LABELS.items():
         rows = [a for a in shown if a["tier"] == tier]
         if not rows:
@@ -125,12 +184,39 @@ def render(view: dict[str, Any], horizon: str, limit: int) -> None:
             _render_action(action)
 
     console.print()
-    total = h.get("total", len(h["actions"]))
+    _render_footer(view, h, shown, limit, lead)
+
+
+def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
+    """A setup row is on screen and the person has neither dismissed nor finished the pass."""
+    setup = view.get("setup") or {}
+    if setup.get("dismissed") or setup.get("completed"):
+        return False
+    return any(a.get("tier") == "improve_signal" for a in listed)
+
+
+def _render_footer(
+    view: dict[str, Any],
+    h: dict[str, Any],
+    shown: list[dict[str, Any]],
+    limit: int,
+    lead: dict[str, Any] | None,
+) -> None:
+    """The dim lines under the list: how many are left, the setup prompt, missing stores."""
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.rules._text import plural
+
+    total = h.get("total", len(h["actions"])) - (lead in h["actions"])
     if total > len(shown):
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."
         console.print(f"[dim]Showing {len(shown)} of {total}.{more}[/dim]")
     if h.get("hidden"):
         console.print(f"[dim]{plural(h['hidden'], 'action')} dismissed, snoozed or done.[/dim]")
+    if _offers_setup_prompt(view, [lead, *shown] if lead is not None else shown):
+        console.print(
+            f"[dim]Or hand all of it to your agent: [bold]{PROMPT_LINE}[/bold] prints one prompt.[/dim]"
+        )
     unavailable = sorted(view.get("unavailable") or {})
     if unavailable:
         console.print(
@@ -150,6 +236,20 @@ def render(view: dict[str, Any], horizon: str, limit: int) -> None:
 @click.option("--all", "show_all", is_flag=True, default=False, help="Show up to 20, not 5.")
 @click.option("--repo", "repo_alias", default=None, help="In workspace mode, target one repo.")
 @click.option("--no-workspace", is_flag=True, default=False, help="Force single-repo mode.")
+@click.option(
+    "--prompt",
+    "prompt",
+    type=click.Choice(["setup"]),
+    default=None,
+    help="Print the prompt that hands every setup step to your agent.",
+)
+@click.option(
+    "--dismiss",
+    "dismiss",
+    type=click.Choice(["setup"]),
+    default=None,
+    help="Stop offering the setup pass here. The steps stay in this list.",
+)
 @format_option(help="Output format. json prints the whole stored view.")
 @json_option(help="Alias for --format json.")
 def next_command(
@@ -158,15 +258,35 @@ def next_command(
     show_all: bool,
     repo_alias: str | None,
     no_workspace: bool,
+    prompt: str | None,
+    dismiss: str | None,
     fmt: str,
     as_json: bool,
 ) -> None:
     """Show the few things worth doing next, ranked from the index."""
     fmt = resolve_format(fmt, as_json)
+    if prompt == "setup":
+        from repowise.core.agent_prompts import render_finish_setup
+
+        # Plain print: the text is pasted or piped, so no markup and no wrapping.
+        click.echo(render_finish_setup())
+        return
     target = resolve_command_target(
         path=path, no_workspace_flag=no_workspace, repo_alias=repo_alias
     )
     root = target.narrow(notice_console(fmt), command="next").resolve()
+    if dismiss == "setup":
+        done = run_async(_dismiss_setup(root))
+        if fmt == "json":
+            emit_json({"repo": str(root), "setup": {"dismissed": done}})
+        elif done:
+            console.print(
+                "Repowise will stop offering the setup pass here. "
+                "The steps stay in [bold]repowise next[/bold]."
+            )
+        else:
+            console.print("[yellow]No readable index here. Run 'repowise init'.[/yellow]")
+        return
     view = load_view(root)
 
     if fmt == "json":
@@ -177,4 +297,5 @@ def next_command(
             "[yellow]No readable index here. Run 'repowise init' (or 'repowise update').[/yellow]"
         )
         return
-    render(view, horizon or default_horizon(view), ALL if show_all else PREVIEW)
+    horizon = horizon or default_horizon(view)
+    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon))

@@ -38,8 +38,10 @@ from ..entry_candidacy import (
     APPLICATION_MAIN_LANGUAGES,
     boots_application,
     conventional_entry_stems,
+    declares_java_main,
     not_an_execution_start,
 )
+from ..fs_walk import INDEX_BLOCKED_DIRS
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
     PHPUNIT_CONFIG_NAMES,
@@ -55,6 +57,7 @@ from ..pytest_roots import (
     pytest_options,
     pytest_roots,
 )
+from ..support_paths import is_doc_or_config_path
 from ..test_paths import is_test_related_path
 from .cobol.source import is_cobol_dclgen
 from .languages.registry import REGISTRY as _LANG_REGISTRY
@@ -70,6 +73,7 @@ from .models import (
     PackageInfo,
     RepoStructure,
 )
+from .ts_declarations import DECLARATION_SUFFIXES
 
 # ---------------------------------------------------------------------------
 # Traversal statistics
@@ -243,38 +247,13 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
 # Blocklists
 # ---------------------------------------------------------------------------
 
-_BLOCKED_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        # Repowise's own state changes between init and update; indexing it
-        # makes the two graphs diverge.
-        ".repowise",
-        ".hg",
-        ".svn",
-        "node_modules",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".next",
-        ".gradle",
-        "vendor",  # Go / PHP
-        "htmlcov",
-        ".eggs",
-        "site-packages",
-        ".cache",
-        ".idea",
-        ".vscode",
-        # Test dirs (tests/, spec/, __tests__/, e2e/) are indexed on purpose
-        # and tagged is_test via is_test_related_path(). These two hold
-        # binary fixtures and scaffolding instead:
-        "fixtures",
-        "conftest",
-    }
-)
+# The default directory policy is owned by fs_walk: never-source dirs plus
+# the dirs the index skips on purpose (vendor, fixtures, conftest). Test dirs
+# (tests/, spec/, __tests__/, e2e/) are indexed on purpose and tagged is_test
+# via is_test_related_path(). Repowise's own state (.repowise) is in the
+# never-source set: it changes between init and update, so indexing it would
+# make the two graphs diverge.
+_BLOCKED_DIRS: frozenset[str] = INDEX_BLOCKED_DIRS
 
 _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -288,7 +267,8 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".o",
         ".a",
         ".wasm",
-        # Unity non-code assets, skipped before binary sniffing.
+        # Engine and content-tool assets, skipped before binary sniffing.
+        # Unity's are YAML text the sniff would keep.
         ".meta",
         ".prefab",
         ".unity",
@@ -296,6 +276,27 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".mat",
         ".anim",
         ".controller",
+        # Unreal packages, cooked containers and bulk data.
+        ".uasset",
+        ".umap",
+        ".upk",
+        ".udk",
+        ".ubulk",
+        ".uexp",
+        ".utoc",
+        ".ucas",
+        ".pak",
+        # Binary art, audio and video sources and middleware banks.
+        ".blend",
+        ".psd",
+        ".tga",
+        ".dds",
+        ".ktx",
+        ".wav",
+        ".bank",
+        ".bnk",
+        ".wem",
+        ".bk2",
     }
 )
 
@@ -329,11 +330,16 @@ _GENERATED_SUFFIXES: tuple[str, ...] = tuple(_LANG_REGISTRY.generated_suffixes()
 # attribution but not a monorepo package, which reads a manifest by its name.
 _MANIFEST_FILES: frozenset[str] = _LANG_REGISTRY.package_manifest_filenames()
 
+
 # Entry-point evidence from the registry: exact filenames, "*"-prefixed
 # filename suffixes, and the union of the flag stems with the ranking stems.
 # ``index`` counts as evidence here though the ranker treats it as glue;
-# ``not_an_execution_start`` drops the deep ones.
-_ENTRY_POINT_STEMS: frozenset[str] = _LANG_REGISTRY.entry_flag_stems() | conventional_entry_stems()
+# ``not_an_execution_start`` drops the deep ones. A language's own flag stems
+# count for that language only (``entry`` for JS and TS bundlers).
+@functools.cache
+def _entry_point_stems(language: str) -> frozenset[str]:
+    return _LANG_REGISTRY.entry_flag_stems(language) | conventional_entry_stems()
+
 
 _ENTRY_POINT_NAMES: frozenset[str] = frozenset(
     p for p in _LANG_REGISTRY.entry_point_names() if not p.startswith("*")
@@ -347,11 +353,15 @@ _ENTRY_POINT_NAME_SUFFIXES: tuple[str, ...] = tuple(
 # size is the only signal.
 _DEFAULT_MAX_FILE_SIZE_BYTES: int = 500 * 1024  # 500 KB
 
-# Ceiling for files a parser can read, so a repo's largest hand-written
-# modules are still indexed (#1237). It is a memory budget, not a preference:
-# tree-sitter peaks at roughly 95 MB of RSS per MB of source, and the parse
-# pool runs up to 8 workers, so 2 MB bounds the pool at about 1.8 GB.
-_SOURCE_MAX_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2 MB
+# Ceiling for files parsed concurrently in the worker pool, bounding the pool's
+# memory budget (tree-sitter peaks at roughly 95 MB of RSS per MB of source,
+# times up to 8 workers, so 2 MB bounds the pool at about 1.8 GB).
+_SOURCE_POOL_MAX_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2 MB
+
+# Hard ceiling for files a parser can read serially on their own, so a repo's largest
+# hand-written modules (Swift views, Kotlin screens, Java activities) are still
+# indexed (#1237, #5280). Above this ceiling, skip as over_max_size.
+_SOURCE_MAX_FILE_SIZE_BYTES: int = 8 * 1024 * 1024  # 8 MB
 
 # Mean line length that marks a minified bundle: hand-written source runs
 # 25-60 bytes per line, minified JavaScript 1,200+.
@@ -393,12 +403,25 @@ _EMITTED_LANGUAGES: frozenset[str] = _SKIP_GENERATED_CHECK | {
 
 #: Filename endings a compiler emits in otherwise hand-written languages.
 _EMITTED_SUFFIXES: tuple[str, ...] = (
-    ".d.ts",
-    ".d.mts",
-    ".d.cts",
+    *DECLARATION_SUFFIXES,
     ".qmltypes",
     *_GENERATED_SUFFIXES,
 )
+
+
+def _cargo_is_published(manifest_path: Path) -> bool:
+    """Whether a Cargo.toml declares the crate published (not publish = false or [])."""
+    import tomllib
+
+    from repowise.core.analysis.published_packages import cargo_manifest_publishes
+
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8", errors="ignore"))
+        if "package" not in data:
+            return True
+        return cargo_manifest_publishes(data)
+    except Exception:
+        return False
 
 
 class FileTraverser:
@@ -603,6 +626,9 @@ class FileTraverser:
                 entry_points.append(f.path)
                 if f.is_application_main:
                     application_mains.append(f.path)
+        launchers = self._android_launchers(files)
+        application_mains = list(set(application_mains) | launchers)
+        entry_points = list(set(entry_points) | launchers)
 
         # Display-only estimate (~40 bytes/line), so no file is opened to count.
         total_loc = sum(f.size_bytes // 40 for f in files)
@@ -621,6 +647,15 @@ class FileTraverser:
             entry_points=sorted(entry_points),
             application_mains=sorted(application_mains),
         )
+
+    def _android_launchers(self, files: list[FileInfo]) -> set[str]:
+        """Launcher activity sources: an Android app has no main function, its
+        manifest names the activity the launcher starts and the app begins there."""
+        if not any(f.language in ("java", "kotlin") for f in files):
+            return set()
+        from .framework_edges.android_manifest import launcher_application_mains
+
+        return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
 
     # ------------------------------------------------------------------
     # Internal: walking
@@ -965,9 +1000,12 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
+        boots, java_main = _jvm_starts(abs_path, language)
         # A test-scoped ``@SpringBootApplication`` boots a test context, not the system.
-        app_main = not is_test and _boots_application(abs_path, language)
-        entry = _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main
+        app_main = not is_test and boots
+        entry = (
+            _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main or java_main
+        )
         return FileInfo(
             path=rel_str,
             abs_path=str(abs_path),
@@ -1010,7 +1048,14 @@ class FileTraverser:
         cached = self._package_root_cache.get(rel_dir)
         if cached is None:
             base = self.repo_root / rel_dir
-            cached = any((base / name).is_file() for name in _MANIFEST_FILES)
+            # Manifests other than Cargo.toml always count as package roots.
+            # An unpublished Cargo.toml does not, but another manifest in the
+            # same directory still ships.
+            has_other = any(
+                (base / name).is_file() for name in _MANIFEST_FILES if name != "Cargo.toml"
+            )
+            has_cargo = (base / "Cargo.toml").is_file()
+            cached = has_other or (has_cargo and _cargo_is_published(base / "Cargo.toml"))
             self._package_root_cache[rel_dir] = cached
         return cached
 
@@ -1110,6 +1155,16 @@ class FileTraverser:
             )
             self._dir_skipped[key] = skipped
         return skipped
+
+    def kept_files(self, rel_dir: str, names: list[str]) -> list[str]:
+        """*names* in the POSIX *rel_dir*, less the untracked ones when it is a
+        gitignored directory :meth:`dir_chain_skipped` kept only for the files
+        git tracks in it. Ask after :meth:`dir_chain_skipped` decided *rel_dir*.
+        """
+        prefix = f"{rel_dir}/"
+        if not rel_dir or not self._in_ignored_tracked_dir(f"{prefix}_"):
+            return names
+        return [name for name in names if self._is_tracked(prefix + name)]
 
 
 # ---------------------------------------------------------------------------
@@ -1267,6 +1322,31 @@ def _cpp_inc_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     return "cpp" if _CPP_INC_SIGNAL_RE.search(_inc_declarations(head)) else None
 
 
+# An XML declaration, a doctype or a ``<TS`` root element opening the file.
+# No TypeScript file starts with one: a ``/// <reference>`` directive opens
+# with a comment, and a generic never opens a file.
+_QT_LINGUIST_HEAD_RE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:<\?xml|<!DOCTYPE|<TS[\s>])")
+
+# Enough for the declaration, the doctype and the root element.
+_TS_SNIFF_BYTES = 512
+
+
+def _typescript_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``typescript``, or ``None`` for a ``.ts`` file that is a Qt Linguist translation.
+
+    Qt keeps its translations in ``.ts`` files: XML with a ``<TS>`` root.
+    Parsed as TypeScript, each one is a source file nothing imports, and so
+    reads as unreachable code. It stays unindexed like any other XML file.
+    Only the first few hundred bytes of a ``.ts`` file are read.
+    """
+    if abs_path.suffix.lower() != ".ts":
+        return "typescript"
+    head = _head(abs_path, source, _TS_SNIFF_BYTES)
+    if head is not None and _QT_LINGUIST_HEAD_RE.match(head):
+        return None
+    return "typescript"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1296,6 +1376,8 @@ def _content_language(
         if abs_path.suffix.lower() == ".inc":
             return _cpp_inc_language(abs_path, source)
         return _objc_header_language(abs_path, source) or language
+    if language == "typescript":
+        return _typescript_language(abs_path, source)
     return language or _dclgen_language(abs_path, source)
 
 
@@ -1306,7 +1388,14 @@ def _detect_language(abs_path: Path, source: bytes | None = None) -> LanguageTag
 
 
 def _detect_by_shebang(abs_path: Path, source: bytes | None = None) -> LanguageTag:
-    """Classify an interpreter line from the bytes supplied by the caller."""
+    """Classify an interpreter line from the bytes supplied by the caller.
+
+    A file with a document or config suffix is never sniffed: a ``.txt`` or
+    ``.cfg`` file that starts with ``#!`` is data that holds a script (a
+    template backup, a fixture), never a script itself.
+    """
+    if is_doc_or_config_path(abs_path.name):
+        return "unknown"
     head = _head(abs_path, source, 800)
     if head is None:
         return "unknown"
@@ -1456,9 +1545,8 @@ def _is_api_contract(abs_path: Path, language: LanguageTag) -> bool:
         return False
 
 
-def _stem_is_entry_point(abs_path: Path) -> bool:
-    stem = abs_path.stem.lower()
-    return stem in _ENTRY_POINT_STEMS
+def _stem_is_entry_point(abs_path: Path, language: str) -> bool:
+    return abs_path.stem.lower() in _entry_point_stems(language)
 
 
 def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
@@ -1474,7 +1562,7 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
     named_entry = (
         filename in _ENTRY_POINT_NAMES
         or filename.endswith(_ENTRY_POINT_NAME_SUFFIXES)
-        or _stem_is_entry_point(abs_path)
+        or _stem_is_entry_point(abs_path, language)
     )
     return named_entry and not not_an_execution_start(rel_str, language)
 
@@ -1484,12 +1572,16 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
 _APPLICATION_MAIN_SNIFF_BYTES = 16384
 
 
-def _boots_application(abs_path: Path, language: str) -> bool:
-    """Whether the file starts a framework application (:func:`boots_application`)."""
+def _jvm_starts(abs_path: Path, language: str) -> tuple[bool, bool]:
+    """Whether the file starts a framework application (:func:`boots_application`),
+    and whether it declares a Java ``main`` (:func:`declares_java_main`)."""
     if language not in APPLICATION_MAIN_LANGUAGES:
-        return False
+        return False, False
     head = _head(abs_path, None, _APPLICATION_MAIN_SNIFF_BYTES)
-    return head is not None and boots_application(language, head.decode("utf-8", errors="ignore"))
+    if head is None:
+        return False, False
+    text = head.decode("utf-8", errors="ignore")
+    return boots_application(language, text), declares_java_main(language, text)
 
 
 class ConsoleScriptTables(NamedTuple):

@@ -53,9 +53,19 @@ class UpdateRun:
     state: dict = field(default_factory=dict)
     cfg: dict = field(default_factory=dict)
     index_only: bool = False
-    base_ref: str = field(init=False, repr=False)
+    # None when the index has no commit to diff from and diffs content instead.
+    base_ref: str | None = field(init=False, repr=False)
     defer_docs: bool = False
     head: str | None = None
+    # With no commit: the stored content baseline, the walk's snapshot now and
+    # the diffs between them (see ``repowise.core.ingestion.content_baseline``).
+    content_baseline: dict[str, str] | None = None
+    content_snapshot: dict[str, str] | None = None
+    content_diffs: list = field(default_factory=list)
+    content_digest: str | None = None
+    # The repair marker this run could not check, so it keeps it (see
+    # ``unchecked_repair_marker``).
+    unchecked_repair: dict | None = None
     config: ConfigChanges = field(init=False, repr=False)
     prev_renderer_fp: str | None = None
     curr_renderer_fp: str = ""
@@ -76,6 +86,8 @@ class UpdateRun:
     stale_deterministic_ids: set[str] = field(default_factory=set)
     # Stale pages this mode cannot regenerate: left stale, reported, never a reason to run.
     stale_pages_deferred: int = 0
+    # Stale pages a run at this commit already planned around: left for the next commit.
+    stale_pages_planned: int = 0
     # Eligible files the index has no page for and no cap explains: render them.
     fill_file_pages: bool = False
     file_diffs: list = field(default_factory=list)
@@ -107,10 +119,32 @@ class UpdateRun:
     knowledge_graph_shape_unchanged: bool = False
 
     @property
+    def sync_point(self) -> str | None:
+        """What a once-per-commit stamp keys on: HEAD, or the content digest without one."""
+        return self.head or self.content_digest
+
+    @property
     def full_generation(self) -> bool:
         """Whether this run regenerates the whole page set, every level included."""
         config = getattr(self, "config", None)
         return bool(config and config.generation_changed) or self.wiki_rebuild
+
+
+def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
+    """Whether a moved version stamp or a forced re-read owes work no commit explains.
+
+    The one list every shortcut checks (nothing to do, config only, working
+    tree only, dead code reuse); a new recompute stamp joins here once.
+    ``defer_renderer`` leaves a renderer change to a later run.
+    """
+    return bool(
+        run.analyzer_changed
+        or run.extraction_changed
+        or (run.renderer_changed and not defer_renderer)
+        or run.wiki_rebuild
+        or run.history_stale
+        or run.refresh_git
+    )
 
 
 @dataclass

@@ -45,27 +45,19 @@ def _repo(tmp_path: Path, seed: dict[str, str]) -> tuple[Path, str]:
 
 
 async def _index(
+    engine,
     base: str,
     nodes: dict[str, bool | str],
     edges: list[tuple[str, str, str]] = (),
     coverage: list | None = None,
     measured_at: str | None = None,
-    db_file: Path | None = None,
 ):
-    """An index built at *base*: file nodes (``True`` test, ``str`` always-run reason), edges."""
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool, StaticPool
+    """An index built at *base* in *engine*: file nodes (``True`` test, ``str`` always-run reason), edges."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from repowise.core.persistence.crud import save_test_coverage
-    from repowise.core.persistence.database import init_db
     from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 
-    engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_file.as_posix()}" if db_file else "sqlite+aiosqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=NullPool if db_file else StaticPool,
-    )
-    await init_db(engine)
     factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with factory() as s:
         s.add(
@@ -81,6 +73,7 @@ async def _index(
                 updated_at=_NOW,
             )
         )
+        await s.flush()  # the store enforces foreign keys; the repository row goes first
         for path, kind in nodes.items():
             s.add(
                 GraphNode(
@@ -149,10 +142,11 @@ _STATUS = {
 
 
 @pytest.mark.asyncio
-async def test_a_test_that_runs_with_every_subset_is_named(tmp_path, monkeypatch) -> None:
+async def test_a_test_that_runs_with_every_subset_is_named(engine, tmp_path, monkeypatch) -> None:
     repo, base = _repo(tmp_path, _STATUS)
     _commit(repo, {"src/status.py": "def status():\n    return 2\n"}, "fix: status")
     factory = await _index(
+        engine,
         base,
         {
             "src/status.py": False,
@@ -186,7 +180,7 @@ async def test_a_test_that_runs_with_every_subset_is_named(tmp_path, monkeypatch
     ids=["none", "exclude_patterns", "extensions", "include_paths"],
 )
 async def test_change_risk_selects_tests_once_while_it_scores(
-    tmp_path, monkeypatch, filters
+    engine, tmp_path, monkeypatch, filters
 ) -> None:
     """The selection starts beside the score, and the tests block joins it.
 
@@ -206,10 +200,10 @@ async def test_change_risk_selects_tests_once_while_it_scores(
         "fix: status",
     )
     factory = await _index(
+        engine,
         base,
         {"src/status.py": False, "tests/test_status.py": True},
         [("tests/test_status.py", "src/status.py", "imports")],
-        db_file=tmp_path / "wiki.db",
     )
     runs: list[str] = []
     real = _test_selection._select_here
@@ -243,7 +237,76 @@ async def test_change_risk_selects_tests_once_while_it_scores(
 
 
 @pytest.mark.asyncio
-async def test_a_conftest_change_runs_every_test_under_it(tmp_path, monkeypatch) -> None:
+async def test_a_change_past_the_ceiling_runs_every_test_without_selecting(
+    engine, tmp_path, monkeypatch
+) -> None:
+    """Past the ceiling the answer is "run every test" at once.
+
+    Selecting from a change that wide spent the whole selection budget, and
+    held the interpreter against the rest of the reply, before saying the same.
+    """
+    from repowise.core.analysis.change_health import service
+    from repowise.server.mcp_server import _test_selection
+
+    repo, base = _repo(tmp_path, _STATUS)
+    _commit(
+        repo,
+        {"src/status.py": "def status():\n    return 2\n", "tests/test_status.py": "x = 1\n"},
+        "fix: status",
+    )
+    factory = await _index(
+        engine,
+        base,
+        {"src/status.py": False, "tests/test_status.py": True},
+        [("tests/test_status.py", "src/status.py", "imports")],
+    )
+
+    started: list[str] = []
+    real = _test_selection.select_change_tests
+
+    async def _recording(*args, **kwargs):
+        started.append(args[2].label)
+        return await real(*args, **kwargs)
+
+    # The head start reads it off the tool package, the tests block off its module.
+    tool_pkg = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
+    monkeypatch.setattr(tool_pkg, "select_change_tests", _recording)
+    monkeypatch.setattr(_test_selection, "select_change_tests", _recording)
+    monkeypatch.setattr(service, "MAX_CHANGED_FILES", 1)
+
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+
+    assert it["status"] == "too_large"
+    assert it["run_all"] is True
+    assert "2 changed files exceeds the 1-file ceiling" in it["summary"]
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_change_at_the_ceiling_is_still_selected_from(engine, tmp_path, monkeypatch) -> None:
+    from repowise.core.analysis.change_health import service
+
+    repo, base = _repo(tmp_path, _STATUS)
+    _commit(
+        repo,
+        {"src/status.py": "def status():\n    return 2\n", "tests/test_status.py": "x = 1\n"},
+        "fix: status",
+    )
+    factory = await _index(
+        engine,
+        base,
+        {"src/status.py": False, "tests/test_status.py": True},
+        [("tests/test_status.py", "src/status.py", "imports")],
+    )
+    monkeypatch.setattr(service, "MAX_CHANGED_FILES", 2)
+
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+
+    assert it["status"] != "too_large"
+
+
+@pytest.mark.asyncio
+async def test_a_conftest_change_runs_every_test_under_it(engine, tmp_path, monkeypatch) -> None:
     files = {
         "tests/conftest.py": "import pytest\n",
         "tests/test_a.py": "def test_a():\n    pass\n",
@@ -253,6 +316,7 @@ async def test_a_conftest_change_runs_every_test_under_it(tmp_path, monkeypatch)
     repo, base = _repo(tmp_path, files)
     _commit(repo, {"tests/conftest.py": "import pytest\n\nX = 1\n"}, "test: fixture")
     factory = await _index(
+        engine,
         base,
         {
             "tests/conftest.py": True,
@@ -271,7 +335,7 @@ async def test_a_conftest_change_runs_every_test_under_it(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_manifest_change_runs_everything_on_both_tools(tmp_path, monkeypatch) -> None:
+async def test_a_manifest_change_runs_everything_on_both_tools(engine, tmp_path, monkeypatch) -> None:
     repo, base = _repo(tmp_path, {**_STATUS, "package.json": "{}\n"})
     _commit(repo, {"package.json": '{"name": "x"}\n'}, "chore: manifest")
     nodes = {"src/status.py": False, "tests/test_status.py": True, "tests/test_walks.py": True}
@@ -279,7 +343,7 @@ async def test_a_manifest_change_runs_everything_on_both_tools(tmp_path, monkeyp
         ("tests/test_status.py", "src/status.py", "imports"),
         ("tests/test_walks.py", "src/status.py", "imports"),
     ]
-    factory = await _index(base, nodes, edges)
+    factory = await _index(engine, base, nodes, edges)
 
     result = await _change_risk(monkeypatch, repo, factory)
     it = result["impacted_tests"]
@@ -294,7 +358,7 @@ async def test_a_manifest_change_runs_everything_on_both_tools(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_get_risk_never_lists_a_test_package_init_as_a_test(tmp_path, monkeypatch) -> None:
+async def test_get_risk_never_lists_a_test_package_init_as_a_test(engine, tmp_path, monkeypatch) -> None:
     files = {
         "src/a.py": "A = 1\n",
         "tests/__init__.py": "from src import a\n",
@@ -302,6 +366,7 @@ async def test_get_risk_never_lists_a_test_package_init_as_a_test(tmp_path, monk
     }
     repo, base = _repo(tmp_path, files)
     factory = await _index(
+        engine,
         base,
         {"src/a.py": False, "tests/__init__.py": True, "tests/test_a.py": True},
         [("tests/__init__.py", "src/a.py", "imports"), ("tests/test_a.py", "src/a.py", "imports")],
@@ -315,7 +380,7 @@ async def test_get_risk_never_lists_a_test_package_init_as_a_test(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_tests_to_update_reads_imports_not_runner_wiring(tmp_path, monkeypatch) -> None:
+async def test_tests_to_update_reads_imports_not_runner_wiring(engine, tmp_path, monkeypatch) -> None:
     files = {
         "src/core.py": "C = 1\n",
         "tests/test_direct.py": "from src import core\n",
@@ -323,6 +388,7 @@ async def test_tests_to_update_reads_imports_not_runner_wiring(tmp_path, monkeyp
     }
     repo, base = _repo(tmp_path, files)
     factory = await _index(
+        engine,
         base,
         {"src/core.py": False, "tests/test_direct.py": True, "tests/test_wired.py": True},
         [
@@ -339,7 +405,7 @@ async def test_tests_to_update_reads_imports_not_runner_wiring(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_map_measured_at_the_base_matches_the_old_lines(tmp_path, monkeypatch) -> None:
+async def test_a_map_measured_at_the_base_matches_the_old_lines(engine, tmp_path, monkeypatch) -> None:
     files = {
         "src/app.py": "a\nb\nc\nd\ne\nf\n",
         "tests/test_line2.py": "def test_2():\n    pass\n",
@@ -352,6 +418,7 @@ async def test_a_map_measured_at_the_base_matches_the_old_lines(tmp_path, monkey
     # numbers (1, 2, 8) would hit the test of the untouched old line 2.
     _commit(repo, {"src/app.py": "n1\nn2\na\nb\nc\nd\ne\nF\n"}, "feat: app")
     factory = await _index(
+        engine,
         base,
         {
             "src/app.py": False,
@@ -388,7 +455,7 @@ async def test_a_map_measured_at_the_base_matches_the_old_lines(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_a_selection_over_its_time_budget_says_so(tmp_path, monkeypatch) -> None:
+async def test_a_selection_over_its_time_budget_says_so(engine, tmp_path, monkeypatch) -> None:
     import asyncio
 
     from repowise.server.mcp_server import _test_selection
@@ -399,7 +466,7 @@ async def test_a_selection_over_its_time_budget_says_so(tmp_path, monkeypatch) -
     monkeypatch.setattr(_test_selection, "SELECTION_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(_test_selection, "_select", _slow)
     repo, base = _repo(tmp_path, _STATUS)
-    factory = await _index(base, {"src/status.py": False})
+    factory = await _index(engine, base, {"src/status.py": False})
 
     directive = await _risk_directive(monkeypatch, repo, factory, ["src/status.py"])
 
@@ -409,11 +476,12 @@ async def test_a_selection_over_its_time_budget_says_so(tmp_path, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
-    tmp_path, monkeypatch
+async def test_a_path_nothing_knows_is_named_not_deleted_and_backslashes_are_paths(
+    engine, tmp_path, monkeypatch
 ) -> None:
     repo, base = _repo(tmp_path, _STATUS)
     factory = await _index(
+        engine,
         base,
         {"src/status.py": False, "tests/test_status.py": True, "tests/test_walks.py": True},
         [
@@ -422,13 +490,29 @@ async def test_a_path_the_checkout_lacks_fails_closed_and_backslashes_are_paths(
         ],
     )
 
-    missing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
-    assert missing["tests_run_all"] is True
-    assert missing["tests_run_all_reasons"][0].startswith("src/nope.py was deleted")
-
     windows = await _risk_directive(monkeypatch, repo, factory, ["src\\status.py"])
     assert windows["tests_run_all"] is False
     assert sorted(windows["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+    assert "unresolved_files" not in windows
+
+    # A path neither the checkout nor the index holds is not a deletion.
+    unknown = await _risk_directive(monkeypatch, repo, factory, ["src/status.py", "src/nope.py"])
+    assert unknown["unresolved_files"] == ["src/nope.py"]
+    assert "1 changed path(s) are in neither this checkout nor its index" in unknown["summary"]
+    assert unknown["tests_run_all"] is False
+    assert sorted(unknown["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
+
+    nothing = await _risk_directive(monkeypatch, repo, factory, ["src/nope.py"])
+    assert nothing["unresolved_files"] == ["src/nope.py"]
+    assert nothing["tests_run_all_reasons"][0] == (
+        "None of the changed paths is in this checkout or its index."
+    )
+
+    # A file the index knows and the checkout lacks was deleted: its tests still run.
+    (repo / "src" / "status.py").unlink()
+    deleted = await _risk_directive(monkeypatch, repo, factory, ["src/status.py"])
+    assert "unresolved_files" not in deleted
+    assert sorted(deleted["tests_to_run"]) == ["tests/test_status.py", "tests/test_walks.py"]
 
 
 def test_a_checkout_git_could_not_list_does_not_read_as_no_tests() -> None:
@@ -453,7 +537,7 @@ def test_a_checkout_git_could_not_list_does_not_read_as_no_tests() -> None:
 
 
 @pytest.mark.asyncio
-async def test_workspace_get_risk_selects_in_the_member_repository(tmp_path, monkeypatch) -> None:
+async def test_workspace_get_risk_selects_in_the_member_repository(engine, tmp_path, monkeypatch) -> None:
     """In a workspace the selection reads the aliased member's checkout and index."""
     import repowise.server.mcp_server as mcp_mod
 
@@ -461,6 +545,7 @@ async def test_workspace_get_risk_selects_in_the_member_repository(tmp_path, mon
 
     repo, base = _repo(tmp_path, _STATUS)
     factory = await _index(
+        engine,
         base,
         {"src/status.py": False, "tests/test_status.py": True},
         [("tests/test_status.py", "src/status.py", "imports")],
@@ -490,7 +575,7 @@ async def test_workspace_get_risk_selects_in_the_member_repository(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_both_tools_list_tests_in_the_selections_run_order(tmp_path, monkeypatch) -> None:
+async def test_both_tools_list_tests_in_the_selections_run_order(engine, tmp_path, monkeypatch) -> None:
     import json
 
     from repowise.core.persistence.models import GitMetadata
@@ -498,6 +583,7 @@ async def test_both_tools_list_tests_in_the_selections_run_order(tmp_path, monke
     repo, base = _repo(tmp_path, {**_STATUS, "tests/test_z.py": "from src.status import status\n"})
     _commit(repo, {"src/status.py": "def status():\n    return 2\n"}, "fix: status")
     factory = await _index(
+        engine,
         base,
         {"src/status.py": False, "tests/test_status.py": True, "tests/test_z.py": True},
         [
@@ -529,7 +615,7 @@ async def test_both_tools_list_tests_in_the_selections_run_order(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_a_repeated_selection_is_reused_until_the_tree_or_index_moves(
-    tmp_path, monkeypatch
+    engine, tmp_path, monkeypatch
 ) -> None:
     import threading
     from collections import OrderedDict
@@ -541,9 +627,9 @@ async def test_a_repeated_selection_is_reused_until_the_tree_or_index_moves(
 
     repo, base = _repo(tmp_path, _STATUS)
     factory = await _index(
+        engine,
         base,
         {"src/status.py": False, "tests/test_status.py": True},
-        db_file=tmp_path / "wiki.db",
     )
     threads: list[int] = []
     real = _test_selection._select_here
@@ -601,12 +687,17 @@ def test_a_lagging_index_that_fills_most_of_the_suite_reads_degraded(tmp_path, g
     assert "why" not in block and "basis_by_file" not in block
     if gap:
         assert block["status"] == "degraded" and block["run_all"] is False
-        assert "so 15 of 20 test files were selected; run the whole suite" in block["summary"]
+        assert "so 15 of 20 test files were selected, listed likeliest to fail first; run the whole" in block["summary"]
         # Most of the suite under a run-everything verdict: no tail is stored.
         assert collector.empty
     else:
-        assert block["status"] == "selected"
-        assert not collector.empty
+        # Without a lag to explain it, get_change_risk says what get_risk says.
+        assert block["status"] == "run_all" and block["run_all"] is True
+        assert block["reasons"] == ["selection_covers_most_of_suite: 15 of 20 test files."]
+        assert block["summary"].startswith(
+            "Run every test: selection_covers_most_of_suite: 15 of 20 test files."
+        )
+        assert collector.empty
 
 
 def test_a_run_all_list_holding_most_of_the_suite_stores_no_tail(tmp_path) -> None:
@@ -618,6 +709,10 @@ def test_a_run_all_list_holding_most_of_the_suite_stores_no_tail(tmp_path) -> No
 
     assert block["status"] == "run_all" and block["truncated"] is True
     assert collector.empty
+    # "First" names the listed head, never the selection's total.
+    listed = len(block["tests_to_run"])
+    assert block["total"] > listed
+    assert block["summary"].endswith(f" Run these {listed} first.")
 
 
 def _spread(*, run_all: bool = False) -> object:
@@ -646,7 +741,9 @@ def test_the_broadcast_and_import_closure_are_counted_apart_from_the_headline(tm
     assert block["total"] == 1
     assert block["broadcast_total"] == 3 and block["import_closure_total"] == 1
     assert block["tests_to_run"] == ["tests/test_0.py"]
-    assert block["summary"].startswith("1 test(s) to run for this change (1 of 20 test files).")
+    assert block["summary"].startswith(
+        "1 test(s) to run for this change (1 of 20 test files), listed likeliest to fail first."
+    )
     assert "3 more test(s) must still run because a conftest" in block["summary"]
     assert "1 more test(s) must still run because they import the change" in block["summary"]
     # The tests counted apart are stored for recovery, not dropped.
@@ -690,7 +787,7 @@ def test_only_a_named_commit_starts_a_selection_before_the_score() -> None:
     ids=["none", "exclude_patterns"],
 )
 async def test_change_risk_compares_health_once_while_it_scores(
-    tmp_path, monkeypatch, filters
+    engine, tmp_path, monkeypatch, filters
 ) -> None:
     """A named change's health comparison starts beside the score, with the excludes it counts."""
     import asyncio
@@ -701,7 +798,7 @@ async def test_change_risk_compares_health_once_while_it_scores(
         {"src/status.py": "def status():\n    return 2\n", "docs/notes.md": "two\n"},
         "fix: status",
     )
-    factory = await _index(base, {"src/status.py": False, "tests/test_status.py": True})
+    factory = await _index(engine, base, {"src/status.py": False, "tests/test_status.py": True})
     module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
     real_compare = module._compare_health
     compared: list[tuple] = []
@@ -859,7 +956,7 @@ def test_get_risk_never_lists_a_rule_selected_test(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_test_selectors_read_the_edited_functions_links(tmp_path) -> None:
+async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp_path) -> None:
     """One-hop tests of the functions whose lines changed, in a run the selection makes."""
     import json
 
@@ -867,7 +964,7 @@ async def test_direct_test_selectors_read_the_edited_functions_links(tmp_path) -
     from repowise.core.persistence.models import FunctionFact, WikiSymbol
     from repowise.server.mcp_server._test_selection import direct_test_selectors
 
-    factory = await _index("base", {"src/a.py": False, "tests/test_a.py": True})
+    factory = await _index(engine, "base", {"src/a.py": False, "tests/test_a.py": True})
     async with factory() as s:
         for name, start, end, tests in (
             ("edited", 1, 5, [["tests/test_a.py::test_edited", 1], ["tests/test_a.py::test_far", 2]]),

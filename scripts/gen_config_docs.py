@@ -94,7 +94,12 @@ _ENV_AREA_ORDER = (
     "decisions",
     "distill",
     "events",
+    "evidence",
     "health",
+    "performance",
+    # The built-in forge issue source's token; installed plugins are never loaded here.
+    "plugins",
+    "report",
 )
 
 #: Every generated table, in the order the file shows them. A setting may sit in
@@ -121,7 +126,14 @@ BLOCKS: tuple[Block, ...] = (
     _block("attribution"),
     _block("agent_provenance"),
     _block("events"),
+    _block("evidence"),
+    _block("plugins"),
     _block("refactoring"),
+    _block("report"),
+    _block("wiki"),
+    _block("health"),
+    _block("performance"),
+    _block("contracts"),
     _block("assertions"),
     _block("tests"),
     Block("platform-json", lambda s: s.path == "~/.repowise/platform.json"),

@@ -21,6 +21,7 @@ module stays language-agnostic.
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -290,30 +291,9 @@ def _warmup_cpp(ctx: ResolverContext) -> None:
     parsed_files = getattr(ctx, "parsed_files", None) or {}
 
     if macros:
-        for path, parsed in parsed_files.items():
-            if not path.endswith(_CPP_MACRO_SCAN_EXTS):
-                continue
-            for sym in parsed.symbols:
-                sig = sym.signature or ""
-                if not sig:
-                    continue
-                # Check macro presence as a token — cheap substring with a
-                # word-boundary check to avoid false matches inside other
-                # identifiers.
-                for macro in macros:
-                    idx = sig.find(macro)
-                    if idx == -1:
-                        continue
-                    before_ok = idx == 0 or not (sig[idx - 1].isalnum() or sig[idx - 1] == "_")
-                    end = idx + len(macro)
-                    after_ok = end >= len(sig) or not (sig[end].isalnum() or sig[end] == "_")
-                    if before_ok and after_ok:
-                        node = graph.nodes.get(sym.id)
-                        if node is not None:
-                            node["is_exported_symbol"] = True
-                            if node.get("visibility") == "private":
-                                node["visibility"] = "public"
-                        break
+        _mark_cpp_exported_symbols(
+            parsed_files, graph, macros, getattr(ctx, "source_map", None)
+        )
 
     _mark_cpp_entry_point_files(parsed_files, graph, getattr(ctx, "source_map", None))
     _stamp_cpp_build_listed(ctx, graph, index)
@@ -344,6 +324,57 @@ _CPP_ENTRY_MARKERS = (
     "[[gnu::used]]",
     "JNI_OnLoad",
 )
+
+
+def _mark_cpp_exported_symbols(
+    parsed_files: dict,
+    graph: Any,
+    macros: frozenset[str],
+    source_map: dict[str, bytes] | None,
+) -> None:
+    """Mark each symbol whose signature or written head names a project export macro."""
+    marker = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(macros))) + r")(?!\w)")
+    marked = [
+        sym_id
+        for path, parsed in parsed_files.items()
+        if path.endswith(_CPP_MACRO_SCAN_EXTS)
+        for sym_id in _cpp_marked_symbols(path, parsed, marker, source_map)
+    ]
+    for node in filter(None, map(graph.nodes.get, marked)):
+        node["is_exported_symbol"] = True
+        if node.get("visibility") == "private":
+            node["visibility"] = "public"
+
+
+def _cpp_marked_symbols(
+    path: str, parsed: Any, marker: re.Pattern[str], source_map: dict[str, bytes] | None
+) -> list[str]:
+    """Ids of *parsed*'s symbols whose signature, or function head as written, *marker* finds."""
+    lines: list[str] | None = None
+    found = []
+    for sym in parsed.symbols:
+        text = sym.signature or ""
+        if sym.kind in ("function", "method"):
+            if lines is None:
+                lines = (_read_warmup_source(path, parsed, source_map) or "").splitlines()
+            text += " " + _cpp_written_head(lines, sym)
+        if marker.search(text):
+            found.append(sym.id)
+    return found
+
+
+def _cpp_written_head(lines: list[str], sym: Any) -> str:
+    """A function's source text before its name, from its first line.
+
+    The parser blanks a head macro (``LUA_API int lua_gettop(..)``) before it
+    reads the source, so the signature no longer holds it. Text before the
+    last ``;``, brace or comment end is another declaration's or a comment's.
+    """
+    head = " ".join(lines[max(sym.start_line - 1, 0) : sym.start_line + 2])
+    cut = re.search(rf"(?<!\w){re.escape(sym.name)}\s*\(", head)
+    if cut is None:
+        return ""
+    return re.split(r"[;{}]|\*/", head[: cut.start()])[-1]
 
 
 def _read_warmup_source(
@@ -817,11 +848,31 @@ def run_warmups(
                 done(phase_name)
 
 
+def _stamp_header_only_target(graph: Any, tid: str, target: Any) -> None:
+    for hdr in (*target.public_headers, *target.private_headers):
+        if hdr in graph.nodes:
+            owners = graph.nodes[hdr].get("cpp_header_only_targets", ())
+            if tid not in owners:
+                graph.nodes[hdr]["cpp_header_only_targets"] = (*owners, tid)
+
+
 def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> None:
-    """Stamp file nodes compiled by CMake, .vcxproj, or included by .rc as build_listed."""
+    """Stamp file nodes compiled by CMake, .vcxproj, or included by .rc as build_listed.
+
+    Headers of a target with no sources (a header-only library) get the
+    target's id under ``cpp_header_only_targets`` instead: no TU compiles
+    them, so reachability reads the target as one unit.
+    """
     import re
 
     from repowise.core.fs_walk import glob_via
+
+    # Stamped from scratch on every build: a patch build seeds untouched nodes
+    # from the last snapshot with every attribute, and a file that left a
+    # target or project must lose what it had.
+    for _node, data in graph.nodes(data=True):
+        data.pop("build_listed", None)
+        data.pop("cpp_header_only_targets", None)
 
     repo_path = ctx.repo_path
     if repo_path is None:
@@ -829,10 +880,12 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
     root = repo_path.resolve()
 
     # 1. CMake targets from cpp_workspace index (sources only; headers are not compiled TUs)
-    for target in getattr(index, "targets", {}).values():
+    for tid, target in getattr(index, "targets", {}).items():
         for src in getattr(target, "sources", ()):
             if src in graph.nodes:
                 graph.nodes[src]["build_listed"] = True
+        if not getattr(target, "sources", ()):
+            _stamp_header_only_target(graph, tid, target)
 
     # 2. MSBuild .vcxproj files (ClCompile only; ClInclude headers are not compiled TUs)
     item_re = re.compile(r"""<ClCompile\s+Include=["']([^"']+)["']""", re.IGNORECASE)

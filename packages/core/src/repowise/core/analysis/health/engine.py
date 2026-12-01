@@ -42,6 +42,7 @@ from ...ingestion.package_roots import package_roots_from_paths as _package_root
 from ...ingestion.package_roots import scan_package_roots as _scan_package_roots
 from ...installed_components import is_installed_component
 from ...pipeline.parse_pool import PENDING, run_with_deadline
+from ...stats import percentile
 from ..dead_code.file_reachability import file_dependency_neighbors
 from ..execution_roles import ExecutionRoles
 from ..graph_view import ImportEdgeView
@@ -51,7 +52,7 @@ from .complexity import FileComplexity, FunctionComplexity, walk_file
 from .coverage_actions import paired_test_index
 from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
-from .duplication import ClonePair, DuplicationReport
+from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, run_extract_method_job
@@ -110,16 +111,44 @@ log = structlog.get_logger(__name__)
 # Not a licence to move a calibrated scoring weight — those are frozen
 # independently of this stamp.
 #
-# v45: Astro joins the TypeScript family in constant-flag gating, Extract Method
-# plans (render and helper naming) and the move-destination language family. The
-# Astro projection the walker parses changed too: a string or comment in a markup
-# ``{expr}`` (``{"<style>"}``) no longer blanks a later ``<script>`` function. The
-# walk cache keys on file bytes, so unchanged ``.astro`` files re-score only on
-# this stamp.
+# v45 (released in 0.61.0): Astro joins the TypeScript family in constant-flag
+# gating, Extract Method plans (render and helper naming) and the
+# move-destination language family. The Astro projection the walker parses
+# changed too: a string or comment in a markup ``{expr}`` (``{"<style>"}``) no
+# longer blanks a later ``<script>`` function. The walk cache keys on file bytes,
+# so unchanged ``.astro`` files re-score only on this stamp.
+#
+# The same stamp carries the cycle's other scoring changes: markers advisory per
+# language from the blind precision review, ``low_cohesion`` advisory everywhere,
+# cold-path loop markers unscored (#5426, #5434, #5436, #5463); guard runs,
+# literal data and view trees counted once or as data, and per-language
+# parameter and god-class rules (#5427 to #5471); Fix first gains priced with the
+# hidden findings (#5453); and the contributor rules for Ruby, Swift, Dart and
+# Scala catches, C++ out-of-line methods, F#, Objective-C, Razor and Dart loops
+# (#4832, #5258, #5486, #5487, #5489, #5490, #5494, #5544, #5547).
+#
+# v46 (0.62): code a data folder holds for the product to read is ``data``, and
+# the queues, the health map and the security scan hold it like the other
+# non-production origins (#6009, #6086). A measured share stays inside its own
+# interval (#6058); measured runs, test runs included, admit causes to the perf
+# queue (#6066); a leading run that measured a cold role or name above the bar
+# may lead (#6093); and a measured hotspot with no static cause becomes a perf
+# work item (#6097). ``PERFORMANCE_MODEL_VERSION`` moved with it. The re-score
+# also writes each cause's ``static_cost`` beside ``cost_proof`` (#6112). A
+# third-party import no longer contradicts a test named for a file (#5958), and
+# coverage names the indexed production files a report leaves out (#5917).
+#
+# v47 (0.63): benchmark runs stop confirming, admitting, ordering and minting
+# measured hotspots in the perf queue (#6317), and a measured hotspot carries
+# its function's measured row onto Fix first (#6390).
+# ``PERFORMANCE_MODEL_VERSION`` moved with it. A build folder inside source code
+# is shipped code, not tooling (#6228), and a large repo that overruns the
+# duplication window budget still gets clones found in its production code
+# (#6357).
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 45
+HEALTH_ANALYZER_VERSION = 47
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -165,18 +194,6 @@ def _pct_of_kept(
 _PARTNER_LINES_CACHE = 256
 
 
-def _percentile_p80(counts: list[int]) -> int | None:
-    """80th percentile of *counts* using the inclusive-lower convention
-    already used by ``churn_percentile`` in ``enrich.compute_percentiles``.
-    Returns ``None`` for an empty list.
-    """
-    if not counts:
-        return None
-    counts = sorted(counts)
-    idx_p80 = min(len(counts) - 1, max(0, int(0.8 * len(counts))))
-    return counts[idx_p80]
-
-
 def _full_repo_p80(
     value: int | None, changed_files: object, override: int | None
 ) -> int | None:
@@ -212,7 +229,7 @@ def _compute_repo_function_mod_p80(
             mod_count = len(distinct_commits_in_range(idx, fc.start_line, fc.end_line))
             if mod_count > 0:
                 counts.append(mod_count)
-    return _percentile_p80(counts)
+    return percentile(counts, 0.8)
 
 
 def _dependents_count(graph: Any, path: str) -> int:
@@ -233,7 +250,7 @@ def _compute_repo_dependents_p80(dependents: dict[str, int]) -> int | None:
     sparse-graph languages (TS/Rust) instead of assuming Python's denser
     import graph.
     """
-    return _percentile_p80([deg for deg in dependents.values() if deg > 0])
+    return percentile([deg for deg in dependents.values() if deg > 0], 0.8)
 
 
 def _compute_repo_active_contributors(git_meta_map: dict[str, dict]) -> int | None:
@@ -409,8 +426,11 @@ class HealthAnalyzer:
         # this pass never reads still count. ``clone_source`` says where the
         # last pass's clones came from: "index", "analyzed_files" (only among
         # the files it read), or None when duplication did not run.
+        # ``clone_coverage`` is the index's coverage when the source is
+        # "index" (``budget_cut.index_coverage``), else None.
         self.clone_index_dir = clone_index_dir
         self.clone_source: str | None = None
+        self.clone_coverage: dict[str, Any] | None = None
         # Dependents counts to gate centrality on instead of this graph's. A
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
@@ -573,7 +593,7 @@ class HealthAnalyzer:
         # would otherwise sit at zero.
         dup_task = (
             None
-            if "dry_violation" in run.disabled
+            if self._duplication_off(run)
             else asyncio.ensure_future(asyncio.to_thread(self._duplication, run, changed_set, None))
         )
         target_files = self._target_files(changed_set)
@@ -613,13 +633,15 @@ class HealthAnalyzer:
         from repowise.core.pipeline.phase_timing import timed
 
         self.clone_source = None
+        self.clone_coverage = None
         # An empty splice set: no file whose clone list a biomarker reads changed.
-        if "dry_violation" in run.disabled or changed == set():
+        if self._duplication_off(run) or changed == set():
             return DuplicationReport()
         if self.clone_index_dir is not None:
             report = self._clones_against_index()
             if report is not None:
                 self.clone_source = "index"
+                self.clone_coverage = report.coverage
                 return report
         self.clone_source = "analyzed_files"
         try:
@@ -636,6 +658,22 @@ class HealthAnalyzer:
         except Exception as exc:
             log.debug("health_duplication_failed", error=str(exc))
             return DuplicationReport()
+
+    def _duplication_off(self, run: _RunConfig) -> bool:
+        """Whether the pass skips clone detection, and with the switch off, drop its caches.
+
+        Clone detection runs only for ``dry_violation`` (the duplicated
+        assertion block marker and Extract Helper reuse its pairs). With
+        ``health.duplication.enabled: false`` the token, delta and pair caches
+        under ``.repowise`` are deleted so the disk is freed on the next pass;
+        turning it back on rebuilds them on the pass after. A biomarker
+        disabled in ``health-rules.json`` alone keeps them, as before.
+        """
+        if "dry_violation" not in run.disabled:
+            return False
+        if not run.duplication_enabled and self.duplication_cache_dir is not None:
+            drop_clone_caches(Path(self.duplication_cache_dir))
+        return True
 
     def _clones_against_index(self) -> DuplicationReport | None:
         # A missing, stale or truncated clone state is ``None`` without raising,
@@ -1112,6 +1150,9 @@ class HealthAnalyzer:
                         ),
                         "early_exits": facts.early_exits if facts else None,
                         **fc.stored_metrics(),
+                        "body_digest": fc.body_digest,
+                        "body_tokens": fc.body_tokens,
+                        "eager_defaults": fc.eager_defaults,
                     }
                 )
         return rows

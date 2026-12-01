@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import re
 from collections.abc import Callable, Collection
 from typing import Any
 
@@ -13,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.analysis.decision_semantic_match import DECISION_VECTOR_PREFIX
 from repowise.core.analysis.next_call import render_call
+from repowise.core.git_sha import is_full_sha
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._code_rationale import mine_rationale as _mine_rationale
@@ -63,6 +63,7 @@ from repowise.server.mcp_server.tool_why.ranking import (
     _collapse_restatements,
     _record_text,
     _score_keyword_matches,
+    record_scorer,
 )
 
 
@@ -136,13 +137,15 @@ def _focus_target_context(
     def relevant(row: Any) -> bool:
         return clears_floor(record_score(json.dumps(row, default=str)))
 
+    rule_score = record_scorer(query, all_decisions)
+
     for entry in target_context.values():
         if not isinstance(entry, dict):
             continue
 
         # ``governing_decisions`` is exempt: an accepted rule binds whatever the
         # question. A candidate binds nothing, so it must earn its place.
-        _expand_answering_rules(entry, by_id, record_score, served_ids)
+        _expand_answering_rules(entry, by_id, rule_score, served_ids)
         _keep_relevant(entry, "candidate_decisions", relevant, recall)
 
         # Only the origin's decision lane; the author and first commit are
@@ -159,7 +162,7 @@ def _focus_target_context(
 def _expand_answering_rules(
     entry: dict[str, Any],
     by_id: dict[str, Any],
-    record_score: Callable[[str], float],
+    rule_score: Callable[[Any], float],
     served_ids: Collection[str],
 ) -> None:
     """Quote the rules on a card that answer the question, and list them first.
@@ -175,7 +178,7 @@ def _expand_answering_rules(
         record = by_id.get(row.get("id")) if isinstance(row, dict) else None
         if record is None or row["id"] in served_ids:
             continue
-        if clears_floor(record_score(_record_text(record))):
+        if clears_floor(rule_score(record)):
             row["decision"] = _bounded_body(record)
             answering.append(row)
     if answering:
@@ -255,12 +258,9 @@ def _full_sha(row: dict) -> str | None:
     candidates = [row.get("commit"), row.get("sha")]
     candidates += [r.get("commit") for r in refs if isinstance(r, dict) and r.get("kind") == "commit"]
     for c in candidates:
-        if isinstance(c, str) and _FULL_SHA_RE.fullmatch(c):
+        if isinstance(c, str) and is_full_sha(c.lower()):
             return c.lower()
     return None
-
-
-_FULL_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
 def _commit_keys(arch: dict[str, Any]) -> dict[int, str]:
