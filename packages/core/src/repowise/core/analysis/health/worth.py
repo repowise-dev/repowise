@@ -125,6 +125,7 @@ def measure(
     (``scoring.ranked_severity``: never a code-shape marker) or a brain method,
     ``deprecated`` when any sits in a function marked deprecated,
     ``gated_off`` when any sits in a :func:`dormant` function,
+    ``test_code`` when any sits in Rust test-only code,
     ``dispatch_pct`` is the largest stored dispatch share in percent,
     ``terminal_pct`` the largest stored terminal share (``complexity/terminal.py``),
     ``start`` / ``end`` span the function as its size findings place it, and
@@ -141,6 +142,8 @@ def measure(
             shape["deprecated"] = 1
         if dormant(details):
             shape["gated_off"] = 1
+        if details.get("test_code"):
+            shape["test_code"] = 1
         deepest = details.get("deepest_block")
         if isinstance(deepest, dict) and deepest.get("start") and "deep_start" not in shape:
             shape["deep_start"] = int(deepest["start"])

@@ -240,11 +240,15 @@ def _judge_file_shape(shape: list[Any], scope: Verdict, files: _Files) -> dict[A
     return out
 
 
-def _shape_verdicts(shape: list[Any], files: _Files) -> tuple[dict[int, Verdict], Any | None]:
+def _shape_verdicts(
+    shape: list[Any], files: _Files, keep_tests: bool = False
+) -> tuple[dict[int, Verdict], Any | None]:
     """Each code-shape finding's verdict, by ``id``, and the lead of the
     eligible ones: the one rule the queue and the stored judgement share."""
 
-    verdicts = {id(f): finding_verdict(f, files, files.concrete) for f in shape}
+    verdicts = {
+        id(f): finding_verdict(f, files, files.concrete, keep_tests=keep_tests) for f in shape
+    }
     return verdicts, primary_finding([f for f in shape if verdicts[id(f)].eligible])
 
 
@@ -395,7 +399,9 @@ def _refactor_units(
         steps = list(details.get("steps") or [])
         gain = _num(field(row, "recoverable_health"))
         if verdict.eligible:
-            verdict = refactor_verdict(gain, steps, files, path, concrete)
+            verdict = refactor_verdict(
+                gain, steps, files, path, concrete, keep_tests=gate.keep_tests
+            )
             gate.exclude(verdict, path, steps[0].get("target_symbol") if steps else None)
         if not verdict.eligible:
             _record(judged, row, Judgement(verdict.reason))
@@ -473,7 +479,7 @@ def _finding_units(
             continue
         # A finding that is no candidate leaves the file's others to compete;
         # the file is counted under its own lead's reason when none is left.
-        verdicts, eligible = _shape_verdicts(shape, files)
+        verdicts, eligible = _shape_verdicts(shape, files, gate.keep_tests)
         if eligible is None:
             culprit = _culprit(shape, lead, verdicts)
             gate.exclude(verdicts[id(culprit)], path, field(culprit, "function_name"))

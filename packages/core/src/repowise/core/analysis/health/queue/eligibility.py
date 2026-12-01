@@ -315,11 +315,19 @@ def small(shape: Mapping[str, int]) -> bool:
 
 
 def unit_verdict(
-    facts: UnitFacts, path: str, symbol: str | None, *, complexity: bool, line: int | None = None
+    facts: UnitFacts,
+    path: str,
+    symbol: str | None,
+    *,
+    complexity: bool,
+    line: int | None = None,
+    keep_tests: bool = False,
 ) -> Verdict:
     """Whether a unit on ``symbol`` is worth an item.
 
-    Unreachable code is deleted, not fixed. A deprecated function is on its
+    A function that is test code in a production file (a Rust ``#[test]``
+    or ``#[cfg(test)]`` item) is a test, as a test file's would be, unless
+    ``keep_tests``. Unreachable code is deleted, not fixed. A deprecated function is on its
     way out, and a dormant one does not run. A complexity unit on a function
     that is mostly one dispatch on one value is usually fine as it is, unless
     a duplicate also sits in it; one on a small function is not worth an item.
@@ -328,9 +336,11 @@ def unit_verdict(
     history is known leads only on evidence that it costs something: it
     changes often or fixes land there. Unknown history keeps it in.
     """
+    shape = facts.shape(path, symbol)
+    if shape.get("test_code") and not keep_tests:
+        return Verdict("test")
     if facts.unreachable(path, symbol, line):
         return Verdict("unreachable")
-    shape = facts.shape(path, symbol)
     if shape.get("deprecated"):
         return Verdict("deprecated")
     if dormant(shape):
@@ -364,6 +374,8 @@ def refactor_verdict(
     facts: UnitFacts,
     path: str,
     concrete: Callable[[Mapping[str, Any]], bool],
+    *,
+    keep_tests: bool = False,
 ) -> Verdict:
     """Whether an open refactoring opportunity in scope is a candidate.
     ``concrete(step)`` says whether its lead step names an edit to make."""
@@ -381,6 +393,7 @@ def refactor_verdict(
         lead.get("target_symbol"),
         complexity=kind == "extract_method",
         line=lead.get("line_start"),
+        keep_tests=keep_tests,
     )
     if verdict.eligible and not concrete(lead):
         return Verdict("no_concrete_step")
@@ -388,7 +401,7 @@ def refactor_verdict(
 
 
 def finding_verdict(
-    finding: Any, facts: UnitFacts, concrete: Callable[[Any], bool]
+    finding: Any, facts: UnitFacts, concrete: Callable[[Any], bool], *, keep_tests: bool = False
 ) -> Verdict:
     """Whether a finding with no plan is a candidate. ``concrete(finding)``
     says whether it has a first edit to name."""
@@ -403,6 +416,7 @@ def finding_verdict(
         field(finding, "function_name"),
         complexity=marker in SIZE_MARKERS,
         line=field(finding, "line_start"),
+        keep_tests=keep_tests,
     )
     if verdict.eligible and not concrete(finding):
         return Verdict("no_concrete_step")
