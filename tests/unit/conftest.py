@@ -90,6 +90,19 @@ def network_switches_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def repo_shared_command_is_bare(monkeypatch):
+    """Repo-shared MCP entries keep the bare ``repowise``, whatever the runner's PATH.
+
+    The real choice reads PATH and ``VIRTUAL_ENV``, which differ between a
+    developer shell and ``uv run`` in CI. ``test_mcp_command_resolution`` tests it.
+    """
+    monkeypatch.setattr(
+        "repowise.cli.mcp_config.repo_shared_repowise_command",
+        lambda script="repowise": script,
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_signed_in_agent_cli(monkeypatch):
     """Keep the upgrade line off the developer's own signed-in agent CLIs.
 

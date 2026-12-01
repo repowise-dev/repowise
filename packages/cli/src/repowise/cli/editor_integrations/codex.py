@@ -20,6 +20,8 @@ class CodexSetup:
     #: Read from the descriptor rather than restated, so the ids have one home.
     integration_id = codex_target.ID
     project_file_id = codex_target.PROJECT_FILE_ID
+    #: Writes nothing unless ``--codex`` or the checklist asks; the plan screen reads this.
+    opt_in = True
 
     def write_project_files(
         self,

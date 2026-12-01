@@ -90,6 +90,10 @@ class EditorSetupOutcome:
     restart_hosts: tuple[dict[str, str], ...] = ()
     #: ``{"id", "name"}`` for each agent installed here that repowise is not wired into.
     unconnected: tuple[dict[str, str], ...] = ()
+    #: ids of the agents detected on this machine, or None when not probed. Config
+    #: is written for Claude Code and VS Code either way; only these are named
+    #: as connected.
+    present: frozenset[str] | None = None
 
 
 def wired_tool_surfaces(repo_path: Path, rows: list[dict] | None = None) -> tuple[dict[str, Any], ...]:
@@ -216,11 +220,13 @@ def detect_editor_setup_outcome(
     tool_surfaces: tuple[dict[str, Any], ...] = ()
     restart_hosts: tuple[dict[str, str], ...] = ()
     unconnected: tuple[dict[str, str], ...] = ()
+    present: frozenset[str] | None = None
     if not disabled:
         with contextlib.suppress(Exception):
             from repowise.cli.agent_targets.registry import describe_agents
 
             rows = describe_agents(repo_path)
+            present = frozenset(row["id"] for row in rows if row["present"])
             tool_surfaces = wired_tool_surfaces(repo_path, rows)
             restart_hosts = _restart_hosts(
                 rows, configs_before, claude_restart=first_index or claude_repointed
@@ -241,6 +247,7 @@ def detect_editor_setup_outcome(
         tool_surfaces=tool_surfaces,
         restart_hosts=restart_hosts,
         unconnected=unconnected,
+        present=present,
     )
 
 
@@ -370,13 +377,51 @@ def _ticked(rows: list[dict], options: EditorSetupOptions) -> set[str]:
     return ticked
 
 
+def _planned_ids(rows: list[dict], options: EditorSetupOptions) -> set[str]:
+    """The ticked agents init will actually write or that are already wired.
+
+    An opt-in integration (Codex) writes nothing on a plain run even when
+    detection ticks it, so it counts only with its flag or checklist override.
+    """
+    opt_in = {
+        integration.integration_id
+        for integration in _resolve_integrations(None)
+        if getattr(integration, "opt_in", False)
+    }
+    ticked = _ticked(rows, options)
+    return {
+        row["id"]
+        for row in rows
+        if row["id"] in ticked
+        and (
+            row["id"] not in opt_in
+            or row["registrations"]
+            or options.integration_overrides.get(row["id"]) is True
+        )
+    }
+
+
 def planned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[str, ...]:
     """Display names of the agents init connects with *options*, without asking."""
     from repowise.cli.agent_targets.registry import describe_agents
 
     rows, _ = _installable_rows(describe_agents(repo_path))
-    ticked = _ticked(rows, options)
-    return tuple(row["display_name"] for row in rows if row["id"] in ticked)
+    planned = _planned_ids(rows, options)
+    return tuple(row["display_name"] for row in rows if row["id"] in planned)
+
+
+def unplanned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[dict[str, str], ...]:
+    """``{"id", "name"}`` for each agent detected here that init leaves unconnected."""
+    from repowise.cli.agent_targets.registry import describe_agents
+
+    all_rows = describe_agents(repo_path)
+    rows, _ = _installable_rows(all_rows)
+    planned = _planned_ids(rows, options)
+    return tuple(
+        {"id": row["id"], "name": row["display_name"]}
+        for row in all_rows
+        if row["id"] not in planned and row["present"] and not row["registrations"]
+    )
 
 
 def planned_project_files(repo_path: Path, options: EditorSetupOptions) -> tuple[str, ...]:

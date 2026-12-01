@@ -98,6 +98,11 @@ default; add a model whenever you like from the dashboard or with
 | Claude Code hooks (session briefing, post-edit context) | `~/.claude/settings.json` | with the global entry |
 | Post-commit hook that runs `repowise update` | the repo's git `post-commit` hook | by default; `e` turns it off, `--no-hook` skips it |
 
+Repo files such as `.vscode/mcp.json` start the bare `repowise` when it is on
+PATH, and the absolute path of the install that ran `init` when it is not. The
+finish panel names as connected only the agents found on this machine; on a box
+with none it says so and gives `repowise agents add --target=<id> --yes` for later.
+
 When the global entry serves another repo, init leaves it there, and agents
 opened in this repo still connect through `.mcp.json`. Point it
 here later with `repowise agents add --target=claude-code --scope=user`.
