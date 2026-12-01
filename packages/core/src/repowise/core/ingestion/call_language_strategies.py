@@ -1055,6 +1055,7 @@ class LanguageStrategiesMixin:
             if (
                 sym_id is not None
                 and sym_id != caller_id
+                and sym_id not in self._non_callable_ids
                 and self._reachable_by_name(file_path, sym_id)
             ):
                 return ResolvedCall(caller_id, sym_id, 0.85, call.line, "same_target")
@@ -1258,7 +1259,7 @@ class LanguageStrategiesMixin:
         parent = symbol.parent_name
         if parent is not None and symbol.name != parent and symbol.kind not in _TYPE_KINDS:
             sym_id = self._file_top_level.get(sibling, {}).get(name)
-        return None if sym_id == caller_id else sym_id
+        return None if sym_id == caller_id or sym_id in self._non_callable_ids else sym_id
 
     def _resolve_kotlin_labelled_this(
         self,
