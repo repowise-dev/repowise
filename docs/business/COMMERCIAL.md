@@ -126,9 +126,9 @@ JavaScript, Svelte, Vue, Astro, Java, Kotlin, Go, Rust, C++, **C#**, Scala, Ruby
 Salesforce Apex) with
 AST parsing, import resolution, named bindings, call resolution, heritage
 extraction, multi-project workspace resolvers, framework-aware edges, per-language
-dynamic-hint extractors, and code-health markers. A further **12 at Good tier** (C,
+dynamic-hint extractors, and code-health markers. A further **13 at Good tier** (C,
 Swift, PHP, Dart, Object Pascal/Delphi, COBOL, GDScript, VB.NET, Elixir, F#,
-Objective-C, Perl) get most of that without the full health suite. COBOL resolves
+Objective-C, Perl, Tcl) get most of that without the full health suite. COBOL resolves
 literal `CALL` and local `PERFORM` targets but not copybooks or dynamic calls;
 GDScript and F# also lack framework edges and named bindings. **2 sit at Partial
 tier** (Luau and Razor/Blazor). SQL/dbt, shell, HTML, and the config formats are

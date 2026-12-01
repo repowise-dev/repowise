@@ -1201,6 +1201,7 @@ credential's own endpoint is not read.
 - **PHP computed includes make no edge.** `require_once(...)`, `__DIR__ .`,
   `"$dir/x.php"` and `$GLOBALS[...] .` paths are not resolved; only an
   unparenthesized literal path is.
+- **Tcl resolution is static.** Commands resolve through `namespace eval` blocks and qualified names (the namespace the call runs in, then global). Statically resolved `source` statements execute in the source site's namespace, including through other sourced files; a call with different targets across source contexts is left unresolved. Source cycles are not recursively expanded, and execution order and conditional execution are not modeled. `namespace import`, `namespace path` and commands built at run time are not followed, and commands separated by `;` on one line parse as one. A `.test` file is Tcl only when it loads tcltest (`package require tcltest`, `package require -exact tcltest` or `::tcltest::` in its first 8 KB); it is then a runnable test, and `.tcl` files in a test tree are support code test reach walks through. Like other content-sniffed files, an edited `.test` file is picked up on the next index, not by the file watcher.
 
 ---
 

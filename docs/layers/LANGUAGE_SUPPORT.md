@@ -366,13 +366,15 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
   include-based app has fewer edges than a PSR-4 one.
 - Dead code caps an unreachable file at `0.50`, whatever its git age, in
   every language the registry does not mark as full import support (Scala,
-  Elixir, F#, Perl, Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs)
+  Elixir, F#, Perl, Tcl, Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs)
   and in PHP, Ruby and Swift, where computed
   includes, autoloaded constants and same-module types reach a file with no
   edge. See [DEAD_CODE.md](DEAD_CODE.md#confidence).
 - COBOL dynamic `CALL` targets and free-format source produce no edges.
 - Perl method calls are typed only from `$self`-style invocants, package names and constructor assignments (by variable name within the calling sub, so an inner `my $o` shadowing an outer one is not told apart); `use mro 'c3'` is read as the default depth-first order, and `use Foo;` as importing all of Foo's subs, since its `@EXPORT` list is not read. An imported sub is reached only by its bare name (not as `App::helper()` or as a method of the importing package), and a package's own sub wins over an import of the same name wherever the two sit in the file. Perl 5.38 `class` blocks own their methods, but a `:isa(Parent)` attribute is not read as inheritance.
-- Tcl commands resolve through `namespace eval` blocks and qualified names (the namespace the call runs in, then global). Statically resolved `source` statements execute in the source site's namespace, including through other sourced files; a call with different targets across source contexts is left unresolved. Source cycles are not recursively expanded, and execution order and conditional execution are not modeled. `namespace import`, `namespace path` and commands built at run time are not followed, and commands separated by `;` on one line parse as one. A `.test` file is Tcl only when it loads tcltest (`package require tcltest`, `package require -exact tcltest` or `::tcltest::` in its first 8 KB); it is then a runnable test, and `.tcl` files in a test tree are support code test reach walks through. Like other content-sniffed files, an edited `.test` file is picked up on the next index, not by the file watcher.
+- Tcl resolves commands through `namespace eval` and qualified names, and follows
+  literal `source` paths and `package require`; `namespace import` and commands
+  built at run time give no edge. A `.test` file counts as Tcl only when it loads tcltest.
 - C has no performance risk support.
 - Salesforce references are followed when the name is literal: runtime-built
   names and objects with no metadata file in the repository get no edge.
