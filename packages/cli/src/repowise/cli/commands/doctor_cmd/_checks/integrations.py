@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import functools as _functools
 from pathlib import Path as _DoctorPath
+from typing import TYPE_CHECKING
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext
+
+if TYPE_CHECKING:
+    from repowise.cli.agent_targets.types import AgentTarget, ServerMap
 
 
 def integration_checks(ctx: CheckContext) -> list[DoctorCheck]:
@@ -136,7 +140,7 @@ def _agent_target_checks(
 
 
 def _unlaunchable_entries(
-    target: object, repo_path: _DoctorPath | None, issues: tuple[str, ...]
+    target: AgentTarget, repo_path: _DoctorPath | None, issues: tuple[str, ...]
 ) -> tuple[list[str], str | None]:
     """``(notes, fix)``: each repowise server entry of *target* whose command cannot run here.
 
@@ -155,15 +159,14 @@ def _unlaunchable_entries(
     """
     import shutil
 
-    from repowise.cli.agent_targets.formats.server_entry import LOCAL_NAME, local_servers
-    from repowise.cli.update_check import path_fix
+    from repowise.cli.agent_targets.formats.server_entry import local_servers
 
     try:
-        maps = target.server_maps(repo_path)  # type: ignore[attr-defined]
+        maps = target.server_maps(repo_path)
     except Exception:  # contracted never to raise; a doctor row must not crash on it
         return [], None
     notes: list[str] = []
-    fix: str | None = None
+    fixes: list[str] = []
     for server_map in maps:
         path = str(server_map.config_path)
         for server in local_servers(server_map.servers):
@@ -172,26 +175,39 @@ def _unlaunchable_entries(
             command = _judged_command(server_map.servers[server])
             if command is None or shutil.which(command):
                 continue
-            pinned = "/" in command or "\\" in command
-            source = (
-                f"the {server_map.name_prefix}{server} server ({path})"
-                if server_map.name_prefix
-                else path
-            )
-            where = f"{source} launches `{command}`"
-            if not pinned:
-                notes.append(
-                    f"{where}, which is not on PATH, so the server cannot start. "
-                    f"To fix, {path_fix()}"
-                )
-                continue
-            notes.append(f"{where}, which does not exist, so the server cannot start")
-            # Re-adding rewrites the canonical entry only, never a plugin's.
-            if fix is None and server == LOCAL_NAME and not server_map.name_prefix:
-                in_repo = repo_path is not None and _DoctorPath(path).is_relative_to(repo_path)
-                scope = "project" if in_repo else "user"
-                fix = f"repowise agents add --target={target.id} --scope={scope}"  # type: ignore[attr-defined]
-    return notes, fix
+            note, fix = _unlaunchable_note(target, server_map, server, command, repo_path)
+            notes.append(note)
+            fixes += [fix] if fix else []
+    return notes, (fixes[0] if fixes else None)
+
+
+def _unlaunchable_note(
+    target: AgentTarget,
+    server_map: ServerMap,
+    server: str,
+    command: str,
+    repo_path: _DoctorPath | None,
+) -> tuple[str, str | None]:
+    """``(note, fix)`` for one entry whose *command* cannot be found."""
+    from repowise.cli.agent_targets.formats.server_entry import LOCAL_NAME
+    from repowise.cli.update_check import path_fix
+
+    path = str(server_map.config_path)
+    prefix = server_map.name_prefix
+    source = f"the {prefix}{server} server ({path})" if prefix else path
+    where = f"{source} launches `{command}`"
+    if "/" not in command and "\\" not in command:
+        return (
+            f"{where}, which is not on PATH, so the server cannot start. To fix, {path_fix()}",
+            None,
+        )
+    note = f"{where}, which does not exist, so the server cannot start"
+    # Re-adding rewrites the canonical entry only, never a plugin's.
+    if server != LOCAL_NAME or prefix:
+        return note, None
+    in_repo = repo_path is not None and _DoctorPath(path).is_relative_to(repo_path)
+    scope = "project" if in_repo else "user"
+    return note, f"repowise agents add --target={target.id} --scope={scope}"
 
 
 def _judged_command(entry: dict) -> str | None:
