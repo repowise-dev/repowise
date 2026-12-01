@@ -154,6 +154,15 @@ def _no_real_editor_setup():
 
 
 @pytest.fixture(autouse=True)
+def _no_declared_claude_plugin(monkeypatch):
+    """The developer's plugin declaration never reaches a test.
+
+    With it set, registration writes nothing and every test expecting a write fails.
+    """
+    monkeypatch.delenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_local_ollama_probe(monkeypatch):
     """No test reaches an Ollama on this machine: the probe answers "not running".
 

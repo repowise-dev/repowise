@@ -1690,6 +1690,7 @@ those off too).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_SKIP_EDITOR_SETUP` | off | on when set, unless `0`, `false`, `no` | Do not register repowise in editors' and agents' global config. |
+| `REPOWISE_CLAUDE_PLUGIN_INSTALLED` | off | on when set, unless `0`, `false`, `no` | Treat the Claude Code plugin as installed when repowise cannot see it. |
 <!-- END GENERATED settings:env-editor -->
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
@@ -1698,6 +1699,13 @@ rewrite-hook offer), like `init --no-editor-setup`
 ([CLI_REFERENCE.md](CLI_REFERENCE.md#repowise-init-path)). Use it for CI,
 sandboxes and benchmark runs. Project files (`.repowise/mcp.json`,
 `CLAUDE.md`, Codex config) are still written.
+
+`REPOWISE_CLAUDE_PLUGIN_INSTALLED` is for a plugin that Claude Code loads
+without listing it in `installed_plugins.json`, such as one uploaded to your
+account and delivered by the Claude desktop app. With it set, `init` and
+`doctor --repair` add no repowise MCP entry to `~/.claude.json` or the repo's
+`.mcp.json`; hooks and other editor setup run as usual. A Claude Code that does
+not load the plugin then has no repowise server.
 
 ### CI gates
 
