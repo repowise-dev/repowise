@@ -232,14 +232,21 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
 
 def _model(root: Path) -> dict[str, Any]:
     from repowise.core.index_scope import load_index_scope, model_command, model_free
-    from repowise.core.providers.llm.subscription import keyed_model_source
+    from repowise.core.providers.llm.subscription import detect_free_route, keyed_model_source
 
     scope = load_index_scope(root)
     source = keyed_model_source(root) if model_free(scope) else None
+    route = detect_free_route(root)
+    free_route = (
+        (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
+    )
     if source is None:
-        return {"model_source": None}
+        return {"model_source": None, "free_route": free_route}
     provider, line = source
-    return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
+    return {
+        "model_source": (provider, line, f"{model_command(scope)} --provider {provider}"),
+        "free_route": free_route,
+    }
 
 
 def with_current_call(facts: SetupFacts) -> SetupFacts:

@@ -110,3 +110,29 @@ async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
     assert "always_load_suggested" in {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert offered_steps(root) == 0
     assert read_setup_state(root)["completed"] is True
+
+
+async def test_setup_facts_loads_free_route_only_when_no_provider_configured(
+    indexed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.index_scope import FreeRoute
+    from repowise.core.providers.llm import subscription
+
+    root, factory, repo_id = indexed
+    monkeypatch.setattr(
+        subscription,
+        "detect_free_route",
+        lambda _p: FreeRoute(provider="claude_cli", cli_name="Claude Code"),
+    )
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.free_route == (
+        "claude_cli",
+        "Claude Code",
+        "uses your Claude Code sign-in and plan quota",
+    )
+
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _p: None)
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.free_route is None

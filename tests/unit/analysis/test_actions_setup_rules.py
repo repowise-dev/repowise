@@ -52,7 +52,12 @@ def _fired(facts: SetupFacts) -> dict[str, object]:
 
 def test_the_screen_rows_fire_from_their_facts() -> None:
     fired = _fired(FRESH)
-    assert set(fired) == {"sync_hook_missing", "coverage_found", "evidence_found", "decisions_unchecked"}
+    assert set(fired) == {
+        "sync_hook_missing",
+        "coverage_found",
+        "evidence_found",
+        "decisions_unchecked",
+    }
     sync = fired["sync_hook_missing"]
     assert sync.command == "repowise hook install"
     assert [(w.label, w.value) for w in sync.why] == [("commits since last sync", "38")]
@@ -116,12 +121,38 @@ def test_suggested_settings_unlock_on_synced_commits(commits: int, fires: bool) 
 def test_a_model_row_names_the_source_and_asks_before_spending() -> None:
     facts = replace(
         FRESH,
-        model_source=("anthropic", "Uses your Anthropic key", "repowise generate --provider anthropic"),
+        model_source=(
+            "anthropic",
+            "Uses your Anthropic key",
+            "repowise generate --provider anthropic",
+        ),
     )
     action = _fired(facts)["docs_model_ready"]
     assert action.command == "repowise generate --provider anthropic"
     assert "ask first" in action.impact
     assert [(w.label, w.value) for w in action.why] == [("model found", "Uses your Anthropic key")]
+
+
+def test_provider_missing_fires_when_signed_in_cli_found_and_stops_when_cleared() -> None:
+    facts = replace(
+        FRESH,
+        free_route=(
+            "claude_cli",
+            "Claude Code",
+            "uses your Claude Code sign-in and plan quota",
+        ),
+    )
+    action = _fired(facts)["provider_missing"]
+    assert action.command == "repowise config set provider claude_cli"
+    assert "Answers are code-only until a provider is set." in action.impact
+    assert "uses your Claude Code sign-in and plan quota" in action.impact
+    assert [(w.label, w.value) for w in action.why] == [
+        ("agent CLI found", "uses your Claude Code sign-in and plan quota")
+    ]
+
+    absent = replace(FRESH, free_route=None)
+    assert "provider_missing" not in _fired(absent)
+    assert rules.provider_missing(absent).status == "evaluated"
 
 
 def test_a_found_report_or_profile_replaces_the_stored_ask() -> None:
@@ -244,7 +275,9 @@ def test_a_snoozed_step_keeps_setup_from_completing() -> None:
         FRESH, sync_hook=False, coverage_ingested=True, runtime_stored=True, background_records=0
     )
     sync = _fired(one_left)["sync_hook_missing"]
-    snoozed = ActionStateRecord("snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC))
+    snoozed = ActionStateRecord(
+        "snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC)
+    )
     block = rank_actions(ruled, {sync.action_id: snoozed}, now=NOW, setup=one_left)["setup"]
     assert block["open"] == 0 and block["completed"] is False
 
@@ -296,7 +329,9 @@ def test_priced_docs_move_the_step_on_to_the_ranked_list():
     assert onboarding_step(scope, 1, docs_priced=True).stage == "explore"
     # Pricing never skips connecting an agent or building an Index only repo's pages.
     assert onboarding_step(scope, 0, docs_priced=True).stage == "connect_agent"
-    assert onboarding_step({"content_provenance": "none"}, 1, docs_priced=True).stage == "build_docs"
+    assert (
+        onboarding_step({"content_provenance": "none"}, 1, docs_priced=True).stage == "build_docs"
+    )
 
 
 def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
