@@ -181,10 +181,11 @@ def hook_script_resolves(command: str, script: str) -> bool:
 
     if any(Path(p).is_file() for p in hook_pinned_paths(command)):
         return True
-    # An unquoted pinned path, as hook_direct_command and repo_shared_hook_command write.
+    # An unquoted pinned path, as hook_direct_command and repo_shared_hook_command
+    # write, runs that path or nothing: there is no PATH fallback behind it.
     first = command.split(maxsplit=1)[0] if command.strip() else ""
-    if re.search(r"[\\/]", first) and Path(first).is_file():
-        return True
+    if re.search(r"[\\/]", first):
+        return Path(first).is_file()
     return shutil.which(script) is not None
 
 

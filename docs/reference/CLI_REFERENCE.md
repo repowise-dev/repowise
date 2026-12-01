@@ -230,7 +230,8 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
   `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
-  `{"do": "ask", "prompt"}`, then `{"do": "run", "command", "background"}` per `next` command).
+  `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
+  long-running commands).
 
 </details>
 

@@ -302,7 +302,7 @@ def test_workspace_setup_diffs_every_agent_config_not_only_claude(tmp_path, monk
     assert seen["claude_repointed"] is True
 
 
-def test_steps_lead_with_the_restart_and_the_first_question() -> None:
+def test_steps_put_the_restart_first_and_the_server_last() -> None:
     fields = agent_events.summary_fields(
         agent_events.STATUS_READY,
         restart_required=True,
@@ -315,8 +315,8 @@ def test_steps_lead_with_the_restart_and_the_first_question() -> None:
     assert fields["next"] == ["repowise generate", "repowise serve"]
     assert fields["steps"] == [
         {"do": "restart", "hosts": ["Claude Code"]},
-        {"do": "ask", "prompt": "Give me a tour"},
         {"do": "run", "command": "repowise generate", "background": False},
+        {"do": "ask", "prompt": "Give me a tour"},
         {"do": "run", "command": "repowise serve", "background": True},
     ]
     quiet = agent_events.summary_fields(agent_events.STATUS_READY, next_commands=["repowise serve"])

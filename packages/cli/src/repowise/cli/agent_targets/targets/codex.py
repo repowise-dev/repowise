@@ -318,8 +318,8 @@ def _migrate_hooks_config(hooks: dict) -> None:
     * **Retired events are dropped** — see :data:`_RETIRED_EVENTS`.
     * **Legacy timeouts move to** :data:`_HOOK_TIMEOUT`, and only from the values
       we shipped, so a user who raised it keeps their number.
-    * **The command follows** :func:`hook_command`, bare or pinned, and only
-      when it is the command we write, so a command the user edited is kept.
+    * **The command follows** :func:`hook_command` when it is the bare one we
+      wrote or a pinned path that is gone, so a path the user chose is kept.
 
     Returns nothing on purpose. The obvious shape here is a ``changed`` boolean,
     and the Claude Code twin does return one — but its caller needs it to decide
@@ -370,7 +370,11 @@ def _migrate_hooks_config(hooks: dict) -> None:
                     continue
                 if hook.get("timeout") in _LEGACY_HOOK_TIMEOUTS:
                     hook["timeout"] = _HOOK_TIMEOUT
-                if unpinned_hook_command(hook["command"]) == CODEX_HOOK_COMMAND:
+                current = hook["command"]
+                if unpinned_hook_command(current) != CODEX_HOOK_COMMAND:
+                    continue
+                exe = current.split(maxsplit=1)[0]
+                if current == CODEX_HOOK_COMMAND or not Path(exe).is_file():
                     hook["command"] = command
 
 

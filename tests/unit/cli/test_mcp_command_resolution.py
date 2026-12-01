@@ -313,3 +313,12 @@ def test_repo_shared_pins_when_only_an_activated_conda_env_puts_it_on_path(
     monkeypatch.setattr("shutil.which", lambda _cmd: str(script))
 
     assert _REPO_SHARED() == str(script.resolve()).replace("\\", "/")
+
+
+def test_a_hook_pinned_to_a_missing_path_does_not_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda _cmd: "/usr/bin/repowise-augment")
+    gone = f"{(tmp_path / 'gone' / 'repowise-augment').as_posix()} --client codex"
+
+    assert not mcp_config.hook_script_resolves(gone, "repowise-augment")

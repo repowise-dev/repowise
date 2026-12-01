@@ -23,9 +23,9 @@ and ``event``:
   report init wrote: ``open_items``, ``summary_command`` to relay what it found
   to the person, ``json_command`` for its items; null when none was written)
   and ``steps``, the whole hand-off in order: ``{"do": "restart", "hosts"}``
-  when a restart is required, ``{"do": "ask", "prompt"}`` for the first
-  question, then ``{"do": "run", "command", "background"}`` for each command in
-  ``next``.
+  when a restart is required, ``{"do": "run", "command", "background"}`` for
+  each command in ``next`` that returns, ``{"do": "ask", "prompt"}`` for the
+  first question, then the long-running commands.
 
 While the stream is open, human text goes to stderr, so stdout is only these lines.
 """
@@ -100,16 +100,20 @@ def summary_fields(
         "report": report,
     }
     # The hand-off in the order to do it: ``next`` alone skips the restart
-    # and the first question, which are not commands.
-    steps: list[dict[str, Any]] = []
-    if restart_required:
-        steps.append({"do": "restart", "hosts": [h["name"] for h in fields["restart_hosts"]]})
-    if first_prompt:
-        steps.append({"do": "ask", "prompt": first_prompt})
-    steps += [
+    # and the first question, which are not commands. A command that returns
+    # (``repowise agents add`` when nothing is wired) comes before the
+    # question; a long-running one comes last.
+    runs = [
         {"do": "run", "command": c, "background": c in fields["long_running"]}
         for c in fields["next"]
     ]
+    steps: list[dict[str, Any]] = []
+    if restart_required:
+        steps.append({"do": "restart", "hosts": [h["name"] for h in fields["restart_hosts"]]})
+    steps += [r for r in runs if not r["background"]]
+    if first_prompt:
+        steps.append({"do": "ask", "prompt": first_prompt})
+    steps += [r for r in runs if r["background"]]
     fields["steps"] = steps
     if error is not None:
         fields["error"] = error

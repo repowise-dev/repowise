@@ -394,7 +394,7 @@ def _planned_ids(rows: list[dict], options: EditorSetupOptions) -> set[str]:
     for row in rows:
         override = options.integration_overrides.get(row["id"])
         if row["id"] in opt_in:
-            if row["registrations"] or override is True:
+            if override is True or (override is None and row["registrations"]):
                 planned.add(row["id"])
         elif override is not False:
             planned.add(row["id"])
