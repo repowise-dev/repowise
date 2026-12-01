@@ -198,7 +198,7 @@ describe("OverviewBody", () => {
     expect(s.getByRole("link", { name: /Open report/ })).toHaveAttribute("href", "/r/report");
     expect(s.getByRole("link", { name: /^Hotspots/ })).toHaveTextContent("6.6");
     expect(s.getByRole("link", { name: /^Security/ })).toHaveAttribute("href", "/r/security");
-    expect(s.getByText("in shipped source, 1 high")).toBeInTheDocument();
+    expect(s.getByText("in your code, not tests · 1 high")).toBeInTheDocument();
     expect(s.getByRole("link", { name: /^Tests/ })).toHaveTextContent("81.3%");
     expect(s.getByText("of 6,328 files have a single author")).toBeInTheDocument();
     expect(s.getByText("pages, 200 with model-written prose")).toBeInTheDocument();

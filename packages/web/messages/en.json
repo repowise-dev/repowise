@@ -2686,7 +2686,7 @@
       "hotspots": "Hotspots",
       "hotspotsCaption": "average of the {count, number} {count, plural, one {file} other {files}} changed and fixed most",
       "security": "Security",
-      "securityCaption": "{high, plural, =0 {in shipped source} other {in shipped source, # high}}",
+      "securityCaption": "{high, plural, =0 {in your code, not tests · none high} other {in your code, not tests · # high}}",
       "tests": "Tests",
       "testsCaption": "of lines covered",
       "testsNone": "No coverage report yet",

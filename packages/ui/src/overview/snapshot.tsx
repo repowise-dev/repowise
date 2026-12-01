@@ -55,7 +55,7 @@ export const SNAPSHOT_COPY: SnapshotCopy = {
     `average of the ${formatNumber(count)} ${count === 1 ? "file" : "files"} changed and fixed most`,
   security: "Security",
   securityCaption: (high) =>
-    high > 0 ? `in shipped source, ${formatNumber(high)} high` : "in shipped source",
+    high > 0 ? `in your code, not tests · ${formatNumber(high)} high` : "in your code, not tests · none high",
   tests: "Tests",
   testsCaption: "of lines covered",
   testsNone: "No coverage report yet",

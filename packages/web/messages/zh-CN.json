@@ -2499,7 +2499,7 @@
       "hotspots": "热点",
       "hotspotsCaption": "改动和修复最多的 {count, number} 个文件的平均分",
       "security": "安全",
-      "securityCaption": "{high, plural, =0 {位于发布的源码中} other {位于发布的源码中，# 个高危}}",
+      "securityCaption": "{high, plural, =0 {位于你的代码中（不含测试）· 无高危} other {位于你的代码中（不含测试）· # 个高危}}",
       "tests": "测试",
       "testsCaption": "的代码行被覆盖",
       "testsNone": "尚无覆盖率报告",
