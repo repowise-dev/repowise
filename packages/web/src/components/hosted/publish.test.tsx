@@ -7,12 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   identity: vi.fn(),
   publishRepo: vi.fn(),
+  onboarding: vi.fn(),
+  hide: vi.fn(),
 }));
 
 vi.mock("@/lib/hooks/use-hosted-identity", () => ({
   useHostedIdentity: () => ({ identity: mocks.identity() }),
 }));
 vi.mock("@/lib/api/platform", () => ({ publishRepo: mocks.publishRepo }));
+vi.mock("@/components/setup/use-setup", () => ({
+  useOnboardingState: () => ({ data: mocks.onboarding() }),
+  useHideOnThisMachine: () => ({ hide: mocks.hide, hiddenNow: new Set() }),
+}));
 
 import { NextIntlClientProvider } from "next-intl";
 import enMessages from "../../../messages/en.json";
@@ -131,11 +137,31 @@ describe("PublishOverviewSection", () => {
     expect(screen.getByRole("button", { name: BUTTON })).toBeTruthy();
   });
 
-  it("offers Start free and the login command when signed out", async () => {
+  it("offers Start free when signed out", async () => {
     mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
     renderCard();
     expect(await screen.findByRole("link", { name: "Start free" })).toBeTruthy();
-    expect(screen.getByText("repowise login")).toBeTruthy();
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
+  });
+});
+
+describe("PublishOverviewSection hiding", () => {
+  const renderCard = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PublishOverviewSection repoId="r1" />
+      </NextIntlClientProvider>,
+    );
+
+  it("hides with the X, using the Setup page's hosted-card flag", async () => {
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Hide on this machine" }));
+    expect(mocks.hide).toHaveBeenCalledWith("hosted_card_hidden");
+  });
+
+  it("stays hidden once the hosted card was hidden", () => {
+    mocks.onboarding.mockReturnValue({ hosted_card_hidden: true });
+    const { container } = renderCard();
+    expect(container.textContent).toBe("");
   });
 });

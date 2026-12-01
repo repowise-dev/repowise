@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { SettingsRow } from "@repowise-dev/ui/settings";
 import { useTranslations } from "next-intl";
 import { Button } from "@repowise-dev/ui/ui/button";
@@ -10,6 +10,7 @@ import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { publishRepo, type PublishResult } from "@/lib/api/platform";
 import { config } from "@/lib/config";
 import { homeLink, hostedLink } from "@/lib/hosted";
+import { useHideOnThisMachine, useOnboardingState } from "@/components/setup/use-setup";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
 
 /** Runs `repowise publish` for one repo through the local server, after the
@@ -143,19 +144,35 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
   const t = useTranslations("setup.hosted");
   const { identity } = useHostedIdentity();
   const { busy, result, error, ask, confirmDialog } = usePublish(repoId);
+  // One "hide hosted" choice: the X here and on the Setup page's hosted card
+  // write the same flag, so hiding either hides both.
+  const { data: onboarding } = useOnboardingState();
+  const { hide, hiddenNow } = useHideOnThisMachine();
   // Off until read after mount, so SSR and the first client render agree.
   const [tipsShown, setTipsShown] = useState(false);
   useEffect(() => setTipsShown(!config.getHostedTipsHidden()), []);
   if (!identity?.hints_enabled || !tipsShown) return null;
+  if (onboarding?.hosted_card_hidden || hiddenNow.has("hosted_card_hidden")) return null;
 
   return (
     <section
       aria-labelledby="publish-overview-title"
       className="rounded-[10px] border border-[var(--color-border-default)] px-4 py-4 sm:px-5"
     >
-      <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]">
-        {t("eyebrow")}
-      </span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]">
+          {t("eyebrow")}
+        </span>
+        <button
+          type="button"
+          onClick={() => void hide("hosted_card_hidden")}
+          aria-label={t("hide")}
+          title={t("hide")}
+          className="-m-1.5 rounded p-1.5 text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
       <h2
         id="publish-overview-title"
         className="mt-1 text-[15px] font-semibold text-[var(--color-text-primary)]"
@@ -194,9 +211,6 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
           {t("see")}
         </a>
       </div>
-      {!identity.signed_in && (
-        <p className="mt-2 text-xs text-[var(--color-text-tertiary)]">{SIGN_IN_FIRST}</p>
-      )}
       <div className="mt-2">
         <PublishOutcome result={result} error={error} />
       </div>
