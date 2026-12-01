@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from repowise.cli import update_check
+from repowise.cli import mcp_config, update_check
 from repowise.cli.commands import doctor_cmd
 from repowise.cli.commands.doctor_cmd.repo_checks import _agent_target_checks
 
@@ -124,6 +124,26 @@ def test_a_file_the_target_already_reports_is_said_once(repo: Path, monkeypatch)
     assert "Codex will not start" in row.detail
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"command": "repowise", "args": ["mcp", "."], "disabled": True},
+        {"command": "${workspaceFolder}/.venv/bin/repowise", "args": ["mcp", "."]},
+        {"command": "./bin/repowise", "args": ["mcp", "."]},
+    ],
+    ids=["disabled", "host-variable", "relative"],
+)
+def test_entries_only_the_host_can_resolve_are_not_judged(
+    repo: Path, monkeypatch, entry: dict
+) -> None:
+    path = repo / ".cursor" / "mcp.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"mcpServers": {"repowise": entry}}), encoding="utf-8")
+    _off_path(monkeypatch)
+
+    assert "cannot start" not in _row(repo, "cursor").detail
+
+
 # ---------------------------------------------------------------------------
 # The PATH fix follows the install method
 # ---------------------------------------------------------------------------
@@ -136,6 +156,8 @@ def _env(tmp_path: Path, monkeypatch, marker: str | None, *, venv: bool) -> Path
         (prefix / marker).write_text("", encoding="utf-8")
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "base") if venv else str(prefix))
+    # tmp_path sits under the temp dir, which reads as a throwaway uvx run.
+    monkeypatch.setattr(mcp_config, "_looks_transient", lambda _p: False)
     return prefix
 
 
@@ -149,6 +171,12 @@ def test_a_uv_tool_install_is_fixed_by_update_shell(tmp_path, monkeypatch) -> No
 def test_a_pipx_install_is_fixed_by_ensurepath(tmp_path, monkeypatch) -> None:
     _env(tmp_path, monkeypatch, "pipx_metadata.json", venv=True)
     assert update_check.path_fix().startswith("run `pipx ensurepath`")
+
+
+def test_a_uvx_run_is_told_to_install(tmp_path, monkeypatch) -> None:
+    _env(tmp_path, monkeypatch, None, venv=True)
+    monkeypatch.setattr(mcp_config, "_looks_transient", lambda _p: True)
+    assert update_check.path_fix().startswith("install it with `uv tool install repowise`")
 
 
 def test_a_venv_install_is_activated_or_added(tmp_path, monkeypatch) -> None:

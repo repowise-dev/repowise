@@ -497,15 +497,16 @@ def test_doctor_and_init_name_each_place_and_the_fix(install, settings_path, tmp
     settings["hooks"] = _hooks(claude_config._AUGMENT_HOOK_COMMAND)
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
+    # A plain install, whatever manages the Python running the tests.
+    monkeypatch.setattr(sys, "prefix", str(install.parent))
+    monkeypatch.setattr(sys, "base_prefix", str(install.parent))
     row = _hook_scripts_row(tmp_path)
     assert row.level == "warn"
     assert "the repowise Claude Code plugin" in row.detail
     assert "~/.claude/settings.json" in row.detail
     # fix is one runnable command (the Setup page copies it); PATH goes in detail.
     assert row.fix == "repowise agents refresh"
-    # The PATH advice follows the install method; a venv or plain install names
-    # its scripts directory.
-    assert row.detail.endswith(f"add {install.resolve().as_posix()} to PATH.")
+    assert row.detail.endswith(f"To fix, add {install.resolve().as_posix()} to PATH.")
 
     console = MagicMock()
     warn_unresolved_hooks(console, [tmp_path])

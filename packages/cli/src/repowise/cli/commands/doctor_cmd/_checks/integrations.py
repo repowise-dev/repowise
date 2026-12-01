@@ -143,50 +143,69 @@ def _unlaunchable_entries(
     The host starts the server by running the entry's ``command``. A bare
     ``repowise`` that is not on PATH, or a pinned path that is gone, means the
     agent starts without repowise and no config file says so. This is the cheap
-    half of a launch: the command resolves through ``shutil.which`` on doctor's
-    own PATH (a pinned path is checked as is), and nothing is started. A file
-    the target's own report already names is left to that report, so one
-    problem is said once.
+    half of a launch: a bare name resolves through ``shutil.which`` on doctor's
+    own PATH, an absolute path must exist, and nothing is started. A relative
+    path or one holding a host variable (``${workspaceFolder}``) resolves
+    against what only the host knows, so it is not judged. Neither is an entry
+    the host skips (disabled, or remote). An entry the target's own report
+    already names is left to that report, so one problem is said once.
 
     *fix* is one runnable command when there is one (re-adding the agent
     repins a missing path), else None and the advice is in the note.
     """
     import shutil
 
-    from repowise.cli.agent_targets.formats.server_entry import local_servers
+    from repowise.cli.agent_targets.formats.server_entry import (
+        LOCAL_NAME,
+        local_servers,
+        remote_url,
+    )
     from repowise.cli.update_check import path_fix
 
     try:
         maps = target.server_maps(repo_path)  # type: ignore[attr-defined]
     except Exception:  # contracted never to raise; a doctor row must not crash on it
         return [], None
-    said = " ".join(issues)
     notes: list[str] = []
     fix: str | None = None
     for server_map in maps:
-        if str(server_map.config_path) in said:
-            continue
+        path = str(server_map.config_path)
         for server in local_servers(server_map.servers):
-            command = server_map.servers[server].get("command")
+            entry = server_map.servers[server]
+            if any(path in issue and server in issue for issue in issues):
+                continue
+            if entry.get("enabled") is False or entry.get("disabled") is True:
+                continue
+            if remote_url(entry) is not None:
+                continue
+            command = entry.get("command")
             if isinstance(command, list):  # OpenCode: one list, command first
                 command = command[0] if command else None
-            if not isinstance(command, str) or not command or shutil.which(command):
+            if not isinstance(command, str) or not command or "$" in command:
                 continue
-            where = f"{server_map.config_path} launches `{command}`"
-            if "/" in command or "\\" in command:
-                scope = (
-                    "project"
-                    if repo_path is not None
-                    and _DoctorPath(server_map.config_path).is_relative_to(repo_path)
-                    else "user"
-                )
-                fix = fix or f"repowise agents add --target={target.id} --scope={scope}"  # type: ignore[attr-defined]
-                notes.append(f"{where}, which does not exist, so the server cannot start")
-            else:
+            pinned = "/" in command or "\\" in command
+            if pinned and not _DoctorPath(command).is_absolute():
+                continue
+            if shutil.which(command):
+                continue
+            source = (
+                f"the {server_map.name_prefix}{server} server ({path})"
+                if server_map.name_prefix
+                else path
+            )
+            where = f"{source} launches `{command}`"
+            if not pinned:
                 notes.append(
                     f"{where}, which is not on PATH, so the server cannot start. "
                     f"To fix, {path_fix()}"
                 )
+                continue
+            notes.append(f"{where}, which does not exist, so the server cannot start")
+            # Re-adding rewrites the canonical entry only, never a plugin's.
+            if fix is None and server == LOCAL_NAME and not server_map.name_prefix:
+                in_repo = repo_path is not None and _DoctorPath(path).is_relative_to(repo_path)
+                scope = "project" if in_repo else "user"
+                fix = f"repowise agents add --target={target.id} --scope={scope}"  # type: ignore[attr-defined]
     return notes, fix
 
 

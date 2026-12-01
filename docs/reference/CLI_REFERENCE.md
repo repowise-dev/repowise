@@ -2562,7 +2562,8 @@ repowise doctor --workspace --repair
   can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that no longer exists, is a
   `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents add --target=<id>
   --scope=<scope>` to repin a missing path). The command is looked up on doctor's own `PATH`, which can differ from
-  the one a GUI editor sees. Nothing is launched.
+  the one a GUI editor sees. Disabled and remote entries, relative paths and host variables such as
+  `${workspaceFolder}` are not judged. Nothing is launched.
 - **Distill:** validates `distill:` (unknown keys, bad permission values, unknown filters, non-positive store sizing);
   shows omission store size vs cap and whether the rewrite hook is installed (absence passes).
 
