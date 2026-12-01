@@ -288,6 +288,26 @@ def dim_line(markup: str, indent: int = 2) -> Padding:
 _AGENT_LABEL = 14
 
 
+def _is_present(setup: Any, agent_id: str) -> bool:
+    """Whether *agent_id* was detected on this machine; True when nobody probed."""
+    present = getattr(setup, "present", None)
+    return present is None or agent_id in present
+
+
+def _connected_names(setup: Any) -> list[str]:
+    """The wired agents this machine has. Config written for an absent one is not a connection."""
+    connected = [
+        s["name"] for s in getattr(setup, "tool_surfaces", ()) if _is_present(setup, s["id"])
+    ]
+    if (
+        not connected
+        and getattr(setup, "claude_code_connected", False)
+        and _is_present(setup, "claude-code")
+    ):
+        connected = ["Claude Code"]
+    return connected
+
+
 def connected_lines(setup: Any) -> list[RenderableType]:
     """Which agent can reach the index, and the restart it needs to see it.
 
@@ -303,13 +323,33 @@ def connected_lines(setup: Any) -> list[RenderableType]:
             )
         ]
 
-    surfaces = getattr(setup, "tool_surfaces", ())
-    connected = [s["name"] for s in surfaces]
-    if not connected and getattr(setup, "claude_code_connected", False):
-        connected = ["Claude Code"]
+    connected = _connected_names(setup)
     lines: list[RenderableType] = []
-    restart = [h["name"] for h in getattr(setup, "restart_hosts", ())]
-    if connected:
+    restart = [
+        h["name"] for h in getattr(setup, "restart_hosts", ()) if _is_present(setup, h["id"])
+    ]
+    if not connected:
+        # Config was written, but for agents this machine does not have: a
+        # headless box, a container, a WSL shell whose editors run on Windows.
+        wired = [s["name"] for s in getattr(setup, "tool_surfaces", ())]
+        lines.append(
+            key_value_table(
+                [("Connected", "no coding agent found on this machine")],
+                label_width=_AGENT_LABEL,
+            )
+        )
+        written = (
+            f"Config for {escape(and_join(wired))} is written and loads once installed. "
+            if wired
+            else ""
+        )
+        lines.append(
+            dim_line(
+                f"{written}To wire another agent later: "
+                "[bold]repowise agents add --target=<id> --yes[/bold]"
+            )
+        )
+    else:
         lines.append(
             key_value_table([("Connected", escape(", ".join(connected)))], label_width=_AGENT_LABEL)
         )
@@ -362,9 +402,7 @@ def _agent_wired(setup: Any) -> bool:
     """This run left at least one agent able to reach the index."""
     if setup is None or getattr(setup, "editor_setup_disabled", False):
         return False
-    return bool(getattr(setup, "tool_surfaces", ())) or bool(
-        getattr(setup, "claude_code_connected", False)
-    )
+    return bool(_connected_names(setup))
 
 
 def _connect_action(setup: Any, prompt: str) -> str:

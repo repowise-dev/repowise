@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 
+import click
 import click.termui
 from rich.console import Console
 from rich.prompt import Prompt
@@ -48,6 +49,24 @@ def end_of_input_is_eof() -> Iterator[None]:
         raise EOFError from None
     finally:
         click.termui.visible_prompt_func, click.termui.hidden_prompt_func = saved
+
+
+def confirm_or_default(text: str, *, default: bool = True) -> bool | None:
+    """``click.confirm``, except that end of input takes the shown *default*.
+
+    A stdin that claims a terminal and then reads EOF (Windows ``< NUL``, pty
+    wrappers, ``docker run -t`` without -i) has nobody behind it, so it gets
+    what a non-terminal run gets: the default printed in ``[Y/n]``. Ctrl-C
+    returns None, and the caller declines.
+    """
+    try:
+        with end_of_input_is_eof():
+            return click.confirm(text, default=default)
+    except EOFError:
+        click.echo()
+        return default
+    except click.Abort:
+        return None
 
 
 def read_plan_key(

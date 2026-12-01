@@ -47,7 +47,7 @@ startup_timeout_sec = 60
 hooks = true
 ```
 
-`required = true` makes Codex wait for the server before the first turn. Without it the first turn can start while the server is still booting, before the Repowise tools are in the tool catalog. The cost is that Codex does not start when `repowise` cannot be launched; `repowise doctor` reports that case with the fix. `startup_timeout_sec` is the ceiling for a slow cold start; a healthy server answers in a few seconds.
+`required = true` makes Codex wait for the server before the first turn. Without it the first turn can start while the server is still booting, before the Repowise tools are in the tool catalog. The cost is that Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH; otherwise it is the absolute path of the install that wrote the entry (a virtualenv that is only active in your shell counts as not on PATH). `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start; a healthy server answers in a few seconds.
 
 `repowise agents add --target=codex` writes the entry in this shape and keeps any keys you added to the table.
 

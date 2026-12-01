@@ -149,7 +149,7 @@ def write_project_mcp_config(repo_path: Path) -> FileWrite:
     """Merge the repowise server into the repo-root ``.mcp.json``.
 
     Repo-shared and frequently committed, so it keeps the bare ``repowise``
-    command: one contributor's absolute path would break every other checkout.
+    command whenever that launches (see ``repo_shared_repowise_command``).
     Other servers the user configured are preserved.
 
     The merge is a *minimal edit* (``merge_json_object_member``): only the
@@ -603,17 +603,26 @@ class ClaudeCodeTarget:
         return True
 
     def is_present(self, repo_path: Path | None = None) -> bool:
-        """``~/.claude`` exists, or Claude Desktop's config directory does.
+        """``claude`` on PATH, a ``~/.claude`` Claude Code wrote, or Claude Desktop's folder.
 
         Claude Code creates ``~/.claude`` on first run and never removes it, so
-        its presence is the cheapest honest signal. Claude Desktop is checked
-        separately because it is a different product with the same brand and a
-        user can have either.
+        its presence is the cheapest honest signal. ``init`` creates that folder
+        too, for the hooks in ``settings.json``, so a folder holding only that
+        file is repowise's own and does not count: on a machine with no agent
+        it made every later run report Claude Code as installed. Claude Desktop
+        is checked separately because it is a different product with the same
+        brand and a user can have either.
         """
         from repowise.cli.editor_integrations.claude_config import _claude_config_dir
 
-        if _claude_config_dir().is_dir():
+        if IDENTITY.is_installed():
             return True
+        config_dir = _claude_config_dir()
+        try:
+            if any(entry.name != "settings.json" for entry in config_dir.iterdir()):
+                return True
+        except OSError:
+            pass
         desktop = desktop_config_path()
         return desktop is not None and desktop.parent.is_dir()
 

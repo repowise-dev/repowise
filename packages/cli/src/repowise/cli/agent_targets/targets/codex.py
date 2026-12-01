@@ -154,12 +154,15 @@ def _user_homes() -> list[Path]:
 def server_table(repo_path: Path) -> dict[str, object]:
     """The ``[mcp_servers.repowise]`` table Codex reads.
 
-    Bare ``repowise`` command: this file is repo-local and may be committed, so
-    it follows the same rule as ``.mcp.json`` rather than pinning an absolute
-    path only valid on the machine that ran ``init``.
+    This file is repo-local and may be committed, so it follows the same rule
+    as ``.mcp.json``: the bare ``repowise`` when it launches, else the absolute
+    path (:func:`~repowise.cli.mcp_config.repo_shared_repowise_command`). The
+    table is ``required``, so a bare name that cannot launch stops Codex.
     """
+    from repowise.cli.mcp_config import repo_shared_repowise_command
+
     return {
-        "command": "repowise",
+        "command": repo_shared_repowise_command(),
         "args": ["mcp"],
         "cwd": str(repo_path.resolve()),
         "required": True,

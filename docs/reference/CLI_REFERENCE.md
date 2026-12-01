@@ -178,6 +178,8 @@ by `repowise generate --dry-run`, then `repowise next`) and one **Also** line fo
 - **Workspace.** `--distill-hook` and `--hook` apply to every selected repo.
 - **`--editor-setup`.** Machine-wide: Claude Code (`~/.claude.json`) and Claude Desktop MCP entry, Claude Code
   PostToolUse/SessionStart hooks (`~/.claude/settings.json`). Repo: `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`.
+  - Repo-shared MCP entries use the bare `repowise` when it is on PATH, else the absolute path of the running install (also when only an activated virtualenv puts it on PATH).
+  - The finish panel names as connected only the agents found on this machine; with none, it says so and gives `repowise agents add --target=<id> --yes`.
 - **`--no-editor-setup`.** Writes only `.repowise/` (scratch checkouts, throwaway venvs, worktrees, CI); skips the post-commit hook (git hooks dir) and `--distill-hook` offer (user-level hook).
   - One `repowise` MCP key per config, so a second `init` repoints it; `repowise agents print-config <agent>` prints config for manual setup.
   - `--no-distill-hook`, `--no-claude-md`, `--no-agents` still save to repo config: they mean "never".
@@ -188,12 +190,14 @@ by `repowise generate --dry-run`, then `repowise next`) and one **Also** line fo
   - Adds a `.gitignore` line, so use `--no-save-key` for `--no-editor-setup`'s nothing-in-the-repo guarantee.
 - **`--yes`.** Model docs only with a configured provider (key in env or `.repowise/.env`), else from code; logged-in
   Claude Code, Codex or OpenCode needs `--provider`; `--no-prose` guarantees no model calls.
-  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); connects detected agents; adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
+  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); writes Claude Code and VS Code config (Codex with `--codex`, other agents with `repowise agents add`); adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
   - Installs the post-commit hook, not distill. With `--no-prose`, replaces model-written docs unasked.
 - **`--repos`.** Alias, directory name, or relative path (for duplicates). First listed is a new workspace's primary; existing ones keep theirs. Unknown names stop the run, listing options.
 
 **Plan screen.** TTY runs without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` show scan, ETA, plan,
-and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults. Keys:
+and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults; a later `[Y/n]` question that reads
+EOF takes the shown default. `Connect` lists the agents Enter writes; detected agents it leaves out (Codex without `--codex`,
+Cursor and the rest) are listed under `Also installed` with their `repowise agents add` command. Keys:
 
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files, off).

@@ -491,3 +491,38 @@ def test_a_configured_source_that_never_synced_gets_one_step():
     assert [command for command, _ in steps] == ["repowise serve", "repowise sources sync"]
     assert "repowise update" in steps[1][1]
     assert build_contextual_next_steps() == [steps[0]]
+
+
+_WIRED = (
+    {"id": "claude-code", "name": "Claude Code"},
+    {"id": "vscode", "name": "VS Code"},
+)
+
+
+def test_a_machine_with_no_agent_is_not_told_it_is_connected():
+    setup = EditorSetupOutcome(
+        claude_code_connected=True,
+        tool_surfaces=_WIRED,
+        restart_hosts=_WIRED,
+        present=frozenset(),
+    )
+    text = " ".join(_render("built_from_code", setup).split())
+    assert "Connected Claude Code" not in text
+    assert "Restart" not in text
+    assert "no coding agent found on this machine" in text
+    assert "Config for Claude Code and VS Code is written and loads once installed." in text
+    assert "repowise agents add --target=<id> --yes" in text
+    assert "Ask your agent" not in text
+
+
+def test_only_the_agents_present_are_named_connected():
+    setup = EditorSetupOutcome(
+        claude_code_connected=True,
+        tool_surfaces=_WIRED,
+        restart_hosts=_WIRED,
+        present=frozenset({"vscode"}),
+    )
+    text = _render("built_from_code", setup)
+    assert "Connected         VS Code" in text
+    assert "Restart VS Code to load the repowise tools." in text
+    assert "Claude Code" not in text.split("Restart")[0].split("Connected")[1]

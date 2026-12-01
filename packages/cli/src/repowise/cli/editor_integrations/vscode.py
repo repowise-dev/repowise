@@ -17,7 +17,8 @@ class VSCodeSetup:
     Writes the workspace MCP server config (.vscode/mcp.json), recommends the
     repowise extension (.vscode/extensions.json) and upserts the managed block
     in .github/copilot-instructions.md. All are repo-shared files, so the MCP
-    entry uses the bare ``repowise`` command like the committed ``.mcp.json``.
+    entry follows the committed ``.mcp.json``: the bare ``repowise`` command
+    whenever it launches.
     """
 
     #: Read from the descriptor rather than restated, so the ids have one home.

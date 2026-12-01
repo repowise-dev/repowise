@@ -189,3 +189,61 @@ def test_codex_config_keeps_bare_command(
 
     saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
     assert saved["mcp_servers"]["repowise"]["command"] == "repowise"
+
+
+# ---------------------------------------------------------------------------
+# repo_shared_repowise_command
+# ---------------------------------------------------------------------------
+
+#: The real function; the unit conftest replaces the module attribute per test.
+_REPO_SHARED = mcp_config.repo_shared_repowise_command
+
+
+def test_repo_shared_keeps_the_bare_name_when_path_finds_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_install(tmp_path, monkeypatch)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _cmd: "/usr/local/bin/repowise")
+
+    assert _REPO_SHARED() == "repowise"
+
+
+def test_repo_shared_pins_when_path_finds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+
+    assert _REPO_SHARED() == str(script.resolve()).replace("\\", "/")
+
+
+def test_repo_shared_pins_when_only_an_activated_venv_puts_it_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
+    monkeypatch.setattr("shutil.which", lambda _cmd: str(script))
+
+    assert _REPO_SHARED() == str(script.resolve()).replace("\\", "/")
+
+
+def test_repo_shared_stays_bare_without_a_script_to_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+
+    assert _REPO_SHARED() == "repowise"
+
+
+def test_repo_shared_files_take_the_resolved_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", lambda: "/opt/rw/repowise")
+
+    entry = mcp_config.generate_mcp_config(tmp_path)["mcpServers"]["repowise"]
+    assert entry["command"] == "/opt/rw/repowise"
+    assert codex_target.server_table(tmp_path)["command"] == "/opt/rw/repowise"
