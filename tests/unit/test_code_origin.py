@@ -1398,6 +1398,83 @@ def test_minified_head_is_generated() -> None:
     assert code_origin("chat/src/backendMain/resources/js/chat.js") == "production"
 
 
+def test_minified_head_after_a_long_license_comment_is_generated() -> None:
+    # Ace keeps its 25-line BSD text above the minified code.
+    license_text = "/*\nCopyright (c) 2010, Ajax.org B.V.\n" + " * a license line\n" * 25 + "*/\n\n"
+    blob = "(function(){" + "a=1;" * 700
+    assert code_origin("front-end/editor/ace.js", license_text + blob) == "generated"
+    two = "/*\n  Highlight.js 10.1.1\n  License: BSD-3-Clause\n*/\n// more\n"
+    assert code_origin("front-end/js/highlight.js", two + blob) == "generated"
+    # Hand-written code under the same comment stays.
+    body = "export function f(a, b) {\n  return a + b;\n}\n" * 200
+    assert code_origin("front-end/js/book.js", license_text + body) == "production"
+
+
+def _gitattributes(root, text: str) -> None:
+    (root / ".gitattributes").write_text(text, encoding="utf-8")
+
+
+def test_linguist_attributes_decide_vendored_and_generated(tmp_path) -> None:
+    _gitattributes(
+        tmp_path,
+        "* text=auto eol=lf\n"
+        "# copied stemmers\n"
+        "pkg/search/lunr-language/** linguist-vendored\n"
+        "pkg/theme/js/** linguist-vendored\n"
+        "pkg/theme/js/base.js linguist-vendored=false\n"
+        "*.pb.go -linguist-generated\n"
+        "api/schema.ts linguist-generated=true\n"
+        "assets/ linguist-vendored\n",
+    )
+    root = tmp_path
+    assert code_origin("pkg/search/lunr-language/lunr.fr.js", "x", repo_root=root) == "vendored"
+    assert code_origin("pkg/theme/js/bootstrap.js", repo_root=root) == "vendored"
+    # The later unset line wins for its file.
+    assert code_origin("pkg/theme/js/base.js", repo_root=root) == "production"
+    assert code_origin("api/schema.ts", repo_root=root) == "generated"
+    # The repository's word beats the minified-content rule.
+    minified = "!function(){" + "a=1;" * 1000
+    assert code_origin("pkg/theme/js/x.min.js", minified, repo_root=root) == "vendored"
+    # Unset keeps the name rule from calling it generated.
+    assert code_origin("api/v1/user.pb.go", repo_root=root) == "production"
+    # A trailing-slash pattern matches no file, as in git.
+    assert code_origin("assets/app.js", repo_root=root) == "production"
+    # Without the checkout, or with no attribute, the other rules decide.
+    assert code_origin("pkg/search/lunr-language/lunr.fr.js") == "production"
+    assert code_origin("pkg/app.py", repo_root=root) == "production"
+    assert is_vendored_or_generated_path("pkg/theme/js/x.js", repo_root=root)
+    assert not is_vendored_or_generated_path("pkg/theme/js/base.js", repo_root=root)
+
+
+def test_linguist_vendored_false_overrides_a_vendor_dir(tmp_path) -> None:
+    _gitattributes(tmp_path, "vendor/acme/** linguist-vendored=false\n")
+    assert code_origin("vendor/acme/lib.go", repo_root=tmp_path) == "production"
+    assert code_origin("vendor/other/lib.go", repo_root=tmp_path) == "vendored"
+
+
+_LUNR = (
+    "/**\n"
+    " * lunr - http://lunrjs.com - A bit like Solr, but much smaller and not as bright - 2.3.9\n"
+    " * Copyright (C) 2020 Oliver Nightingale\n"
+    " * @license MIT\n"
+    " */\n\n;(function(){\n"
+)
+
+
+def test_script_titled_with_its_release_is_vendored_anywhere() -> None:
+    path = "mkdocs/contrib/search/templates/search/lunr.js"
+    assert code_origin(path, _LUNR, project="mkdocs") == "vendored"
+    # The project's own release banner names the project.
+    assert code_origin("src/lunr.js", _LUNR, project="lunr.js") == "production"
+    # No @license tag, no release on the title, or a title naming another
+    # file: the repository's own script.
+    assert code_origin(path, _LUNR.replace("@license", "License:"), project="x") == "production"
+    assert code_origin(path, _LUNR.replace(" - 2.3.9", ""), project="x") == "production"
+    assert code_origin("src/search.js", _LUNR, project="x") == "production"
+    # Unknown project: the rule does not run.
+    assert code_origin(path, _LUNR) == "production"
+
+
 def test_long_hand_written_js_stays_production() -> None:
     body = "export function f(a, b) {\n  return a + b;\n}\n" * 200
     assert code_origin("src/math.js", body) == "production"
