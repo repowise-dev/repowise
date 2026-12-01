@@ -299,6 +299,25 @@ def test_the_summary_is_a_conclusion_that_names_where_to_start() -> None:
     assert "Found:" not in summary and "comes first" not in summary
 
 
+def test_the_summary_rotates_provider_keys_and_checks_keyword_matches() -> None:
+    from repowise.core.analysis.security.paths import is_provider_key
+
+    provider = next(k for k in SECRET_KINDS if is_provider_key(k))
+    key = _item("security", provider, "src/billing.py", severity="act_now")
+    match = _item("security", "hardcoded_password", "src/seed.py", severity="act_now")
+
+    only_match = template_prose(_report([match]))["summary"]
+    assert "2 hard-coded credentials in tracked files need checking first." in only_match
+    assert "rotating" not in only_match and "live secret" not in only_match
+    assert "which holds a hard-coded credential to check" in only_match
+
+    both = template_prose(_report([key, match]))["summary"]
+    assert (
+        "2 live secrets in tracked files need rotating first, and 2 hard-coded "
+        "credentials need checking."
+    ) in both
+
+
 def test_the_multiplier_reads_one_decimal() -> None:
     from repowise.core.report.first_look.text import _defect_line
 

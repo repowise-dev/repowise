@@ -122,7 +122,7 @@ def test_json_for_agents_and_markdown_to_stdout(indexed: Path, tmp_path: Path) -
     assert text.startswith("# Repo report: shop")
     # The top reads on its own: the conclusion and where to start, with places.
     top = text.split("\n## 1. ", 1)[0]
-    assert "Health is" in top and "2 live secrets in tracked files need rotating first" in top
+    assert "Health is" in top and "2 hard-coded credentials in tracked files need checking first" in top
     assert "## Do these first" in top and "(`scripts/tool.py:9` and 1 more)" in top
     assert SECRET not in text
 

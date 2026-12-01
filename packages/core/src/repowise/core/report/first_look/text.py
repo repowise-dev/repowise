@@ -498,23 +498,43 @@ _START_WHY: dict[str, str] = {
 }
 
 
+def _is_provider_item(item: Item) -> bool:
+    """Whether every rule of *item* is a provider's key format (rotate, not check)."""
+    return all(is_provider_key(r) for r in (item.rules or (item.rule,)))
+
+
 def _start_with(item: Item) -> str:
     """The summary's last sentence: the first item to do, by name and why."""
     symbol = item.title_facts.get("symbol") if item.section == "health" else None
     name = code(str(symbol)) if symbol else _file_name(item)
     why = _START_WHY.get(item.section)
+    if item.section == "security" and not _is_provider_item(item):
+        why = "which holds a hard-coded credential to check"
     if name is None:
         return f"Start with {title(item.section).split(':')[0]}."
     return f"Start with {name}, {why}." if why else f"Start with {name}."
 
 
 def _risk_line(report: FirstLookReport) -> str:
-    """Where the risk sits: live secrets first, else the measured defect line."""
+    """Where the risk sits: live secrets first, else the measured defect line.
+
+    A provider key format is rotated; a keyword match is checked first, as its
+    section says, so the two are counted apart.
+    """
     security = next((b for b in report.sections if b.key == "security"), None)
-    secrets = sum(max(i.locations_total, 1) for i in security.items) if security else 0
-    if secrets:
-        need = "needs" if secrets == 1 else "need"
-        return f"{plural(secrets, 'live secret')} in tracked files {need} rotating first."
+    items = security.items if security else ()
+    keys = sum(max(i.locations_total, 1) for i in items if _is_provider_item(i))
+    matches = sum(max(i.locations_total, 1) for i in items if not _is_provider_item(i))
+    if keys:
+        need = "needs" if keys == 1 else "need"
+        line = f"{plural(keys, 'live secret')} in tracked files {need} rotating first"
+        if matches:
+            verb = "needs" if matches == 1 else "need"
+            line += f", and {plural(matches, 'hard-coded credential')} {verb} checking"
+        return line + "."
+    if matches:
+        need = "needs" if matches == 1 else "need"
+        return f"{plural(matches, 'hard-coded credential')} in tracked files {need} checking first."
     for fact in report.repo.get("headline_facts") or ():
         if fact.get("id") == "defect_accuracy" and fact.get("k"):
             hits, k = int(fact["hits"]), int(fact["k"])
