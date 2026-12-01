@@ -93,7 +93,7 @@ def test_opencode_reads_the_command_from_its_list(repo: Path, monkeypatch) -> No
     assert "launches `repowise`, which is not on PATH" in row.detail
 
 
-def test_a_pinned_path_that_is_gone_names_the_command_that_repins(repo: Path, monkeypatch) -> None:
+def test_a_gone_pin_in_a_user_file_is_a_hand_edit(repo: Path, monkeypatch) -> None:
     gone = (repo.parent / "deleted-venv" / "bin" / "repowise").as_posix()
     path = Path.home() / ".cursor" / "mcp.json"
     path.parent.mkdir(parents=True)
@@ -104,8 +104,39 @@ def test_a_pinned_path_that_is_gone_names_the_command_that_repins(repo: Path, mo
     row = _row(repo, "cursor")
 
     assert row.level == "warn"
-    assert f"launches `{gone}`, which does not exist" in row.detail
-    assert row.fix == "repowise agents add --target=cursor --scope=user"
+    assert f"launches `{gone}`, which is missing or cannot run" in row.detail
+    assert "point it at an installed repowise" in row.detail
+    assert row.fix is None  # repowise does not rewrite Cursor's user file
+
+
+def test_a_gone_pin_in_a_repo_file_is_repointed_by_refresh(repo: Path, monkeypatch) -> None:
+    _write_vscode(repo, (repo.parent / "deleted-venv" / "bin" / "repowise").as_posix())
+    _off_path(monkeypatch)
+
+    row = _row(repo, "vscode")
+
+    assert row.level == "warn"
+    assert row.fix == "repowise agents refresh"
+
+
+def test_a_pin_from_the_other_os_is_judged_not_skipped(repo: Path, monkeypatch) -> None:
+    other = "/old/venv/bin/repowise" if sys.platform == "win32" else "C:/old/repowise.exe"
+    _write_vscode(repo, other)
+    _off_path(monkeypatch)
+
+    assert "which is missing or cannot run" in _row(repo, "vscode").detail
+
+
+def test_a_missing_wrapper_is_not_given_repowise_path_advice(repo: Path, monkeypatch) -> None:
+    path = repo / ".cursor" / "mcp.json"
+    path.parent.mkdir()
+    entry = {"command": "uvx", "args": ["repowise", "mcp", "."]}
+    path.write_text(json.dumps({"mcpServers": {"repowise": entry}}), encoding="utf-8")
+    _off_path(monkeypatch)
+
+    detail = _row(repo, "cursor").detail
+
+    assert "To fix, install `uvx` or put it on PATH." in detail
 
 
 def test_a_file_the_target_already_reports_is_said_once(repo: Path, monkeypatch) -> None:

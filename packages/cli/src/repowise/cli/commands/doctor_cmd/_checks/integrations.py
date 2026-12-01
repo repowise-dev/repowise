@@ -109,7 +109,7 @@ def _agent_target_checks(
         if report.status.value in ("ok", "not-installed"):
             # An entry the host cannot launch is a warning: the agent still
             # starts, without repowise.
-            detail = with_surface("; ".join([*report.issues, *unlaunchable]), surface)
+            detail = with_surface(" ".join([*report.issues, *unlaunchable]), surface)
             if launch_fix:
                 detail += f" (run: {launch_fix})"
             checks.append(
@@ -122,8 +122,8 @@ def _agent_target_checks(
         # then report advice for a condition the user does not have.
         needs_refresh = needs_refresh or report.repairable
         detail = with_surface("; ".join([*report.issues, *unlaunchable]), surface)
-        if report.fix_command:
-            detail += f" (run: {report.fix_command})"
+        for fix in dict.fromkeys(f for f in (report.fix_command, launch_fix) if f):
+            detail += f" (run: {fix})"
         # Stale is a warn and broken a fail; only broken changes the exit code.
         checks.append(
             _check(
@@ -154,8 +154,9 @@ def _unlaunchable_entries(
     the host skips (disabled, or remote). An entry the target's own report
     already names is left to that report, so one problem is said once.
 
-    *fix* is one runnable command when there is one (re-adding the agent
-    repins a missing path), else None and the advice is in the note.
+    *fix* is one runnable command when there is one (``agents refresh``
+    repoints a missing path in a repo file), else None and the advice is in
+    the note.
     """
     import shutil
 
@@ -170,10 +171,10 @@ def _unlaunchable_entries(
     for server_map in maps:
         path = str(server_map.config_path)
         for server in local_servers(server_map.servers):
-            if any(path in issue and server in issue for issue in issues):
-                continue
             command = _judged_command(server_map.servers[server])
             if command is None or shutil.which(command):
+                continue
+            if any(path in issue and f"`{command}`" in issue for issue in issues):
                 continue
             note, fix = _unlaunchable_note(target, server_map, server, command, repo_path)
             notes.append(note)
@@ -188,26 +189,32 @@ def _unlaunchable_note(
     command: str,
     repo_path: _DoctorPath | None,
 ) -> tuple[str, str | None]:
-    """``(note, fix)`` for one entry whose *command* cannot be found."""
-    from repowise.cli.agent_targets.formats.server_entry import LOCAL_NAME
+    """``(note, fix)`` for one entry whose *command* cannot be found or run."""
     from repowise.cli.update_check import path_fix
 
     path = str(server_map.config_path)
     prefix = server_map.name_prefix
     source = f"the {prefix}{server} server ({path})" if prefix else path
     where = f"{source} launches `{command}`"
-    if "/" not in command and "\\" not in command:
-        return (
-            f"{where}, which is not on PATH, so the server cannot start. To fix, {path_fix()}",
-            None,
-        )
-    note = f"{where}, which does not exist, so the server cannot start"
-    # Re-adding rewrites the canonical entry only, never a plugin's.
-    if server != LOCAL_NAME or prefix:
-        return note, None
+    if not _is_pinned(command):
+        name = command.lower().removesuffix(".exe")
+        # A wrapper (`uvx`, `npx`) is the user's own: only repowise's PATH fix is ours.
+        fix = path_fix() if name == "repowise" else f"install `{command}` or put it on PATH"
+        return f"{where}, which is not on PATH, so the server cannot start. To fix, {fix}.", None
+    note = f"{where}, which is missing or cannot run, so the server cannot start."
+    # Refresh repoints a repo file's entry. A user file repowise does not
+    # rewrite (or a plugin's) is a hand edit.
     in_repo = repo_path is not None and _DoctorPath(path).is_relative_to(repo_path)
-    scope = "project" if in_repo else "user"
-    return note, f"repowise agents add --target={target.id} --scope={scope}"
+    if in_repo and not prefix:
+        return note, "repowise agents refresh"
+    return f"{note} To fix, point it at an installed repowise.", None
+
+
+def _is_pinned(command: str) -> bool:
+    """Whether *command* is an absolute path, on this OS or the other one."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    return PurePosixPath(command).is_absolute() or PureWindowsPath(command).is_absolute()
 
 
 def _judged_command(entry: dict) -> str | None:
@@ -228,7 +235,7 @@ def _judged_command(entry: dict) -> str | None:
         command = command[0] if command else None
     if not isinstance(command, str) or not command or "$" in command:
         return None
-    if ("/" in command or "\\" in command) and not _DoctorPath(command).is_absolute():
+    if ("/" in command or "\\" in command) and not _is_pinned(command):
         return None
     return command
 

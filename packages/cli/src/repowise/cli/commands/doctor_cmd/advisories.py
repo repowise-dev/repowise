@@ -110,8 +110,8 @@ def _print_cli_version_status() -> None:
     if not on_path:
         fix = path_fix()
         console.print(
-            "  [yellow]repowise is not on PATH[/yellow], so agents and hooks that run "
-            f"`repowise` cannot start it. To fix, {fix}."
+            "  [yellow]repowise is not on PATH[/yellow], so an agent or hook started from "
+            f"this shell cannot find `repowise`. To fix, {fix}."
         )
     if check.update_available:
         from repowise.cli.platform import telemetry

@@ -116,8 +116,9 @@ launches `repowise`, which is not on PATH, the host cannot start the server.
 An entry that names the bare `repowise` needs it on the `PATH` the host sees:
 run the fix the row gives (`uv tool update-shell` for a uv tool install,
 `pipx ensurepath` for pipx, or activate the virtual environment), then restart
-the host. A pinned path that no longer exists is fixed by the
-`repowise agents add` command the row names.
+the host. A pinned path that no longer exists in a repo file is repointed by
+`repowise agents refresh`. Doctor looks the command up on its own `PATH`,
+which can differ from the one an editor started from the desktop sees.
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
