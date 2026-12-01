@@ -139,16 +139,15 @@ def _render_action(action: dict[str, Any]) -> None:
 
 
 def _connected_agents(root: Path) -> tuple[str, ...]:
-    """The agents wired to repowise for *root*, by name; best effort, empty on any failure."""
-    try:
-        from repowise.cli.agent_targets.registry import detect_all, get_target
+    """The agents whose MCP config loads the local repowise server in *root*, by name.
 
-        found = detect_all(root)
-        return tuple(
-            target.display_name
-            for target_id, registrations in found.items()
-            if registrations and (target := get_target(target_id)) is not None
-        )
+    Best effort, empty on any failure. A hook or an instructions block alone
+    is not a connection: only a server entry lets the agent call the index.
+    """
+    try:
+        from repowise.cli.agent_targets.registry import all_targets, loaded_servers
+
+        return tuple(t.display_name for t in all_targets() if loaded_servers(t, root))
     except Exception:
         return ()
 
