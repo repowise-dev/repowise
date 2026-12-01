@@ -856,3 +856,30 @@ async def test_an_env_model_that_replaces_a_pin_says_so(monkeypatch, tmp_path: P
         "embedding_model in config.yaml changed from embeddinggemma to nomic-embed-text: "
         "this run embedded with the model the environment names."
     ]
+
+
+async def test_reindex_reclaims_segments_no_manifest_names_before_writing(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A write killed before its first commit leaves segments with no manifest."""
+    from repowise.core.persistence.vector_store import numpy_store
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    db_url = await _seed_pages(tmp_path, {"a.py": "a"})
+    store_dir = await _seed_vectors(tmp_path, MockEmbedder.dimensions)
+    (store_dir / numpy_store.MANIFEST_NAME).unlink()
+    abandoned = {p.name for p in store_dir.glob("seg-*")}
+    seen_at_write: list[set[str]] = []
+    real_write = numpy_store._write_segment
+
+    def recording_write(store, name, *args, **kwargs):
+        seen_at_write.append({p.name for p in store.glob("seg-*")})
+        return real_write(store, name, *args, **kwargs)
+
+    monkeypatch.setattr(numpy_store, "_write_segment", recording_write)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _repo_path: db_url)
+
+    await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
+
+    assert seen_at_write and not (seen_at_write[0] & abandoned)

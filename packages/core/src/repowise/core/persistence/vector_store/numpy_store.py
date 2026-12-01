@@ -534,7 +534,8 @@ def _inverse_norms(vectors: np.ndarray) -> np.ndarray:
     out = np.zeros(vectors.shape[0], dtype=np.float32)
     for start in range(0, vectors.shape[0], _CHUNK_ROWS):
         chunk = np.asarray(vectors[start : start + _CHUNK_ROWS])
-        norms = np.sqrt(np.einsum("ij,ij->i", chunk, chunk))
+        # float64: a large component would overflow a float32 sum of squares.
+        norms = np.sqrt(np.einsum("ij,ij->i", chunk, chunk, dtype=np.float64))
         nonzero = norms > 0
         out[start : start + len(norms)][nonzero] = 1.0 / norms[nonzero]
     return out
@@ -936,7 +937,9 @@ class NumpyVectorStore(VectorStore):
                     "switching embedders)"
                 )
             k = min(limit, n)
-            q_norm = float(np.linalg.norm(q))
+            q_norm = float(np.linalg.norm(q.astype(np.float64)))
+            if not np.isfinite(q_norm) or q_norm == 0:
+                return []  # no direction to rank by
             # The matrix product rounds a row's score differently depending on
             # how many rows share its segment, so two identical vectors can
             # score 1 ulp apart and a merge would change which one wins a tie.
@@ -963,11 +966,18 @@ class NumpyVectorStore(VectorStore):
                 else:
                     idx = np.arange(len(s))
                 rows = idx if part.rows is None else part.rows[idx]
-                v = np.asarray(part.seg.vectors[rows], dtype=np.float64)
-                norms = np.sqrt((v * v).sum(axis=1))
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    exact = (v * q64).sum(axis=1) / (norms * (q_norm or 1.0))
-                exact[norms == 0] = 0.0
+                exact = np.empty(len(rows), dtype=np.float64)
+                # In chunks: when most rows tie (a store of one repeated
+                # vector), the candidates are most of the segment.
+                for start in range(0, len(rows), _CHUNK_ROWS):
+                    v = np.asarray(
+                        part.seg.vectors[rows[start : start + _CHUNK_ROWS]], dtype=np.float64
+                    )
+                    norms = np.sqrt((v * v).sum(axis=1))
+                    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                        chunk = (v * q64).sum(axis=1) / (norms * q_norm)
+                    chunk[norms == 0] = 0.0
+                    exact[start : start + len(chunk)] = chunk
                 exact[~np.isfinite(exact)] = -np.inf
                 scores.append(exact)
                 owners.append(np.full(len(idx), pi))
@@ -1516,10 +1526,10 @@ class NumpyVectorStore(VectorStore):
             )
         except BaseException:
             self._metas.clear()
-            # Only this attempt's files (its store id is new): a segment an
-            # earlier store committed may still be recovered. A killed attempt's
-            # copy is swept once a conversion succeeds.
-            self._remove_unpublished(name[: name.rindex("-") + 1])
+            # Only this attempt's files (its full name, and its ``-dup``
+            # staging copy): a segment an earlier store committed may still be
+            # recovered. A killed attempt's copy is swept once one succeeds.
+            self._remove_unpublished(name)
             raise
         _fsync_dir(self._dir)
         self._sweep_after_commit(set(names))

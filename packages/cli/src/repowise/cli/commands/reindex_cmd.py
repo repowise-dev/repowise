@@ -90,7 +90,10 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
 
     # --- Open the vector store ---
     from repowise.core.persistence.vector_store import NumpyVectorStore
-    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+    from repowise.core.persistence.vector_store.numpy_store import (
+        read_vector_manifest,
+        vectors_dir,
+    )
 
     store_dir = vectors_dir(repo_path)
     _refuse_mock_over_semantic_store(store_dir, embedder_impl)
@@ -112,6 +115,10 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         else:
             if other_model:
                 console.print("[yellow]Replacing vectors written by another model.[/yellow]")
+                await vector_store.reset()
+            elif read_vector_manifest(store_dir) is None and any(store_dir.glob("seg-*")):
+                # Segments no manifest names (a write killed before its
+                # first commit): reclaimed before the writes below need the space.
                 await vector_store.reset()
 
     # --- Open database ---

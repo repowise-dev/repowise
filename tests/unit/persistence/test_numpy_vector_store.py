@@ -971,3 +971,37 @@ async def test_running_out_of_memory_converting_asks_for_reindex(tmp_path, monke
     with pytest.raises(VectorStoreUnreadableError, match="out of memory") as caught:
         await _store(repowise_dir / "vectors").open()
     assert "reindex" in store_open_fix_hint(caught.value)
+
+
+async def test_huge_identical_vectors_still_tie_by_first_write(tmp_path):
+    """A float32 sum of squares overflows on a huge component; the norm must not."""
+    store = _store(tmp_path / "vectors", dim=2)
+    await store.upsert_vectors([("first", [1e20, 0.0], {}), ("decoy", [1.0, 1.0], {})])
+    await store.upsert_vectors([("second", [1e20, 0.0], {})])
+    hits = await store.search_by_vector([1.0, 0.0], limit=1)
+    assert hits[0].page_id == "first" and hits[0].score == pytest.approx(1.0)
+
+
+async def test_a_query_with_no_direction_returns_nothing(tmp_path):
+    store = _store(tmp_path / "vectors", dim=4)
+    await store.upsert_vectors(_rows(5, 4))
+    assert await store.search_by_vector([0.0] * 4, limit=3) == []
+    assert await store.search_by_vector([float("nan")] * 4, limit=3) == []
+
+
+async def test_a_failed_conversion_removes_only_its_own_files(tmp_path, monkeypatch):
+    """Even a segment sharing the attempt's generation and store-id prefix stays."""
+    repowise_dir = tmp_path / ".repowise"
+    store_dir = repowise_dir / "vectors"
+    store_dir.mkdir(parents=True)
+    neighbour = store_dir / "seg-00000001-abcdef12-000000.npy"
+    neighbour.write_bytes(b"x")
+    monkeypatch.setattr(
+        numpy_store, "_segment_name", lambda sid, gen, suffix="": f"seg-{gen:08d}-abcdef12-111111{suffix}"
+    )
+    table_dir = repowise_dir / "lancedb" / "wiki_pages.lance"
+    table_dir.mkdir(parents=True)
+    (table_dir / "garbage").write_bytes(b"\x00not a lance table")
+    with pytest.raises(VectorStoreUnreadableError):
+        await _store(store_dir).open()
+    assert neighbour.exists()
