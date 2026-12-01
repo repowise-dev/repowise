@@ -373,9 +373,7 @@ async def save_full_health_report(
         skipped_generated_files, traversal_stats, repo_path
     )
     existing_paths = {p for m in metrics if (p := _metric_file_path(m)) is not None}
-    gen_metrics = _build_skipped_generated_metrics(
-        skipped_paths, existing_paths, repo_path
-    )
+    gen_metrics = _build_skipped_generated_metrics(skipped_paths, existing_paths, repo_path)
     if not metrics and not findings:
         # A pass that scored nothing is a broken pass, not a clean repository.
         # Every write below replaces the repository's rows wholesale, so

@@ -95,8 +95,7 @@ def split_unscored(rows: Iterable[Any]) -> tuple[list[Any], int]:
     unscored = [
         row
         for row in rows
-        if field(row, "score", None) is None
-        and field(row, "code_origin", None) != "generated"
+        if field(row, "score", None) is None and field(row, "code_origin", None) != "generated"
     ]
     return scored, len(unscored)
 

@@ -266,9 +266,7 @@ async def test_persist_pipeline_result_prunes_stale_graph_rows_for_file_becoming
     monkeypatch.setattr(
         "repowise.core.pipeline.persist.sweep_store_hygiene", AsyncMock(return_value=[])
     )
-    monkeypatch.setattr(
-        "repowise.core.pipeline.page_tree_sync.rebuild_page_tree", AsyncMock()
-    )
+    monkeypatch.setattr("repowise.core.pipeline.page_tree_sync.rebuild_page_tree", AsyncMock())
 
     gb = MagicMock()
     gb.graph().number_of_nodes.return_value = 1

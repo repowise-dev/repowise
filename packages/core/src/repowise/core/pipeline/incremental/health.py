@@ -44,7 +44,7 @@ async def refresh_unchanged_history(
     stored = {
         m.file_path: m
         for m in await get_health_metrics(session, repo_id)
-        if m.file_path not in skip_paths
+        if m.file_path not in skip_paths and m.code_origin != "generated"
     }
     if not stored:
         return 0
