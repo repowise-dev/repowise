@@ -8,8 +8,8 @@ real finding that nobody should be asked to fix first.
 
 The answer is one of :data:`CODE_ORIGINS`, decided in precedence order, so a
 file has exactly one: ``generated`` beats ``vendored`` beats ``build`` beats
-``test`` beats ``docs_example`` beats ``tooling``, and everything else is
-``production``. ``build`` is decided by the file's type (a Gradle script, a
+``test`` beats ``docs_example`` beats ``tooling`` beats ``data``, and
+everything else is ``production``. ``build`` is decided by the file's type (a Gradle script, a
 ``CMakeLists.txt``, a bundler config), wherever it sits; :func:`is_build_file`
 answers it for a caller that needs only that.
 
@@ -31,7 +31,7 @@ from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
-from .support_paths import EXAMPLE_DIR_TOKENS
+from .support_paths import EXAMPLE_DIR_TOKENS, is_compound_example_dir, is_example_app_dir
 from .test_paths import is_test_related_path
 
 __all__ = [
@@ -40,6 +40,8 @@ __all__ = [
     "CodeOrigin",
     "code_origin",
     "declares_test",
+    "is_benchmark_function",
+    "is_benchmark_path",
     "is_build_file",
     "is_generated_header",
     "is_migration_path",
@@ -50,7 +52,7 @@ __all__ = [
 ]
 
 CodeOrigin = Literal[
-    "production", "test", "vendored", "docs_example", "generated", "tooling", "build"
+    "production", "test", "vendored", "docs_example", "generated", "tooling", "build", "data"
 ]
 
 CODE_ORIGINS: tuple[CodeOrigin, ...] = (
@@ -61,6 +63,7 @@ CODE_ORIGINS: tuple[CodeOrigin, ...] = (
     "generated",
     "tooling",
     "build",
+    "data",
 )
 
 # --------------------------------------------------------------------------
@@ -95,8 +98,10 @@ _GENERATED_BUILD_DIR = "generated"
 _BUILD_OUTPUT_PARENTS = frozenset({"main", "build", "target"})
 # Adjacent directories a generator owns where neither name does alone:
 # CocoaPods writes ``Pods/Target Support Files/``; a bare ``pods/`` is as often
-# a first-party package (Kubernetes pods).
-_GENERATED_DIR_PAIRS = frozenset({("pods", "target support files")})
+# a first-party package (Kubernetes pods). Unreal's build writes its Header
+# Tool output under ``Intermediate/Build/``; a bare ``intermediate/`` can be a
+# compiler's own IR module.
+_GENERATED_DIR_PAIRS = frozenset({("pods", "target support files"), ("intermediate", "build")})
 # Beyond the first two lines, only an explicit sentence in a comment counts:
 # Java generators put "This class is generated." in the class Javadoc, after
 # the license and the imports. The looser markers ("DO NOT EDIT") stay
@@ -156,6 +161,16 @@ _GRAMMAR_LINE_LINES = 10
 _LLPARSE_BLOB_RE = re.compile(
     r"^static\s+const\s+unsigned\s+char\s+(?:ALIGN\(\d+\)\s+)?llparse_blob\d+\s*\["
 )
+# Unreal Header Tool and Qt's moc, uic and rcc open their C++ output with the
+# tool's own line inside a decorated block comment, so the comment-prefix banner
+# rules above never read it.
+_NATIVE_CODEGEN_BANNER_RE = re.compile(
+    r"^(?:\*\*\s*)?(?:Generated code exported from UnrealHeaderTool"
+    r"|Meta object code from reading C\+\+ file"
+    r"|Form generated from reading UI file"
+    r"|Resource object code\s*$)"
+)
+_NATIVE_CODEGEN_LINES = 3
 _GENERATED_SENTENCE_LINES = 40
 _PREAMBLE_PREFIXES = ("package ", "import ", "from ", "using ")
 
@@ -256,6 +271,14 @@ def _from_llparse(name: str, header: str) -> bool:
     return any(_LLPARSE_BLOB_RE.match(line.strip()) for line in header.splitlines())
 
 
+def _from_native_codegen(name: str, header: str) -> bool:
+    """A C or C++ file opened by Unreal Header Tool's or a Qt tool's banner."""
+    if not name.lower().endswith(_deps_suffixes()):
+        return False
+    lines = header.splitlines()[:_NATIVE_CODEGEN_LINES]
+    return any(_NATIVE_CODEGEN_BANNER_RE.match(line.strip()) for line in lines)
+
+
 def _above_import(lines: list[str], i: int) -> bool:
     """A comment right above an import is about that import ("this file is
     generated at build time" over the import of a build artifact)."""
@@ -314,6 +337,12 @@ _BUNDLE_SUFFIXES = (".bundle.js", ".bundle.mjs", ".bundle.cjs")
 # must stay in the graph. ``.config.dart`` is not here: injectable writes one,
 # but the name is as often a hand-written config.
 _CODEGEN_SUFFIXES = (".g.dart", ".freezed.dart", ".gr.dart", ".mocks.dart", ".gen.dart")
+# Unreal Header Tool (``.gen.cpp``; its ``.generated.h`` matches below) and Qt's
+# moc and rcc, by name, kept in the graph for the same reason: hand-written code
+# includes them. uic's ``ui_<form>.h`` counts only by its banner, since games
+# keep hand-written ``ui_*.h`` modules.
+_NATIVE_CODEGEN_SUFFIXES = (".gen.cpp", ".moc")
+_NATIVE_CODEGEN_PREFIXES = ("moc_", "qrc_")
 
 
 def _is_generated_name(name: str) -> bool:
@@ -323,6 +352,8 @@ def _is_generated_name(name: str) -> bool:
         or lowered.endswith(_generated_suffixes())
         or lowered.endswith(_BUNDLE_SUFFIXES)
         or lowered.endswith(_CODEGEN_SUFFIXES)
+        or lowered.endswith(_NATIVE_CODEGEN_SUFFIXES)
+        or (lowered.startswith(_NATIVE_CODEGEN_PREFIXES) and lowered.endswith(_deps_suffixes()))
     )
 
 
@@ -416,6 +447,30 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
     return lowered_name.endswith(_MINIFIED_SUFFIXES) or _in_static_release_dir(dirs)
 
 
+# C and C++ trees shelve hand-copied libraries in a capitalised ``External/``,
+# ``Externals/`` or ``Contrib/`` at any depth, a library directory below it or
+# a single file in it (``TestFramework/External/stb_truetype.h``,
+# ``Demo/Contrib/fastlz/``), with or without a license file. The lower-case
+# names stay with the license rule below: a monorepo keeps its own libraries
+# and feature modules in ``libs/external/`` and ``src/contrib/``. Other
+# languages keep first-party wrappers in an ``External/`` too, so only C and C++
+# count. Ceiling: a C or C++ project that capitalises its own ``External/``
+# module reads as vendored.
+_PASCAL_LIBRARY_SHELVES = frozenset({"External", "Externals", "Contrib"})
+# "External libraries" (``extlibs/headers/stb_image/stb_image.h``), in any case.
+# C and C++ only: a Go module can name its own package ``extlibs``.
+_EXTLIBS_DIR = "extlibs"
+
+
+def _on_native_library_shelf(normalized: str, lowered_name: str) -> bool:
+    if not lowered_name.endswith(_deps_suffixes()):
+        return False
+    segments = normalized.split("/")[:-1]
+    return not _PASCAL_LIBRARY_SHELVES.isdisjoint(segments) or any(
+        s.lower() == _EXTLIBS_DIR for s in segments
+    )
+
+
 # A library unpacked under its release name in a static resource
 # (``staticresources/arbor-v0.92/``). Elsewhere a versioned folder is as often an
 # API version or the repository's own release. Ceiling: a team's own resource
@@ -428,6 +483,40 @@ def _in_static_release_dir(dirs: list[str]) -> bool:
         if d in _STATIC_RESOURCE_DIRS:
             return any(_RELEASE_DIR_RE.match(s) for s in dirs[i + 1 :])
     return False
+
+
+# Engine trees shelve copied C and C++ libraries in ``external/``, ``extern/``
+# or ``contrib/`` at any depth (``plugins/<name>/External/<lib>/``), but the same
+# names hold a monorepo's own libraries (``libs/external/<lib>/``) or modules
+# about external services. The path cannot tell them apart; the copy's own
+# license file can, in a directory between the shelf and the file. That needs
+# the checkout, so path-only callers keep the path rules' answer. A source file
+# named like a license (``license_check.cpp``) is not one, and the search starts
+# below the innermost shelf. Ceiling: a copy that ships only a README or a
+# ``licenses/`` folder stays production.
+_LIBRARY_SHELF_TOKENS = frozenset({"external", "externals", "extern", "contrib"})
+_LICENSE_FILE_RE = re.compile(r"^(?:licen[cs]e|copying|unlicense)(?:[-_.].*)?$")
+
+
+def _in_licensed_library(
+    normalized: str, name: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if repo_root is None or not name.lower().endswith(_deps_suffixes()):
+        return False
+    parts = normalized.split("/")
+    root = os.fspath(repo_root)
+    shelves = [i for i, d in enumerate(dirs) if d in _LIBRARY_SHELF_TOKENS]
+    return bool(shelves) and any(
+        _has_license_file(os.path.join(root, *parts[: j + 1]))
+        for j in range(shelves[-1] + 1, len(dirs))
+    )
+
+
+# Memoised per folder for the process, with ``_is_docs_site``'s ceiling.
+@lru_cache(maxsize=4096)
+def _has_license_file(folder: str) -> bool:
+    code = _code_suffixes()
+    return any(_LICENSE_FILE_RE.match(n) and not n.endswith(code) for n in _entry_names(folder)[0])
 
 
 # A copied library is recognisable by its header only in the directories a
@@ -706,7 +795,9 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # run the system (tooling below). Unlike ``support_paths`` these count only as
 # the first segment or under a docs root: ``src/pkg/examples/`` is as often
 # shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
+_EXAMPLE_TOKENS = (
+    EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
+) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -789,12 +880,15 @@ def _is_docs_site(folder: str, paired: bool) -> bool:
 def _is_docs_example(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    """A docs root or example folder as the first segment, a build tool's example
-    target, or a docs folder deeper beside a docs-site generator's config. A
+    """A docs root or example folder as the first segment, a compound samples
+    folder (``aeron-samples/``) or a test or sample apps folder at any depth, a build tool's example target, or
+    a docs folder deeper beside a docs-site generator's config. A
     nested ``app/docs/`` with no such config is the product's own docs route."""
-    if bool(
-        dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0]))
-    ) or _is_tool_example(normalized, dirs):
+    if (
+        bool(dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0])))
+        or _is_tool_example(normalized, dirs)
+        or any(is_compound_example_dir(d) or is_example_app_dir(d) for d in dirs)
+    ):
         return True
     if repo_root is None:
         return False
@@ -812,6 +906,63 @@ def _is_docs_example(
             and site(i + 1, d in _DOCS_SITE_NAMES)
         )
         for i, d in enumerate(dirs)
+    )
+
+
+# --------------------------------------------------------------------------
+# Data
+# --------------------------------------------------------------------------
+
+# A folder a repository keeps content in. Code inside one is material the
+# product reads by path (reference solutions, problem generators, inputs for a
+# sandbox), not modules it imports, when the folder is mostly data files and
+# its code spans several languages: an application does not import its own
+# modules in three languages out of one data folder, while a bank of solutions
+# per problem does. Ceiling: a bank in one language (``data/*/reference.py``
+# alone) stays production, since telling it from a data folder's own loader
+# module needs the import graph.
+_DATA_DIR_TOKENS = frozenset({"data", "datasets"})
+_DATA_MAX_CODE_SHARE = 0.2
+_DATA_MIN_LANGUAGES = 3
+
+
+def _is_content_bank_member(
+    normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
+) -> bool:
+    """Whether a data-named folder above the file is a content bank."""
+    if repo_root is None or _DATA_DIR_TOKENS.isdisjoint(dirs):
+        return False
+    parts = normalized.split("/")
+    root = os.fspath(repo_root)
+    return any(
+        d in _DATA_DIR_TOKENS and _is_content_bank(os.path.join(root, *parts[: i + 1]))
+        for i, d in enumerate(dirs)
+    )
+
+
+# Ceiling: memoised per folder for the process, like ``_is_docs_site``, so a
+# long-running process keeps a folder's first verdict until it restarts.
+# Upgrade path: key the verdict on the folder listing's mtimes.
+@lru_cache(maxsize=1024)
+def _is_content_bank(folder: str) -> bool:
+    """Whether *folder* (an absolute path) holds mostly data, and code in several languages."""
+    from .fs_walk import walk_repo
+    from .ingestion.models import EXTENSION_TO_LANGUAGE
+
+    code_suffixes = frozenset(_code_suffixes())
+    files = code = 0
+    languages: set[str] = set()
+    for _dir, _subdirs, names in walk_repo(folder):
+        for name in names:
+            files += 1
+            suffix = PurePosixPath(name).suffix.lower()
+            if suffix in code_suffixes:
+                code += 1
+                languages.add(EXTENSION_TO_LANGUAGE.get(suffix, suffix))
+    return (
+        code > 0
+        and code <= files * _DATA_MAX_CODE_SHARE
+        and len(languages) >= _DATA_MIN_LANGUAGES
     )
 
 
@@ -840,6 +991,9 @@ _TOOLING_DIR_TOKENS = frozenset(
 _TOOLING_ROOT_DIRS = frozenset(
     {"buildsrc", "build-logic", "build-conventions", "build-tools", "build-tools-internal"}
 )
+# A root ``cmake/`` holds CMake modules and the scripts they run; a nested one is
+# as often a parser or grammar for the language. Kept apart from the Gradle set.
+_CMAKE_ROOT_DIR = "cmake"
 # Schema migrations: a ``migrations/`` directory (above), or adjacent
 # directories where neither name does alone. Rails keeps them in
 # ``db/migrate``, Alembic in ``alembic/versions``; a bare ``versions/`` is too
@@ -854,7 +1008,18 @@ _MIGRATION_DIR = "migrations"
 # (``src/django_test_migrations/``).
 _MIGRATION_DB_DIR = "db"
 _MIGRATION_DB_SUBDIR_SUFFIX = "_migrations"
-_MIGRATION_DIR_PAIRS = frozenset({("db", "migrate"), ("alembic", "versions")})
+_MIGRATION_DIR_PAIRS = frozenset(
+    {("db", "migrate"), ("db", "migration"), ("alembic", "versions")}
+)
+# A singular ``migration/`` directory holds migrations when its entries are
+# numbered: TypeORM's ``src/migration/1700000000000-Init.ts``, a data
+# migration's ``migration/20240101_add_x/migration.ts``. A bare ``migration/``
+# is as often a product feature (an importer that migrates a user's data from
+# another service), so the numbered child is what decides. Flyway's
+# ``db/migration`` is a pair above.
+_MIGRATION_SINGULAR_DIR = "migration"
+# A sequence or timestamp of four or more digits, then a separator.
+_NUMBERED_ENTRY_RE = re.compile(r"^\d{4,}[-_.]")
 _TOOLING_ROOT_NAMES = frozenset({"fabfile.py"})
 # Benchmarks kept beside the code they measure (abseil's
 # ``mutex_benchmark.cc``), not in a benchmarks directory.
@@ -905,8 +1070,8 @@ def _is_generated_path(name: str, dirs: list[str]) -> bool:
 
 
 @lru_cache(maxsize=65536)
-def is_vendored_or_generated_path(path: str) -> bool:
-    """Whether the path alone marks code nobody here maintains by hand.
+def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | None = None) -> bool:
+    """Whether path rules or a library license in the checkout identify unmaintained code.
 
     For callers with no file content, such as the dead-code passes: a copied
     library or a generator's output is never this repository's dead code.
@@ -914,13 +1079,22 @@ def is_vendored_or_generated_path(path: str) -> bool:
     split = _split(path)
     if split is None:
         return False
-    _, name, dirs = split
-    return _is_generated_path(name, dirs) or _is_vendored_path(name.lower(), dirs)
+    normalized, name, dirs = split
+    return (
+        _is_generated_path(name, dirs)
+        or _is_vendored_path(name.lower(), dirs)
+        or _on_native_library_shelf(normalized, name.lower())
+        or _in_licensed_library(normalized, name, dirs, repo_root)
+    )
 
 
-def _is_migration_dir(dirs: list[str]) -> bool:
+def _is_migration(name: str, dirs: list[str]) -> bool:
     return (
         _MIGRATION_DIR in dirs
+        or any(
+            parent == _MIGRATION_SINGULAR_DIR and _NUMBERED_ENTRY_RE.match(child)
+            for parent, child in pairwise([*dirs, name])
+        )
         or any(pair in _MIGRATION_DIR_PAIRS for pair in pairwise(dirs))
         or any(
             parent == _MIGRATION_DB_DIR and child.endswith(_MIGRATION_DB_SUBDIR_SUFFIX)
@@ -933,7 +1107,7 @@ def is_migration_path(path: str) -> bool:
     """Whether *path* is a schema migration: generated once, append-only, and
     meant to stay self-contained, so no shared helper or split belongs in it."""
     split = _split(path)
-    return split is not None and _is_migration_dir(split[2])
+    return split is not None and _is_migration(split[1], split[2])
 
 
 # A ``scripts/`` folder inside a served static tree holds the browser scripts
@@ -948,6 +1122,18 @@ _SERVED_SCRIPTS_DIR = "scripts"
 _BENCHMARK_DIR = "benchmark"
 _TOOLS_DIR = "tools"
 _TOOLS_PARENT_DIRS = frozenset({"eng", "hack", "ci", "dev"})
+# PascalCase C++ and C# trees keep developer scripts in ``Tools/`` at any depth.
+# Only scripts count, since such a ``Tools/`` also holds shipped programs; a
+# nested lower-case ``tools/`` is as often a product's Python package.
+_PASCAL_TOOLS_DIR = "Tools"
+_DEV_SCRIPT_SUFFIXES = (".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl")
+# ``build/`` and ``devtools/`` inside a ``src/`` tree are modules of the product:
+# Next.js ships its build pipeline from ``packages/next/src/build``, React its
+# DevTools UI from ``react-devtools-shared/src/devtools``. Outside one (a root
+# ``build/`` of scripts, ``cmd/build``, ``tools/build``) they stay tooling.
+# Ceiling: path-only, so a source tree without a ``src/`` root (Go's ``pkg/``)
+# still reads its ``build/`` as tooling.
+_SOURCE_MODULE_TOKENS = frozenset({"build", "devtools"})
 
 
 def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
@@ -957,19 +1143,29 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
         return i == 0
     if d == _TOOLS_DIR:
         return i == 0 or dirs[i - 1] in _TOOLS_PARENT_DIRS
+    if d in _SOURCE_MODULE_TOKENS:
+        return _SOURCE_ROOT not in dirs[:i]
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
-def _is_tooling(name: str, dirs: list[str]) -> bool:
+def _is_tooling(normalized: str, name: str, dirs: list[str]) -> bool:
     return (
         any(_is_tooling_dir(i, d, dirs) for i, d in enumerate(dirs))
-        or bool(dirs and dirs[0] in _TOOLING_ROOT_DIRS)
-        or _is_migration_dir(dirs)
+        or _is_pascal_tools_script(normalized, name, dirs)
+        or bool(dirs and (dirs[0] in _TOOLING_ROOT_DIRS or dirs[0] == _CMAKE_ROOT_DIR))
+        or _is_migration(name, dirs)
         or (not dirs and name in _TOOLING_ROOT_NAMES)
         or bool(_TOOLING_NAME_RE.match(name.lower()))
         or _is_benchmark_file(name)
         or _is_dart_tool(name, dirs)
     )
+
+
+def _is_pascal_tools_script(normalized: str, name: str, dirs: list[str]) -> bool:
+    segments = normalized.split("/")[:-1]
+    if not name.lower().endswith(_DEV_SCRIPT_SUFFIXES) or _PASCAL_TOOLS_DIR not in segments:
+        return False
+    return _SERVED_DIRS.isdisjoint(dirs)
 
 
 def _is_dart_tool(name: str, dirs: list[str]) -> bool:
@@ -983,6 +1179,51 @@ def _is_benchmark_file(name: str) -> bool:
     return lowered.endswith(_code_suffixes()) and PurePosixPath(lowered).stem.endswith(
         _TOOLING_STEM_SUFFIXES
     )
+
+
+# Benchmark directories at any depth, for :func:`is_benchmark_path` (the tooling
+# rule above keeps a bare ``benchmark/`` to the root; a benchmark is a benchmark
+# wherever it sits).
+_BENCHMARK_DIRS = frozenset({"bench", "benches", "benchmark", "benchmarks"})
+# ``bench_*.py`` (pytest-benchmark, asv), ``*.bench.ts`` (Vitest bench, mitata).
+_BENCHMARK_NAME_RE = re.compile(r"^(?:bench_\w+\.py|[\w.-]+\.bench\.[cm]?[jt]sx?)$")
+# Go's testing package runs ``BenchmarkX``: the name goes on with anything but a
+# lower-case letter (``Benchmarking`` is a plain function).
+_GO_BENCHMARK_RE = re.compile(r"^Benchmark(?![a-z])\w*$")
+_PY_BENCHMARK_FUNC_RE = re.compile(r"^(?:bench|test)_\w*$")
+
+
+def is_benchmark_path(path: str) -> bool:
+    """Whether the code file at repo-relative *path* holds benchmarks by its path.
+
+    A benchmarks directory at any depth (``benches/`` is Cargo's), a
+    ``*_benchmark`` stem, ``bench_*.py`` or ``*.bench.ts``. Go benchmarks sit
+    in ordinary ``_test.go`` files: :func:`is_benchmark_function` finds those.
+    """
+    lowered = path.lower().replace("\\", "/")
+    *dirs, name = lowered.split("/")
+    if not name.endswith(_code_suffixes()):
+        return False
+    return (
+        not _BENCHMARK_DIRS.isdisjoint(dirs)
+        or _is_benchmark_file(name)
+        or bool(_BENCHMARK_NAME_RE.match(name))
+    )
+
+
+def is_benchmark_function(path: str, name: str) -> bool:
+    """Whether function *name* in *path* is a benchmark a runner collects.
+
+    Go: ``BenchmarkX`` in a ``_test.go`` file. Python: ``bench_*`` or
+    ``test_*`` in a benchmark file (:func:`is_benchmark_path`), as
+    pytest-benchmark collects them. Ceiling: other languages mark benchmarks
+    by file only.
+    """
+    if path.endswith("_test.go"):
+        return bool(_GO_BENCHMARK_RE.match(name))
+    if path.endswith(".py"):
+        return is_benchmark_path(path) and bool(_PY_BENCHMARK_FUNC_RE.match(name))
+    return False
 
 
 def code_origin(
@@ -1008,8 +1249,12 @@ def code_origin(
     taken for someone else's.
 
     *repo_root* lets a docs-named folder other than ``docs`` count as docs
-    when it holds a docs-site generator's config. ``None`` skips that check,
-    so such a folder stays production and only the path rules apply.
+    when it holds a docs-site generator's config, and a C or C++ library under
+    an ``external/``, ``extern/`` or ``contrib/`` shelf count as vendored when
+    it carries its own license file. ``None`` skips those checks, so such
+    files stay production and only the path rules apply. A capitalised
+    ``External/``, ``Externals/`` or ``Contrib/`` shelf needs no license: the
+    path alone makes its C and C++ files vendored.
     """
     split = _split(path)
     if split is None:
@@ -1019,7 +1264,12 @@ def code_origin(
 
     if _is_generated_path(name, dirs) or (header and _is_generated_content(name, dirs, header)):
         return "generated"
-    if _is_vendored_path(name.lower(), dirs) or _copied_library(name, dirs, header, project):
+    if (
+        _is_vendored_path(name.lower(), dirs)
+        or _on_native_library_shelf(normalized, name.lower())
+        or _copied_library(name, dirs, header, project)
+        or _in_licensed_library(normalized, name, dirs, repo_root)
+    ):
         return "vendored"
     return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
 
@@ -1042,6 +1292,7 @@ def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:
         or _is_bundler_output(header)
         or _from_grammar(name, header)
         or _from_llparse(name, header)
+        or _from_native_codegen(name, header)
     )
 
 
@@ -1083,7 +1334,7 @@ def _maintained_origin(
     header: str = "",
 ) -> CodeOrigin:
     """The origin of code this repository maintains: build, test, docs or
-    examples, tooling, or production, in that precedence."""
+    examples, tooling, data, or production, in that precedence."""
     if _is_build_name(name, dirs, as_origin=True):
         return "build"
     if (
@@ -1094,8 +1345,10 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(name, dirs):
+    if _is_tooling(normalized, name, dirs):
         return "tooling"
+    if _is_content_bank_member(normalized, dirs, repo_root):
+        return "data"
     return "production"
 
 
@@ -1112,8 +1365,8 @@ def path_origin(path: str) -> CodeOrigin:
 def owes_a_test(path: str, origin: str | None = None) -> bool:
     """Whether a missing test for *path* is a gap worth naming.
 
-    Only shipped code owes one. Generated, vendored, build, tooling and docs
-    example code, and a schema migration, read "no test" as noise: every
+    Only shipped code owes one. Generated, vendored, build, tooling, docs
+    example and data code, and a schema migration, read "no test" as noise: every
     surface that says a file is untested (``pr_blast.file_tests``, the health
     biomarkers, the inventory's "Untested" filter) asks this. *origin* is the
     stored ``code_origin`` when there is one; without it the path decides.

@@ -6,7 +6,7 @@ import { formatNumber } from "../lib/format";
 
 export interface CommitDistributionProps {
   stats: CommitStats | null;
-  /** A recency sample, not the risk-sorted feed — see the note below. */
+  /** A recency sample, not the feed, which can be sorted by size; see the note below. */
   recent: Commit[];
   /** Opening one commit. The host decides what that means. */
   onSelect?: ((sha: string) => void) | undefined;
@@ -55,8 +55,8 @@ export function CommitDistribution({ stats, recent, onSelect }: CommitDistributi
         </h3>
         <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
           The {formatNumber(recent.length)} most recent commits, on their own
-          recency sample rather than the feed above: that defaults to risk-sorted,
-          so reusing it would plot only the top tercile and call it the spread.
+          recency sample rather than the feed above: sorted by size, that would
+          plot only the top tercile and call it the spread.
           Big and scattered is what the model penalises.
           {onSelect ? " Click a dot to open it." : ""}
         </p>

@@ -231,7 +231,7 @@ class InheritanceMixin:
         while True:
             parents = [
                 p
-                for p in self._heritage_parents.get(node, ())
+                for p in self._followed_parents(node)
                 if _is_class(self._symbols_by_id.get(p))
             ]
             if len(parents) != 1 or parents[0] in seen:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..models import GlobImport
 from ..resolvers import ResolverContext, resolve_import
 
 
@@ -35,21 +36,17 @@ def resolve_import_targets(
         from ..resolvers.scala import resolve_scala_import_all
 
         return tuple(resolve_scala_import_all(imp.module_path, path, ctx))
-    if language in ("cpp", "c"):
-        # Fan-out across sibling TUs in the same CMake/Bazel target so a public
-        # header reached by one ``.cc`` is also marked imported by the other
-        # ``.cc`` files in the library — rescues every public-header symbol
-        # whose only declared import lives in one sibling without the
-        # workspace edge.
-        from ..resolvers.cpp import resolve_cpp_import_all
-
-        return tuple(resolve_cpp_import_all(imp.module_path, path, ctx))
     if language == "python":
         # ``from pkg import submodule`` must also edge into the submodule
         # file, not just ``pkg/__init__.py`` (#666).
         from ..resolvers.python import resolve_python_import_all
 
         return tuple(resolve_python_import_all(imp, path, ctx))
+    if isinstance(imp, GlobImport):
+        # Vite ``import.meta.glob``: one edge per file the patterns match.
+        from ..resolvers.typescript import resolve_ts_js_glob
+
+        return resolve_ts_js_glob(imp.glob_patterns, path, ctx)
     if language in ("typescript", "javascript"):
         # React Native: ``./Button`` also means ``Button.ios.tsx`` /
         # ``Button.android.tsx`` (Metro platform extensions). A repo with no

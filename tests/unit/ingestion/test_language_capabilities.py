@@ -213,6 +213,8 @@ _PARTIAL = {
     "sql",
     # source ./lib.sh + $SCRIPT_DIR / dirname idioms.
     "shell",
+    # use Foo::Bar by @INC-style suffix match; require "x.pl" by path.
+    "perl",
     # <script src>/<link href> as document-/root-relative asset paths. Partial
     # rather than full because template dialects (Django, Jinja, Go templates,
     # ERB, Handlebars) are invisible to an HTML grammar and yield nothing.
@@ -337,9 +339,9 @@ class TestDriftManifests:
     def test_code_suffixes_are_the_non_infra_code_derivation(self) -> None:
         assert REGISTRY.non_infra_code_extensions() == _CODE_SUFFIXES
         # The 32 once-missing extensions are protected now …
-        assert {".dart", ".hs", ".clj", ".erl", ".nim", ".m", ".luau"} <= _CODE_SUFFIXES
-        # … infra languages stay promotable, and the perl orphan is gone.
-        assert {".sh", ".bash", ".zsh", ".tf", ".hcl", ".pl"} & _CODE_SUFFIXES == set()
+        assert {".dart", ".hs", ".clj", ".erl", ".nim", ".m", ".luau", ".pl", ".pm"} <= _CODE_SUFFIXES
+        # … and infra languages stay promotable.
+        assert {".sh", ".bash", ".zsh", ".tf", ".hcl"} & _CODE_SUFFIXES == set()
 
     def test_non_code_languages_are_config_plus_infra_plus_aliases(self) -> None:
         assert (
@@ -369,8 +371,10 @@ class TestDriftManifests:
         # hard-coded frozenset (run.py/server.py extras were redundant with the
         # run/server stems). The traverser now flags on this *unioned* with
         # conventional_entry_stems(); that union is pinned in
-        # tests/unit/generation/test_entry_points.py. ``entry`` moved here from
-        # the ranking stems, so the union (the traverser's flag) is unchanged.
+        # tests/unit/generation/test_entry_points.py. ``entry`` is the JS and TS
+        # specs' own stem, so a language's set holds it only there.
         assert REGISTRY.entry_flag_stems() == frozenset(
             {"main", "index", "app", "run", "server", "start", "entry", "wsgi", "asgi"}
         )
+        assert "entry" in REGISTRY.entry_flag_stems("typescript")
+        assert "entry" not in REGISTRY.entry_flag_stems("rust")

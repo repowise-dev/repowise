@@ -204,17 +204,12 @@ def test_pascal_else_if_chain_is_flat_not_nested():
     assert fn.max_nesting == 1, f"expected flat chain (nesting 1), got {fn.max_nesting}"
 
 
-def test_pascal_no_class_metrics():
-    # Pascal method bodies live in a top-level ``defProc`` outside the
-    # ``declClass`` node (see languages.py's ``_PASCAL`` comment) -- class
-    # metrics are deliberately unmapped rather than emitting a misleading
-    # zero-method class, same posture as Go. Calls walk_file() directly
-    # (rather than through _walk_classes(), which skips on ``not
-    # fcx.classes`` -- exactly what this test asserts), so it needs its own
-    # best-effort guard rather than inheriting one from a helper.
+def test_pascal_class_owns_its_out_of_line_methods():
+    # The method body is a top-level ``defProc`` outside ``declClass``; it is
+    # paired with the class by the qualified name in its header.
     pytest.importorskip("tree_sitter_pascal", reason="run `uv sync --all-packages`")
     fcx = walk_file(
-        "unsupported.pas",
+        "sample.pas",
         "pascal",
         (
             b"unit U;\n interface\n type\n TFoo = class\n"
@@ -224,7 +219,7 @@ def test_pascal_no_class_metrics():
             b" end.\n"
         ),
     )
-    assert fcx.classes == []
+    assert [(c.name, c.method_count) for c in fcx.classes] == [("TFoo", 1)]
     assert _find(fcx.functions, "Bar") is not None
 
 
@@ -1503,6 +1498,37 @@ def test_nested_preproc_blocks_take_the_largest_arm(language):
     assert fn is not None
     assert fn.ccn == 4
     assert fn.cognitive == 3
+
+
+_PREPROC_ELSE_ARM = b"""int parse(const char* arg, int n) {
+  int out = 0;
+  for (int i = 0; i < n; ++i) {
+    if (arg[i] == 'a')
+      out = 1;
+#ifdef EXTRA
+    else if (arg[i] == 'b')
+      out = 2;
+#endif
+    else if (arg[i] == 'c')
+      out = 3;
+    else
+      out = 4;
+  }
+  if (out > 2)
+    return out;
+  return 0;
+}
+"""
+
+
+def test_preproc_arm_inside_an_else_if_chain_keeps_the_rest_of_the_function():
+    """An ``#ifdef`` around one ``else if`` arm used to break the chain, and with
+    it every branch after the group: the for, the c arm and the last if."""
+    _require_language("cpp")
+    fn = _find(walk_file("p.cpp", "cpp", _PREPROC_ELSE_ARM).functions, "parse")
+    assert fn is not None
+    assert (fn.start_line, fn.end_line) == (1, 18)
+    assert fn.ccn == 6
 
 
 # ---------------------------------------------------------------------------

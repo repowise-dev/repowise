@@ -22,6 +22,7 @@ import structlog
 
 from ..cohesion import cannot_close_cycle
 from ..models import NON_CODE_EDGE_TYPES, SYMBOL_USE_EDGE_TYPES
+from ..symbol_identity import file_of_symbol
 from ..symbol_use import SymbolUse, symbol_use_counts
 
 log = structlog.get_logger(__name__)
@@ -44,6 +45,19 @@ _CHURN_BUDGET_FRACTION = 0.002
 # 2 s at 4e6 and 45 s at 3.2e7, so mid graphs under the parallel threshold
 # were paying tens of seconds for every added call edge.
 _CHURN_BUDGET_MIN_COST = 1e6
+
+# The caches :meth:`MetricsMixin.compute_metrics_parallel` primes, which
+# :meth:`MetricsMixin.metric_memo` carries to the next run.
+_MEMO_CACHES = (
+    "_pagerank_cache",
+    "_betweenness_cache",
+    "_symbol_pagerank_cache",
+    "_symbol_betweenness_cache",
+    "_community_cache",
+    "_symbol_community_cache",
+    "_community_info_cache",
+    "_execution_flow_cache",
+)
 
 
 def is_test_to_test_edge(g: nx.DiGraph, u: str, v: str) -> bool:
@@ -487,6 +501,7 @@ class MetricsMixin:
         except Exception as exc:
             log.warning("symbol_community_detection_failed", error=str(exc))
             self._symbol_community_cache = {}
+            self._metric_failed = True
         return self._symbol_community_cache
 
     def _community_key(self, kind: str, build: Callable[[], Any]) -> Any | None:
@@ -716,7 +731,12 @@ class MetricsMixin:
     # ------------------------------------------------------------------
 
     def execution_flows(self, config: Any | None = None) -> Any:
-        """Trace execution flows from entry-point symbols (cached when ``config`` is None)."""
+        """Trace execution flows from entry-point symbols (cached when ``config`` is None).
+
+        With the disk cache attached, a default trace is reused across runs on an
+        exact ``execution_flow_signature`` match, except on a build with
+        ``fresh_communities`` set, which traces afresh and replaces it.
+        """
         from repowise.core.analysis.execution_flows import (
             ExecutionFlowReport,
             trace_execution_flows,
@@ -735,22 +755,99 @@ class MetricsMixin:
 
         for node_id in self._graph.nodes():
             if node_id not in merged_cd and "::" in node_id:
-                file_path = node_id.split("::")[0]
+                file_path = file_of_symbol(node_id)
                 if file_path in file_cd:
                     merged_cd[node_id] = file_cd[file_path]
+
+        signature = self._flow_signature(merged_cd) if config is None else None
+        stored = self._reusable_flows(signature)
+        if stored is not None:
+            self._execution_flow_cache = stored
+            return stored
 
         try:
             report = trace_execution_flows(self._graph, merged_cd, config)
         except Exception as exc:
             log.warning("execution_flow_tracing_failed", error=str(exc))
+            if config is None:
+                self._metric_failed = True
             report = ExecutionFlowReport(
                 total_entry_points_scored=0,
                 total_flows=0,
                 flows=[],
             )
+            signature = None
         if config is None:
             self._execution_flow_cache = report
+            if signature is not None:
+                self._store_flows(signature, report)
         return report
+
+    def _flow_signature(self, community_map: dict[str, int]) -> str | None:
+        """The disk cache key of a default trace, or ``None`` without a cache or on failure."""
+        if getattr(self, "_centrality_cache", None) is None:
+            return None
+        from repowise.core.analysis.execution_flows import execution_flow_signature
+
+        try:
+            return execution_flow_signature(self._graph, community_map)
+        except Exception as exc:
+            log.debug("execution_flow_signature_failed", error=str(exc))
+            return None
+
+    def _reusable_flows(self, signature: str | None) -> Any | None:
+        """The report stored for *signature*, unless this build asked for fresh analysis."""
+        if signature is None or self.fresh_communities:
+            return None
+        try:
+            report = self._centrality_cache.lookup_flows(signature=signature)
+        except Exception as exc:
+            log.debug("execution_flow_cache_lookup_failed", error=str(exc))
+            return None
+        if report is not None:
+            log.info("execution_flows_reused_from_cache")
+        return report
+
+    def _store_flows(self, signature: str, report: Any) -> None:
+        """Persist a default trace; best-effort like every cache write."""
+        try:
+            self._centrality_cache.put_flows(signature=signature, report=report)
+        except Exception as exc:
+            log.debug("execution_flow_cache_store_failed", error=str(exc))
+
+    def metric_memo(self) -> dict[str, Any] | None:
+        """Every primed global metric as one picklable record, or ``None``.
+
+        ``None`` while any kernel is unprimed or fell back after a failure: a
+        memo is replayed as the answer for an unchanged graph, so a failure
+        must be retried, not kept.
+        """
+        values = {name: getattr(self, name) for name in _MEMO_CACHES}
+        if (
+            any(value is None for value in values.values())
+            or self._community_algo == "failed"
+            or getattr(self, "_metric_failed", False)
+        ):
+            return None
+        return {
+            **values,
+            "_community_algo": self._community_algo,
+            "_betweenness_scoring": dict(self._betweenness_scoring),
+        }
+
+    def restore_metric_memo(self, memo: Any) -> bool:
+        """Prime every metric cache from a :meth:`metric_memo` record; whether it applied.
+
+        The caller vouches that the graph is the one the memo was computed on.
+        """
+        if not isinstance(memo, dict) or any(memo.get(name) is None for name in _MEMO_CACHES):
+            return False
+        for name in _MEMO_CACHES:
+            setattr(self, name, memo[name])
+        self._community_algo = memo.get("_community_algo") or ""
+        self._metric_failed = False
+        self._betweenness_scoring = dict(memo.get("_betweenness_scoring") or {})
+        return True
 
     async def compute_metrics_parallel(self) -> None:
         """Eagerly populate all metric caches with fan-out parallelism.
