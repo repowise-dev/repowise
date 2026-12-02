@@ -316,6 +316,15 @@ def test_many_coverage_reports_are_counted_and_ingested_in_full() -> None:
     assert len(step.details) == NAMED_FILES
 
 
+def test_sync_hook_shadowed_surfaces_explanation() -> None:
+    reason = "post-commit hook is in .git/hooks but core.hooksPath is .githooks; run 'repowise hook install'"
+    facts = replace(FRESH, sync_hook_shadowed=reason)
+    fired = _fired(facts)
+    sync = fired["sync_hook_missing"]
+    assert ("hook status", reason) in [(w.label, w.value) for w in sync.why]
+    assert sync.impact == "A hook was installed in .git/hooks, but it is not the one git runs."
+
+
 # -- the one onboarding step ----------------------------------------------------
 
 

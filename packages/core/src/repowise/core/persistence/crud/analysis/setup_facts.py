@@ -148,7 +148,7 @@ def _local_facts(root: Path, known: dict[str, Any]) -> tuple[dict[str, Any], dic
 
 def _sync(root: Path) -> dict[str, Any]:
     from repowise.core.git_head import read_head_commit
-    from repowise.core.git_hooks import sync_hook_installed
+    from repowise.core.git_hooks import shadowed_sync_hook_reason, sync_hook_installed
     from repowise.core.workspace.update.state import count_commits_between, read_state_commit
 
     installed = sync_hook_installed(root)
@@ -156,7 +156,8 @@ def _sync(root: Path) -> dict[str, Any]:
     behind = None
     if synced and head:
         behind = 0 if synced == head else count_commits_between(root, synced, head)
-    return {"sync_hook": installed, "unsynced_commits": behind}
+    shadowed = shadowed_sync_hook_reason(root)
+    return {"sync_hook": installed, "unsynced_commits": behind, "sync_hook_shadowed": shadowed}
 
 
 def _sources(root: Path) -> dict[str, Any]:

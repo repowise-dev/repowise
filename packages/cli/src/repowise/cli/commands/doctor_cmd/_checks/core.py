@@ -81,6 +81,8 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
             warn=True,
             fix="repowise hook install",
         )
+    if state.startswith("not installed ("):
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     # "not a git repository" is already the git row's fail; "unreadable" is not.
     return _check(name, True, state, check_id=check_id, warn=state == "unreadable")
 
@@ -109,9 +111,7 @@ def _attribution_notes_check(repo_path: _DoctorPath) -> DoctorCheck | None:
             name, True, "no origin remote, so notes stay on this machine", check_id=check_id
         )
     push = (
-        "push refspec set"
-        if status["push"]
-        else f"share them with 'git push origin {NOTES_REF}'"
+        "push refspec set" if status["push"] else f"share them with 'git push origin {NOTES_REF}'"
     )
     commands = []
     if not status["fetch"]:

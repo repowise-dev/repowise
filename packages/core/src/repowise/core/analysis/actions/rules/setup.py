@@ -85,14 +85,24 @@ def sync_hook_missing(facts: SetupFacts) -> RuleOutcome:
     if facts.sync_hook:
         return RuleOutcome(rule, "evaluated", "The post-commit hook keeps the index in sync.")
     behind = facts.unsynced_commits
-    why = (WhyFact("commits since last sync", f"{behind:,}"),) if behind is not None else ()
+    why_list: list[WhyFact] = []
+    if facts.sync_hook_shadowed:
+        why_list.append(WhyFact("hook status", facts.sync_hook_shadowed))
+    if behind is not None:
+        why_list.append(WhyFact("commits since last sync", f"{behind:,}"))
+    why = tuple(why_list)
+    impact = (
+        "A hook was installed in .git/hooks, but it is not the one git runs."
+        if facts.sync_hook_shadowed
+        else (
+            "The index updates only when you run `repowise update`. The hook "
+            "updates it after each commit."
+        )
+    )
     return _step(
         rule,
         title="Keep the index in sync on commit",
-        impact=(
-            "The index updates only when you run `repowise update`. The hook "
-            "updates it after each commit."
-        ),
+        impact=impact,
         why=why,
         surface="setup",
         done_when="The post-commit hook is installed.",
