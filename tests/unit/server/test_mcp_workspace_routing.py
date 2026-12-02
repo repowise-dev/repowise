@@ -571,3 +571,33 @@ async def test_scoped_token_settles_deleted_changed_file_to_visible_repo(located
         assert "outside" in (unsettled[0].refusal or "")
     finally:
         auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_cannot_tell_a_denied_repo_from_a_missing_one(located_ws, tmp_path):
+    """An out-of-scope alias or checkout is refused exactly like one that does not exist."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+
+    root = located_ws.workspace_root
+    in_denied = str(root / "web-client" / "src" / "only_fe.py")
+    nowhere = str(tmp_path / "elsewhere" / "x.py")
+    p = Principal("token:ci", "token", frozenset({"backend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        denied, unknown, denied_abs, unrooted = await route_targets(
+            ["frontend:src/probe.py", "nope:src/probe.py", in_denied, nowhere]
+        )
+        assert (
+            denied.card()
+            == unknown.card()
+            == {"error": "Repository is outside this credential's scope."}
+        )
+        assert denied_abs.card() == unrooted.card() == denied.card()
+        assert unknown.repo is None and unrooted.repo is None
+    finally:
+        auth.current_principal.reset(reset)
+
+    # Unscoped, an unknown prefix and an unrooted path stay ordinary misses.
+    unknown, unrooted = await route_targets(["nope:src/probe.py", nowhere])
+    assert unknown.missed and unknown.denial is None
+    assert unrooted.missed and unrooted.denial is None

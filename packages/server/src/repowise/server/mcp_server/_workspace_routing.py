@@ -229,22 +229,30 @@ _MISS_HINT = (
 )
 
 
+def _prefix_head(target: str) -> str | None:
+    """The ``<alias>:`` head *target* is written with, or None when it has none."""
+    head, sep, rest = _LINE_SUFFIX_RE.sub("", target).partition(":")
+    head = head.strip()
+    if not head or not sep or not rest:
+        return None
+    # Symbol references and target kinds are not repository prefixes.
+    if rest.startswith(":") or head.casefold() in _TARGET_KINDS:
+        return None
+    # A path separator or Windows drive identifies a filesystem path.
+    if "/" in head or "\\" in head:
+        return None
+    if Path(target).is_absolute() or PureWindowsPath(target).drive:
+        return None
+    return head
+
+
 def _miss_hint(target: str) -> str:
     """Name an unknown repo prefix; keep the search hint for ordinary misses."""
     registry = _state._registry
     if registry is None:
         return _MISS_HINT
-    head, sep, rest = _LINE_SUFFIX_RE.sub("", target).partition(":")
-    head = head.strip()
-    if not head or not sep or not rest:
-        return _MISS_HINT
-    # Symbol references and target kinds are not repository prefixes.
-    if rest.startswith(":") or head.casefold() in _TARGET_KINDS:
-        return _MISS_HINT
-    # A path separator or Windows drive identifies a filesystem path.
-    if "/" in head or "\\" in head:
-        return _MISS_HINT
-    if Path(target).is_absolute() or PureWindowsPath(target).drive:
+    head = _prefix_head(target)
+    if head is None:
         return _MISS_HINT
     aliases = registry.get_all_aliases()
     allowed = _allowed_aliases()
@@ -389,6 +397,10 @@ def _route_one(
         if allowed is not None and alias not in allowed:
             return Route(target, local, None, denial=_DENIED_REPO_MSG)
         return Route(target, local, alias, routed=True)
+    if allowed is not None and _prefix_head(target) is not None:
+        # An unknown prefix is refused like an out-of-scope alias, so a scoped
+        # caller cannot tell which aliases exist by the answer.
+        return Route(target, target, None, denial=_DENIED_REPO_MSG)
     file_part = _LINE_SUFFIX_RE.sub("", target.split("::", 1)[0])
     if not file_part or file_part.startswith("repowise#"):
         return Route(target, target, default)
@@ -499,6 +511,10 @@ def _route_absolute(
             return Route(target, target, default)
         local = path.relative_to(root).as_posix() + target[len(file_part) :]
         return Route(target, local, alias, routed=True)
+    if allowed is not None:
+        # Refused like a path in an out-of-scope checkout, so a scoped caller
+        # cannot tell where the other checkouts are by the answer.
+        return Route(target, target, None, denial=_DENIED_REPO_MSG)
     return Route(target, target, default, missed=True)
 
 
