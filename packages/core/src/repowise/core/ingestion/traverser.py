@@ -38,6 +38,7 @@ from ..entry_candidacy import (
     APPLICATION_MAIN_LANGUAGES,
     boots_application,
     conventional_entry_stems,
+    declares_java_main,
     not_an_execution_start,
 )
 from ..fs_walk import INDEX_BLOCKED_DIRS
@@ -266,7 +267,8 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".o",
         ".a",
         ".wasm",
-        # Unity non-code assets, skipped before binary sniffing.
+        # Engine and content-tool assets, skipped before binary sniffing.
+        # Unity's are YAML text the sniff would keep.
         ".meta",
         ".prefab",
         ".unity",
@@ -274,6 +276,27 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".mat",
         ".anim",
         ".controller",
+        # Unreal packages, cooked containers and bulk data.
+        ".uasset",
+        ".umap",
+        ".upk",
+        ".udk",
+        ".ubulk",
+        ".uexp",
+        ".utoc",
+        ".ucas",
+        ".pak",
+        # Binary art, audio and video sources and middleware banks.
+        ".blend",
+        ".psd",
+        ".tga",
+        ".dds",
+        ".ktx",
+        ".wav",
+        ".bank",
+        ".bnk",
+        ".wem",
+        ".bk2",
     }
 )
 
@@ -307,11 +330,16 @@ _GENERATED_SUFFIXES: tuple[str, ...] = tuple(_LANG_REGISTRY.generated_suffixes()
 # attribution but not a monorepo package, which reads a manifest by its name.
 _MANIFEST_FILES: frozenset[str] = _LANG_REGISTRY.package_manifest_filenames()
 
+
 # Entry-point evidence from the registry: exact filenames, "*"-prefixed
 # filename suffixes, and the union of the flag stems with the ranking stems.
 # ``index`` counts as evidence here though the ranker treats it as glue;
-# ``not_an_execution_start`` drops the deep ones.
-_ENTRY_POINT_STEMS: frozenset[str] = _LANG_REGISTRY.entry_flag_stems() | conventional_entry_stems()
+# ``not_an_execution_start`` drops the deep ones. A language's own flag stems
+# count for that language only (``entry`` for JS and TS bundlers).
+@functools.cache
+def _entry_point_stems(language: str) -> frozenset[str]:
+    return _LANG_REGISTRY.entry_flag_stems(language) | conventional_entry_stems()
+
 
 _ENTRY_POINT_NAMES: frozenset[str] = frozenset(
     p for p in _LANG_REGISTRY.entry_point_names() if not p.startswith("*")
@@ -972,9 +1000,12 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
+        boots, java_main = _jvm_starts(abs_path, language)
         # A test-scoped ``@SpringBootApplication`` boots a test context, not the system.
-        app_main = not is_test and _boots_application(abs_path, language)
-        entry = _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main
+        app_main = not is_test and boots
+        entry = (
+            _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main or java_main
+        )
         return FileInfo(
             path=rel_str,
             abs_path=str(abs_path),
@@ -1291,6 +1322,31 @@ def _cpp_inc_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     return "cpp" if _CPP_INC_SIGNAL_RE.search(_inc_declarations(head)) else None
 
 
+# An XML declaration, a doctype or a ``<TS`` root element opening the file.
+# No TypeScript file starts with one: a ``/// <reference>`` directive opens
+# with a comment, and a generic never opens a file.
+_QT_LINGUIST_HEAD_RE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:<\?xml|<!DOCTYPE|<TS[\s>])")
+
+# Enough for the declaration, the doctype and the root element.
+_TS_SNIFF_BYTES = 512
+
+
+def _typescript_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``typescript``, or ``None`` for a ``.ts`` file that is a Qt Linguist translation.
+
+    Qt keeps its translations in ``.ts`` files: XML with a ``<TS>`` root.
+    Parsed as TypeScript, each one is a source file nothing imports, and so
+    reads as unreachable code. It stays unindexed like any other XML file.
+    Only the first few hundred bytes of a ``.ts`` file are read.
+    """
+    if abs_path.suffix.lower() != ".ts":
+        return "typescript"
+    head = _head(abs_path, source, _TS_SNIFF_BYTES)
+    if head is not None and _QT_LINGUIST_HEAD_RE.match(head):
+        return None
+    return "typescript"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1308,6 +1364,21 @@ def _dclgen_language(abs_path: Path, source: bytes | None = None) -> LanguageTag
     return "cobol" if head is not None and is_cobol_dclgen(head) else None
 
 
+# tcltest's suite files are ``*.test``, an extension other test tools share
+# (LLVM lit), so a file is Tcl only when it loads tcltest.
+_TCLTEST_REQUIRE = re.compile(
+    rb'\bpackage[ \t]+require[ \t]+(?:-exact[ \t]+)?(?:tcltest|"tcltest"|\{tcltest\})(?=[\s;]|$)'
+)
+
+
+def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``tcl`` for a ``.test`` file written for tcltest, else ``None``."""
+    if abs_path.suffix.lower() != ".test":
+        return None
+    head = _head(abs_path, source, 8192)
+    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
+
+
 def _content_language(
     abs_path: Path, language: LanguageTag | None, source: bytes | None = None
 ) -> LanguageTag | None:
@@ -1320,7 +1391,9 @@ def _content_language(
         if abs_path.suffix.lower() == ".inc":
             return _cpp_inc_language(abs_path, source)
         return _objc_header_language(abs_path, source) or language
-    return language or _dclgen_language(abs_path, source)
+    if language == "typescript":
+        return _typescript_language(abs_path, source)
+    return language or _dclgen_language(abs_path, source) or _tcltest_language(abs_path, source)
 
 
 def _detect_language(abs_path: Path, source: bytes | None = None) -> LanguageTag:
@@ -1487,9 +1560,8 @@ def _is_api_contract(abs_path: Path, language: LanguageTag) -> bool:
         return False
 
 
-def _stem_is_entry_point(abs_path: Path) -> bool:
-    stem = abs_path.stem.lower()
-    return stem in _ENTRY_POINT_STEMS
+def _stem_is_entry_point(abs_path: Path, language: str) -> bool:
+    return abs_path.stem.lower() in _entry_point_stems(language)
 
 
 def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
@@ -1505,7 +1577,7 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
     named_entry = (
         filename in _ENTRY_POINT_NAMES
         or filename.endswith(_ENTRY_POINT_NAME_SUFFIXES)
-        or _stem_is_entry_point(abs_path)
+        or _stem_is_entry_point(abs_path, language)
     )
     return named_entry and not not_an_execution_start(rel_str, language)
 
@@ -1515,12 +1587,16 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
 _APPLICATION_MAIN_SNIFF_BYTES = 16384
 
 
-def _boots_application(abs_path: Path, language: str) -> bool:
-    """Whether the file starts a framework application (:func:`boots_application`)."""
+def _jvm_starts(abs_path: Path, language: str) -> tuple[bool, bool]:
+    """Whether the file starts a framework application (:func:`boots_application`),
+    and whether it declares a Java ``main`` (:func:`declares_java_main`)."""
     if language not in APPLICATION_MAIN_LANGUAGES:
-        return False
+        return False, False
     head = _head(abs_path, None, _APPLICATION_MAIN_SNIFF_BYTES)
-    return head is not None and boots_application(language, head.decode("utf-8", errors="ignore"))
+    if head is None:
+        return False, False
+    text = head.decode("utf-8", errors="ignore")
+    return boots_application(language, text), declares_java_main(language, text)
 
 
 class ConsoleScriptTables(NamedTuple):

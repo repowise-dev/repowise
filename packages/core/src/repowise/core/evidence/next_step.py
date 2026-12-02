@@ -28,18 +28,41 @@ Silence is the default. No step when:
 - the dominant time is a regular expression run by a function whose job is
   matching its input (a lexer, tokenizer, parser or router, by its name or its
   file's): the regex is the work;
-- the row is a module body's import time (``<path>::<module>``): whether the
-  run needed what the file imports is not in the row (ceiling; upgrade path:
-  mark a library the run imported but never called, then say "import it
-  inside the function that uses it");
+- the row is a module body's import time (``<path>::<module>``), unless its
+  heaviest item is a library the run loaded and never ran (``"called": false``,
+  ``profile_convert``) holding :data:`IMPORT_LEADS` of the import, and the
+  repo calls that package only from inside functions, in the files that import
+  it (a :func:`package_calls` fact): then the step is to import it inside those
+  functions. A package the repo calls at import time (``log =
+  structlog.get_logger()``, a decorator, a class body, a default value), reads
+  outside a function (:func:`reads_at_import`), calls through a function
+  import-time code runs, or imports in a file that never calls it is needed at
+  startup by construction, and one with no proven call site may be read some
+  other way, so they stay silent (the host proves these, ``read_at_import``).
+  So do the standard library and the program's entry script, whose items
+  carry no ``called``;
 - the time sits under ``runtime.cgocall`` and no database call above it says
   what the C code is: a Go profile taken on Windows samples threads inside cgo
   while they wait, so that time is unknown, never a cost claim.
 
+A value built as an eager ``setdefault`` default (``d.setdefault(k, Tracker())``
+builds a Tracker on every call, even on a hit) is named only when the build
+holds :data:`DOMINANT` of the time: the function's own callee, or, on the
+constructor's own row, a driver holding that much of its time
+(:func:`eager_default_fact`, read on the walk; Python only).
+
 A database call says "batch" only when a static loop sits on the driver chain:
 an ``io_in_loop`` finding whose loop calls the function, or calls a driver
-that holds most of its time. A static finding on the function itself becomes
-the "why" only when its boundary agrees with the dominant callee family.
+that holds most of its time. A Django read says "per row (N+1)" when a
+``lazy_load_in_loop`` finding types a loop of the function itself over model
+rows (a queryset, never ``get``, ``first`` or a one-row slice) and the measured
+database time agrees with its access kind: a forward foreign key or one-to-one
+read (``ForwardManyToOneDescriptor.__get__``) for ``select_related``, a related
+manager frame for ``prefetch_related``; the step names the
+finding's eager load. Those descriptor and manager frames count as database
+only then, so a lone ``obj.fk`` read stays silent. A static finding on the
+function itself becomes the "why" only when its boundary agrees with the
+dominant callee family.
 
 Ceiling: one leaf per callee (``profile_convert`` keeps the heaviest), so a
 template engine whose leaves split between file reads and path checks is read
@@ -48,6 +71,8 @@ by whichever leads. Upgrade path: keep the top leaves per callee.
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -61,7 +86,9 @@ from repowise.core.analysis.health.perf.dialects.python_lexicon import (
 from repowise.core.analysis.health.perf.loop_lexicon import words
 from repowise.core.frame_resolver import parse_jvm_frame
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
+from repowise.core.ingestion.languages.python_modules import STDLIB_NAMES
 from repowise.core.ingestion.symbol_identity import base_symbol_id, file_of_symbol
+from repowise.core.pyparse import parse_python
 
 from .format_v1 import is_import_row
 
@@ -73,6 +100,20 @@ DOMINANT = 0.5
 LEAF_LEADS = 0.5
 #: A second family worth naming beside the dominant one (a walk beside its stats).
 ALSO = 0.1
+#: The rule, and the fact kind, of a value built as an eager ``setdefault`` default.
+EAGER_DEFAULT = "eager_default"
+_CONSTRUCTORS = frozenset({"__init__", "__new__"})
+
+#: Share of an import row's time one never-run library must hold to be named: an
+#: import spreads its time over many packages, and the step moves one of them.
+IMPORT_LEADS = 0.25
+#: The :func:`next_step` *findings* kind of a :func:`package_calls` fact.
+PACKAGE_CALLS = "package_calls"
+#: Caller kinds that run only when called; any other caller (a module-level
+#: assignment, a class body, the module itself) runs at import time.
+CALLED_KINDS = frozenset({"function", "method"})
+#: Functions a step names before it counts them instead.
+_NAMED_CALLERS = 3
 
 # --- the lexicon: last name segments, per family -----------------------------
 
@@ -414,6 +455,15 @@ _PY_DB_VERBS = PY_DB_UNAMBIGUOUS | PY_DB_NEEDS_EVIDENCE | {"all", "first", "one"
 # row says which (ceiling; upgrade path: read them once the static loop analysis
 # sees Django ORM calls and the statement kind).
 _DJANGO_EVALUATE = frozenset({"__iter__", "__len__", "__bool__", "iterator"})
+# Django's lazy related reads as py-spy names them: a forward foreign key or
+# one-to-one (``ForwardOneToOneDescriptor`` inherits this ``__get__``), the
+# reverse one-to-one, and the managers built per relation (``<locals>``).
+_DJANGO_RELATED_OBJECT = frozenset(
+    {"ForwardManyToOneDescriptor.__get__", "ReverseOneToOneDescriptor.__get__"}
+)
+_DJANGO_RELATED_MANAGERS = frozenset({"RelatedManager", "ManyRelatedManager"})
+# The biomarker of a lazy relation read once per row of a loop over model rows.
+_LAZY_LOAD = "lazy_load_in_loop"
 _JS_DB_READS = frozenset(
     {
         "findOne",
@@ -452,6 +502,11 @@ _AGREES = {
     "subprocess": frozenset({"subprocess"}),
     "db": frozenset({"db_read", "db_write_loop"}),
 }
+
+#: Languages whose rows join but have no lexicon yet: the bare callee names the
+#: rules match (``write``, ``read``, ``end``) mean other things in C and C++, so
+#: their rows stay silent until a measured corpus says which rules hold.
+_NO_LEXICON = frozenset({"c", "cpp"})
 
 _SILENT = frozenset(
     {
@@ -531,6 +586,165 @@ def static_finding(
         "owner": details.get("role_owner"),
         "path": list(details.get("path") or ()),
         "sink": details.get("sink_call"),
+        "relationship": details.get("relationship"),
+        "eager_load": details.get("eager_load"),
+        "orm": details.get("orm"),
+    }
+
+
+def eager_default_fact(symbol_id: str, eager_defaults_json: str | None) -> dict[str, Any] | None:
+    """A function's stored eager defaults (``function_facts.eager_defaults_json``)
+    in the shape :func:`next_step` reads beside the static findings; ``None``
+    when there are none or the value does not parse."""
+    try:
+        raw = json.loads(eager_defaults_json or "[]")
+    except ValueError:
+        return None
+    builds = [
+        (b[0], b[1])
+        for b in (raw if isinstance(raw, list) else ())
+        if isinstance(b, list) and len(b) == 2 and isinstance(b[0], str) and isinstance(b[1], int)
+    ]
+    if not builds:
+        return None
+    return {
+        "kind": EAGER_DEFAULT,
+        "symbol": symbol_id,
+        "file_path": file_of_symbol(symbol_id),
+        "function": symbol_id.rsplit("::", 1)[-1],
+        "builds": builds,
+    }
+
+
+def never_called(inside: Iterable[Any] | None) -> list[str]:
+    """The libraries an import row's *inside* says the run loaded and never ran.
+
+    Never the standard library, whatever the row says: a C accelerator or a
+    second spelling of the module can hide its use (``profile_convert`` never
+    marks one, and a hand-written v1 document is held to the same rule).
+    """
+    return [
+        str(item["name"])
+        for item in _items(inside)
+        if item.get("kind") == "library"
+        and item.get("called") is False
+        and item.get("name")
+        and str(item["name"]) not in STDLIB_NAMES
+    ]
+
+
+def reads_at_import(source: str, package: str) -> bool:
+    """Whether a Python module's import-time code reads a name it imported from *package*.
+
+    Import time is everything outside function bodies: the top level, class
+    bodies, decorators and default values (annotations too, unless the module
+    defers them). ``Client = dep.Client``, a bare ``@dep.decorate`` and a name
+    ``__all__`` re-exports all read it; a star import or a source that does not
+    parse reads as yes, since what it binds is unknown.
+    """
+    try:
+        tree = parse_python(source)
+    except (SyntaxError, ValueError):
+        return True
+    lazy = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(a.name == "annotations" for a in node.names)
+        for node in tree.body
+    )
+    bound: set[str] = set()
+    loads: set[str] = set()
+    exported: set[str] = set()
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        pending.extend(_evaluated_now(node, lazy))
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = _binds(node, package)
+            if names is None:
+                return True
+            bound |= names
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            loads.add(node.id)
+        else:
+            exported |= _all_names(node)
+    return bool(bound & (loads | exported))
+
+
+def _evaluated_now(node: ast.AST, lazy_annotations: bool) -> list[ast.AST]:
+    """The child nodes that run when *node* runs: a function's body runs when
+    called, while its defaults, decorators and (unless deferred) annotations
+    run when it is defined."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return list(ast.iter_child_nodes(node))
+    args = node.args
+    now: list[ast.AST] = [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+    if isinstance(node, ast.Lambda):
+        return now
+    now += node.decorator_list
+    if not lazy_annotations:
+        every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        now += [a.annotation for a in every if a is not None and a.annotation is not None]
+        now += [node.returns] if node.returns is not None else []
+    return now
+
+
+def _binds(node: ast.Import | ast.ImportFrom, package: str) -> set[str] | None:
+    """The names an import binds to *package*; None for a star import of it."""
+    if isinstance(node, ast.Import):
+        return {a.asname or package for a in node.names if a.name.split(".")[0] == package}
+    if node.level or (node.module or "").split(".")[0] != package:
+        return set()
+    names = {a.asname or a.name for a in node.names}
+    return None if "*" in names else names
+
+
+def _all_names(node: ast.AST) -> set[str]:
+    """The strings an ``__all__`` assignment lists, else nothing."""
+    if not isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or node.value is None:
+        return set()
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if not any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+        return set()
+    return {
+        c.value
+        for c in ast.walk(node.value)
+        if isinstance(c, ast.Constant) and isinstance(c.value, str)
+    }
+
+
+def package_calls(
+    package: str,
+    callers: Iterable[tuple[str, str | None]],
+    importers: Iterable[str] = (),
+    *,
+    read_at_import: bool = False,
+) -> dict[str, Any]:
+    """A package's production call sites as :func:`next_step` reads them.
+
+    *callers* are ``(caller symbol id, its symbol kind)`` per call site the
+    index proved (``external_call_sites``); a kind outside function and method
+    (a module-level assignment, a class body, ``None`` for the module itself or
+    a call in a function's signature, such as a default value) runs the call at
+    import time. *importers* are the production files that import the package
+    at their top level: one that holds none of the calling functions imports it
+    for something the step cannot move (a side effect, a re-export, an
+    attribute read), so the package counts as needed at import time.
+    *read_at_import* is the host's proof of another import-time use: an importer
+    reading the package outside its functions (:func:`reads_at_import`), or
+    import-time code that calls one of the calling functions.
+    """
+    callers = list(callers)
+    functions = sorted({sid for sid, kind in callers if kind in CALLED_KINDS})
+    calling_files = {file_of_symbol(sid) for sid in functions}
+    return {
+        "kind": PACKAGE_CALLS,
+        "package": package,
+        "callers": functions[:_NAMED_CALLERS],
+        "callers_total": len(functions),
+        "at_import": read_at_import
+        or any(kind not in CALLED_KINDS for _, kind in callers)
+        or any(path not in calling_files for path in importers),
     }
 
 
@@ -545,16 +759,22 @@ def next_step(
     and ``symbol_id`` (a ``functions`` route row; ``inside`` and ``drivers`` as
     lists). *language* is the function's file language (``python``, ``go``,
     ``javascript`` ...). *findings* are :func:`static_finding` dicts: those on the
-    function or naming it or its drivers in a loop are read, the rest ignored.
+    function or naming it or its drivers in a loop are read, the rest ignored;
+    and :func:`package_calls` facts, which an import row reads.
     """
     inside = _items(row.get("inside"))
     symbol = row.get("symbol_id") or ""
     if row.get("workload_class") not in STEP_CLASSES or not inside:
         return None
     if is_import_row(symbol):
-        return None
+        return _unused_import(row, inside, findings)
     lang = _family(language)
+    if lang in _NO_LEXICON:
+        return None
     findings = list(findings)
+    eager = _eager_default(row, symbol, inside, lang, findings)
+    if eager is not None:
+        return eager
     own_static = [f for f in findings if _on(f, symbol)]
     picked = _dominant(inside, lang, own_static, symbol)
     if picked is None:
@@ -566,8 +786,9 @@ def next_step(
     )
     if family in _SILENT:
         return None
+    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     lead = _lead(group)
-    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop))
+    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
     static = _agreeing(own_static, family)
     leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else None
     return NextStep(
@@ -580,6 +801,174 @@ def next_step(
         leaf=str(leaf["name"]) if leaf and family in _LEAF_RULES else None,
         static=static["kind"] if static else None,
     )
+
+
+def _eager_default(
+    row: Mapping[str, Any],
+    symbol: str,
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    findings: Sequence[Mapping[str, Any]],
+) -> NextStep | None:
+    """The eager ``setdefault`` step: the function's own dominant callee is a
+    value it builds as one, or this row is that build and a driver holding
+    :data:`DOMINANT` of its time builds it so."""
+    facts = _eager_facts(findings) if lang == "python" else {}
+    found = _eager_build(symbol, row, inside, facts) if facts and symbol else None
+    if found is None:
+        return None
+    why, fact, (call, line), where, callee, share = found
+    return NextStep(
+        rule=EAGER_DEFAULT,
+        why=(
+            f"{why} as the default of setdefault on line {line}: the default is built before "
+            "the lookup, so one is built on every call, even when the key is already there"
+        ),
+        next=_eager_next(fact["file_path"], line, call, where),
+        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        callee=callee,
+        share=round(share, 4),
+    )
+
+
+def _unused_import(
+    row: Mapping[str, Any],
+    inside: Sequence[Mapping[str, Any]],
+    findings: Iterable[Mapping[str, Any]],
+) -> NextStep | None:
+    """An import row's step: its heaviest item is a library the run never ran,
+    which the repo calls only from inside functions (module docstring)."""
+    lead = _lead(inside)
+    share = float(lead.get("share") or 0.0)
+    package = str(lead.get("name") or "")
+    if share < IMPORT_LEADS or package not in never_called([lead]):
+        return None
+    fact = next(
+        (f for f in findings if f.get("kind") == PACKAGE_CALLS and f.get("package") == package),
+        None,
+    )
+    if fact is None or fact.get("at_import") or not fact.get("callers"):
+        return None
+    callers = [str(c) for c in fact["callers"]]
+    total = int(fact.get("callers_total") or len(callers))
+    files = {file_of_symbol(c) for c in callers}
+    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
+    if total == 1:
+        where = f"{named}, the one function that calls it"
+    elif total <= len(callers):
+        where = f"{named}, the functions that call it"
+    else:
+        where = f"the {total} functions that call it"
+    return NextStep(
+        rule="unused_import",
+        why=f"{_pct(share)} of this import loads {package}, and no sample of the run ran {package}",
+        next=(
+            f"import {package} inside {where}, not at module level, so a run that never calls "
+            f"them skips loading it; a name the module reads from {package} at import time keeps "
+            "the load, so move that read too"
+        ),
+        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        callee=package,
+        share=round(share, 4),
+    )
+
+
+def _eager_facts(findings: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """The eager default facts among *findings*, by function symbol id."""
+    return {f["symbol"]: f for f in findings if f.get("kind") == EAGER_DEFAULT and f.get("symbol")}
+
+
+def _eager_build(
+    symbol: str,
+    row: Mapping[str, Any],
+    inside: Sequence[Mapping[str, Any]],
+    facts: Mapping[str, Mapping[str, Any]],
+) -> tuple[Any, ...] | None:
+    return _own_eager_build(symbol, inside, facts) or _driver_eager_build(symbol, row, facts)
+
+
+def _own_eager_build(
+    symbol: str, inside: Sequence[Mapping[str, Any]], facts: Mapping[str, Mapping[str, Any]]
+) -> tuple[Any, ...] | None:
+    """A dominant callee of the function that is one of its own eager defaults."""
+    own = facts.get(symbol)
+    for callee in inside if own is not None else ():
+        share = float(callee.get("share") or 0.0)
+        if share < DOMINANT or callee.get("kind") in ("own", "wait"):
+            continue
+        name = str(callee.get("name") or "")
+        build = next((b for b in own["builds"] if _builds(name, b[0])), None)
+        if build is not None:
+            why = f"{_pct(share)} of it builds {build[0]}() ({_short(name)})"
+            return why, own, build, None, name, share
+    return None
+
+
+def _driver_eager_build(
+    symbol: str, row: Mapping[str, Any], facts: Mapping[str, Mapping[str, Any]]
+) -> tuple[Any, ...] | None:
+    """On a constructor's row, a driver holding :data:`DOMINANT` of its time that
+    builds its class as an eager default."""
+    if not _built_class(symbol):
+        return None
+    frame = _frame_of(symbol)
+    for driver in _items(row.get("drivers")):
+        share = float(driver.get("share") or 0.0)
+        fact = facts.get(str(driver.get("symbol") or ""))
+        if share < DOMINANT or fact is None:
+            continue
+        build = next((b for b in fact["builds"] if _builds(frame, b[0])), None)
+        if build is not None:
+            where = _fn(str(driver["symbol"]))
+            why = f"{where}, which drives {_pct(share)} of its time, builds a {build[0]}"
+            return why, fact, build, where, build[0], share
+    return None
+
+
+def _builds(callee: str, call: str) -> bool:
+    """Whether the profile's *callee* is the value *call* builds: the called
+    function itself, or the constructor of the class it names. A call written
+    with a module or class in front (``hot.Tracker``) must name the frame's
+    (``pkg.cheap.Tracker.__init__`` is no ``hot.Tracker()``); ``self`` and
+    ``cls`` name nothing a frame shows."""
+    segs = _short(callee).split(".")
+    if segs[-1] in _CONSTRUCTORS:
+        segs = segs[:-1]
+    want = call.split(".")
+    if want[0] in ("self", "cls"):
+        want = want[-1:]
+    return len(segs) >= len(want) and segs[-len(want) :] == want
+
+
+def _frame_of(symbol: str) -> str:
+    """A symbol id as a profile frame names it: ``pkg/hot.py::Tracker::__init__``
+    -> ``pkg.hot.Tracker.__init__`` (a package's ``__init__.py`` is the package)."""
+    path, _, rest = base_symbol_id(symbol).partition("::")
+    module = path.rsplit(".", 1)[0].split("/")
+    if module[-1] == "__init__":
+        module = module[:-1]
+    return ".".join([*module, *rest.split("::")])
+
+
+def _built_class(symbol: str) -> str:
+    """The class a constructor row builds (``m.py::Tracker::__init__``), else ``""``."""
+    parts = base_symbol_id(symbol).split("::")
+    return parts[-2] if len(parts) >= 3 and parts[-1] in _CONSTRUCTORS else ""
+
+
+def _eager_next(file_path: str, line: int, call: str, where: str | None) -> str:
+    at = f"at {file_path}:{line}" + (f" in {where}" if where else "")
+    return (
+        f"{at}, build the default only when the key is missing: with the mapping and the key "
+        f"evaluated once, d[key] if key in d else d.setdefault(key, {call}(...)) keeps the value "
+        f"a plain dict stores and returns; leave it eager only if building a {call} has a side "
+        "effect every call needs"
+    )
+
+
+def _and(names: Sequence[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _items(value: Any) -> list[Mapping[str, Any]]:
@@ -717,6 +1106,8 @@ class _Callee:
     lang: str
     #: A static finding on the function says it spawns a process.
     spawns: bool
+    #: A Django ``lazy_load_in_loop`` finding sits on the function.
+    lazy_rows: bool
 
 
 def _read_callee(
@@ -735,6 +1126,7 @@ def _read_callee(
         leaf_leads=bool(leaf_name) and (leaf.get("share") or 0.0) >= LEAF_LEADS * share,
         lang=lang,
         spawns=any(f.get("boundary") == "subprocess" for f in own_static),
+        lazy_rows=lang == "python" and any(_django_lazy(f) for f in own_static),
     )
 
 
@@ -841,6 +1233,8 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     ("spine", lambda c: bool(c.names & _SPINE)),
     ("response_write", lambda c: bool(c.names & _RESPONSE_WRITE)),
     ("database", lambda c: _database(c.name, c.lang)),
+    # A lazy related read counts only where a typed loop over model rows makes it.
+    ("database", lambda c: c.lazy_rows and _django_related(c.name) is not None),
     ("template_reread", lambda c: bool(c.names & _TEMPLATE_LOAD)),
     (
         "template_include",
@@ -892,6 +1286,46 @@ def _database(name: str, lang: str) -> bool:
             last in _JVM_DB_VERBS or last in _DB_WRITE_VERBS
         )
     return False
+
+
+def _django_related(name: str) -> str | None:
+    """``object`` for a Django forward or one-to-one related read, ``collection``
+    for a related manager's frame, else ``None``."""
+    segs = _short(name).split(".")
+    if ".".join(segs[-2:]) in _DJANGO_RELATED_OBJECT:
+        return "object"
+    if "<locals>" in segs and _receiver(name) in _DJANGO_RELATED_MANAGERS:
+        return "collection"
+    return None
+
+
+def _django_lazy(finding: Mapping[str, Any]) -> bool:
+    return (
+        finding.get("kind") == _LAZY_LOAD
+        and finding.get("orm") == "django"
+        and bool(finding.get("relationship"))
+        and bool(finding.get("eager_load"))
+    )
+
+
+def _lazy_rows(
+    group: Sequence[Mapping[str, Any]], own_static: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """A Django ``lazy_load_in_loop`` finding on the function whose access kind
+    the measured database callees agree with: a forward or one-to-one read for
+    ``select_related``; a related manager's frame for ``prefetch_related`` (a
+    bare queryset evaluation may be the rows' own query). The finding typed the
+    loop over model rows, so the read repeats per row."""
+    kinds = {_django_related(str(c.get("name") or "")) for c in group}
+    for finding in own_static:
+        if not _django_lazy(finding):
+            continue
+        wants = (
+            "object" if str(finding["eager_load"]).startswith("select_related") else "collection"
+        )
+        if wants in kinds:
+            return finding
+    return None
 
 
 def _sink_may_be(sink: Any, call: str) -> bool:
@@ -1023,6 +1457,8 @@ class _Ctx:
     lead: Mapping[str, Any]
     drivers: Sequence[Mapping[str, Any]]
     loop: str | None
+    #: A Django lazy relation read per row of the function's own loop.
+    lazy: Mapping[str, Any] | None = None
 
     @property
     def pct(self) -> str:
@@ -1165,6 +1601,11 @@ def _db_read(ctx: _Ctx) -> tuple[str, str]:
 
 
 def _db_read_next(ctx: _Ctx) -> str:
+    if ctx.lazy:
+        return (
+            f"it loads {ctx.lazy['relationship']} once per row of its loop (N+1): on the query "
+            f"that loads the rows, add {ctx.lazy['eager_load']}"
+        )
     if ctx.loop:
         return (
             f"it runs once per item of a loop in {_fn(ctx.loop)} (N+1): load the rows for all "
@@ -1304,10 +1745,18 @@ _LEAF_RULES = frozenset({"filesystem", "template_reread", "template_include", "e
 
 
 __all__ = [
+    "CALLED_KINDS",
     "DOMINANT",
+    "EAGER_DEFAULT",
+    "IMPORT_LEADS",
+    "PACKAGE_CALLS",
     "STEP_CLASSES",
     "NextStep",
+    "eager_default_fact",
+    "never_called",
     "next_step",
+    "package_calls",
+    "reads_at_import",
     "static_finding",
     "verify_command",
 ]

@@ -505,15 +505,40 @@ async def measured_callers(
     return {sid: found for sid, found in out.items() if found}
 
 
+async def _eager_defaults(
+    session: AsyncSession, repository_id: str, symbols: list[str]
+) -> list[dict[str, Any]]:
+    """The eager default facts of the *symbols* whose walk found one
+    (:func:`~repowise.core.evidence.next_step.eager_default_fact`)."""
+    from ....evidence.next_step import eager_default_fact
+    from ...models import FunctionFact
+
+    out: list[dict[str, Any]] = []
+    for i in range(0, len(symbols), _BATCH_SIZE):
+        result = await session.execute(
+            select(FunctionFact.symbol_id, FunctionFact.eager_defaults_json).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(symbols[i : i + _BATCH_SIZE]),
+                FunctionFact.eager_defaults_json.is_not(None),
+            )
+        )
+        out.extend(filter(None, (eager_default_fact(sid, raw) for sid, raw in result.all())))
+    return sorted(out, key=lambda f: f["symbol"])
+
+
 async def step_findings(
     session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
 ) -> list[dict[str, Any]]:
     """The open performance findings a next step reads for *rows*
     (``evidence.next_step``): those in the rows' files and their drivers' files,
     and those whose call path names a row or a driver, as
-    :func:`~repowise.core.evidence.next_step.static_finding` dicts. Findings in
+    :func:`~repowise.core.evidence.next_step.static_finding` dicts, then the
+    eager ``setdefault`` defaults the rows and drivers build
+    (:func:`~repowise.core.evidence.next_step.eager_default_fact`). Facts in
     files that are not production code (``code_origin``) are left out, so a loop
-    in a test never reads as an N+1."""
+    in a test never reads as an N+1. An import row that loaded a library the
+    run never ran adds that package's production call sites
+    (:func:`_package_calls`)."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -521,6 +546,7 @@ async def step_findings(
     from ....ingestion.symbol_identity import file_of_symbol
     from ...models import HealthFinding
 
+    rows = list(rows)
     targets: set[str] = set()
     for row in rows:
         targets.add(row.symbol_id)
@@ -555,14 +581,268 @@ async def step_findings(
             )
         )
         found.update({f.id: f for f in result.scalars()})
-    origins = await load_origins(session, repository_id, {f.file_path for f in found.values()})
-    return [
+    eager = await _eager_defaults(session, repository_id, named)
+    paths = {f.file_path for f in found.values()} | {f["file_path"] for f in eager}
+    origins = await load_origins(session, repository_id, paths)
+    out = [
         static_finding(
             f.file_path, f.function_name, f.biomarker_type, f.reason, json.loads(f.details_json or "{}")
         )
         for f in sorted(found.values(), key=lambda f: (f.file_path, f.line_start or 0, f.id))
         if origins.get(f.file_path) == "production"
     ]
+    return (
+        out
+        + [f for f in eager if origins.get(f["file_path"]) == "production"]
+        + await _package_calls(session, repository_id, rows)
+    )
+
+
+async def _package_calls(
+    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """Per library an import row among *rows* loaded and its run never ran, the
+    package's production call sites with each caller's symbol kind and the
+    production files importing it at their top level
+    (:func:`~repowise.core.evidence.next_step.package_calls`). None until the
+    stored call sites are complete, and none for a package nothing calls.
+
+    A call on a function's signature lines (a default value) runs when the
+    module defines the function, so it reads as import time. So does a package
+    an importer reads outside its functions (its checkout file, unreadable
+    reads as yes) and one whose calling function import-time code reaches
+    (:func:`_called_at_import`). No fact for a package when a calling function
+    ran in the row's run, or the run is unknown or cut: a C extension's
+    function runs without a frame of its own, so the run may have used it.
+    """
+    from ....evidence.format_v1 import is_import_row
+    from ....evidence.ingest import load_origins
+    from ....evidence.next_step import CALLED_KINDS, never_called, package_calls
+    from ....evidence.payloads import json_list
+    from ..external_call_sites import external_call_sites_complete
+    from .refactoring_recommendations import repository_checkout
+
+    runs_of: dict[str, set[str | None]] = {}
+    for row in rows:
+        if is_import_row(row.symbol_id):
+            for package in never_called(json_list(getattr(row, "inside_json", None))):
+                runs_of.setdefault(package, set()).add(getattr(row, "run_id", None))
+    if not runs_of or not await external_call_sites_complete(session, repository_id):
+        return []
+    by_package = await _package_callers(session, repository_id, sorted(runs_of))
+    importers = await _top_level_importers(session, repository_id, sorted(by_package))
+    origins = await load_origins(
+        session, repository_id, {p for found in importers.values() for p in found}
+    )
+    functions = {
+        p: {sid for sid, kind in found if kind in CALLED_KINDS} for p, found in by_package.items()
+    }
+    ran = await _ran_in_runs(
+        session,
+        {run for p in by_package for run in runs_of[p] if run is not None},
+        {sid for found in functions.values() for sid in found},
+    )
+    checkout = await repository_checkout(session, repository_id)
+    out = []
+    for p, found in sorted(by_package.items()):
+        runs = runs_of[p]
+        if any(run is None or run not in ran or ran[run] & functions[p] for run in runs):
+            continue
+        files = sorted(f for f in importers[p] if origins.get(f) == "production")
+        read = await _read_at_import(checkout, files, p) or await _called_at_import(
+            session, repository_id, functions[p]
+        )
+        out.append(package_calls(p, found, files, read_at_import=read))
+    return out
+
+
+async def _package_callers(
+    session: AsyncSession, repository_id: str, packages: list[str]
+) -> dict[str, list[tuple[str, str | None]]]:
+    """Per package, its production call sites as ``(caller symbol, kind)``; a
+    call on a function's signature lines reads as kind None (import time)."""
+    from ....evidence.ingest import load_origins
+    from ..external_call_sites import list_external_call_sites
+
+    sites = []
+    for i in range(0, len(packages), _BATCH_SIZE // 2):  # two bound values per package
+        sites += await list_external_call_sites(
+            session,
+            repository_id,
+            packages=[("pypi", p) for p in packages[i : i + _BATCH_SIZE // 2]],
+        )
+    origins = await load_origins(session, repository_id, {s.file_path for s in sites})
+    sites = [s for s in sites if origins.get(s.file_path) == "production"]
+    spans = await _caller_spans(session, repository_id, {s.caller_symbol_id for s in sites})
+    by_package: dict[str, list[tuple[str, str | None]]] = {}
+    for site in sites:
+        kind, start, head_end = spans.get(site.caller_symbol_id, (None, 0, 0))
+        if start <= site.line <= head_end:
+            kind = None  # in the signature: runs when the function is defined
+        by_package.setdefault(site.package, []).append((site.caller_symbol_id, kind))
+    return by_package
+
+
+async def _ran_in_runs(
+    session: AsyncSession, runs: set[str], symbols: set[str]
+) -> dict[str, set[str]]:
+    """Per stored run among *runs* that kept every symbol it sampled, the
+    *symbols* on its stacks. A run that is missing or was cut (``units_truncated``)
+    is left out: what it did not keep is unknown."""
+    if not runs:
+        return {}
+    result = await session.execute(
+        select(EvidenceRun.id).where(
+            EvidenceRun.id.in_(sorted(runs)),
+            func.coalesce(EvidenceRun.units_truncated, 0) == 0,
+        )
+    )
+    out: dict[str, set[str]] = {run: set() for run in result.scalars()}
+    ordered = sorted(symbols)
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(EvidenceSymbolCost.run_id, EvidenceSymbolCost.symbol_id).where(
+                EvidenceSymbolCost.run_id.in_(sorted(out)),
+                EvidenceSymbolCost.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for run, sid in result:
+            out[run].add(sid)
+    return out
+
+
+async def _read_at_import(checkout: str | None, files: list[str], package: str) -> bool:
+    """Whether any of *files* reads *package* outside its functions
+    (:func:`~repowise.core.evidence.next_step.reads_at_import`); a file the
+    checkout does not hold reads as yes."""
+    import asyncio
+    from pathlib import Path
+
+    from ....evidence.next_step import reads_at_import
+
+    if not files:
+        return False
+    if not checkout:
+        return True
+
+    def read() -> bool:
+        for path in files:
+            try:
+                source = (Path(checkout) / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return True
+            if reads_at_import(source, package):
+                return True
+        return False
+
+    return await asyncio.to_thread(read)
+
+
+#: Symbols a walk up the call graph visits before it reads as reached.
+_REACH_CAP = 500
+
+
+async def _called_at_import(session: AsyncSession, repository_id: str, functions: set[str]) -> bool:
+    """Whether production import-time code reaches any of *functions* through
+    the repo's calls: a module's top level, a class body or an assignment calls
+    it, or calls a function that does (``def setup(): dep.register()`` then
+    ``setup()``). A method or nested function runs when its class or parent is
+    called, so callers of those count too. A walk past :data:`_REACH_CAP`
+    symbols reads as reached."""
+    from ....evidence.ingest import load_origins
+    from ....evidence.next_step import CALLED_KINDS
+    from ....ingestion.symbol_identity import file_of_symbol
+    from ...models import GraphEdge
+
+    seen = set(functions)
+    frontier = set(functions)
+    while frontier:
+        # ``a.py::App::run`` also runs when ``a.py::App`` is called.
+        targets = sorted(frontier | {s.rsplit("::", 1)[0] for s in frontier if s.count("::") > 1})
+        sources: set[str] = set()
+        for i in range(0, len(targets), _BATCH_SIZE):
+            result = await session.execute(
+                select(GraphEdge.source_node_id).where(
+                    GraphEdge.repository_id == repository_id,
+                    GraphEdge.edge_type == "calls",
+                    GraphEdge.target_node_id.in_(targets[i : i + _BATCH_SIZE]),
+                )
+            )
+            sources.update(result.scalars())
+        sources -= seen
+        origins = await load_origins(session, repository_id, {file_of_symbol(s) for s in sources})
+        sources = {s for s in sources if origins.get(file_of_symbol(s)) == "production"}
+        if not sources:
+            return False
+        spans = await _caller_spans(session, repository_id, sources)
+        if any(spans.get(s, (None,))[0] not in CALLED_KINDS for s in sources):
+            return True
+        seen |= sources
+        if len(seen) > _REACH_CAP:
+            return True
+        frontier = sources
+    return False
+
+
+async def _caller_spans(
+    session: AsyncSession, repository_id: str, callers: set[str]
+) -> dict[str, tuple[str, int, int]]:
+    """Per caller symbol: its kind, its first line and its signature's last line."""
+    from ...models import WikiSymbol
+
+    ordered = sorted(callers)
+    spans: dict[str, tuple[str, int, int]] = {}
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(
+                WikiSymbol.symbol_id, WikiSymbol.kind, WikiSymbol.start_line, WikiSymbol.signature
+            ).where(
+                WikiSymbol.repository_id == repository_id,
+                WikiSymbol.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for sid, kind, start, signature in result:
+            head = (signature or "").count("\n") + 1
+            spans[sid] = (kind, start or 0, (start or 0) + head - 1)
+    return spans
+
+
+async def _top_level_importers(
+    session: AsyncSession, repository_id: str, packages: list[str]
+) -> dict[str, set[str]]:
+    """Per package, the files importing it (or a submodule) when they load,
+    not inside a function and not for type checking only."""
+    from ...models import GraphEdge
+
+    if not packages:
+        return {}
+    # One statement: the few packages an import row names, each as its node or a submodule's.
+    result = await session.execute(
+        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.edge_type == "imports",
+            or_(
+                *(
+                    clause
+                    for package in packages
+                    for clause in (
+                        GraphEdge.target_node_id == f"external:{package}",
+                        GraphEdge.target_node_id.startswith(
+                            f"external:{package}.", autoescape=True
+                        ),
+                    )
+                )
+            ),
+            GraphEdge.type_only.is_(False),
+            GraphEdge.deferred.is_(False),
+        )
+    )
+    out: dict[str, set[str]] = {package: set() for package in packages}
+    for source, target in result:
+        package = target.removeprefix("external:").split(".", 1)[0]
+        if package in out:
+            out[package].add(source)
+    return out
 
 
 async def ranked_by_workload(

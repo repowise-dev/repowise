@@ -1035,8 +1035,12 @@ async def _convert(
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
+        load_clr_symbols,
+        load_cpp_symbols,
         load_frame_symbols,
         load_jvm_source_paths,
+        place_clr_frames,
+        place_cpp_frames,
         place_jvm_frames,
     )
 
@@ -1048,6 +1052,19 @@ async def _convert(
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
         run = replace(run, frames=place_jvm_frames(run.frames, root=str(root), files=files))
+    if any(f.language == "csharp" for f in run.frames):
+        # A dotnet-trace export names types, not files: put each frame on its type's file.
+        cs_symbols = await load_clr_symbols(session, repo_id)
+        run = replace(run, frames=place_clr_frames(run.frames, root=str(root), symbols_by_file=cs_symbols))
+    if any(f.language in ("c", "cpp") and not f.path for f in run.frames):
+        # A collapsed C++ stack names functions, not files: put each frame on its definition.
+        cpp_symbols = await load_cpp_symbols(session, repo_id)
+        run = replace(
+            run,
+            frames=place_cpp_frames(
+                run.frames, root=str(root), symbols_by_file=cpp_symbols, read_lines=reader
+            ),
+        )
     symbols, origins = await load_frame_symbols(
         session,
         repo_id,

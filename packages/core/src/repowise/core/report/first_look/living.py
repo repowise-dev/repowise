@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
 from .rank import order_items, section_key, top_items
@@ -135,8 +136,11 @@ def _kept_sections(
     out = {}
     for block in report.sections:
         ids = {i.id for i in block.items}
-        if was.get(block.key) and ids <= same and ids == old.get(block.key):
-            out[block.key] = was[block.key]
+        # An intro that only describes its section is not kept, so the template's
+        # conclusion replaces it.
+        intro = was.get(block.key)
+        if intro and not describes_section(intro) and ids <= same and ids == old.get(block.key):
+            out[block.key] = intro
     return out
 
 

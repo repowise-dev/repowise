@@ -243,7 +243,9 @@ Notes:
 - **`prior_defect`** counts non-merge fix commits in the trailing ~6 months, classified by
   the **same keyword rule the defect benchmark labels with** (`_constants.is_fix_commit`)
   and anchored to the index's `as_of` (the indexed commit's date), so a T0 checkout never
-  sees post-T0 fixes. Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
+  sees post-T0 fixes. The count also includes commits that an `issue-source` plugin
+  linked to a `bug` or `incident` issue.
+  Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
   `change_entropy` and +0.38 with churn, coefficient ≈ +0.02, Popt gain within noise. It
   ships for its **explanatory** value and catches a few files the others miss.
 - **`coverage_gradient`** makes coverage **continuous**: the binary gates fire only below
@@ -266,7 +268,10 @@ Notes:
   the judged CCN, plus the raw CCN when they differ.
 - **`error_handling`** (advisory maintainability) flags empty or comment-only `catch` /
   `except: pass`, Python `except:` / `except Exception:`, Rust `.unwrap()` / `.expect()` /
-  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. A
+  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. An
+  empty handler whose comment gives a reason (three words or more, not a pragma or to-do)
+  is not reported; an `except Exception` that supplies a fallback or states its reason is
+  listed with that label and deducts nothing, so it never leads Fix first. A
   whole-tree walker pass (module code included) reuses the catch kinds of the seven
   catch-shaped languages plus Rust and Go recognizers; unsupported or unparsable is "no
   signal". One LOW finding per occurrence (0.15 after the 0.5 floor); its 0.5-cap
@@ -474,7 +479,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 
 | Reason | What it leaves out |
 |---|---|
-| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below) |
+| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below); `test` also covers a Rust `#[test]` or `#[cfg(test)]` function in a production file (`test_code` on its findings) |
 | `unknown`, `expected`, `no_strategy`, `no_plan` | Performance causes: no classified context, expected repetition, no strategy, no safe plan ([PERFORMANCE.md](../layers/PERFORMANCE.md)) |
 | `below_min_worth` | Under `MIN_WORTH` (0.5) recovered, or no steps |
 | `unmeasured_cost`, `cold_role`, `background_unproven`, `unconfirmed_cost` | Dropped by the default queue, or not confirmed by `perf_confident_verdict` (registry or cold-path growth only, or no role and no reaching entry point) |
@@ -493,6 +498,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 <details>
 <summary>Path-role and dormant-function details</summary>
 
+- Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
+  scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
+  any depth; a lower-case nested `tools/` is often a product package and stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -501,6 +509,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -536,11 +547,15 @@ runs it over growing data).
 
 - A "Break up" reason says what splitting buys: smaller, easier parts, and less
   duplication when part is a copy. "Due" means `now` or `next`.
+- A function-size finding borrows a stored Extract Method plan as its step only when the
+  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller
+  (a staged plan counts every stage; `plan_steps._meaningful_step`). With no such plan
+  the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
-- An Extract Method step finds its lines by their start and end text (line numbers move
-  with the first edit); if that text repeats in the file, it says to stay inside the
-  function.
+- An Extract Method step names its span by its lines and the helper it becomes, in one
+  line with no source quoted. The stored plan and its agent prompt keep the span's start
+  and end text for a string-matching edit, since line numbers move with the first edit.
 - An Extract Method step carries the plan's `notes`. A stage that takes the shared parameter
   object shows the object's declaration above its helper and the line building it above
   its call. A plan missing either is not offered as a Fix first step, since its call would
@@ -581,6 +596,13 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   cross-file model index and a lazy relation the query does not eager-load. Its weight
   comes from `details.orm` (`_PERFORMANCE_ORM_WEIGHT`): Django 0.7 (29/32, 90.6% held
   out), SQLAlchemy 0.4 (under 30 labels).
+  A Django manager read that filters, excludes, orders or `get`s per row names
+  `prefetch_related(Prefetch(..., to_attr=...))`, since a plain prefetch cache does not
+  serve it. No finding when no eager load serves the read or would break the query: a
+  filter on the row or a name the loop binds, a per-row `values`, `values_list` or
+  `iterator()`, a key read on rows loaded with `only`/`defer`, a manager read on rows
+  from `iterator()` without `chunk_size`, or one row (a one-row slice, a filter on the
+  primary key).
 - **Dialects.** `perf/dialects/` has 12 dialects over 19 language tags (TS/JS also cover
   Vue, Svelte and Astro scripts; C# covers Razor); C shares the C++ grammar but has no
   dialect, so it emits nothing.

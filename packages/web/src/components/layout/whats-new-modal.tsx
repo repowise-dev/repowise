@@ -11,7 +11,7 @@ import {
 } from "@repowise-dev/ui/ui/dialog";
 import type { ChangelogEntry } from "@/lib/api/meta";
 import { useChangelog } from "@/lib/hooks/use-meta-version";
-import { highlightRepoId } from "@/lib/release-moment";
+import { highlightRepoId, isNewer } from "@/lib/release-moment";
 import { useTranslations } from "next-intl";
 import { MOMENT_GROUND, MOMENT_GUTTER, MOMENT_MICRO, MOMENT_SHEET } from "./moment-shell";
 import { ReleaseHeader, ReleaseNotes, releaseName } from "./release-notes";
@@ -28,6 +28,10 @@ export interface WhatsNewModalProps {
   fresh?: boolean;
   /** Also list releases newer than the running version (the upgrade banner). */
   includeNewer?: boolean;
+  /** The running version: a release newer than it is not installed yet. */
+  serverVersion?: string | null;
+  /** Shown above a release that is not installed yet. */
+  upgradeCommand?: string | null;
 }
 
 /** repowise's release notes from the bundled changelog (plus newer releases
@@ -38,6 +42,8 @@ export function WhatsNewModal({
   version,
   fresh = false,
   includeNewer = false,
+  serverVersion,
+  upgradeCommand,
 }: WhatsNewModalProps) {
   const t = useTranslations("shell");
   const pathname = usePathname();
@@ -59,6 +65,9 @@ export function WhatsNewModal({
     entries[0];
   const entry = entries.find((e) => e.version === selected) ?? fallback;
   const earlier = entries.filter((e) => e !== entry).slice(0, EARLIER_SHOWN);
+  // A newer release's pages do not exist in this install yet: no links into
+  // them, and the command that gets them instead.
+  const notInstalled = !!(entry && serverVersion && isNewer(entry.version, serverVersion));
 
   const title = (
     <DialogHeader>
@@ -106,10 +115,24 @@ export function WhatsNewModal({
               </p>
             )}
 
+            {notInstalled && upgradeCommand && (
+              <p className="text-sm text-[var(--color-text-secondary)]">
+                {t.rich("whatsNewModal.upgradeToGet", {
+                  command: upgradeCommand,
+                  code: (chunks) => (
+                    <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-xs [overflow-wrap:anywhere]">
+                      {chunks}
+                    </code>
+                  ),
+                })}
+              </p>
+            )}
+
             {entry && (
               <ReleaseNotes
                 key={entry.version}
                 entry={entry}
+                installed={!notInstalled}
                 repoId={highlightRepoId(pathname)}
                 fresh={fresh && entry === fallback}
                 onNavigate={() => onOpenChange(false)}

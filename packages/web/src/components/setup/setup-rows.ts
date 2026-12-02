@@ -654,6 +654,36 @@ function agentDone(s: SetupResponse): boolean {
   return Boolean(s.calls.first_call_at);
 }
 
+/**
+ * Where this repo stands on the setup ladder (index, agent, sync, docs, ...)
+ * for Overview, which offers the two essentials in its next-step card and the
+ * optional docs step on the documentation figure: whether the agent rung is
+ * done (null when neither calls nor agents could be read), whether an agent
+ * is connected but has not called yet (the step then asks for a restart and
+ * a question, as core's `onboarding_step` words it), whether sync is open
+ * (the `sync_hook_missing` row, or the hook read as off), and whether the
+ * `docs_model_ready` row is open.
+ *
+ * Mirrors core's `onboarding_step` from the Setup rows rather than reading
+ * it. Upgrade path (0.64): serve `onboarding_step` in the Setup payload and
+ * read the step from there, so this copy of the ladder's order goes.
+ */
+export function ladderPosition(s: SetupResponse): {
+  agentDone: boolean | null;
+  agentWaiting: boolean;
+  syncOpen: boolean;
+  docsOpen: boolean;
+} {
+  const open = new Set((s.setup?.actions ?? []).map((a) => a.rule));
+  const done = !s.calls_available && !s.agents_available ? null : agentDone(s);
+  return {
+    agentDone: done,
+    agentWaiting: done === false && (s.agents ?? []).some((a) => a.connected),
+    syncOpen: open.has("sync_hook_missing") || s.sync.installed === false,
+    docsOpen: open.has("docs_model_ready"),
+  };
+}
+
 export function deriveSetup(s: SetupResponse, o: DeriveOptions): SetupView {
   const attention: SetupRow[] = [];
   const essentials: SetupRow[] = [];

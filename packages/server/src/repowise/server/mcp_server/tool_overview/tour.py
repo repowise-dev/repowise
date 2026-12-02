@@ -81,8 +81,12 @@ def _build_guided_tour(
         ov_meta = json.loads(overview_page.metadata_json or "{}")
     except (json.JSONDecodeError, TypeError):
         ov_meta = {}
-    tour = _dedupe_tour_steps(ov_meta.get("guided_tour") or []) if want_tour else []
-    if tour:
+    tour = _dedupe_tour_steps(ov_meta.get("guided_tour") or [])
+    # The count names the steps include=["tour"] serves, after the fold above,
+    # not the stored walk it was folded from.
+    if tour and "tour_step_count" in result.get("architecture", {}):
+        result["architecture"]["tour_step_count"] = len(tour)
+    if want_tour and tour:
         result["guided_tour"] = [
             _tour_step(n, s, sections) for n, s in enumerate(tour, start=1)
         ]

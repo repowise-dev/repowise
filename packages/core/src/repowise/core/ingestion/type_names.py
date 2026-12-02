@@ -276,10 +276,12 @@ def builtin_type_spelling(name: str, language: str) -> str | None:
 # parser keeps no modifiers, so this is the only surviving evidence a method is
 # one. Matched against the parameter list alone, because a default value may
 # hold a parenthesised string. An array receiver is captured so it can be
-# refused: ``this Order[]`` extends the array, not the element.
+# refused: ``this Order[]`` extends the array, not the element. Type arguments
+# nest three deep (``Expression<Func<T, List<X>>>``), so the arity is counted
+# on the whole list; a deeper list matches nothing, never the bare name.
 _CSHARP_EXTENSION_RECEIVER = re.compile(
     r"\s*this\s+(?:(?:ref|in|scoped|readonly)\s+)*"
-    r"(?P<type>[\w.]+(?:<[^>]*>)?(?:\s*\[[,\s]*\])*\??)"
+    r"(?P<type>[\w.]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?(?![\w.]|\s*<)(?:\s*\[[,\s]*\])*\??)"
 )
 
 
@@ -311,11 +313,18 @@ def kotlin_extension_receiver(header: str, name: str) -> tuple[str, str | None] 
     return bare + nullable, None if bare in declared else bare
 
 
-def csharp_extension_receiver(signature: str) -> str | None:
-    """The bare type a C# extension method extends, or None if it is not one.
+def is_csharp_extension(signature: str | None) -> bool:
+    """Is the first parameter in *signature* a C# ``this`` one? An array receiver counts."""
+    _, opened, params = (signature or "").partition("(")
+    return bool(opened) and re.match(r"\s*this\s", params) is not None
 
-    Shape only, in keeping with this module: whether the name could resolve is
-    the caller's policy, not this module's.
+
+def csharp_extension_receiver(signature: str) -> str | None:
+    """The type a C# extension method extends, or None if it is not one.
+
+    Spelled as receiver lookups key it, generic arity kept (``PolicyBuilder`1``),
+    so ``this Foo`` and ``this Foo<T>`` extend two types. Shape only, in keeping
+    with this module: whether the name could resolve is the caller's policy.
     """
     _, opened, params = (signature or "").partition("(")
     match = _CSHARP_EXTENSION_RECEIVER.match(params) if opened else None
@@ -324,4 +333,5 @@ def csharp_extension_receiver(signature: str) -> str | None:
     raw = match.group("type")
     if "[" in raw:
         return None
-    return bare_type_name(raw.rstrip("?")) or None
+    bare = bare_type_name(raw.rstrip("?"))
+    return written_type_key(bare, raw, "csharp") if bare else None

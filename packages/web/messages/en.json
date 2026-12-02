@@ -124,6 +124,7 @@
       "highlightsTitle": "Highlights",
       "open": "Open",
       "inEachRepo": "Open a repository to see it",
+      "upgradeToGet": "Run <code>{command}</code> to get this release.",
       "everything": "Everything in this release",
       "sectionCount": "{count, plural, one {# change} other {# changes}}",
       "earlier": "Earlier releases",
@@ -855,7 +856,7 @@
         "colSoleOwner": "Sole owner",
         "colSoleOwnerHint": "Owned files nobody else has touched",
         "colDeadLines": "Dead lines",
-        "colDeadLinesHint": "Unreachable lines still attributed here",
+        "colDeadLinesHint": "Lines in open dead-code findings this person owns, production code only",
         "colLastTouched": "Last touched",
         "kindPerson": "Person",
         "kindBot": "Bot",
@@ -1220,7 +1221,7 @@
         "stripTitle": {
           "security": "Security",
           "performance": "Performance",
-          "health": "Health",
+          "health": "Refactor first",
           "tests": "Tests",
           "dead_code": "Dead code",
           "docs": "Docs",
@@ -1231,13 +1232,13 @@
         "stripUnit": {
           "security": "live secrets",
           "performance": "worth fixing now",
-          "health": "refactor first",
+          "health": "to do first",
           "tests": "lines covered",
           "dead_code": "safe to remove",
           "docs": "broken refs",
           "decisions": "to review",
           "hygiene": "items",
-          "ownership": "single-owner areas"
+          "ownership": "components, one owner"
         },
         "measured": "measured",
         "startHere": "Start here",
@@ -1293,10 +1294,14 @@
         "openReport": "Open report",
         "countOf": "{n} of {total}",
         "wordingByModel": "Wording by your model, {date}",
-        "wordingTemplate": "Template wording",
-        "rewrite": "Rewrite",
-        "rewriteWithModel": "Rewrite with your model",
-        "approxCost": "~{cost}"
+        "wordingTemplate": "Wording built from the index",
+        "rewrite": "Write it again",
+        "rewriteWithModel": "Write it with your model",
+        "approxCost": "about {cost}",
+        "costUnder": "under {cost}",
+        "healthTile": "Health",
+        "showingOf": "Showing {shown} of {total}",
+        "generatedOn": "generated {date}"
       },
       "markFailed": "Couldn't save the mark"
     }
@@ -1477,6 +1482,10 @@
       "display": {
         "title": "Display"
       },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Plugins add data repowise can't read from git, such as an issue tracker. Each one lists its state, its settings and what's left to set up; each source shows its last sync."
+      },
       "all": {
         "title": "All settings",
         "description": "Every repowise setting for this repository: its value, where it came from, and what it does. Changes save to .repowise/config.yaml, the same file repowise config set writes."
@@ -1546,9 +1555,48 @@
         "hooks": "Agent hooks",
         "indexing": "Indexing",
         "mcp": "MCP",
+        "plugins": "Plugins",
         "providers": "Model providers",
         "server": "Server"
       }
+    },
+    "plugins": {
+      "loading": "Loading plugins...",
+      "loadFailed": "Couldn't load plugins.",
+      "retry": "Try again",
+      "sourcesTitle": "Sources",
+      "pluginsTitle": "Installed plugins",
+      "ready": "Ready",
+      "failed": "Failed",
+      "notConfigured": "Not configured",
+      "status": {
+        "skipped": "Skipped",
+        "pending": "Pending"
+      },
+      "settingsOf": "Settings of {plugin}",
+      "set": "set",
+      "notSet": "not set",
+      "secretSet": "secret, set",
+      "secretNotSet": "secret, not set",
+      "builtIn": "Built in",
+      "fromPlugin": "From {plugin}",
+      "neverSynced": "Never synced",
+      "stored": "Stored {batches, plural, one {# batch} other {# batches}}",
+      "syncStates": {
+        "unavailable": "Unavailable",
+        "refused": "Refused",
+        "failed": "Failed"
+      },
+      "syncedAt": "{time}",
+      "syncing": "Syncing...",
+      "syncNow": "Sync now",
+      "syncNowAria": "Sync {source} now",
+      "syncFailed": "The sync didn't start.",
+      "emptyTitle": "No plugins installed",
+      "emptyBody": "Plugins feed repowise what lives outside git: issue trackers for defects and decisions, production evidence, team directories, and new outputs.",
+      "guide": "Read the plugin guide",
+      "emptyBuild": "Start your own plugin:",
+      "hostedIntegrations": "Hosted repowise.dev has ready-made integrations."
     }
   },
   "repos": {
@@ -2442,7 +2490,7 @@
   },
   "overview": {
     "ask": {
-      "placeholder": "How does the incremental pipeline decide what to re-index?",
+      "placeholder": "Ask how something works, where it lives, or what a change would break",
       "suggestion1": "How does authentication work?",
       "suggestion2": "Where is the retry logic?",
       "suggestion3": "Why is this module structured this way?",
@@ -2455,7 +2503,8 @@
     },
     "identity": {
       "lines": "{lines} lines",
-      "synced": "synced {when}"
+      "synced": "synced {when}",
+      "localOnly": "local only"
     },
     "ago": {
       "now": "just now",
@@ -2477,20 +2526,9 @@
       "exploreMore": "Also"
     },
     "changeLine": {
-      "since": "Since the previous index, {when}",
       "files": "{count, plural, one {file} other {files}}",
       "codeHealth": "code health",
       "hotspotHealth": "hotspot health"
-    },
-    "healthLede": {
-      "label": "Code health",
-      "unit": "out of 10",
-      "reportLink": "Full health report",
-      "empty": "Health scores land with the first index: complexity, duplication, coverage, churn and ownership across every file.",
-      "hint": "Average code health of every scored file, from 1 to 10.",
-      "hintHotspots": "Average code health of every scored file, from 1 to 10. Hotspots are the {hotspots} of {files} files that git history changes and fixes most.",
-      "hotspotsHealthy": "Hotspots average <score></score>, as healthy as the rest of the code.",
-      "hotspotsPayoff": "Hotspots average <score></score>, the place fixes pay off most."
     },
     "reads": {
       "docsLabel": "Documentation",
@@ -2498,7 +2536,8 @@
       "docsSplit": "{prose, number} with model-written prose, {withoutProse, number} built from the index",
       "docsModules": "Across {modules, number} modules",
       "docsProseBar": "Pages with model-written prose",
-      "docsIndexBar": "Pages built from the index alone"
+      "docsIndexBar": "Pages built from the index alone",
+      "docsIndexOnly": "All built from the index; no page has model-written prose yet"
     },
     "cards": {
       "health": "Code health map",
@@ -2508,17 +2547,17 @@
       "refactoring": "Refactoring",
       "tests": "Tests",
       "healthScored": "files scored",
-      "healthHotspots": "{hotspots, plural, one {hotspot} other {hotspots}} across {files, number} files",
+      "healthHotspots": "of {files, number} files {hotspots, plural, one {is a hotspot} other {are hotspots}}",
       "ownershipEmpty": "Who knows each file, and what depends on them",
-      "ownershipSole": "sole-owned {files, plural, one {file} other {files}}: one author, no second reader",
+      "ownershipSole": "of {total, number} files {files, plural, one {has} other {have}} a single author",
       "architectureModules": "{modules, plural, one {module} other {modules}}, {entryPoints, number} entry points",
       "decisionsEmpty": "No decisions recorded yet",
-      "decisionsRecorded": "recorded, of which {accepted, number} in force and {candidates, number} background",
       "refactoringEmpty": "No refactoring analysis yet",
       "refactoringOpen": "open {count, plural, one {opportunity} other {opportunities}}, one per file",
-      "testsCoverage": "line coverage from the latest report",
+      "testsCoverage": "of lines covered, from the latest report",
       "testsUnknown": "Coverage and the tests that reach each file",
-      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:"
+      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:",
+      "decisionsInForce": "in force, {toReview, number} to review"
     },
     "explore": {
       "labels": {
@@ -2572,16 +2611,16 @@
         "low": "Low"
       },
       "healthUnit": "open findings",
-      "securityUnit": "in shipped source",
+      "securityUnit": "findings in shipped source",
       "securityElsewhere": "{count, number} more in tests and docs",
       "refactoringUnit": "open opportunities",
-      "decisionsUnit": "drifting from the code",
+      "decisionsUnit": "to review",
       "ownershipUnit": "sole-owned files",
       "ownershipDetail": "One author, no second reader"
     },
     "next": {
       "title": "Do next",
-      "titleCount": "Do next · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
+      "titleCount": "Do next: the full list · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
       "timeFrame": "Time frame",
       "week": "This week",
       "weekHint": "What the last 7 days of commits changed",
@@ -2618,7 +2657,58 @@
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
       "openRow": "Open {title}",
-      "moreFor": "More for {title}"
+      "moreFor": "More for {title}",
+      "empty": "Nothing to do this week."
+    },
+    "nextStep": {
+      "next": "Next",
+      "stepOf": "Step {step} of {total}",
+      "agentTitle": "Connect your agent",
+      "agentBody": "Your coding agent reads this index over MCP: who calls a function, what a change risks, which decisions govern a file, before it edits.",
+      "agentAction": "Connect agent",
+      "agentThen": "Then: turn on sync",
+      "agentWaitingTitle": "Ask your agent about this repo",
+      "agentWaitingBody": "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
+      "agentWaitingAction": "Agent setup",
+      "syncTitle": "Keep this index current",
+      "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
+      "syncAction": "Turn on sync"
+    },
+    "snapshot": {
+      "label": "Where the codebase stands",
+      "health": "Code health",
+      "healthUnit": "/ 10",
+      "healthEmpty": "Scores land with the first health run.",
+      "proofLift": "Predicts bugs: {lift}× the {pct}% baseline",
+      "proofHits": "{hits, number} of the {k, number} lowest-scoring files needed a bug fix",
+      "healthReport": "Full health report",
+      "openReport": "Open report",
+      "hotspots": "Hotspots",
+      "hotspotsCaption": "average of the {count, number} {count, plural, one {file} other {files}} changed and fixed most",
+      "security": "Security",
+      "securityCaption": "{high, plural, =0 {in your code, not tests · none high} other {in your code, not tests · # high}}",
+      "tests": "Tests",
+      "testsCaption": "of lines covered",
+      "testsNone": "No coverage report yet",
+      "ownership": "Ownership",
+      "ownershipCaption": "of {total, number} files {files, plural, one {has} other {have}} a single author",
+      "docs": "Documentation",
+      "docsCaption": "{pages, plural, one {page} other {pages}}",
+      "docsIndexOnly": "pages, all built from the index",
+      "docsProse": "pages, {prose, number} with model-written prose",
+      "addCoverage": "add one",
+      "writeRest": "write the rest",
+      "writeDocs": "write them with a model"
+    },
+    "week": {
+      "label": "Last 7 days",
+      "health": "Health {score} ({delta})",
+      "healthSteady": "Health {score} (no change)",
+      "hotspots": "hotspots {score} ({delta})",
+      "hotspotsSteady": "hotspots {score} (no change)",
+      "firstWeek": "First week: changes show from next week.",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "nothing": "Nothing changed this week."
     }
   },
   "risk": {

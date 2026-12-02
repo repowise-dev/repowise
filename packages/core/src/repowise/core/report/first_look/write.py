@@ -18,7 +18,7 @@ from typing import Any
 from .collect import collect_first_look
 from .config import FirstLookSettings, first_look_settings
 from .living import LivingReport
-from .model import SECTION_CAP, FirstLookReport
+from .model import FirstLookReport, section_cap
 from .prompts import render_item_prompts, render_report_prompt
 from .store import REPORTS_DIR, store_report, write_report_file
 from .text import template_prose
@@ -63,7 +63,7 @@ async def render_document(
     *report* is a stored report or the living one (:func:`.living.build_living`),
     whose items carry their status. *app_url* is the web app's origin
     (``http://127.0.0.1:3000``) when one is running; links then point into it.
-    With *prompts*, each item a page lists (``SECTION_CAP`` per section) gets
+    With *prompts*, each item a page lists (:func:`.model.section_cap` per section) gets
     its agent prompt from what the index holds now; Markdown and JSON exports
     carry none. The whole-report prompt lists the open items.
     """
@@ -76,7 +76,7 @@ async def render_document(
 async def _item_prompts(
     session: Any, repository_id: str, report: FirstLookReport, flavors: Sequence[str]
 ) -> dict[str, dict[str, str]]:
-    """Each listed item's prompt (``SECTION_CAP`` per section) by flavor, then item id."""
+    """Each listed item's prompt (:func:`.model.section_cap` per section) by flavor, then item id."""
     from repowise.core.analysis.actions.engine import actions_by_id
     from repowise.core.persistence.crud.analysis.actions import load_repo_facts
 
@@ -84,7 +84,7 @@ async def _item_prompts(
     # Read the facts once; each action prompt would otherwise read them again.
     actions = actions_by_id(await load_repo_facts(session, repository_id))
     rendered: dict[str, dict[str, str]] = {flavor: {} for flavor in flavors}
-    for item in (i for block in report.sections for i in block.items[:SECTION_CAP]):
+    for item in (i for block in report.sections for i in block.items[: section_cap(block.key)]):
         try:
             async with session.begin_nested():
                 texts = await render_item_prompts(

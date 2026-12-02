@@ -40,6 +40,7 @@ from repowise.core.index_scope import (
     load_index_scope,
     upgrade_line,
 )
+from repowise.core.repo_config import has_repo_index
 from repowise.server.mcp_server import _checkout, _code_drift
 from repowise.server.mcp_server._rounding import round_float
 
@@ -121,7 +122,7 @@ def served_root(repository: Any, ctx_path: str | Path | None = None) -> str | No
         and getattr(repository, "id", None) == _state._served_repo_id
     ):
         root = Path(served)
-        if (root / ".repowise").is_dir() and (root / ".git").exists():
+        if has_repo_index(root) and (root / ".git").exists():
             return str(root)
     # Ceiling: a workspace server keeps each repo's stored path; giving it
     # the same override needs the registry to record each store's one row.
@@ -336,6 +337,7 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
             if res.returncode == 0:
                 entries = res.stdout.decode("utf-8", errors="replace").split("\0")
                 paths: set[str] = set()
+                worktree_only: list[str] = []
                 i = 0
                 while i < len(entries):
                     entry = entries[i]
@@ -343,18 +345,53 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
                     if len(entry) < 4:
                         continue
                     paths.add(entry[3:])
+                    if entry[:2] == " M":
+                        worktree_only.append(entry[3:])
                     if entry[0] in "RC" and i < len(entries):
                         # The rename or copy source follows; it is gone or
                         # changed in the working tree too.
                         paths.add(entries[i])
                         i += 1
-                dirty = frozenset(paths)
+                dirty = frozenset(paths - _line_ending_only(local_path, worktree_only))
         except Exception:
             dirty = None
     if len(_dirty_paths_cache) >= _DIRTY_PATHS_CACHE_MAX:
         _dirty_paths_cache.clear()
     _dirty_paths_cache[local_path] = (now, dirty)
     return dirty
+
+
+def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
+    """Of *paths* (modified in the working tree only), those ``git diff`` shows
+    no change in: status lists a file whose only difference is line endings
+    ``core.autocrlf`` normalises away, and that is not an edit."""
+    # Past the cap the command line grows too long to pass; those stay dirty,
+    # the side that never hides an edit.
+    if not paths or len(paths) > _UNTRACKED_DIR_FILE_CAP:
+        return set()
+    import subprocess
+
+    res = subprocess.run(
+        [
+            "git",
+            "--literal-pathspecs",
+            "-C",
+            local_path,
+            "--no-pager",
+            "diff",
+            "--name-only",
+            "-z",
+            "--",
+            *paths,
+        ],
+        capture_output=True,
+        timeout=_DIRTY_PATHS_TIMEOUT_S,
+        stdin=subprocess.DEVNULL,
+    )
+    if res.returncode != 0:
+        return set()
+    changed = set(res.stdout.decode("utf-8", errors="replace").split("\0"))
+    return {p for p in paths if p not in changed}
 
 
 def _working_tree_record(local_path: str) -> tuple[frozenset[str], float] | None:
@@ -1100,10 +1137,16 @@ def _release_meta() -> dict[str, Any]:
     if check.latest_version == _state._release_announced:
         return {}
     _state._release_announced = check.latest_version
+    from repowise.core.platform import telemetry
+    from repowise.core.upgrade.release import running_upgrade_command
+
+    if _state.telemetry_allowed():
+        telemetry.record_event("update_notice_shown", {"surface": "mcp"})
     return {
         "newer_release": (
             f"repowise {check.latest_version} is available, this server runs "
-            f"{check.current_version}; upgrade and restart the MCP server"
+            f"{check.current_version}; upgrade with `{running_upgrade_command()}` "
+            "and restart the MCP server"
         )
     }
 
@@ -1119,13 +1162,12 @@ _CALLS_WAIT_S = 5.0
 #: When the count gives up, releasing its DB session.
 _COUNT_CEILING_S = 60.0
 
-# The signed-in agent CLI a keyless line names, probed once per served path in
-# a daemon thread (the probe is a subprocess), and the model calls ``generate``
-# makes, which size its minutes, per repository. Both hold for the process: the line itself
-# says to restart once a model is set up.
+# The signed-in agent CLI a keyless line names, first probed per served path in
+# a daemon thread (the probe is a subprocess, its result cached for the process
+# in core and shared with the setup steps), and the model calls ``generate``
+# makes, which size its minutes, per repository.
 _route_lock = threading.Lock()
 _route_probes: dict[str, threading.Thread] = {}
-_routes: dict[str, FreeRoute | None] = {}
 _generate_calls: dict[str, int] = {}
 _generate_counts: dict[str, asyncio.Task[int | None]] = {}
 #: Served paths whose overview already named the upgrade this process.
@@ -1135,15 +1177,14 @@ _overview_upgrade_named: set[str] = set()
 def _detect_route(local_path: str | None) -> FreeRoute | None:
     from repowise.core.providers.llm.subscription import detect_free_route
 
-    return detect_free_route(local_path)
+    return detect_free_route(local_path, cached=True)
 
 
 def _probe_route(key: str) -> None:
     try:
-        _routes[key] = _detect_route(key or None)
+        _detect_route(key or None)
     except Exception:
         _log.debug("repowise MCP: agent CLI probe failed", exc_info=True)
-        _routes[key] = None
 
 
 def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
@@ -1162,7 +1203,14 @@ def _probed_route(local_path: str | None, wait: float) -> FreeRoute | None:
     # charge every later response on the path its wait again.
     if started:
         probe.join(wait)
-    return _routes.get(key)
+    if probe.is_alive():
+        return None
+    try:
+        # The probe is cached now; only the provider check runs, so a provider
+        # set since clears the line.
+        return _detect_route(local_path)
+    except Exception:
+        return None
 
 
 async def _upgrade_route(

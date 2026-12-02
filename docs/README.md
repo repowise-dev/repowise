@@ -55,7 +55,7 @@ For a map of every layer and how they feed each other, read
 | Doc | What it covers |
 |-----|----------------|
 | [layers/GRAPH.md](layers/GRAPH.md) | The dependency graph, and how much to trust each edge |
-| [layers/LANGUAGE_SUPPORT.md](layers/LANGUAGE_SUPPORT.md) | What works per language: 29 parsed to a full AST, 43 on the support ladder |
+| [layers/LANGUAGE_SUPPORT.md](layers/LANGUAGE_SUPPORT.md) | What works per language: 30 parsed to a full AST, 44 on the support ladder |
 | [layers/WIKI.md](layers/WIKI.md) | The generated wiki: page types, styles, and what `update` re-renders |
 | [layers/DECISIONS.md](layers/DECISIONS.md) | Architectural decisions mined from your repo and your agent sessions |
 | [layers/OWNERSHIP.md](layers/OWNERSHIP.md) | Owners, bus factor, and where knowledge is at risk |
@@ -72,6 +72,7 @@ For a map of every layer and how they feed each other, read
 | [layers/SECURITY.md](layers/SECURITY.md) | The local scan: 25 pattern kinds plus a symbol-name scan, and secrets across history |
 | [start/CI.md](start/CI.md) | Gate pull requests with the GitHub Action or the GitLab template |
 | [start/GIT_HOSTS.md](start/GIT_HOSTS.md) | What works on each git host and CI, and how to name a self-managed host |
+| [start/PERFORCE.md](start/PERFORCE.md) | Index a Perforce depot through a git-p4 or p4-fusion mirror |
 
 ### Improve the codebase
 
@@ -103,7 +104,8 @@ For a map of every layer and how they feed each other, read
 | [reference/MCP_RESPONSE_FIELDS.md](reference/MCP_RESPONSE_FIELDS.md) | The field dictionary for every MCP response, including the `_meta` envelope |
 | [reference/API_REFERENCE.md](reference/API_REFERENCE.md) | The `repowise serve` HTTP API: spend, auth, errors, streaming |
 | [reference/HOOKS_REFERENCE.md](reference/HOOKS_REFERENCE.md) | The exact settings entries each hook install writes |
-| [reference/PLUGINS.md](reference/PLUGINS.md) | Build, test and publish a plugin |
+| [reference/PLUGINS.md](reference/PLUGINS.md) | Plugins for issue trackers, runtime evidence, sign-in and more: start one with `repowise plugins new`, then test and publish it |
+| [reference/PLUGINS_REFERENCE.md](reference/PLUGINS_REFERENCE.md) | The plugin contracts: every seam's protocol and failure rules, settings and credentials, source sync, testing helpers, API versions |
 | [reference/CHANGE_REVIEW_API.md](reference/CHANGE_REVIEW_API.md) | Reviewing a change from Python, with or without a checkout |
 | [reference/PACKAGE_USAGE.md](reference/PACKAGE_USAGE.md) | Where third-party packages are imported, CycloneDX export, Syft, SPDX and OSV input |
 | [reference/WORKSPACE_CONTRACTS.md](reference/WORKSPACE_CONTRACTS.md) | How a workspace names, reads and matches cross-repo contracts |

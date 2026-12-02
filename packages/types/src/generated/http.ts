@@ -1186,8 +1186,8 @@ export interface CommitDetailResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1303,8 +1303,8 @@ export interface CommitResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1714,6 +1714,7 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, unknown>;
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
+  outside_production?: Record<string, unknown>;
 }
 
 /**
@@ -1871,6 +1872,15 @@ export interface DecisionLineageResponse {
   lineage?: DecisionLineageEntry[];
 }
 
+/** A tracker issue one of the decision's evidence commits links to. */
+export interface DecisionLinkedIssue {
+  key: string;
+  type?: string;
+  status?: string;
+  title?: string;
+  url?: string;
+}
+
 /** POST body for /decisions/{id}/pin and /unpin. Both fields optional. */
 export interface DecisionPinUpdate {
   reason?: string | null;
@@ -1925,6 +1935,7 @@ export interface DecisionRecordResponse {
   decision_text_missing?: boolean;
   delivered_count?: number | null;
   last_delivered_at?: string | null;
+  linked_issues?: DecisionLinkedIssue[] | null;
 }
 
 /** The resolved decision capture policy for one repository. */
@@ -3265,6 +3276,7 @@ export interface MeasuredCallee {
   kind: "own" | "repo" | "wait" | "import" | "native" | "library";
   share: number;
   leaf?: MeasuredLeaf | null;
+  called?: boolean | null;
 }
 
 export interface MeasuredChangedIn {
@@ -4081,6 +4093,53 @@ export interface PlanRoute {
   minutes?: number | null;
 }
 
+/** A required setting with no value, and the one command that sets it. */
+export interface PluginMissingSetting {
+  key: string;
+  fix: string;
+}
+
+/** One installed plugin and what it registered. */
+export interface PluginRow {
+  name: string;
+  source: string;
+  target: string;
+  status: string;
+  error?: string | null;
+  seams?: string[];
+  storage?: PluginStorage;
+  version?: string | null;
+  configured?: boolean;
+  missing?: PluginMissingSetting[];
+  settings?: PluginSettingState[];
+  next_command?: string | null;
+}
+
+/** One setting a plugin declares. ``set`` says it has a value; the value is never sent. */
+export interface PluginSettingState {
+  key: string;
+  env?: string | null;
+  secret?: boolean;
+  set: boolean;
+}
+
+/** Storage revisions a plugin registered, as ``namespace:revision``. */
+export interface PluginStorage {
+  applied?: string[];
+  pending?: string[];
+}
+
+/** What ``repowise plugins --format json`` prints, plus this server's running syncs. */
+export interface PluginsResponse {
+  api_version: number;
+  plugins?: PluginRow[];
+  sources?: SourceRow[];
+  seams?: Record<string, SeamRow>;
+  document_extractors?: Record<string, string>;
+  syncing?: string[];
+  sync_error?: string | null;
+}
+
 /**
  * What the map is counting.
  *
@@ -4201,6 +4260,7 @@ export interface ReachSummary {
   modules: number;
   max_depth: number;
   imported: string[];
+  by_depth?: number[];
 }
 
 /** What the ``fix_first`` scope leaves out of a page's filtered set. */
@@ -4621,15 +4681,14 @@ export interface RiskHistogramBucket {
 }
 
 /**
- * Change-risk report for a live ``base..head`` git range.
+ * Change-risk report for a live ``base..head`` git range, or one commit.
  *
- * Scored on demand from the working tree rather than the indexed commit
- * table, so it works for ranges that haven't been indexed yet (an open PR
- * branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
- * field.
+ * Scored on demand from the checkout rather than the indexed commit table,
+ * so it works for ranges that haven't been indexed yet (an open PR branch).
+ * Mirrors ``repowise risk <base>..<head> --format json`` field for field.
  */
 export interface RiskRangeResponse {
-  base: string;
+  base: string | null;
   head: string;
   fix_history: FixHistoryResponse;
   risk_authority: RiskAuthority;
@@ -4643,6 +4702,10 @@ export interface RiskRangeResponse {
   is_fix: boolean;
   features: ChangeFeaturesResponse;
   drivers: RiskDriverResponse[];
+  baseline_sample_size?: number;
+  exclude_patterns?: string[];
+  history_ref?: string | null;
+  baseline_as_of?: string | null;
 }
 
 export interface RiskScalarSemantics {
@@ -4903,6 +4966,11 @@ export interface SavingsResponse {
   total_usd_saved_estimated?: number | null;
   calibration?: SavingsOutputCalibration | null;
   checks?: SavingsCheckRow[];
+}
+
+export interface SeamRow {
+  default?: string | null;
+  implementations?: string[];
 }
 
 export interface SearchResultResponse {
@@ -5226,6 +5294,36 @@ export interface SlowTest {
   outcome: string | null;
   first_in_class: boolean | null;
   workload: string;
+}
+
+/** How a source's last sync ended. */
+export interface SourceLastSync {
+  at?: string | null;
+  state?: string | null;
+  stored_at?: string | null;
+  batches?: number | null;
+  message?: string | null;
+}
+
+/** One source on a fetching seam. ``plugin`` is ``None`` for a built-in source. */
+export interface SourceRow {
+  source: string;
+  seam: string;
+  plugin?: string | null;
+  configured: boolean;
+  message?: string | null;
+  next_command: string;
+  last_sync?: SourceLastSync | null;
+}
+
+export interface SourcesSyncAccepted {
+  accepted?: boolean;
+  syncing?: string[];
+}
+
+/** Sync one source by name, or every configured source when ``source`` is omitted. */
+export interface SourcesSyncRequest {
+  source?: string | null;
 }
 
 /** What the statements one function issues did in a production window. */

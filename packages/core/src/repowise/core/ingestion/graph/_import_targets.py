@@ -36,15 +36,6 @@ def resolve_import_targets(
         from ..resolvers.scala import resolve_scala_import_all
 
         return tuple(resolve_scala_import_all(imp.module_path, path, ctx))
-    if language in ("cpp", "c"):
-        # Fan-out across sibling TUs in the same CMake/Bazel target so a public
-        # header reached by one ``.cc`` is also marked imported by the other
-        # ``.cc`` files in the library — rescues every public-header symbol
-        # whose only declared import lives in one sibling without the
-        # workspace edge.
-        from ..resolvers.cpp import resolve_cpp_import_all
-
-        return tuple(resolve_cpp_import_all(imp.module_path, path, ctx))
     if language == "python":
         # ``from pkg import submodule`` must also edge into the submodule
         # file, not just ``pkg/__init__.py`` (#666).
@@ -68,5 +59,11 @@ def resolve_import_targets(
         from ..resolvers.pascal import resolve_pascal_import_all
 
         return tuple(resolve_pascal_import_all(imp.module_path, path, ctx))
-    single = resolve_import(imp.module_path, path, language, ctx)
+    if language == "tcl":
+        # ``source x`` and ``package require x`` read the same word differently.
+        from ..resolvers.tcl import resolve_tcl_statement
+
+        single = resolve_tcl_statement(imp, path, ctx)
+    else:
+        single = resolve_import(imp.module_path, path, language, ctx)
     return (single,) if single else ()

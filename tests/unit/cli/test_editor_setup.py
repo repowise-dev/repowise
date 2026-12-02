@@ -1517,3 +1517,68 @@ def test_refresh_keeps_an_existing_agents_section_current(
     CodexSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
 
     assert defaults == [expected]
+
+
+def _rows(*present: str) -> list[dict]:
+    ids = {"claude-code": "Claude Code", "codex": "Codex CLI", "vscode": "VS Code"}
+    ids["cursor"] = "Cursor"
+    return [
+        {"id": i, "display_name": n, "present": i in present, "registrations": []}
+        for i, n in ids.items()
+    ]
+
+
+def test_the_plan_names_codex_only_when_this_run_writes_it(monkeypatch) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.agent_targets import registry
+
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: _rows("vscode", "codex", "cursor"))
+    plain = editor_setup.EditorSetupOptions()
+    flagged = plain.with_integration_override("codex", True)
+
+    assert editor_setup.planned_agents(Path("."), plain) == ("Claude Code", "VS Code")
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), plain)] == [
+        "codex",
+        "cursor",
+    ]
+    assert "Codex CLI" in editor_setup.planned_agents(Path("."), flagged)
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), flagged)] == ["cursor"]
+
+    wired = _rows("vscode", "codex", "cursor")
+    wired[3]["registrations"] = ["project"]
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: wired)
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), plain)] == ["codex"]
+
+
+def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.targets import claude_code, vscode
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr(claude_code, "desktop_config_path", lambda: None)
+    home = Path.home()
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".vscode").mkdir(parents=True)
+    (repo / ".vscode" / "mcp.json").write_text("{}", encoding="utf-8")
+
+    assert not claude_code.TARGET.is_present()
+    assert not vscode.TARGET.is_present(repo)
+
+    (home / ".claude" / "projects").mkdir()
+    (repo / ".vscode" / "settings.json").write_text("{}", encoding="utf-8")
+    assert claude_code.TARGET.is_present()
+    assert vscode.TARGET.is_present(repo)
+
+
+def test_the_plan_names_vscode_where_init_writes_it_without_detecting_it(monkeypatch) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.agent_targets import registry
+
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: _rows())
+    plain = editor_setup.EditorSetupOptions()
+    unticked = plain.with_integration_override("vscode", False)
+
+    assert editor_setup.planned_agents(Path("."), plain) == ("Claude Code", "VS Code")
+    assert editor_setup.planned_agents(Path("."), unticked) == ("Claude Code",)

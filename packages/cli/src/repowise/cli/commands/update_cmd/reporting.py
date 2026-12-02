@@ -43,9 +43,12 @@ _CHANGED_FILE_PREVIEW = 10
 # ---------------------------------------------------------------------------
 
 
-def render_header(repo_path: Any, base_ref: str, head: str | None) -> None:
+def render_header(repo_path: Any, base_ref: str | None, head: str | None) -> None:
     """Compact single-repo update header: repo name + the diff range."""
     console.print(f"[bold]repowise update[/bold] [dim]·[/dim] {repo_path.name}")
+    if base_ref is None:
+        console.print("[dim]file contents since the last sync[/dim]")
+        return
     console.print(f"[dim]{base_ref[:8]}..{(head or 'HEAD')[:8]}[/dim]")
 
 
@@ -83,7 +86,7 @@ def render_changed_files(file_diffs: list, *, verbose: bool) -> None:
 
 # The structural and the model page counts, by `stale_remedy`. `model` says
 # nothing per count: there `--full` writes the whole wiki, in one priced run.
-_STRUCTURAL_PAGES = "{n} structural pages (file / cycle)"
+_STRUCTURAL_PAGES = "{n} structural pages"
 _CASCADE_PAGES = {
     "llm": (
         f"{_STRUCTURAL_PAGES}, no model needed",

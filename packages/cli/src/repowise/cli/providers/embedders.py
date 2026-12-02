@@ -172,7 +172,7 @@ def pin_names_an_embedder(pinned_embedder: Any) -> bool:
 
     A repo whose config pins one counts as asked: the choice was made on an
     earlier run, and silently dropping to the mock would re-embed the store at
-    a different width, which the LanceDB writer resolves by dropping the table.
+    a different width, which the vector store resolves by rebuilding itself.
 
     Except when the pin is ``mock``. That is what a keyless run persists on its
     way out, not a choice anyone made, and counting it makes the second

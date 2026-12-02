@@ -40,6 +40,10 @@ def config_group() -> None:
     `explain <key>` says what one does, `set <key> <value>` changes it and
     prints the undo command, `reset <key>` goes back to the default.
     """
+    from repowise.core.registry.plugins import load_plugins
+
+    # Installed plugins add their settings as they load (the plugins area).
+    load_plugins()
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +209,12 @@ def _list_suggested(root: Path, area: str | None, path: str | None, fmt: str) ->
     from repowise.core.settings.suggest import suggestions
 
     found = [s for s in suggestions(root) if area is None or get(s.key).area == area]
+    if area is None:
+        from repowise.core.setup_state import record_step_ran
+
+        # The settings setup step runs this listing; "left as it is" leaves no
+        # trace, so it is reviewed until a setting not listed here is suggested.
+        record_step_ran(root, "settings_suggested", sorted(s.key for s in found))
     if fmt == "json":
         emit_json({"repo": str(root), "suggestions": [s.to_dict() for s in found]})
         return

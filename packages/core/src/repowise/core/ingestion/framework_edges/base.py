@@ -92,7 +92,9 @@ def _add_edge_if_new(
 FRAMEWORK_BIND_CONFIDENCE = 0.90
 
 
-def add_symbol_edge(graph: nx.DiGraph, source: str, target: str) -> bool:
+def add_symbol_edge(
+    graph: nx.DiGraph, source: str, target: str, hint_source: str | None = None
+) -> bool:
     """Link two *symbol* nodes the framework wires together.
 
     Not a flag on ``_add_edge_if_new``: a ``DiGraph`` holds one edge per ordered
@@ -100,6 +102,7 @@ def add_symbol_edge(graph: nx.DiGraph, source: str, target: str) -> bool:
     first-wins guard would let containment silently swallow a symbol edge.
     Both ends must already be symbol nodes, so a wrong id cannot mint a bare
     node with no attributes for every later consumer to defend against.
+    *hint_source* records which binding rule drew the edge.
     """
     if source == target:
         return False
@@ -113,12 +116,14 @@ def add_symbol_edge(graph: nx.DiGraph, source: str, target: str) -> bool:
         if existing.get("edge_type") != "references":
             return False
         graph.remove_edge(source, target)
+    attrs: dict[str, Any] = {"hint_source": hint_source} if hint_source else {}
     graph.add_edge(
         source,
         target,
         edge_type="framework_binds",
         confidence=FRAMEWORK_BIND_CONFIDENCE,
         imported_names=[],
+        **attrs,
     )
     return True
 

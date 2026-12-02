@@ -226,6 +226,11 @@ def test_rollups_group_and_order_by_lines() -> None:
     assert owners == {"Ada": 3, "Grace": 1, "unowned": 1}
 
 
+def test_a_root_level_file_groups_under_the_root_directory() -> None:
+    rows = [{"file_path": "deploy.py", "lines": 3}, {"file_path": "src/a.py", "lines": 2}]
+    assert [g["directory"] for g in rollup_by_directory(rows)] == [".", "src"]
+
+
 def test_compute_impact_counts_safe_lines_shown() -> None:
     tiers = build_tiers([serialize_finding(r) for r in _ROWS], 25, None)
     impact = compute_impact(tiers)

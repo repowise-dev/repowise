@@ -142,14 +142,16 @@ async def _delete_page_vectors(
         if store is not None:
             await store.delete_many(sorted(page_ids))
             return
-        lance_dir = repo_path / ".repowise" / "lancedb"
-        if not lance_dir.is_dir():
-            return
-
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+        from repowise.cli.providers.vector_store import store_holds_vectors
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
         from repowise.core.providers.embedding.base import MockEmbedder
 
-        temporary = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+        store_dir = vectors_dir(repo_path)
+        if not store_holds_vectors(store_dir):
+            return
+        # Delete-only: the mock never writes a vector here.
+        temporary = NumpyVectorStore(store_dir, embedder=MockEmbedder())
         try:
             await temporary.delete_many(sorted(page_ids))
         finally:
@@ -213,7 +215,10 @@ async def persist_result(
         refresh_planner_stats,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import upsert_generation_job
+    from repowise.core.persistence.crud import (
+        take_deleted_decision_vector_ids,
+        upsert_generation_job,
+    )
     from repowise.core.pipeline import (
         persist_analysis,
         persist_generation,
@@ -337,7 +342,13 @@ async def persist_result(
         # present, which the next run re-creates — never the reverse, where a
         # committed deletion keeps an embedding nothing will ever remove.
         regenerated_ids = {page.page_id for page in result.generated_pages or []}
-        vector_ids = set(swept_page_ids) | (debt["vectors"] - regenerated_ids)
+        vector_ids = (
+            set(swept_page_ids)
+            | (debt["vectors"] - regenerated_ids)
+            # Records persist_analysis deleted on the branch above; the
+            # pipeline-result branch returns its own with the swept ids.
+            | await take_deleted_decision_vector_ids(session)
+        )
         record_cleanup_debt(repo_path, "vectors", vector_ids)
         await _delete_page_vectors(engine, repo_path, store, vector_ids)
         clear_cleanup_debt(repo_path, "vectors", vector_ids)
@@ -750,8 +761,13 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     Every init path calls this after its config.yaml writes, since the config
     fingerprint reads them.
     """
+    from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
+
     state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
+    # This init records only a provider the repo chose, so there is no
+    # inherited one for a later review to find.
+    state[PIN_REVIEWED_KEY] = True
     # This index's health rows were written by the current analyzer, so start
     # tracking it here — otherwise a fresh install carries no stamp and the
     # first analyzer change after it cannot tell it needs a re-score.

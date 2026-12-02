@@ -151,9 +151,7 @@ def show_completion(
     # A most-committed file is only worth naming when git analysis calls it a hotspot.
     hotspot = _top_hotspot(result) if _hotspots(result) else None
     stood_out = _stood_out(result, repo_path, hotspot)
-    documentation, spend = (
-        _template_pages(result) if effective_index_only else _model_pages(result)
-    )
+    documentation, spend = _template_pages(result) if effective_index_only else _model_pages(result)
     facts = FinishFacts(
         scope=scope,
         files=result.file_count,
@@ -167,13 +165,16 @@ def show_completion(
         stood_out=stood_out,
         pr_bot_url=pr_bot_link_once(),
         first_look=first_look,
+        next_step=_next_step(repo_path),
     )
-    steps = build_contextual_next_steps(fast_mode=(run_mode == "fast"), setup=setup)
+    # The commands --progress json lists for an agent; the panel shows only facts.next_step.
+    steps = build_contextual_next_steps(
+        fast_mode=(run_mode == "fast"), setup=setup, unsynced_sources=_unsynced(Path(repo_path))
+    )
     console.print()
     print_finish_panel(
         console,
         facts,
-        steps=steps,
         setup=setup,
         repo_path=repo_path,
         files_written=files_written,
@@ -193,6 +194,26 @@ def show_completion(
     if verbose:
         _show_generation_checks(result)
     return Completion(steps, stood_out, facts.first_prompt)
+
+
+def _next_step(repo_path: Path) -> Any:
+    """The one step the panel leads with; a closing panel never fails on reading it."""
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    try:
+        return onboarding_step_at(repo_path)
+    except Exception:
+        return None
+
+
+def _unsynced(repo_path: Path) -> tuple[str, ...]:
+    """Configured sources that never synced; best effort, a closing panel never fails."""
+    from repowise.core.source_sync import unsynced_sources
+
+    try:
+        return unsynced_sources(repo_path)
+    except Exception:
+        return ()
 
 
 def _top_hotspot(result: Any) -> tuple[str, int] | None:

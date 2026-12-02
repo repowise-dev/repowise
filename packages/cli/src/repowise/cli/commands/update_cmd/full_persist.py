@@ -476,6 +476,7 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         refresh_planner_stats,
         upsert_repository,
     )
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
     from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 
     timings = ctx.timings
@@ -494,6 +495,7 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
                 )
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, FULL_UPDATE_STEPS)
+            deleted_decisions = await take_deleted_decision_vector_ids(session)
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -504,7 +506,10 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         ctx.fts_cleanup_ids = set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
         # The union closes the mark_tombstone_pages path: the scope steps
         # already drop their ids, but a deleted file's embedding did not.
-        ctx.vector_cleanup_ids = set(ctx.tombstoned_page_ids) | debt["vectors"]
+        # Decision records the purges and folds deleted leave the same way.
+        ctx.vector_cleanup_ids = (
+            set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
+        )
         await run_steps(ctx, FULL_UPDATE_CLEANUP)
 
         # After the transaction, so the scan never holds the write lock, and on

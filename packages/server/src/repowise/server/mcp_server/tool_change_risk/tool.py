@@ -14,6 +14,7 @@ from repowise.core.analysis.change_risk import (
     normalize_extensions,
 )
 from repowise.core.analysis.change_risk.features import revspec_head
+from repowise.core.analysis.change_risk.service import scored_revspec
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 
@@ -310,8 +311,7 @@ def _start_in_repo_contracts(
     """
     from repowise.server.mcp_server._repo_contracts import route_breaks
 
-    # A clean tree is scored as HEAD, so the comparison reads HEAD too.
-    spec = None if result.working_tree else (revspec or "HEAD")
+    spec = scored_revspec(result, revspec)
     return start_call_task(
         asyncio.to_thread(route_breaks, getattr(ctx, "path", None), spec, set(changed))
     )
@@ -364,6 +364,39 @@ def _needs_branch_rescan(stored: _cache.Stored, branches: str | None) -> bool:
 _CARRIED_META = frozenset({"omitted", "recovery_unavailable", "replaced_tokens"})
 
 
+async def _named_revspec(
+    ctx: Any, revspec: str | None
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """``(revspec, refusal, range note)``: *revspec* as the caller means it.
+
+    A Perforce changelist reads as its commit, and ``base..head`` whose base has
+    moved past the fork reads as ``base...head`` with a note saying so
+    (``git_refs.branch_change_range``), once, before the revspec fans out to the
+    score, the changed lines, the health delta and the evidence.
+    """
+    from repowise.core import git_refs
+    from repowise.core.changelist import RevisionError, resolve_revspec
+
+    revspec, refused = caller_revspec(revspec)
+    if refused is not None or not revspec:
+        return revspec, refused, None
+    try:
+        resolved = await asyncio.to_thread(resolve_revspec, str(ctx.path), revspec)
+    except RevisionError as exc:
+        from repowise.server.mcp_server._savings.interaction import error_reply
+
+        return (
+            None,
+            error_reply(
+                "invalid_args",
+                {"error": str(exc), "remedy": "Pass a commit sha, a ref, or a base..head range."},
+            ),
+            None,
+        )
+    resolved, note = await asyncio.to_thread(git_refs.branch_change_range, str(ctx.path), resolved)
+    return resolved, None, note
+
+
 @mcp.tool(
     surface_order=60,
     artifact_type="change_risk",
@@ -410,7 +443,7 @@ async def get_change_risk(
         from repowise.server.mcp_server._savings.interaction import error_reply
 
         return error_reply("git_unavailable", {"error": NO_GIT_REASON})
-    revspec, refused = caller_revspec(revspec)
+    revspec, refused, range_note = await _named_revspec(ctx, revspec)
     if refused is not None:
         return refused
     started = time.perf_counter()
@@ -430,7 +463,7 @@ async def get_change_risk(
     key = await _cache.cache_key(ctx, revspec, extensions, exclude_patterns, includes, baseline)
     cached, rescan = await _from_cache(ctx, key, include, finding_id, revspec, started)
     if cached is not None:
-        return cached
+        return _noted(cached, range_note)
     # Per-block wall times, served only under the debug meta switch.
     timings: dict[str, int] = {}
     early = await _early_delta(ctx, revspec, extensions, exclude_patterns, includes, timings)
@@ -447,8 +480,12 @@ async def get_change_risk(
     payload, diagnostics = _shape_payload(result, include_set, revspec)
     scored = await asyncio.to_thread(_scored_repo, str(ctx.path), revspec, result.working_tree)
     if result.features.nf == 0:
-        return await _nothing_to_score(ctx, payload["ref"], scored, started)
+        return _noted(await _nothing_to_score(ctx, payload["ref"], scored, started), range_note)
     payload = {"ref": payload.pop("ref"), "scored_repo": scored, **payload}
+    # The change the score read, named once: with no revspec a clean tree is
+    # HEAD, so the health comparison, changed lines and evidence read HEAD too
+    # rather than the empty working tree.
+    subject = scored_revspec(result, revspec)
     # Changed lines over the SAME file universe the score counted (its
     # extensions, includes, riskignore + request excludes), so nothing downstream
     # disagrees with the score about which files the change touches. Read once
@@ -458,7 +495,7 @@ async def get_change_risk(
     # call pays this read rather than an unindexed repo going blind.
     changed, changed_error = await _changed_in_scope(
         str(ctx.path),
-        revspec,
+        subject,
         normalize_extensions(tuple(extensions or ())),
         result.riskignore_excludes + result.request_excludes,
         includes,
@@ -467,7 +504,7 @@ async def get_change_risk(
     collector = OmissionCollector("get_change_risk", repo_root=ctx.path)
     # The delta is the expensive half and needs nothing the enrichments need,
     # so it runs alongside them rather than after.
-    delta_task = _delta_for(early, ctx, revspec, extensions, result, includes, timings)
+    delta_task = _delta_for(early, ctx, subject, extensions, result, includes, timings)
     # A drill-down returns one finding and nothing else, so the tests,
     # coverage, fix, cross-repo and branch blocks would never reach the caller.
     scan = branches = None
@@ -498,14 +535,14 @@ async def get_change_risk(
     await _attach_health_references(ctx, delta)
     scored_entry = _cache.remember(key, payload["ref"], delta)
     if finding_id is not None:
-        return _drill_down(payload, delta, finding_id, revspec)
+        return _drill_down(payload, delta, finding_id, subject)
     payload["diff_shape"] = _diff_shape_sentence(payload, diagnostics)
     if independent is not None:
         payload["independent_changes"] = independent
     _attach_health(
         payload,
         delta,
-        revspec,
+        subject,
         expand="findings" in include_set,
         diagnostics="diagnostics" in include_set,
     )
@@ -517,7 +554,7 @@ async def get_change_risk(
     if "evidence" in include_set:
         payload["evidence"] = await _evidence_block(
             ctx,
-            revspec,
+            subject,
             result,
             delta,
             tuple(extensions or ()),
@@ -542,7 +579,18 @@ async def get_change_risk(
     collector.attach(payload)
     await _store_payload(scored_entry, include, payload, changed, branches, scan)
     await attach_why_pointer(payload, ctx, sorted(changed))
-    return payload
+    return _noted(payload, range_note)
+
+
+def _noted(reply: dict, range_note: str | None) -> dict:
+    """*reply* with ``scored_repo.range_note`` when the caller's range was rewritten.
+
+    Added after the payload is stored, never cached: a caller asking for
+    ``main...feat`` outright shares the cache key and was not rewritten.
+    """
+    if range_note and isinstance(reply.get("scored_repo"), dict):
+        reply["scored_repo"]["range_note"] = range_note
+    return reply
 
 
 async def _branch_scan(
@@ -551,7 +599,7 @@ async def _branch_scan(
     """``(the branch scan, the branch inputs it starts from)``; no inputs when uncached."""
     # Read before the scan, so tips that move during it fail the next check.
     branches = await asyncio.to_thread(_cache.branch_inputs, str(ctx.path)) if key else None
-    return _start_overlap_scan(ctx, changed, revspec_head(revspec)), branches
+    return _start_overlap_scan(ctx, changed, revspec_head(revspec), branches), branches
 
 
 async def _from_cache(
@@ -585,7 +633,9 @@ async def _revalidated(
     """
     branches = await asyncio.to_thread(_cache.branch_inputs, str(ctx.path))
     if _needs_branch_rescan(stored, branches):
-        scan = _start_overlap_scan(ctx, dict.fromkeys(stored.targets or ()), revspec_head(revspec))
+        scan = _start_overlap_scan(
+            ctx, dict.fromkeys(stored.targets or ()), revspec_head(revspec), branches
+        )
         answer = await _scan_answer(scan)
         # A failed scan is no answer, so it never vouches for the stored one.
         if answer != stored.overlap or (answer is None and stored.targets):

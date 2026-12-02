@@ -28,7 +28,7 @@ async def test_version_endpoint(client: AsyncClient) -> None:
     assert body["server_version"]
     assert body["latest_version"] == "9.9.9"
     assert body["update_available"] is True
-    assert body["upgrade_command"]
+    assert body["upgrade_command"] == rel.running_upgrade_command()
     # No repo_id -> store fields stay unset.
     assert body["store_format_version"] is None
     assert body["reindex_recommended"] is False
