@@ -199,9 +199,7 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
 
-    def test_alembic_schema_keyword_does_not_leak_to_the_next_call(
-        self, tmp_path: Path
-    ) -> None:
+    def test_alembic_schema_keyword_does_not_leak_to_the_next_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
             "alembic/versions/abc_init.py",
@@ -218,10 +216,63 @@ class TestOrmProviders:
             tmp_path,
             "alembic/versions/abc_init.py",
             'op.create_table("owners", sa.Column("id"))\n'
-            'op.execute(sa.text(\'ALTER TABLE x SET SCHEMA "core"\'))\n',
+            "op.execute(sa.text('ALTER TABLE x SET SCHEMA \"core\"'))\n",
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
+
+    def test_alembic_op_execute_create_view_records_a_provider(self, tmp_path: Path) -> None:
+        # `op.execute` carries raw DDL `op.create_table` never sees.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            '    op.execute("CREATE VIEW active_users AS SELECT id FROM users WHERE active")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        (view,) = [
+            c for c in contracts if c.contract_id == "data::active_users" and c.role == "provider"
+        ]
+        assert view.meta["schema"] == "create"
+
+    def test_alembic_op_execute_sa_text_alter_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_alter.py",
+            'def upgrade():\n    op.execute(sa.text("ALTER TABLE users ADD COLUMN age INT"))\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        (users,) = [c for c in contracts if c.contract_id == "data::users" and c.role == "provider"]
+        assert users.meta["schema"] == "alter"
+
+    def test_alembic_op_execute_schema_qualified_create_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_events.py",
+            'def upgrade():\n    op.execute("""CREATE TABLE core.events (id INT PRIMARY KEY)""")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::core.events" in {c.contract_id for c in contracts}
+
+    def test_alembic_op_execute_ignores_dml_and_index(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_misc.py",
+            "def upgrade():\n"
+            '    op.execute("INSERT INTO audit_log (id) VALUES (1)")\n'
+            '    op.execute("CREATE INDEX idx_users_email ON users(email)")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.role == "provider"] == []
+
+    def test_alembic_op_execute_unparseable_sql_records_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_broken.py",
+            'def upgrade():\n    op.execute("not sql at all {{{")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.role == "provider"] == []
 
     def test_sqlmodel_table_true(self, tmp_path: Path) -> None:
         _write(
@@ -448,8 +499,8 @@ class TestSqlStringConsumers:
             "scripts/promote.py",
             'q1 = "SELECT datname FROM pg_database WHERE datistemplate = false"\n'
             'q2 = "SELECT rolname FROM pg_roles WHERE rolcanlogin = true"\n'
-            'q3 = "SELECT relname FROM pg_class WHERE relkind = \'r\'"\n'
-            'q4 = "SELECT table_name FROM information_schema.tables WHERE table_schema = \'public\'"\n'
+            "q3 = \"SELECT relname FROM pg_class WHERE relkind = 'r'\"\n"
+            "q4 = \"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'\"\n"
             'q5 = "SELECT version_num FROM alembic_version"\n'
             'q6 = "SELECT nspname FROM pg_catalog.pg_namespace"\n'
             'q7 = "SELECT id FROM orders WHERE promoted = true"\n',
@@ -600,9 +651,7 @@ class TestDataMatching:
         _write(
             worker,
             "job.py",
-            "import psycopg\n"
-            'URL = "postgresql://db/app"\n'
-            'q = "SELECT id FROM repos WHERE x = 1"\n',
+            'import psycopg\nURL = "postgresql://db/app"\nq = "SELECT id FROM repos WHERE x = 1"\n',
         )
         contracts = DataExtractor().extract(backend, "backend")
         contracts += DataExtractor().extract(worker, "worker")
@@ -638,7 +687,9 @@ class TestDataMatching:
         )
         _write(app, "routes.py", 'q = "SELECT id FROM repos WHERE x = 1"\n')
         _write(backend, "migrations/001.sql", "CREATE TABLE repos (id INT);")
-        contracts = DataExtractor().extract(app, "app") + DataExtractor().extract(backend, "backend")
+        contracts = DataExtractor().extract(app, "app") + DataExtractor().extract(
+            backend, "backend"
+        )
         assert len(match_contracts(contracts)) == 1
 
     def test_repo_engine_reads_server_tokens_in_any_case(self) -> None:
@@ -654,7 +705,11 @@ class TestDataMatching:
     def test_embedded_model_not_shared_with_another_repos_schema(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE refunds (id INT);")
         _write(tmp_path / "admin", "config.php", "<?php\n$db = new PDO('sqlite:app.db');\n")
-        _write(tmp_path / "admin", "app/Models/Refund.php", _ELOQUENT_HEAD + "class Refund extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Refund.php",
+            _ELOQUENT_HEAD + "class Refund extends Model {}\n",
+        )
         contracts = DataExtractor().extract(tmp_path / "api", "api")
         contracts += DataExtractor().extract(tmp_path / "admin", "admin")
         assert match_contracts(contracts) == []
@@ -673,7 +728,11 @@ def _data(repo: Path, alias: str = "app") -> dict[tuple[str, str], dict]:
 
 class TestLaravelData:
     def test_model_table_follows_the_naming_convention(self, tmp_path: Path) -> None:
-        _write(tmp_path, "app/Models/GuestlistEntry.php", _ELOQUENT_HEAD + "class GuestlistEntry extends Model {}\n")
+        _write(
+            tmp_path,
+            "app/Models/GuestlistEntry.php",
+            _ELOQUENT_HEAD + "class GuestlistEntry extends Model {}\n",
+        )
         _write(
             tmp_path,
             "app/Models/User.php",
@@ -689,14 +748,21 @@ class TestLaravelData:
         _write(
             tmp_path,
             "app/Models/Table.php",
-            _ELOQUENT_HEAD + "class Table extends Model {\n    protected $table = 'venue_tables';\n}\n",
+            _ELOQUENT_HEAD
+            + "class Table extends Model {\n    protected $table = 'venue_tables';\n}\n",
         )
         assert set(_data(tmp_path)) == {("data::venue_tables", "eloquent")}
 
     def test_the_convention_needs_eloquent_and_a_concrete_class(self, tmp_path: Path) -> None:
         # Another library's `Model`, and an abstract base, name no table.
-        _write(tmp_path, "src/Widget.php", "<?php\nuse Acme\\Model;\nclass Widget extends Model {}\n")
-        _write(tmp_path, "app/Models/Base.php", _ELOQUENT_HEAD + "abstract class Base extends Model {}\n")
+        _write(
+            tmp_path, "src/Widget.php", "<?php\nuse Acme\\Model;\nclass Widget extends Model {}\n"
+        )
+        _write(
+            tmp_path,
+            "app/Models/Base.php",
+            _ELOQUENT_HEAD + "abstract class Base extends Model {}\n",
+        )
         assert _data(tmp_path) == {}
 
     def test_migrations_create_and_alter_with_schema_meta(self, tmp_path: Path) -> None:
@@ -738,7 +804,9 @@ class TestLaravelData:
         }
 
     def test_less_common_spellings(self, tmp_path: Path) -> None:
-        _write(tmp_path, "app/Models/Seat.php", _ELOQUENT_HEAD + "final class Seat extends Model {}\n")
+        _write(
+            tmp_path, "app/Models/Seat.php", _ELOQUENT_HEAD + "final class Seat extends Model {}\n"
+        )
         _write(
             tmp_path,
             "app/Jobs/Sync.php",
@@ -798,10 +866,20 @@ class TestSharedTables:
             "database/migrations/2024_create_events.php",
             "<?php\nSchema::create('events', function ($t) {});\n",
         )
-        _write(tmp_path / "api", "app/Models/Event.php", _ELOQUENT_HEAD + "class Event extends Model {}\n")
-        _write(tmp_path / "admin", "app/Models/Event.php", _ELOQUENT_HEAD + "class Event extends Model {}\n")
+        _write(
+            tmp_path / "api",
+            "app/Models/Event.php",
+            _ELOQUENT_HEAD + "class Event extends Model {}\n",
+        )
+        _write(
+            tmp_path / "admin",
+            "app/Models/Event.php",
+            _ELOQUENT_HEAD + "class Event extends Model {}\n",
+        )
         links = match_contracts(self._extract(tmp_path, "admin", "api"))
-        assert [(k.consumer_repo, k.consumer_file, k.provider_repo, k.provider_file) for k in links] == [
+        assert [
+            (k.consumer_repo, k.consumer_file, k.provider_repo, k.provider_file) for k in links
+        ] == [
             ("admin", "app/Models/Event.php", "api", "database/migrations/2024_create_events.php")
         ]
         assert links[0].contract_type == "data"
@@ -809,7 +887,11 @@ class TestSharedTables:
     def test_models_alone_say_nothing(self, tmp_path: Path) -> None:
         # Nobody defines the schema, so nothing says whose table it is.
         for alias in ("a", "b"):
-            _write(tmp_path / alias, "app/Models/Venue.php", _ELOQUENT_HEAD + "class Venue extends Model {}\n")
+            _write(
+                tmp_path / alias,
+                "app/Models/Venue.php",
+                _ELOQUENT_HEAD + "class Venue extends Model {}\n",
+            )
         assert match_contracts(self._extract(tmp_path, "a", "b")) == []
 
     def test_two_apps_migrating_one_table_name_are_not_linked(self, tmp_path: Path) -> None:
@@ -820,24 +902,40 @@ class TestSharedTables:
                 "database/migrations/0001_create_users_table.php",
                 "<?php\nSchema::create('users', function ($t) {});\n",
             )
-            _write(tmp_path / alias, "app/Models/User.php", _ELOQUENT_HEAD + "class User extends Model {}\n")
+            _write(
+                tmp_path / alias,
+                "app/Models/User.php",
+                _ELOQUENT_HEAD + "class User extends Model {}\n",
+            )
         assert match_contracts(self._extract(tmp_path, "shop", "blog")) == []
 
     def test_an_alter_only_owner_still_owns(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/002.sql", "ALTER TABLE seats ADD COLUMN row INT;")
-        _write(tmp_path / "admin", "app/Models/Seat.php", _ELOQUENT_HEAD + "class Seat extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Seat.php",
+            _ELOQUENT_HEAD + "class Seat extends Model {}\n",
+        )
         links = match_contracts(self._extract(tmp_path, "admin", "api"))
         assert [(k.consumer_repo, k.provider_repo) for k in links] == [("admin", "api")]
 
     def test_one_service_declaring_twice_shares_nothing(self, tmp_path: Path) -> None:
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE zones (id INT);")
-        _write(tmp_path / "api", "app/Models/Zone.php", _ELOQUENT_HEAD + "class Zone extends Model {}\n")
+        _write(
+            tmp_path / "api",
+            "app/Models/Zone.php",
+            _ELOQUENT_HEAD + "class Zone extends Model {}\n",
+        )
         assert match_contracts(self._extract(tmp_path, "api")) == []
 
     def test_readers_and_models_both_link(self, tmp_path: Path) -> None:
         # The shared-table pass adds to the exact pass; it does not replace it.
         _write(tmp_path / "api", "db/schema.sql", "CREATE TABLE refunds (id INT);")
-        _write(tmp_path / "admin", "app/Models/Refund.php", _ELOQUENT_HEAD + "class Refund extends Model {}\n")
+        _write(
+            tmp_path / "admin",
+            "app/Models/Refund.php",
+            _ELOQUENT_HEAD + "class Refund extends Model {}\n",
+        )
         _write(tmp_path / "worker", "job.py", 'q = "SELECT id FROM refunds WHERE x = 1"\n')
         links = match_contracts(self._extract(tmp_path, "api", "admin", "worker"))
         assert sorted((k.consumer_repo, k.provider_repo) for k in links) == [
@@ -845,3 +943,85 @@ class TestSharedTables:
             ("worker", "admin"),
             ("worker", "api"),
         ]
+
+
+class TestQualifiedTableConsumers:
+    """A ``schema.table`` consumer meets a bare ``table`` provider (#4170)."""
+
+    def test_qualified_consumer_links_to_the_one_repos_bare_table(self, tmp_path: Path) -> None:
+        backend = tmp_path / "backend"
+        worker = tmp_path / "worker"
+        _write(
+            backend,
+            "app/models.py",
+            'class Owner(Base):\n    __tablename__ = "owners"\n',
+        )
+        _write(worker, "jobs/process.py", 'q = "SELECT id FROM core.owners WHERE done = 0"\n')
+
+        contracts = DataExtractor().extract(backend, "backend")
+        contracts += DataExtractor().extract(worker, "worker")
+        links = match_contracts(contracts)
+
+        assert [(k.provider_repo, k.consumer_repo, k.strategy) for k in links] == [
+            ("backend", "worker", "exact_id")
+        ]
+
+    def test_qualified_consumer_stays_unlinked_when_two_repos_declare_the_bare_name(
+        self, tmp_path: Path
+    ) -> None:
+        # Two repos with `owners` are two tables far more often than one.
+        for alias in ("backend", "admin"):
+            _write(
+                tmp_path / alias,
+                "app/models.py",
+                'class Owner(Base):\n    __tablename__ = "owners"\n',
+            )
+        _write(tmp_path / "worker", "job.py", 'q = "SELECT id FROM core.owners WHERE x = 1"\n')
+
+        contracts = (
+            DataExtractor().extract(tmp_path / "backend", "backend")
+            + DataExtractor().extract(tmp_path / "admin", "admin")
+            + DataExtractor().extract(tmp_path / "worker", "worker")
+        )
+        assert match_contracts(contracts) == []
+
+    def test_qualified_consumer_keeps_its_qualified_provider_only(self, tmp_path: Path) -> None:
+        # `core.owners` exists as such in one repo; a bare `owners` model in
+        # another is not the table this consumer reads.
+        backend = tmp_path / "backend"
+        admin = tmp_path / "admin"
+        worker = tmp_path / "worker"
+        _write(
+            backend,
+            "alembic/versions/abc_init.py",
+            'def upgrade():\n    op.create_table("owners", sa.Column("id"), schema="core")\n',
+        )
+        _write(
+            admin,
+            "app/models.py",
+            'class Owner(Base):\n    __tablename__ = "owners"\n',
+        )
+        _write(worker, "job.py", 'q = "SELECT id FROM core.owners WHERE x = 1"\n')
+
+        contracts = (
+            DataExtractor().extract(backend, "backend")
+            + DataExtractor().extract(admin, "admin")
+            + DataExtractor().extract(worker, "worker")
+        )
+        links = match_contracts(contracts)
+        assert [(k.provider_repo, k.consumer_repo) for k in links] == [("backend", "worker")]
+
+    def test_op_execute_view_links_a_qualified_consumer(self, tmp_path: Path) -> None:
+        api = tmp_path / "api"
+        worker = tmp_path / "worker"
+        _write(
+            api,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            '    op.execute("CREATE VIEW core.active_users AS SELECT id FROM users")\n',
+        )
+        _write(worker, "job.py", 'q = "SELECT id FROM core.active_users WHERE x = 1"\n')
+
+        contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
+        links = match_contracts(contracts)
+        assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
