@@ -434,9 +434,9 @@ def _fact_counts() -> dict[str, int]:
         for table in (patterns._CALL_PATTERNS, patterns._PATTERNS, patterns._SPANNING_PATTERNS)
         for _, kind, _ in table
     }
-    # Shell has a grammar but sits outside the support ladder
-    # (docs/layers/LANGUAGE_SUPPORT.md), so it is not one of the parsed tiers.
-    parsed = {s.tag for s in REGISTRY.all_specs() if s.scm_file} - {"shell"}
+    # Shell and LPC have grammars but sit outside the support ladder
+    # (docs/layers/LANGUAGE_SUPPORT.md), so neither is one of the parsed tiers.
+    parsed = {s.tag for s in REGISTRY.all_specs() if s.scm_file} - {"shell", "lpc"}
     return {
         "detectors": len(names),
         "score_movers": sum(1 for n in names if "defect" in scoring.dimensions_for(n)),
