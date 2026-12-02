@@ -99,7 +99,11 @@ export function GenerationProgressWrapper({
           description: issue ? issueText(issue) : (job.error_message ?? t("unknownError")),
         });
       } else {
-        toast.info(t("cancelled"), { description: t("cancelledDescription") });
+        // A cancelled job may carry the reason it never ran (another update
+        // held the lock, for example); surface it instead of generic wording.
+        toast.info(t("cancelled"), {
+          description: job.error_message ?? t("cancelledDescription"),
+        });
       }
     }
     onDone?.(outcome);
