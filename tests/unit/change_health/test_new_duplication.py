@@ -4,7 +4,8 @@ The issue's planted-copy scenario: a helper pasted under a new name reads
 ``clear`` from ``get_change_risk`` today, because the comparison drops the
 withheld ``dry_violation`` and only looks at the changed files. The block
 matches the changed files against the whole index instead, and counts a pair
-only when it overlaps lines the change added inside a changed function.
+only when the lines the change added cover at least half of the clone range
+on one side.
 """
 
 from __future__ import annotations
@@ -207,6 +208,63 @@ def test_a_pre_existing_clone_is_not_new_duplication(make_repo):
             + "\n\ndef extra(value):\n    return value + 2\n"
         },
     )
+
+    delta = compare(repo)
+
+    dup = delta.new_duplication
+    assert dup is not None
+    assert dup.status == "available"
+    assert dup.pairs_total == 0
+    assert dup.pairs == ()
+
+
+def test_a_one_line_brush_of_a_pre_existing_clone_is_not_new():
+    """The P1: one added line inside a 29-line clone must not list the pair.
+
+    The added lines must cover at least half of the clone range on the new
+    side; a single line brushing a pre-existing clone is not a new clone,
+    while a pasted helper -- most of whose lines the change wrote -- still is.
+    """
+    from repowise.core.analysis.change_health.new_duplication import _as_new_pair
+    from repowise.core.analysis.health.duplication.detector import ClonePair
+
+    pair = ClonePair(
+        file_a="app/a.py",
+        file_b="app/b.py",
+        a_start_line=1,
+        a_end_line=29,
+        b_start_line=1,
+        b_end_line=29,
+        token_count=200,
+    )
+    # One added line brushing the clone: 1 of 29 lines is not a new clone.
+    assert _as_new_pair(pair, {"app/a.py": {5}}) is None
+    # Fourteen added lines still leave most of the clone unwritten.
+    assert _as_new_pair(pair, {"app/a.py": set(range(1, 15))}) is None
+    # Fifteen added lines cover over half the clone: the change wrote it.
+    listed = _as_new_pair(pair, {"app/a.py": set(range(1, 16))})
+    assert listed is not None
+    assert listed.new_file == "app/a.py"
+    assert listed.existing_file == "app/b.py"
+    assert listed.shared_lines == 15
+
+
+def test_a_comment_only_edit_inside_a_cloned_function_is_not_new_duplication(make_repo):
+    """The P1 end to end: one added line brushing a pre-existing clone stays out.
+
+    The comment is stripped by the clone detector, so the pre-existing clone
+    is still found -- but the change wrote only one of its lines, so the pair
+    is not new duplication.
+    """
+    repo = make_repo()
+    _seed_with_index(
+        repo,
+        {"app/a.py": python_helper("run"), "app/b.py": python_helper("run")},
+    )
+    edited = python_helper("run").replace(
+        "    settings = {}\n", "    settings = {}\n    # tuned for large env files\n", 1
+    )
+    repo.commit("comment", {"app/a.py": edited})
 
     delta = compare(repo)
 

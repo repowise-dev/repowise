@@ -3,10 +3,10 @@
 ``get_change_risk`` compares only the changed files and drops the withheld
 ``dry_violation``, so a helper pasted from elsewhere in the repo reads clear.
 This read asks the index's clone state instead: the changed files' clone
-pairs against every file the index holds. A pair counts only when it overlaps
-lines the change added inside a changed function, so a clone that predates
-the change -- or one the change merely brushes -- stays out. The result is
-never a finding: it feeds neither the score nor the verdict.
+pairs against every file the index holds. A pair counts only when the lines
+the change added cover at least half of the clone range on one side, so a
+clone that predates the change -- or one the change merely brushes -- stays
+out. The result is never a finding: it feeds neither the score nor the verdict.
 """
 
 from __future__ import annotations
@@ -156,9 +156,15 @@ def _qualifying_pairs(
 
 
 def _as_new_pair(pair: ClonePair, added: dict[str, set[int]]) -> NewDuplicationPair | None:
-    """The pair oriented new-side first, or ``None`` when the change wrote neither side."""
+    """The pair oriented new-side first, or ``None`` when the change did not write it.
+
+    A side counts as new only when the added lines cover at least half of its
+    clone range: a one-line brush of a pre-existing clone is not a new clone,
+    while a pasted helper -- most of whose lines the change wrote -- still is.
+    """
     for new_side, existing_side in _orientations(pair):
-        if shared := _shared_lines(new_side, added):
+        shared = _shared_lines(new_side, added)
+        if shared and 2 * shared >= new_side[2] - new_side[1] + 1:
             return NewDuplicationPair(
                 new_file=new_side[0],
                 new_start_line=new_side[1],
