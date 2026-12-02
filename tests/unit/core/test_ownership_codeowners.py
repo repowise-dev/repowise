@@ -84,3 +84,12 @@ def test_root_slash_star_owns_repository_root_files_only() -> None:
     match = CodeownersMatcher(parse_codeowners(text))
     assert match.owners("README.md") == ("@org/root",)
     assert match.owners("pkg/a.py") == ("@org/all",)
+
+
+def test_slash_star_under_a_wildcard_directory_owns_files_at_its_depth() -> None:
+    text = "* @org/all\nsrc/*/* @org/pkg\n**/docs/* @org/docs\n"
+    match = CodeownersMatcher(parse_codeowners(text))
+    assert match.owners("src/a/b.py") == ("@org/pkg",)
+    assert match.owners("src/a/b/c.py") == ("@org/all",)
+    # ``**`` spans any depth, so the pattern keeps gitignore semantics.
+    assert match.owners("pkg/sub/docs/x.md") == ("@org/docs",)
