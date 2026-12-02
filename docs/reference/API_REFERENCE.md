@@ -118,6 +118,13 @@ disable the model calls themselves.
   (uncommitted work, branches ahead of the default branch, recent indexed
   commits; `core/analysis/change_candidates.py`). A server without a checkout
   offers the commits only.
+  Both replies page the reached files (`transitive_affected` from `offset`,
+  `limit` rows, with `transitive_total` and `next_offset`) and carry
+  `reach_summary`, counted over every reached file, not the page: `files`
+  (reached non-test files), `tests`, `direct` (one import away), `modules`,
+  `max_depth`, `imported` (the changed files the direct ones import) and
+  `by_depth`, the non-test file count at each import step from 1 to
+  `max_depth`. The Review page draws a wide change's reach from `by_depth`.
 - Every status update, deletion, settings write, and read-only report.
 
 ### 1.4 One data-leaving call
