@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentListRows, deriveSetup, type DeriveOptions, type SetupRow } from "./setup-rows";
+import { agentListRows, deriveSetup, ladderPosition, type DeriveOptions, type SetupRow } from "./setup-rows";
 import { doneFixture, NOW, setupFixture, stepFixture, stepsFixture } from "./setup-fixture";
 
 const OPTS: DeriveOptions = { repoName: "orbit-api", now: NOW, relative: (iso) => `@${iso}` };
@@ -363,5 +363,42 @@ describe("setup steps on the rows", () => {
     expect(view.depth[0]!.title).toEqual({ text: "Load the four read tools up front" });
     expect(view.depth[0]!.anchors).toEqual(["always_load_suggested"]);
     expect(view.depth[0]!.prompt.command).toBe("repowise config set mcp.always_load true");
+  });
+});
+
+describe("ladderPosition", () => {
+  const steps = (...rules: string[]) => stepsFixture(rules.map((r) => stepFixture(r)));
+
+  it("a model-documented index with few prose pages and no open docs row has no docs step", () => {
+    // A model writes only the most-read pages (here 15% of them), so the page
+    // share never reads done: the ladder's docs row decides.
+    const s = doneFixture({
+      model: { docs_mode: "llm", active_provider: "openai", configured_providers: ["openai"] },
+      setup: steps("coverage_found", "settings_suggested", "decisions_unchecked"),
+    });
+    expect(ladderPosition(s)).toEqual({ agentDone: true, agentWaiting: false, syncOpen: false, docsOpen: false });
+  });
+
+  it("reads sync and docs from their Setup rows", () => {
+    expect(ladderPosition(doneFixture({ setup: steps("docs_model_ready") }))).toMatchObject({
+      syncOpen: false,
+      docsOpen: true,
+    });
+    const syncOff = doneFixture({ setup: steps("sync_hook_missing", "docs_model_ready") });
+    expect(ladderPosition(syncOff)).toMatchObject({ syncOpen: true, docsOpen: true });
+  });
+
+  it("agrees with the agent row: done once an agent has called, unknown when nothing reads", () => {
+    expect(ladderPosition(setupFixture()).agentDone).toBe(false);
+    expect(ladderPosition(doneFixture()).agentDone).toBe(true);
+    expect(
+      ladderPosition(setupFixture({ calls_available: false, agents_available: false })).agentDone,
+    ).toBeNull();
+  });
+
+  it("is waiting while a registered agent has not called, as core's onboarding step says", () => {
+    expect(ladderPosition(setupFixture()).agentWaiting).toBe(true);
+    expect(ladderPosition(doneFixture()).agentWaiting).toBe(false);
+    expect(ladderPosition(setupFixture({ agents: [] })).agentWaiting).toBe(false);
   });
 });

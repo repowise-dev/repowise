@@ -1958,7 +1958,7 @@ items new since, and the items resolved since the first look.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened, with each listed item's prompt), `md` (its top section, headline, counts and "Do these first" with places, reads on its own as a summary), or `json` (for agents, below). Markdown and JSON carry no prompt. | `html` |
+| `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened, with each listed item's prompt), `md` (its top section, headline, a summary that names where to start and "Do these first" with places, reads on its own), or `json` (for agents, below). Markdown and JSON carry no prompt. | `html` |
 | `--out` | Output file. | stdout for `md` and `json` |
 | `--since-last` | What was fixed, changed or found new since the report was written, from the index now (text, or JSON with `--format json`). | off |
 | `--prompt` | Print the whole-report agent prompt (the web page's "Hand to agent"): the open items with their ids and the `repowise mark` commands. | off |
@@ -1978,7 +1978,10 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 - Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene,
   Ownership.
   An empty section is left out, except Security, which says "No live secrets in tracked files".
-- Only the precision tiers `repowise next` acts on are listed; a section shows 12 items, then a count of the rest.
+- Only the precision tiers `repowise next` acts on are listed; a section shows 12 items (Decisions 5), then a count of the rest.
+- "Do these first" holds work someone can finish, at most one per section, picked from open items only: marking one
+  done, acknowledged or not an issue moves the next one up. Standing conditions (components that rest on one person,
+  decisions to review) stay in their own sections.
 - A secret shows its place only, never its value. Owners are counted, never named.
 - Links point into the app while `repowise serve` runs, else items show plain `path:line`.
 - `init` writes it once (`report.first_look.enabled`); a later `init` keeps it, and the finish panel names it on one line.

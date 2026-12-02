@@ -25,7 +25,7 @@ import structlog
 
 from repowise.core.analysis.health.fix_first.text import basename
 
-from .model import SECTION_CAP, FirstLookReport, Item, SectionBlock
+from .model import FirstLookReport, Item, SectionBlock, section_cap
 
 log = structlog.get_logger(__name__)
 
@@ -64,9 +64,10 @@ provider's key format: say to check whether it is a private credential before \
 rotating it.
 - Do not reorder sections or items.
 
-Style: say what to do first, why it matters and how big the job is. Second \
-person. No em dashes. Never write "consider", "might want to", "perhaps" or \
-"may".
+Style: say what to do first, why it matters and how big the job is. A section \
+intro states that section's conclusion; never describe the section itself \
+("This section has 3 items"). Second person. No em dashes. Never write \
+"consider", "might want to", "perhaps" or "may".
 
 Example item in:
 {"id": "fl_3a91c0d2e4f1", "rule": "stripe_key", "file": \
@@ -106,6 +107,16 @@ _BLOCK_MARK = re.compile(r"^\s*(?:[#>]+|[-+*]\s|\d+[.)]\s)\s*")
 _EM_DASH = re.compile(r"\s*\u2014\s*")
 _SPACES = re.compile(r"\s+")
 _SPACE_BEFORE_MARK = re.compile(r"\s+([,.;:!?])(?=\s|$)")
+# An intro that describes its section ("The hygiene section has 2 items")
+# instead of saying what it found.
+_SELF_DESCRIBING = re.compile(
+    r"\bsection (?:has|holds|contains|lists|includes)\b", re.IGNORECASE
+)
+
+
+def describes_section(text: str) -> bool:
+    """Whether *text* describes its section rather than stating a conclusion."""
+    return bool(_SELF_DESCRIBING.search(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +249,7 @@ def _item_input(item: Item) -> dict[str, Any]:
 
 
 def _section_input(block: SectionBlock) -> dict[str, Any]:
-    shown = block.items[:SECTION_CAP]
+    shown = block.items[: section_cap(block.key)]
     data: dict[str, Any] = {"key": block.key, "counts": {"items": len(block.items)}}
     if len(block.items) > len(shown):
         data["counts"]["shown"] = len(shown)
@@ -252,7 +263,7 @@ def _section_input(block: SectionBlock) -> dict[str, Any]:
 def build_input(report: FirstLookReport) -> dict[str, Any]:
     """The one user message: facts, counts and basenames, no source text.
 
-    Each section sends the items a page shows (:data:`SECTION_CAP`); the rest
+    Each section sends the items a page shows (:func:`.model.section_cap`); the rest
     keep their template text, so the call stays one size on any repo.
     """
     repo = {k: v for k, v in report.repo.items() if k in ("name", "branch", "files", "health")}
@@ -351,6 +362,8 @@ def _guard(raw: Any, allowed: _Allowed, piece: str) -> tuple[str | None, str | N
         return None, "number"
     if not _paths_ok(text, allowed):
         return None, "path"
+    if _is_block_key(piece) and describes_section(text):
+        return None, "describes_section"
     return text, None
 
 
@@ -569,6 +582,7 @@ __all__ = [
     "LlmOutcome",
     "build_input",
     "clean_text",
+    "describes_section",
     "first_look_model",
     "rewrite_prose",
 ]
