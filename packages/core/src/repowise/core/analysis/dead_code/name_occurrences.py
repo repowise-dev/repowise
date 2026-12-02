@@ -107,7 +107,6 @@ def _is_js_ts(path: str | None) -> bool:
         return False
     return PurePosixPath(path).suffix.lower() in _JS_TS_EXTENSIONS
 
-
 #: Where an unused internal lands when its own file could not be searched for
 #: it: the declaration's extent is unknown, or the name is one the scan cannot
 #: see. Below :data:`RISK_CAP_CONFIDENCE`, so the default report hides it rather
@@ -205,7 +204,9 @@ def _uses_in_own_file(
       site, and excluding the body would drop that use and leave a live symbol
       claiming the top tier.
     """
-    spanned = [f for f in findings if f.start_line is not None and f.end_line is not None]
+    spanned = [
+        f for f in findings if f.start_line is not None and f.end_line is not None
+    ]
     out: dict[int, _Verdict] = {
         id(f): (_ABSENT if f in spanned else _SPAN_UNKNOWN) for f in findings
     }
@@ -416,7 +417,9 @@ def _verdicts(
     """
     # Built from the candidates alone, which is what keeps a whole-repo scan
     # affordable: the index only ever holds the names some finding asks about.
-    answerable = {searchable_token(f.symbol_name, path=f.file_path) for f in candidates} - {b""}
+    answerable = {
+        searchable_token(f.symbol_name, path=f.file_path) for f in candidates
+    } - {b""}
     occurrences = occurrence_files(source_map, answerable)
 
     out: dict[int, _Verdict] = {}
@@ -608,7 +611,9 @@ def drop_internals_used_in_own_file(
 #: Whether a run names a candidate is decided by the lookup. The lookbehind and
 #: possessive run only skip starts inside a word, which can never be leftmost:
 #: same matches, without rescanning each word from every one of its letters.
-_PATH_TOKEN_RE = re.compile(rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*")
+_PATH_TOKEN_RE = re.compile(
+    rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*"
+)
 
 
 def _path_keys(path: str) -> list[str]:
@@ -677,13 +682,15 @@ def _files_naming(targets: set[str], source_map: dict[str, bytes]) -> dict[str, 
 
 
 def _expand_root_dir(blob: bytes, config: str, source: bytes | None = None) -> bytes:
-    """Replace ``<rootDir>/`` in *blob* using *source*'s literal ``rootDir`` values when present."""
+    """Replace ``<rootDir>/`` in *blob* using *source*'s literal ``rootDir`` when present."""
     if b"<rootDir>/" not in blob:
         return blob
     roots = jest_root_dirs(blob if source is None else source, config)
     if not roots:
         return blob
-    return b"\n".join(blob.replace(b"<rootDir>/", f"{r}/".encode() if r else b"./") for r in roots)
+    root = roots[0]
+    prefix = f"./{root}/".encode() if root else b"./"
+    return blob.replace(b"<rootDir>/", prefix)
 
 
 def _targets_in(
@@ -828,8 +835,6 @@ def _cap_named_by_path(finding: DeadCodeFindingData, namers: list[str] | None) -
     finding.confidence = RISK_CAP_CONFIDENCE
     finding.safe_to_delete = False
     finding.evidence.append(f"Named by path in {namers[0]}, which may load it without an import")
-
-
 def _is_reference_assembly(path: str) -> bool:
     """A .NET reference-assembly source: ``src/libraries/X/ref/X.cs``."""
     return path.endswith(".cs") and "/ref/" in f"/{path}"

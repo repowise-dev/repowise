@@ -167,11 +167,13 @@ def _string_end(text: bytes, start: int) -> int:
 
 
 def jest_root_dirs(text: bytes, config: str) -> list[str]:
-    """Literal ``rootDir`` directories in *text*, resolved against *config*'s directory.
+    """Literal ``rootDir`` directory in *text*, resolved against *config*'s directory.
 
-    Only plain string-literal values are accepted; computed expressions such as
-    ``path.join(__dirname, 'packages', 'app')`` are ignored so their first argument
-    is never mistaken for the full root path.
+    Returns a single-element list only when *text* specifies exactly one distinct
+    valid literal ``rootDir``. Computed expressions (such as
+    ``path.join(__dirname, 'packages', 'app')``) and multi-project configs with
+    multiple distinct ``rootDir`` values return ``[]`` so callers keep the
+    package-directory fallback.
     """
     config_dir = posixpath.dirname(config)
     roots: list[str] = []
@@ -188,10 +190,10 @@ def jest_root_dirs(text: bytes, config: str) -> list[str]:
         joined = posixpath.normpath(posixpath.join(config_dir, literal))
         if joined == ".":
             resolved = ""
-        elif joined.startswith(".."):
+        elif joined == ".." or joined.startswith("../"):
             continue
         else:
             resolved = joined
         if resolved not in roots:
             roots.append(resolved)
-    return roots
+    return roots if len(roots) == 1 else []

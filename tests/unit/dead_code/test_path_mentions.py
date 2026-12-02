@@ -281,18 +281,25 @@ def test_jest_non_root_rootdir_setup_file_is_loaded():
     assert _dropped("pkg/src/setup.ts", {"pkg/jest.config.js": config})
     # Without a matching rootDir, a setup file in another directory is not dropped.
     assert not _dropped("other/setup.ts", {"jest.config.js": config})
-    # Multi-project config with distinct rootDir entries resolves each project's setup file.
+    # Multi-project config with distinct rootDir entries keeps package-directory fallback
+    # instead of cross-loading setup files between projects.
     multi = (
         "module.exports = { projects: ["
-        '{ rootDir: "packages/a", setupFiles: ["<rootDir>/x.ts"] }, '
-        '{ rootDir: "packages/b", setupFiles: ["<rootDir>/y.ts"] }'
+        '{ rootDir: "packages/a", setupFiles: ["<rootDir>/setup.ts"] }, '
+        '{ rootDir: "packages/b", setupFiles: ["<rootDir>/setup.ts"] }'
         "] };\n"
     )
-    assert _dropped("packages/a/x.ts", {"jest.config.js": multi})
-    assert _dropped("packages/b/y.ts", {"jest.config.js": multi})
+    assert not _dropped("packages/a/setup.ts", {"jest.config.js": multi})
+    assert not _dropped("packages/b/setup.ts", {"jest.config.js": multi})
+    assert _dropped("setup.ts", {"jest.config.js": multi})
     # Computed rootDir must not treat the first string argument as rootDir.
     computed = (
         'module.exports = { rootDir: path.join(__dirname, "packages", "app"), '
         'setupFiles: ["<rootDir>/setup.ts"] };\n'
     )
     assert not _dropped("packages/x/packages/setup.ts", {"packages/x/jest.config.js": computed})
+    # A directory starting with two dots (e.g. "..cache") is not a parent reference.
+    dotdot_cache = (
+        'module.exports = { rootDir: "..cache", setupFilesAfterEnv: ["<rootDir>/setup.ts"] };\n'
+    )
+    assert _dropped("..cache/setup.ts", {"jest.config.js": dotdot_cache})

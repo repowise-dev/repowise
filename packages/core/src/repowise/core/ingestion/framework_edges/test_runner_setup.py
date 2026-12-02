@@ -94,14 +94,14 @@ def resolve_setup_spec(
     A runner resolves a relative setup path against its root, which may be the
     config's directory or any directory above it (a config under
     ``test/vitest/`` with ``root`` set to the repository), so each is tried,
-    nearest first. ``<rootDir>/`` tries any literal ``rootDir`` values in the
-    config resolved against the config's directory, then falls back to the
+    nearest first. ``<rootDir>/`` uses the config's single literal ``rootDir``
+    resolved against the config's directory when present, and falls back to the
     package directory.
     """
     from ..resolvers.typescript import resolve_ts_js_import
 
     if spec.startswith("<rootDir>/"):
-        if root_dirs is None and config in ctx.source_map:
+        if root_dirs is None and ctx.source_map is not None and config in ctx.source_map:
             root_dirs = tuple(jest_root_dirs(ctx.source_map[config], config))
         pkg_dir = _package_dir(config, ctx.path_set)
         bases = list(dict.fromkeys([*(root_dirs or ()), pkg_dir]))
@@ -118,7 +118,7 @@ def resolve_setup_spec(
         return None
     for base in bases:
         joined = posixpath.normpath(posixpath.join(base, spec))
-        if joined.startswith(".."):
+        if joined == ".." or joined.startswith("../"):
             continue
         resolved = resolve_ts_js_import(f"./{joined}", "_", ctx)
         if resolved and not resolved.startswith("external:") and resolved != config:
