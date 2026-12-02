@@ -30,11 +30,11 @@ Semantic search runs on a numpy vector store: the same results in about a millis
 
 In the 10 days since 0.62.0:
 
-- **417 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
-- **2,143 files** changed, **+166,731 / -59,080** lines
-- **230 fixes, 119 features, 32 performance changes**, 2 refactors and 11 documentation changes
-- **856 test files** touched, **291** of them new
-- **82 issues** closed
+- **424 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
+- **2,154 files** changed, **+167,541 / -59,133** lines
+- **237 fixes, 119 features, 32 performance changes**, 2 refactors and 11 documentation changes
+- **860 test files** touched, **292** of them new
+- **84 issues** closed
 
 Thank you to everyone who built this release with us.
 
@@ -150,6 +150,13 @@ Thank you to everyone who built this release with us.
 
 ### Fixed
 
+- **A repo-scoped credential stays in its scope across workspace routing** (#6751). An MCP call that omits `repo` and passes targets in another workspace repository, by path, alias prefix or symbol, is refused like a direct request for that repository, and the refusal does not reveal which repositories exist. Local use without auth is unchanged.
+- **A sync hook that git no longer runs is named** (#6725). When `core.hooksPath` points elsewhere and the post-commit hook is still in `.git/hooks`, `repowise doctor`, `hook status` and the setup step say so and print `repowise hook install`.
+- **A CODEOWNERS `dir/*` pattern owns the files directly in that directory**, not nested ones, as GitHub documents; `/*` owns root files only (#6792).
+- **`health --score` in a linked worktree** reads history, coverage and test pairing from the main checkout's index, so a file scores the same in both (#6769).
+- **Pascal form files saved with a UTF-8 BOM** keep their handler links (#6593).
+- **`repowise next` lists the docs step once** while pricing the docs leads (#6788).
+- **Two internal cache keys are marked as not for security**, so the scan reports no findings in this project's own code (#6794).
 - **Counts agree across surfaces** (#6785, #6782). A file whose only difference is line endings normalised by `core.autocrlf` is not a working-tree change, so `dead-code`, `perf`, change risk and the MCP freshness check stop warning about it. `repowise health` says when it counts measured hotspots `get_health` leaves out, `repowise next` counts the setup row it shows ("Showing 6 of 12"), a change-risk range names its counts (health-scored files of changed files, changed paths with a rename counted twice) and returns `contains_fix` instead of `is_fix`, `gap_analysis` says `target_met` instead of zero counts, and `tour_step_count` counts the steps the tour serves. The Ownership page's dead lines, module health, components and the architecture view count open findings in production code, as the Dead code page does.
 - **Judgements that fit what the code is** (#6784, #6786, #6783). An empty handler whose comment gives a reason is not a swallowed error, and an `except Exception` that supplies a fallback is advisory. Tour steps and entry points come from production code, Next.js apps get their middleware, layout, page and `_app` as entry points, and a generated file with no health row reads as generated. Rust extract steps take every input the range reads (format captures such as `"{name}"`, a shadowing `let`'s own right side), a span that would take both a mutable borrow and its owner is not offered, and a `#[test]` inside `#[cfg(test)]` leaves Fix first. A `{#id}` heading anchor counts as declared and VitePress docs get VitePress slugs, and a docs-only change no longer selects most of the test suite (106 test files instead of about 2,400 on one docs-only commit).
 - **Stores, agents and doctor** (#6787, #6771, #6772, #6780). Deleting or folding a decision drops its vector, the full-text rebuild skips tombstoned pages, and an update of one workspace member writes its commit to `.repowise-workspace.yaml`. `doctor --repair` in a store shared by several repositories keeps the others' search entries. `.codex/hooks.json` pins `repowise-augment` the way the MCP entries are pinned, and `init --progress json` adds `steps`: restart, then the commands, then the first question. The MCP server never serves or writes the user config folder as a repository index, and `init` and `update` in the home folder say to run in a project folder instead.
