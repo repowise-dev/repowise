@@ -200,6 +200,7 @@ async def _resolve_one_target(
     repo_root: Any = None,
     collector: OmissionCollector | None = None,
     as_of_ts: datetime | None = None,
+    rename_to: str | None = None,
 ) -> dict:
     """Resolve a single target and return its full context."""
     query = TargetQuery(
@@ -212,6 +213,7 @@ async def _resolve_one_target(
         repo_root=repo_root,
         collector=collector,
         as_of_ts=as_of_ts,
+        rename_to=rename_to,
     )
     resolved = await resolve_target(query)
     if isinstance(resolved, dict):
