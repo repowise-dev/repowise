@@ -295,6 +295,21 @@ urlpatterns = [
             "http::*::/api/v1/users/{param}",
         }
 
+    def test_django_entries_after_a_raw_string_with_an_escaped_quote(self, tmp_path: Path) -> None:
+        # `\"` does not close a raw string, so the entries after it are still code.
+        (tmp_path / "urls.py").write_text(
+            """\
+from django.urls import path, re_path
+
+urlpatterns = [
+    re_path(r"^quote/(?P<q>[^\\"]+)/$", views.quote),
+    path("after/", views.after),
+]
+""",
+            encoding="utf-8",
+        )
+        assert "http::*::/after" in set(_providers(tmp_path))
+
 
 # ---------------------------------------------------------------------------
 # What the handler buys: identity
