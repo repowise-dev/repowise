@@ -28,12 +28,12 @@ Semantic search runs on a numpy vector store: the same results in about a millis
 
 ### By the numbers
 
-In the 9 days since 0.62.0:
+In the 10 days since 0.62.0:
 
-- **416 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
-- **2,112 files** changed, **+164,592 / -58,632** lines
-- **230 fixes, 118 features, 32 performance changes**, 2 refactors and 11 documentation changes
-- **848 test files** touched, **290** of them new
+- **417 pull requests** merged, from **49 contributors**, **27 of them first-time contributors**
+- **2,143 files** changed, **+166,731 / -59,080** lines
+- **230 fixes, 119 features, 32 performance changes**, 2 refactors and 11 documentation changes
+- **856 test files** touched, **291** of them new
 - **82 issues** closed
 
 Thank you to everyone who built this release with us.
@@ -86,6 +86,7 @@ Thank you to everyone who built this release with us.
 
 ### Changed
 
+- **The Overview opens on where the codebase stands and what moved** (#6682). A snapshot leads: health with how well the score predicts bugs, then hotspots, security in your own code, tests, ownership and docs, each linking to its page. One line says what moved in the last 7 days, findings resolved before findings added and the week's biggest cleanup by name. A compact card offers the two essential setup steps, connecting an agent and turning on sync, until both are done; optional steps (a coverage report, model-written docs) sit on the figure they would fill. Do next is the one work list, open and foldable, with lean rows whose figures open in the drawer.
 - **Setup lists its steps in one order, and the pass can finish** (#6776, #6755). `repowise next`, Do next, the Setup page and the agent's setup pass list setup in one order: index, agent, sync, docs with a model, coverage, settings. Claude Code signed in on a paid plan counts as a model for the docs row (`repowise generate --provider claude_cli`). The decisions row is done once `repowise decision discover` ran and the settings row once `repowise config list --suggested` ran, until more records or a new setting appear, so the setup offer ends on busy repositories. With no model set and a signed-in agent CLI that can write docs on its plan, setup offers `repowise config set provider <name>`, and `init` says answers are code-only until one is set. `init` on a machine with no agent and the MCP server's no-index reply point at the setup runbook, https://docs.repowise.dev/setup.md.
 - **`repowise doctor` leads with its warnings, and checks that agents can start Repowise** (#6776, #6764). A run with warnings and no failure ends on "N warnings worth a look, nothing failed." and still exits 0. Each agent row checks that its MCP entry's command can be found (a bare `repowise` on `PATH`, or a pinned path that exists) and warns with the fix, and every `PATH` fix follows the install method: `uv tool update-shell`, `pipx ensurepath`, or activating the virtual environment.
 - **A hard-coded key asks the right question** (#6781). A provider key (AWS, GitHub, GitLab, Slack, Google, Stripe, Azure DevOps) in tracked code is an act-now step to rotate it and move it out of the file. A keyword match ("api_key = ...") is a plan-tier step to check whether it is a private credential first, since projects ship public app keys on purpose, and the repo report lists the two apart.

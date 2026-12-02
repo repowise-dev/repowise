@@ -141,22 +141,22 @@
   },
   "0.63.0": {
     "since": "0.62.0",
-    "days": 9,
-    "prs": 416,
+    "days": 10,
+    "prs": 417,
     "contributors": 49,
     "first_time_contributors": 27,
-    "files_changed": 2112,
-    "lines_added": 164592,
-    "lines_removed": 58632,
+    "files_changed": 2143,
+    "lines_added": 166731,
+    "lines_removed": 59080,
     "types": {
       "fixes": 230,
-      "features": 118,
+      "features": 119,
       "perf": 32,
       "refactors": 2,
       "docs": 11
     },
-    "test_files_touched": 848,
-    "test_files_new": 290,
+    "test_files_touched": 856,
+    "test_files_new": 291,
     "issues_closed": 82
   }
 }
