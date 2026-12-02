@@ -13,6 +13,7 @@ from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_del
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
+    PRODUCTION_ORIGIN,
     CrossRepoLookup,
     ServedFinding,
     is_safe,
@@ -363,12 +364,15 @@ async def shown_production_findings(
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
     file_paths: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> tuple[list[ServedFinding], dict[str, int]]:
     """The open findings every dead-code count reads: ``(production, {other origin: count})``.
 
     The Dead code summary, the Ownership page's per-person dead lines, module
-    and component rollups and architecture boxes all count these, so their
-    totals agree. ``file_paths`` scopes the read to those files.
+    and component rollups, architecture boxes, the Overview and repository
+    figures, graph node signals and the chat ``dead_code`` dataset all count
+    these, so their totals agree. ``file_paths`` scopes the read to those
+    files and ``kinds`` to those finding kinds.
     """
     q = select(DeadCodeFinding).where(
         *_shown_scope(repository_id, include_unverified),
@@ -381,9 +385,45 @@ async def shown_production_findings(
     )
     if file_paths is not None:
         q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
+    if kinds is not None:
+        q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
     result = await session.execute(q)
     served = serve_findings(list(result.scalars().all()), lookup, alias)
     return split_production(served, await finding_origins(session, repository_id, served))
+
+
+async def production_counts_by_repo(session: AsyncSession, kinds: Sequence[str]) -> dict[str, int]:
+    """Per repository, how many of :func:`shown_production_findings` are of *kinds*.
+
+    One query for every repository, for the multi-repo dashboard, which reads
+    a fixed number of queries however many repositories it lists. *kinds* must
+    not include ``zombie_package``: a package's origin is its folder's, which
+    :func:`finding_origins` reads per package.
+    """
+    from repowise.core.code_origin import path_origin
+
+    if "zombie_package" in kinds:
+        raise ValueError("zombie_package origins need finding_origins")
+    h = HealthFileMetric
+    result = await session.execute(
+        select(DeadCodeFinding.repository_id, DeadCodeFinding.file_path, h.code_origin)
+        .outerjoin(
+            h,
+            (h.repository_id == DeadCodeFinding.repository_id)
+            & (h.file_path == DeadCodeFinding.file_path),
+        )
+        .where(
+            DeadCodeFinding.status == "open",
+            DeadCodeFinding.kind.not_in(excluded_types(include_provisional=False)),
+            DeadCodeFinding.kind.in_(list(kinds)),
+            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
+        )
+    )
+    counts: dict[str, int] = {}
+    for repo_id, path, stored in result.all():
+        if (stored or path_origin(path)) == PRODUCTION_ORIGIN:
+            counts[repo_id] = counts.get(repo_id, 0) + 1
+    return counts
 
 
 async def dead_file_paths(session: AsyncSession, repository_id: str) -> set[str]:

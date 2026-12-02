@@ -16,12 +16,11 @@ from typing import Any, TypeVar
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, serve_findings
+from repowise.core.analysis.dead_code.serving import CrossRepoLookup
 from repowise.core.analysis.decisions.scope import SCOPE_BASIS_FOOTPRINT
 from repowise.core.analysis.held_origins import counts_as_hotspot
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     DecisionRecord,
     GitMetadata,
     GraphNode,
@@ -105,16 +104,17 @@ async def collect_node_signals(
         s.churn_percentile = gm.churn_percentile
         s.primary_owner = gm.primary_owner_name
 
-    # Dead-code findings (only open, unreachable_file)
-    dead_q = select(DeadCodeFinding).where(
-        DeadCodeFinding.repository_id == repo_id,
-        DeadCodeFinding.status == "open",
-        ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        DeadCodeFinding.kind == "unreachable_file",
+    # Dead-code findings: the unreachable files the Dead code page counts
+    # (open, production code).
+    dead_files, _outside = await shown_production_findings(
+        session,
+        repo_id,
+        lookup=lookup,
+        alias=alias,
+        file_paths=node_ids,
+        kinds=("unreachable_file",),
     )
-    if node_ids is not None:
-        dead_q = dead_q.where(DeadCodeFinding.file_path.in_(node_ids))
-    for f in serve_findings(list((await session.execute(dead_q)).scalars()), lookup, alias):
+    for f in dead_files:
         s = _entry(f.file_path)
         s.is_dead = True
         s.dead_confidence = f.confidence
