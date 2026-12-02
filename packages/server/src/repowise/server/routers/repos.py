@@ -15,10 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GraphNode,
     Page,
@@ -468,16 +467,11 @@ async def get_repo_stats(
     )
     # The page figures Overview shows, from the same reader.
     docs = await docs_split(session, repo_id)
-    dead_export_count = await _scalar_or(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
-        0,
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
+    dead_export_count = len(unused_exports)
 
     return RepoStatsResponse(
         file_count=file_count,

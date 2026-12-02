@@ -14,10 +14,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence.crud import count_symbols_by_repo, indexed_file
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import production_counts_by_repo
 from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GitMetadata,
     GraphNode,
     HealthFileMetric,
@@ -79,17 +78,10 @@ async def _page_figures(session: AsyncSession) -> _Figures:
 
 
 async def _dead_export_figures(session: AsyncSession) -> _Figures:
-    # Open unused exports: the one dead-code figure the dashboard quotes.
-    result = await session.execute(
-        select(DeadCodeFinding.repository_id, func.count(DeadCodeFinding.id))
-        .where(
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        )
-        .group_by(DeadCodeFinding.repository_id)
-    )
-    return [(repo_id, {"dead_export_count": int(dead or 0)}) for repo_id, dead in result.all()]
+    # Open unused exports in production code: the one dead-code figure the
+    # dashboard quotes, counted as the Dead code page counts it.
+    counts = await production_counts_by_repo(session, ("unused_export",))
+    return [(repo_id, {"dead_export_count": n}) for repo_id, n in counts.items()]
 
 
 async def _hotspot_figures(session: AsyncSession) -> _Figures:
