@@ -106,6 +106,35 @@ class A {
         assert call.caller_symbol_id is not None
         assert call.caller_symbol_id.endswith("::A.named")
 
+    def test_underscore_constructors_are_private(self, parser: ASTParser) -> None:
+        """A named constructor is private when the part after the dot is."""
+        src = b"""\
+class Singleton {
+  Singleton._();
+  Singleton._internal();
+  factory Singleton.instance() => Singleton._internal();
+  Singleton.open();
+}
+class _Hidden {
+  _Hidden.named();
+}
+"""
+        result = parser.parse_file(_file(), src)
+        visibility = {s.name: s.visibility for s in result.symbols if s.kind == "method"}
+        assert visibility == {
+            "Singleton._": "private",
+            "Singleton._internal": "private",
+            "Singleton.instance": "public",
+            "Singleton.open": "public",
+            "_Hidden.named": "private",
+        }
+
+    def test_one_line_class_keeps_its_constructor(self, parser: ASTParser) -> None:
+        """``class A { A(); }`` gives the class and its constructor one line and name."""
+        result = parser.parse_file(_file(), b"class A { A(); }\n")
+        found = sorted((s.name, s.kind, s.parent_name, s.start_line) for s in result.symbols)
+        assert found == [("A", "class", None, 1), ("A", "method", "A", 1)]
+
     def test_symbol_range_covers_sibling_body(self, parser: ASTParser) -> None:
         # The grammar splits a function into signature + SIBLING body; the
         # symbol range must include the body or call attribution breaks.

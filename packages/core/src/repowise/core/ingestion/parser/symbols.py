@@ -117,13 +117,14 @@ def _match_identity(
     language: str,
     src: str,
     cpp_exports: CppExportTypes,
-    seen: set[tuple[int, str]],
+    seen: set[tuple[int, str, str | None]],
 ) -> tuple[Node, list[Node], str, _CppExportType | None, int] | None:
     """``(def_node, name_nodes, name, export_type, start_line)`` for a new symbol match.
 
     None drops the match: no definition or name, a recovery match this file
     does not support, a suppressed export macro, or a duplicate. The
-    ``(start_line, name)`` key is recorded in *seen* here.
+    ``(start_line, name, kind)`` key is recorded in *seen* here: the kind keeps
+    a one-line ``class A { A(); }`` from losing its constructor to the class.
     """
     def_nodes = capture_dict.get("symbol.def", [])
     name_nodes = capture_dict.get("symbol.name", [])
@@ -166,7 +167,7 @@ def _match_identity(
     start_line = def_node.start_point[0] + 1
     if export_type is not None:
         start_line = export_type.range_node.start_point[0] + 1
-    dedup_key = (start_line, name)
+    dedup_key = (start_line, name, config.symbol_node_types.get(def_node.type))
     if dedup_key in seen:
         return None
     seen.add(dedup_key)
@@ -391,14 +392,14 @@ class _SymbolPass:
     cpp_exports: CppExportTypes
     ts_deferred_exports: frozenset[str] | None
     py_all_names: frozenset[str] | None
-    # (start_line, name) of every match kept so far: dedups decorated twins.
-    seen: set[tuple[int, str]] = field(default_factory=set)
+    # (start_line, name, kind) of every match kept so far: dedups decorated twins.
+    seen: set[tuple[int, str, str | None]] = field(default_factory=set)
 
 
 def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, Node] | None:
     """One query match as a symbol and its definition node, or None to drop it.
 
-    Records the match's ``(start_line, name)`` in ``file.seen`` once it passes
+    Records the match's ``(start_line, name, kind)`` in ``file.seen`` once it passes
     the name checks, so a later duplicate is dropped even if this one is.
     """
     config, file_info, src = file.config, file.file_info, file.src

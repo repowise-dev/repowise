@@ -334,8 +334,12 @@ def swift_visibility(_name: str, modifier_texts: list[str]) -> str:
 
 
 def dart_visibility(name: str, _mods: list[str]) -> str:
-    """Dart visibility is name-based: a leading underscore is library-private."""
-    return "private" if name.startswith("_") else "public"
+    """Dart visibility is name-based: a leading underscore is library-private.
+
+    A named constructor is recorded as ``Class.name``, so each dotted part is
+    checked: ``Singleton._internal`` and ``_Hidden.named`` are both private.
+    """
+    return "private" if any(part.startswith("_") for part in name.split(".")) else "public"
 
 
 def scala_visibility(_name: str, modifier_texts: list[str]) -> str:
