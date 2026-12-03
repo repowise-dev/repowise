@@ -28,8 +28,7 @@ from repowise.core.ingestion.languages.python_modules import (
 )
 from repowise.core.ingestion.package_roots import module_for, package_roots_from_paths
 from repowise.core.ingestion.symbol_identity import make_symbol_id
-from repowise.core.pyparse import parse_python
-from repowise.core.workspace.code_api import dunder_all
+from repowise.core.pyparse import dunder_all, parse_python
 
 # A Rust ``impl`` block is not a name anyone imports.
 _UNPUBLISHED_KINDS = frozenset({"impl"})
