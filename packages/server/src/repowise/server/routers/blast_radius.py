@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -416,6 +417,7 @@ def _reach_summary(rows: list[dict[str, Any]], signals: dict[str, dict[str, Any]
     """Counts over every reached file, tests apart, as the Review page counts them."""
     source = [(r, signals.get(r["path"]) or {}) for r in rows]
     source = [(r, s) for r, s in source if not s.get("is_test")]
+    depths = Counter(r["depth"] for r, _ in source)
     return {
         "files": len(source),
         "tests": len(rows) - len(source),
@@ -423,6 +425,7 @@ def _reach_summary(rows: list[dict[str, Any]], signals: dict[str, dict[str, Any]
         "modules": len({_module_of(r["path"], s.get("module")) for r, s in source}),
         "max_depth": max((r["depth"] for r, _ in source), default=0),
         "imported": sorted({r["via"] for r, _ in source if r["depth"] == 1 and r.get("via")}),
+        "by_depth": [depths[d] for d in range(1, max(depths, default=0) + 1)],
     }
 
 

@@ -73,7 +73,16 @@ def embed_env(monkeypatch, tmp_path) -> dict:
         return state["answers"].pop(0)
 
     monkeypatch.setattr(_embedder.click, "prompt", fake_prompt)
+    # The menu is asked only on a terminal.
+    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: True, raising=False)
     return state
+
+
+def test_no_terminal_skips_the_embedder_menu(embed_env, monkeypatch) -> None:
+    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: False, raising=False)
+    _embedder._setup_embedder()
+    assert embed_env["prompts"] == []
+    assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
 
 
 def _saved_global(tmp_path: Path) -> dict:
@@ -463,6 +472,21 @@ def test_build_local_web_installs_then_builds(tmp_path, fake_run) -> None:
     assert serve_cmd._build_local_web(tmp_path, "npm") is True
     assert [c[0] for c in calls] == [["npm", "install"], ["npm", "run", "build"]]
     assert all(c[1]["cwd"] == str(tmp_path) and c[1]["check"] for c in calls)
+
+
+def test_build_local_web_names_each_step_and_never_says_first_time(
+    tmp_path, fake_run, monkeypatch
+) -> None:
+    from rich.console import Console
+
+    out = io.StringIO()
+    monkeypatch.setattr(_web_assets, "console", Console(file=out, width=200))
+    assert serve_cmd._build_local_web(tmp_path, "npm") is True
+    text = out.getvalue()
+    assert "first time only" not in text
+    assert (
+        text.index("npm install") < text.index("npm run build") < text.index("Built the web UI in")
+    )
 
 
 def test_build_local_web_skips_install_with_node_modules(tmp_path, fake_run) -> None:

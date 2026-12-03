@@ -110,7 +110,7 @@ LIGHT = {
     "field-bg": "#F5F1ED",
     # --color-action-soft-hover (ink 11%) composited on the page and a card.
     "action-soft-page": "#E3DEDB", "action-soft-card": "#E7E6E8",
-    "text-tertiary": "#8C7F88",
+    "text-tertiary": "#74676F",
     "text-inverse": "#FFFFFF",
     "text-on-accent": "#241B2C",
     "action-primary": "#241B2C", "action-primary-hover": "#3B2F45", "text-on-action": "#FFFFFF",
@@ -168,7 +168,7 @@ DARK = {
     "field-bg": "#101012",
     # --color-action-soft-hover (white 12%) composited on a card and elevated.
     "action-soft-page": "#353537", "action-soft-card": "#303032",
-    "text-tertiary": "#786F84",
+    "text-tertiary": "#87878D",
     "text-inverse": "#17131D",
     "text-on-accent": "#17131D",
     "action-primary": "#F2F2F3", "action-primary-hover": "#D6D6D9", "text-on-action": "#0E0E0F",
@@ -218,7 +218,8 @@ CHECKS = [
     ("text-primary", "bg-elevated", 7.0, "Body text on elevated"),
     ("text-secondary", "bg-root", 4.5, "Secondary text on page"),
     ("text-secondary", "bg-surface", 4.5, "Secondary text on card"),
-    ("text-tertiary", "bg-surface", 3.0, "Tertiary/hint on card"),
+    # Tertiary ink sets 10-12px labels, hints and counts, so it is text: AA.
+    *[("text-tertiary", bg, 4.5, f"Tertiary text on {bg}") for bg in ("bg-root", "bg-surface", "bg-elevated", "bg-inset")],
     ("accent-primary", "bg-surface", 4.5, "Accent text on card"),
     ("accent-primary", "bg-root", 4.5, "Accent text on page"),
     ("accent-secondary", "bg-surface", 4.5, "Plum link-alt on card"),

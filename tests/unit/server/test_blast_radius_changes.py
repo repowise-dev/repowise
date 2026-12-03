@@ -423,6 +423,7 @@ async def test_pages_the_reached_files_and_counts_all_of_them(client, session, t
         "modules": 1,
         "max_depth": 1,
         "imported": ["core.py"],
+        "by_depth": [4],
     }
     # Signals cover the changed files and this page, not every reached file.
     assert {s["path"] for s in first["affected_signals"]} == {"core.py", "a0.py", "a1.py"}

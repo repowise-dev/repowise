@@ -10,6 +10,7 @@ import click
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, find_repowise_repo_root, resolve_repo_path, warn
 from repowise.cli.ui import load_dotenv
+from repowise.core.repo_config import has_repo_index
 
 
 def _borrowed_index(start: Path, found: Path) -> tuple[Path, Path] | None:
@@ -130,11 +131,10 @@ def _print_network_startup(
     default=None,
     help=(
         "Override which tools this server entry lists, for its client. Name "
-        "a profile ('core', 'standard', 'all'), optionally followed by +name "
+        "a profile (core, lean, standard, all), optionally followed by +name "
         "or -name (e.g. 'core,+get_health'); +name or -name alone adjusts the "
         "client's default (e.g. '+get_dependency_path,-get_dead_code'); plain "
-        "names are the exact list; 'lean' selects the "
-        "six-tool agent-lean profile. Overrides the mcp.tools config block. "
+        "names are the exact list. Overrides the mcp.tools config block. "
         "Unset: Claude Code gets 'standard', other clients 'core'."
     ),
 )
@@ -207,8 +207,7 @@ def mcp_command(
         # path passed as `repo`, and a default caller there needs the
         # registry to know which member the worktree belongs to.
         _checkout.serve_worktree(worktree, repo_path)
-    repowise_dir = repo_path / ".repowise"
-    if workspace is None and not repowise_dir.exists():
+    if workspace is None and not has_repo_index(repo_path):
         warn(
             f"No .repowise directory found at {repo_path}.\nRun 'repowise init' first to generate documentation."
         )

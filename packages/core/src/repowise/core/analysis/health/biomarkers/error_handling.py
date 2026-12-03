@@ -35,7 +35,8 @@ _REASONS: dict[str, str] = {
     "go_swallow": "error value is checked then ignored, or discarded via the blank identifier",
 }
 
-# Rust invariant assertions (``complexity.rust_unwrap``). They keep their kind
+# Rust invariant assertions (``complexity.rust_unwrap``) and deliberate Python
+# broad catches (``complexity.error_handling``). They keep their kind
 # (and so their id), state what the call asserts and deduct nothing, like the
 # advisory markers.
 _IDIOM_REASONS: dict[str, str] = {
@@ -45,12 +46,15 @@ _IDIOM_REASONS: dict[str, str] = {
     "thread_join": "unwrapping a thread join re-raises that thread's panic",
     "invariant_expect": "expect panics with its stated message on a None or Err",
     "unreachable": "unreachable! asserts this branch cannot run and panics only if it does",
+    # Python ``except Exception`` handlers that deal with the error on purpose.
+    "fallback": "broad `except Exception` supplies a fallback; it also catches unrelated errors",
+    "explained": "broad `except Exception` drops the error for the reason its comment states",
 }
 
 # Rust code that does not ship (a ``build.rs``, an example, a benchmark, a test
 # file) fails by panicking: the panic ends that one run, which is the intent.
 _RUST_PANIC_KINDS = frozenset({"unsafe_unwrap", "panic_macro"})
-_RUST_UNSHIPPED_ORIGINS = frozenset({"build", "docs_example", "tooling", "test"})
+_RUST_UNSHIPPED_ORIGINS = frozenset({"build", "docs_example", "tooling", "test", "data"})
 
 
 def _reportable_hits(ctx: FileContext) -> list[ErrorHandlingHit]:

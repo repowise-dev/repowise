@@ -9,6 +9,7 @@ export * from "./untested-hotspot-warning";
 export * from "./refactoring-card";
 export * from "./refactoring-target-list";
 export * from "./health-badge";
+export * from "./health-change";
 export * from "./module-rollup-list";
 export * from "./severity-distribution";
 export * from "./health-distribution-bar";

@@ -62,8 +62,12 @@ def _ranked_against(scored: Any) -> str | None:
     return f"{sample} commits before {scored.baseline_as_of[:12]}, shared by every row"
 
 
-def _shape(scored: Any, revspec: str, diagnostics: bool) -> dict[str, Any]:
-    """The reply body: rows, then the calls that go deeper or further."""
+def per_commit_payload(scored: Any, revspec: str, diagnostics: bool) -> dict[str, Any]:
+    """The reply body: rows, then the calls that go deeper or further.
+
+    Public so a server that scores stored commits instead of a checkout shapes
+    its reply the same way.
+    """
     payload: dict[str, Any] = {
         "ref": revspec,
         "commits": [_commit_row(r, diagnostics) for r in scored.results],
@@ -90,8 +94,8 @@ def _shape(scored: Any, revspec: str, diagnostics: bool) -> dict[str, Any]:
     return payload
 
 
-def _refusal(revspec: str | None, finding_id: str | None) -> dict[str, Any] | None:
-    """The error for a request per_commit cannot answer, else None."""
+def per_commit_refusal(revspec: str | None, finding_id: str | None) -> dict[str, Any] | None:
+    """The error for a request per_commit cannot answer, else None. Public, like the payload."""
     from repowise.server.mcp_server._savings.interaction import error_reply
 
     if finding_id is not None:
@@ -124,7 +128,7 @@ async def per_commit_reply(
     started: float,
 ) -> dict[str, Any]:
     """Score each commit of *revspec* on its own and return one row per commit."""
-    if refusal := _refusal(revspec, finding_id):
+    if refusal := per_commit_refusal(revspec, finding_id):
         return refusal
     ignored: list[dict] = []
     for block in include or ():
@@ -142,7 +146,7 @@ async def per_commit_reply(
     )
     if error is not None:
         return error
-    payload = _shape(scored, revspec, "diagnostics" in (include or ()))
+    payload = per_commit_payload(scored, revspec, "diagnostics" in (include or ()))
     touched = sorted({path for r in scored.results for path, _churn in r.features.file_churn})
     payload["_meta"] = _pkg._build_meta(
         timing_ms=(time.perf_counter() - started) * 1000,
