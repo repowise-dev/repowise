@@ -18,7 +18,10 @@ from repowise.core.workspace.registry import REPOSITORY_ID_INFO_KEY
 from repowise.server.mcp_server._answer_pipeline.graph_expand import expand_via_graph
 from repowise.server.mcp_server._answer_pipeline.hydrate import hydrate_hits
 from repowise.server.mcp_server._answer_pipeline.parent_page import expand_via_parent_page
+from repowise.server.mcp_server._prose_symbols import filename_backed_pages
 from repowise.server.mcp_server.tool_answer.retrieval import _attach_page_excerpts
+from repowise.server.mcp_server.tool_overview import pages as overview_pages
+from repowise.server.mcp_server.tool_search.concept_lift import entry_point_rows
 from repowise.server.mcp_server.tool_search.serve import _load_page_info
 from tests.unit.server.conftest import create_test_repo
 
@@ -244,3 +247,66 @@ async def test_mcp_retrieval_and_hydration_scope_to_session_repository(app) -> N
 
     # Unused helpers verified without lint complaints:
     assert expand_via_graph is not None and ASGITransport is not None
+
+
+async def _seed_colliding_smoke_repos(base_sf, engine, scoped_sf_fn) -> None:
+    now = datetime.now(UTC)
+    async with get_session(base_sf) as session:
+        for rid, name, path in (("r-a", "repo-a", "/tmp/fn-a"), ("r-b", "repo-b", "/tmp/fn-b")):
+            session.add(Repository(id=rid, name=name, url="", local_path=path, created_at=now, updated_at=now))
+        for rid, tag in (("r-a", "AlphaFn"), ("r-b", "BetaFn")):
+            await upsert_page(
+                session,
+                page_id="file_page:scripts/smoke-runner.mjs",
+                repository_id=rid,
+                page_type="file_page",
+                title=f"{tag} smoke",
+                content=f"{tag} body",
+                summary=f"{tag} smoke summary",
+                target_path="scripts/smoke-runner.mjs",
+                source_hash=tag,
+                model_name="mock",
+                provider_name="mock",
+            )
+            session.add(
+                GraphNode(repository_id=rid, node_id="scripts/smoke-runner.mjs", node_type="file")
+            )
+        await session.commit()
+    assert engine is not None and scoped_sf_fn is not None
+
+
+@pytest.mark.asyncio
+async def test_filename_backed_and_entry_point_pages_scope_to_repository(
+    app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = app.state.engine
+    base_sf = app.state.session_factory
+
+    def _scoped_sf(repo_id: str):
+        base = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+        def _open():
+            s = base()
+            s.info[REPOSITORY_ID_INFO_KEY] = repo_id
+            return s
+
+        return _open
+
+    await _seed_colliding_smoke_repos(base_sf, engine, _scoped_sf)
+
+    async def _entry_ids(_session, _repo, _spec):
+        return ["scripts/smoke-runner.mjs"]
+
+    monkeypatch.setattr(overview_pages, "_resolve_entry_point_ids", _entry_ids)
+
+    for rid, expected in (("r-a", "AlphaFn"), ("r-b", "BetaFn")):
+        ctx = SimpleNamespace(
+            session_factory=_scoped_sf(rid),
+            path="/tmp/unused",
+            fts=FullTextSearch(engine, repository_id=rid),
+        )
+        fn_rows = await filename_backed_pages(ctx, "smoke runner", max_files=5)
+        assert [r["summary"] for r in fn_rows] == [f"{expected} smoke summary"]
+
+        ep_rows = await entry_point_rows(ctx, "what is the entry point")
+        assert [r["summary"] for r in ep_rows] == [f"{expected} smoke summary"]

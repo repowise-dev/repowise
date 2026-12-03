@@ -465,9 +465,7 @@ async def symbol_backed_pages(
     return out
 
 
-async def _file_pages(
-    session, paths: list[str], *, repo_id: str | None = None
-) -> dict[str, dict]:
+async def _file_pages(session, paths: list[str], *, repo_id: str | None) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
     stmt = select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
         Page.target_path.in_(paths),
@@ -574,7 +572,7 @@ async def filename_backed_pages(
             :max_files
         ]
         ranked_paths = [index.paths[i] for i in ranked]
-        by_path = await _file_pages(session, ranked_paths)
+        by_path = await _file_pages(session, ranked_paths, repo_id=repository.id)
         deleted = await deleted_file_paths(session, repository.id, ranked_paths)
     rows = []
     for i in ranked:
