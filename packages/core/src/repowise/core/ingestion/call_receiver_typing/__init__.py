@@ -251,6 +251,17 @@ def _enclosing_id(symbol_id: str) -> str:
     return symbol_id.rpartition("::")[0]
 
 
+def _is_dart_constructor(symbol: Symbol) -> bool:
+    """A Dart constructor: a method named for its class, bare or as ``Class.named``."""
+    parent = symbol.parent_name
+    return (
+        symbol.language == "dart"
+        and symbol.kind == "method"
+        and bool(parent)
+        and (symbol.name == parent or symbol.name.startswith(f"{parent}."))
+    )
+
+
 def _fields_by_class(
     declarations: tuple[Declaration, ...], symbols: Sequence[Symbol], language: str
 ) -> dict[str, dict[str, str | None]]:
@@ -2166,6 +2177,10 @@ class ReceiverTypingMixin(
             return None
         if symbol.kind in _TYPE_KINDS:
             return callee_id  # a conversion, ``T(x)``
+        if _is_dart_constructor(symbol):
+            # ``Repo()`` and ``Repo.fromJson(..)`` build the class that declares them.
+            class_id = _enclosing_id(callee_id)
+            return class_id if class_id in self._symbols_by_id else None
         if self._overloads_disagree(symbol, path, argument_count):
             return None
         if symbol.language == "go":
