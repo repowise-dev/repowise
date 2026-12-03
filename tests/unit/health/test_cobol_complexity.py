@@ -295,6 +295,49 @@ def test_an_unterminated_handler_ends_with_its_when_arm() -> None:
     assert (fn.dispatch_share, fn.dispatch_arm) == (1.0, 1)
 
 
+def test_else_closes_a_handler_left_open_in_the_then_branch() -> None:
+    fn = walk_file(
+        "DEMO.cbl",
+        "cobol",
+        _program(
+            "       P1.",
+            "           IF WS-A = 1",
+            "              CALL 'X'",
+            "              ON EXCEPTION",
+            "                 MOVE 1 TO WS-B",
+            "           ELSE",
+            "              MOVE 0 TO WS-Z",
+            "              IF WS-C = 1",
+            "                 MOVE 2 TO WS-B",
+            "              END-IF",
+            "           END-IF.",
+        ),
+    ).functions[0]
+    # The ON EXCEPTION (no END-CALL) ends at ELSE, so the inner IF sits at
+    # depth 2, as it does with END-CALL written out.
+    assert fn.max_nesting == 2
+
+
+def test_else_if_closes_a_handler_left_open_in_the_then_branch() -> None:
+    fn = walk_file(
+        "DEMO.cbl",
+        "cobol",
+        _program(
+            "       P1.",
+            "           IF WS-A = 1",
+            "              CALL 'X'",
+            "              ON EXCEPTION",
+            "                 MOVE 1 TO WS-B",
+            "           ELSE IF WS-A = 2",
+            "              IF WS-C = 1",
+            "                 MOVE 2 TO WS-B",
+            "              END-IF",
+            "           END-IF.",
+        ),
+    ).functions[0]
+    assert fn.max_nesting == 2
+
+
 def test_multi_target_goto() -> None:
     rows = _rows(
         _program(

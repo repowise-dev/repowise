@@ -101,6 +101,8 @@ _CLOSERS = {
 _ARMS = frozenset({"when", "when_other"})
 #: The scopes a WHEN is an arm of.
 _ARM_OWNERS = frozenset({"when", "evaluate_header", "search_statement"})
+#: The scope an ELSE or ELSE IF belongs to.
+_IF_OWNERS = frozenset({"if_header"})
 _HANDLERS = frozenset({"at_end", "invalid_key", "on_size_error", "on_exception", "on_overflow"})
 # ``NOT AT END`` and the rest: the other side of a handler, which they replace.
 _NOT_HANDLERS = frozenset({f"not_{kind}" for kind in _HANDLERS})
@@ -353,11 +355,7 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
         elif kind in _ARMS:
             # A handler left open in the previous arm (``WHEN 1 READ F AT END
             # ...`` with no END-READ) ends with that arm.
-            top = len(stack)
-            while top and stack[top - 1].startswith(_HANDLER):
-                top -= 1
-            if top < len(stack) and top and stack[top - 1] in _ARM_OWNERS:
-                del stack[top:]
+            _close_open_handlers(stack, _ARM_OWNERS)
             if stack and stack[-1] == "when":
                 stack.pop()
             # Stacked ``WHEN a WHEN b`` parse as one arm; each selection is a point.
@@ -394,7 +392,11 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
                     scope = stack.pop()
                 stack.append(scope)
                 max_nesting = max(max_nesting, len(stack))
+        elif kind == "else_header":
+            # A handler left open in the THEN branch ends with that branch.
+            _close_open_handlers(stack, _IF_OWNERS)
         elif kind == "else_if_header":
+            _close_open_handlers(stack, _IF_OWNERS)
             charge(1)
             cognitive += 1
 
@@ -424,6 +426,20 @@ def _measure(name: str, header: Node, body: list[Node], lines: list[str]) -> Fun
         dispatch_share=dispatch_share(best.points, ccn),
         dispatch_arm=best.heaviest,
     )
+
+
+def _close_open_handlers(stack: list[str], owners: frozenset[str]) -> None:
+    """Pop the handler scopes sitting above the innermost scope of *owners*.
+
+    A handler with no ``END-<verb>`` (``READ F AT END ...`` or ``CALL 'X' ON
+    EXCEPTION ...``) ends with the branch or arm that holds it, so the next
+    ``WHEN`` or ``ELSE`` closes it. Handlers above any other scope stay open.
+    """
+    top = len(stack)
+    while top and stack[top - 1].startswith(_HANDLER):
+        top -= 1
+    if top < len(stack) and top and stack[top - 1] in owners:
+        del stack[top:]
 
 
 @dataclass
