@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.fsutils import repo_relative
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import dunder_all
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
     LAYER_INDEX,
@@ -236,34 +236,6 @@ def _uv_build_module_dirs(data: dict[str, Any]) -> list[str]:
     root = backend.get("module-root")
     roots = (root, "") if isinstance(root, str) else ("src", "")
     return _module_paths(backend.get("module-name"), roots)
-
-
-def dunder_all(path: Path) -> frozenset[str] | None:
-    """The string literals a module's ``__all__`` lists; None when it has none.
-
-    Only plain string literals count; a computed ``__all__`` is refused
-    whole rather than half-read, per the same rule the signature mapper follows.
-    """
-    import ast
-
-    try:
-        tree = parse_python(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, SyntaxError, ValueError):
-        return None
-    names: set[str] | None = None
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or not any(
-            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
-        ):
-            continue
-        if not isinstance(node.value, ast.List | ast.Tuple):
-            continue
-        names = (names or set()) | {
-            el.value
-            for el in node.value.elts
-            if isinstance(el, ast.Constant) and isinstance(el.value, str)
-        }
-    return None if names is None else frozenset(names)
 
 
 def _dunder_all(repo_path: Path, entry_files: frozenset[str]) -> frozenset[str]:
