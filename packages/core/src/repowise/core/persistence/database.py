@@ -591,6 +591,138 @@ _SQLITE_REBUILD_FOR_NULLABLE: frozenset[str] = frozenset(
 )
 
 
+def _sqlite_rebuild_wiki_pages_pk(connection: object, db_tables: set[str]) -> None:
+    """Rebuild ``wiki_pages`` (and ``wiki_page_versions``) on SQLite for ``(repository_id, id)`` PK.
+
+    SQLite enforces ``PRAGMA foreign_keys = ON`` on every connection, so
+    ``wiki_page_versions`` (which references ``wiki_pages``) is staged into an
+    unreferenced table and dropped before ``wiki_pages`` is replaced, then
+    recreated with the composite foreign key.
+    """
+    inspector = inspect(connection)
+    dialect = connection.dialect  # type: ignore[attr-defined]
+    run = connection.execute  # type: ignore[attr-defined]
+    page_table = Base.metadata.tables["wiki_pages"]
+    version_table = Base.metadata.tables["wiki_page_versions"]
+
+    has_versions = "wiki_page_versions" in db_tables
+    if has_versions:
+        live_ver_cols = {c["name"] for c in inspector.get_columns("wiki_page_versions")}
+        ver_cols = [c.name for c in version_table.columns if c.name in live_ver_cols]
+        ver_shared = ", ".join(f'"{name}"' for name in ver_cols)
+        run(text('DROP TABLE IF EXISTS "_stage_wiki_page_versions"'))
+        run(
+            text(
+                f'CREATE TABLE "_stage_wiki_page_versions" AS '
+                f'SELECT {ver_shared} FROM "wiki_page_versions"'
+            )
+        )
+        run(text('DROP TABLE "wiki_page_versions"'))
+
+    live_page_cols = {c["name"] for c in inspector.get_columns("wiki_pages")}
+    page_cols = [c.name for c in page_table.columns if c.name in live_page_cols]
+    page_shared = ", ".join(f'"{name}"' for name in page_cols)
+    quoted_pages = dialect.identifier_preparer.quote("wiki_pages")
+    page_ddl = str(CreateTable(page_table).compile(dialect=dialect)).replace(
+        f"CREATE TABLE {quoted_pages} ", 'CREATE TABLE "_rebuild_wiki_pages" ', 1
+    )
+    run(text('DROP TABLE IF EXISTS "_rebuild_wiki_pages"'))
+    run(text(page_ddl))
+    run(
+        text(
+            f'INSERT INTO "_rebuild_wiki_pages" ({page_shared}) '
+            f'SELECT {page_shared} FROM "wiki_pages"'
+        )
+    )
+    run(text('DROP TABLE "wiki_pages"'))
+    run(text('ALTER TABLE "_rebuild_wiki_pages" RENAME TO "wiki_pages"'))
+    for index in page_table.indexes:
+        run(CreateIndex(index))
+
+    if has_versions:
+        ver_ddl = str(CreateTable(version_table).compile(dialect=dialect))
+        run(text(ver_ddl))
+        run(
+            text(
+                f'INSERT INTO "wiki_page_versions" ({ver_shared}) '
+                f'SELECT {ver_shared} FROM "_stage_wiki_page_versions" s '
+                'WHERE EXISTS (SELECT 1 FROM "wiki_pages" p '
+                'WHERE p."repository_id" = s."repository_id" AND p."id" = s."page_id")'
+            )
+        )
+        run(text('DROP TABLE "_stage_wiki_page_versions"'))
+        for index in version_table.indexes:
+            run(CreateIndex(index))
+    log.info("schema_table_rebuilt_for_composite_pk", table="wiki_pages")
+
+
+def _pg_upgrade_wiki_pages_pk(
+    connection: object, inspector: Any, db_tables: set[str], pk_name: str | None
+) -> None:
+    """Promote ``wiki_pages`` PK to ``(repository_id, id)`` on PostgreSQL stores."""
+    run = connection.execute  # type: ignore[attr-defined]
+    has_versions = "wiki_page_versions" in db_tables
+    if has_versions:
+        run(
+            text(
+                "DELETE FROM wiki_page_versions v "
+                "WHERE NOT EXISTS ("
+                "  SELECT 1 FROM wiki_pages p "
+                "  WHERE p.repository_id = v.repository_id AND p.id = v.page_id"
+                ")"
+            )
+        )
+        for fk in inspector.get_foreign_keys("wiki_page_versions"):
+            if fk.get("referred_table") == "wiki_pages" and fk.get("name"):
+                name = _quote_identifier(fk["name"])
+                run(text(f'ALTER TABLE "wiki_page_versions" DROP CONSTRAINT {name}'))
+    if pk_name:
+        run(text(f'ALTER TABLE "wiki_pages" DROP CONSTRAINT {_quote_identifier(pk_name)}'))
+    run(text('ALTER TABLE "wiki_pages" ADD CONSTRAINT "pk_wiki_pages" PRIMARY KEY ("repository_id", "id")'))
+    if has_versions:
+        run(
+            text(
+                'ALTER TABLE "wiki_page_versions" ADD CONSTRAINT "fk_wiki_page_versions_page" '
+                'FOREIGN KEY ("repository_id", "page_id") '
+                'REFERENCES "wiki_pages" ("repository_id", "id")'
+            )
+        )
+    log.info("schema_table_rebuilt_for_composite_pk", table="wiki_pages")
+
+
+def _reconcile_wiki_pages_pk(
+    connection: object,
+    inspector: Any,
+    db_tables: set[str],
+    run: Callable[[str, Callable[[], object]], None],
+) -> None:
+    """Ensure ``wiki_pages`` uses ``(repository_id, id)`` and ``wiki_page_versions`` follows."""
+    if "wiki_pages" not in db_tables or not hasattr(inspector, "get_pk_constraint"):
+        return
+    pk = inspector.get_pk_constraint("wiki_pages")
+    pk_cols = pk.get("constrained_columns") or []
+    versions_old_fk = False
+    if "wiki_page_versions" in db_tables and hasattr(inspector, "get_foreign_keys"):
+        versions_old_fk = any(
+            fk.get("referred_table") == "wiki_pages"
+            and (fk.get("constrained_columns") or []) != ["repository_id", "page_id"]
+            for fk in inspector.get_foreign_keys("wiki_page_versions")
+        )
+    if pk_cols == ["repository_id", "id"] and not versions_old_fk:
+        return
+    dialect = connection.dialect  # type: ignore[attr-defined]
+    if dialect.name == "sqlite":
+        run(
+            "wiki_pages:composite_pk",
+            lambda: _sqlite_rebuild_wiki_pages_pk(connection, db_tables),
+        )
+    elif dialect.name == "postgresql":
+        run(
+            "wiki_pages:composite_pk",
+            lambda: _pg_upgrade_wiki_pages_pk(connection, inspector, db_tables, pk.get("name")),
+        )
+
+
 def _relax_not_null(connection: object, table: object) -> None:
     """Rebuild *table* from the model if a now-nullable column is NOT NULL.
 
@@ -771,13 +903,9 @@ def _reconcile_schema(connection: object) -> None:
             )
             failures.append((what, exc))
 
-    for table in Base.metadata.tables.values():
-        if table.name not in db_tables:
-            # ``create_all`` (already run by init_db) creates missing
-            # tables with the full current schema, so we never need to
-            # reconcile a brand-new table column-by-column.
-            continue
+    existing_tables = [t for t in Base.metadata.tables.values() if t.name in db_tables]
 
+    for table in existing_tables:
         _reconcile_columns(connection, inspector, table, _run, failures)
 
         # --- Nullability (SQLite only) -----------------------------------
@@ -789,6 +917,12 @@ def _reconcile_schema(connection: object) -> None:
                 lambda table=table: _relax_not_null(connection, table),
             )
 
+    _reconcile_wiki_pages_pk(connection, inspector, db_tables, _run)
+
+    # Re-inspect after any table rebuild so indexes already recreated there are skipped.
+    if existing_tables:
+        inspector = inspect(connection)
+    for table in existing_tables:
         # --- Indexes ---------------------------------------------------
         # Only model-declared indexes (i.e. ``Index(...)`` on the table
         # or ``index=True`` on a column) are reconciled. Indexes created
@@ -815,14 +949,15 @@ def _reconcile_schema(connection: object) -> None:
 
 #: Bump when ``_reconcile_schema`` learns a repair the model shape alone does
 #: not reveal, so stores stamped by the old code reconcile again.
-_RECONCILE_LOGIC_VERSION = 1
+_RECONCILE_LOGIC_VERSION = 2
 
 
 @functools.cache
 def _model_signature() -> str:
     """What ``create_all`` and ``_reconcile_schema`` act on, as text.
 
-    Tables, column names, types, lengths and nullability, and index names.
+    Tables, column names, types, lengths and nullability, primary key columns,
+    and index names.
     """
     parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
     for name in sorted(Base.metadata.tables):
@@ -831,8 +966,9 @@ def _model_signature() -> str:
             (c.name, type(c.type).__name__, str(getattr(c.type, "length", None)), str(c.nullable))
             for c in table.columns
         )
+        pk = [c.name for c in table.primary_key.columns]
         indexes = sorted(str(i.name) for i in table.indexes)
-        parts.append(f"{name}|{columns}|{indexes}")
+        parts.append(f"{name}|{columns}|{pk}|{indexes}")
     return "\n".join(parts)
 
 

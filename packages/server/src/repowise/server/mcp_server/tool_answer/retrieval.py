@@ -295,9 +295,13 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
         return len(top)
     try:
         async with get_session(ctx.session_factory) as session:
-            res = await session.execute(
-                select(Page.id, Page.content, Page.digest).where(Page.id.in_(page_ids))
-            )
+            from repowise.server.mcp_server._helpers import active_repo_id
+
+            repo_id = await active_repo_id(session)
+            stmt = select(Page.id, Page.content, Page.digest).where(Page.id.in_(page_ids))
+            if repo_id is not None:
+                stmt = stmt.where(Page.repository_id == repo_id)
+            res = await session.execute(stmt)
             content_by_id = {row[0]: _page_excerpt(row[1], row[2]) for row in res.all()}
     except Exception:
         # Never fail the answer over an excerpt fetch, but never hide it either.

@@ -152,10 +152,12 @@ export async function getPageById(
 export async function getPageVersions(
   pageId: string,
   limit = 50,
+  repoId?: string,
 ): Promise<PageVersionResponse[]> {
   return apiGet<PageVersionResponse[]>("/api/pages/lookup/versions", {
     page_id: pageId,
     limit,
+    ...(repoId ? { repo_id: repoId } : {}),
   });
 }
 
@@ -163,9 +165,12 @@ export async function getPageVersions(
 export async function updatePageNotes(
   pageId: string,
   humanNotes: string | null,
+  repoId?: string,
 ): Promise<PageResponse> {
+  const qs = new URLSearchParams({ page_id: pageId });
+  if (repoId) qs.set("repo_id", repoId);
   return apiPatch<PageResponse>(
-    `/api/pages/lookup/notes?page_id=${encodeURIComponent(pageId)}`,
+    `/api/pages/lookup/notes?${qs.toString()}`,
     { human_notes: humanNotes },
   );
 }

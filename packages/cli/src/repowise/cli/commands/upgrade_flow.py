@@ -268,6 +268,7 @@ async def _sync_authoritative_fts(
     repo_path: Path,
     generated_pages: list[Any],
     retired_page_ids: list[str],
+    repository_id: str | None = None,
 ) -> None:
     """Replace full-run FTS content and durably retry retired-id cleanup."""
     from repowise.core.persistence.search import FullTextSearch
@@ -279,7 +280,7 @@ async def _sync_authoritative_fts(
 
     cleanup_ids = set(retired_page_ids) | load_cleanup_debt(repo_path)["fts"]
     try:
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repository_id)
         await fts.ensure_index()
         if cleanup_ids:
             await fts.delete_many(sorted(cleanup_ids))
@@ -419,6 +420,7 @@ async def _run_upgrade(
             repo_path=repo_path,
             generated_pages=generated_pages,
             retired_page_ids=retired_page_ids,
+            repository_id=repo_id,
         )
     except BaseException:
         await engine.dispose()

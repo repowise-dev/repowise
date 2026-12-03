@@ -447,7 +447,10 @@ async def symbol_backed_pages(
         return []
 
     async with get_session(ctx.session_factory) as session:
-        by_path = await _file_pages(session, paths)
+        from repowise.server.mcp_server._helpers import active_repo_id
+
+        repo_id = await active_repo_id(session)
+        by_path = await _file_pages(session, paths, repo_id=repo_id)
     # Without ``pageless`` a file with no page is dropped: the caller only
     # ranks pages.
     out = [
@@ -462,15 +465,18 @@ async def symbol_backed_pages(
     return out
 
 
-async def _file_pages(session, paths: list[str]) -> dict[str, dict]:
+async def _file_pages(
+    session, paths: list[str], *, repo_id: str | None = None
+) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
-    res = await session.execute(
-        select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
-            Page.target_path.in_(paths),
-            Page.page_type == "file_page",
-            Page.freshness_status != "tombstone",
-        )
+    stmt = select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
+        Page.target_path.in_(paths),
+        Page.page_type == "file_page",
+        Page.freshness_status != "tombstone",
     )
+    if repo_id is not None:
+        stmt = stmt.where(Page.repository_id == repo_id)
+    res = await session.execute(stmt)
     return {
         row[1]: {
             "page_id": row[0],

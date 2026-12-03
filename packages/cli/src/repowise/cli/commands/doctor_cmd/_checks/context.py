@@ -19,9 +19,6 @@ class StoreDrift:
     # An index on disk holding no vectors at all. Repairing that is a whole
     # reindex, which doctor does not start on a hosted embedder unasked.
     vector_store_empty: bool = False
-    # Vectors whose page id another repository's row holds in a shared store.
-    # Reported, never repaired: they are that collision, not orphans.
-    shared_vector: set[str] = field(default_factory=set)
 
     def has_mismatches(self) -> bool:
         return bool(
@@ -38,6 +35,7 @@ class CheckContext:
 
     repo_path: Path
     repowise_dir: Path
+    repo_id: str | None = None
     # ``doctor --quick``: skip starting the MCP server and reconciling the
     # stores, the two checks that take seconds. The web Setup page runs this
     # on every load and the full set in the background.

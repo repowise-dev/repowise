@@ -9,11 +9,13 @@ from repowise.cli.helpers import console, run_async
 from ._checks.context import CheckContext, StoreDrift, open_store
 
 
-async def _repair_fts(engine, sf, drift: StoreDrift) -> int:
+async def _repair_fts(
+    engine, sf, drift: StoreDrift, *, repo_id: str | None = None
+) -> int:
     """Re-index missing pages and delete orphans; returns entries repaired."""
     from repowise.core.persistence import FullTextSearch, get_session
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo_id)
     try:
         await fts.ensure_index()
     except Exception as exc:
@@ -36,9 +38,10 @@ async def _repair_fts(engine, sf, drift: StoreDrift) -> int:
 
             from repowise.core.persistence.models import Page
 
-            rows = await session.execute(
-                select(Page).where(Page.id.in_(list(drift.missing_from_fts)))
-            )
+            stmt = select(Page).where(Page.id.in_(list(drift.missing_from_fts)))
+            if repo_id is not None:
+                stmt = stmt.where(Page.repository_id == repo_id)
+            rows = await session.execute(stmt)
             # ORM rows key on ``id``, not ``page_id``, so they go to
             # index_many as tuples rather than to index_pages.
             batch = [
@@ -73,7 +76,7 @@ def _announce_embedding(drift: StoreDrift, embedder_name: str) -> bool:
     return reindex_instead
 
 
-async def _embed_missing(sf, vs, missing: set[str]):
+async def _embed_missing(sf, vs, missing: set[str], *, repo_id: str | None = None):
     """Yield once per page embedded, so a later failure keeps the count so far."""
     from sqlalchemy import select
 
@@ -82,7 +85,10 @@ async def _embed_missing(sf, vs, missing: set[str]):
     from repowise.core.persistence.vector_store import embed_item
 
     async with get_session(sf) as session:
-        rows = await session.execute(select(Page).where(Page.id.in_(list(missing))))
+        stmt = select(Page).where(Page.id.in_(list(missing)))
+        if repo_id is not None:
+            stmt = stmt.where(Page.repository_id == repo_id)
+        rows = await session.execute(stmt)
         for page in rows.scalars().all():
             if not (page.title or "").strip():
                 # A vector no search can reach by name is not a repair; leave
@@ -110,7 +116,9 @@ async def _embed_missing(sf, vs, missing: set[str]):
             yield page.id
 
 
-async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
+async def _repair_vectors(
+    sf, repo_path: _DoctorPath, drift: StoreDrift, *, repo_id: str | None = None
+) -> int:
     """Re-embed missing pages and delete orphans; returns entries repaired."""
     repaired = 0
     try:
@@ -136,7 +144,9 @@ async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
             )
         try:
             if drift.missing_from_vector and not reindex_instead:
-                async for _page_id in _embed_missing(sf, vs, drift.missing_from_vector):
+                async for _page_id in _embed_missing(
+                    sf, vs, drift.missing_from_vector, repo_id=repo_id
+                ):
                     repaired += 1
             if drift.orphaned_vector:
                 # One write for every orphan, not one per id.
@@ -150,11 +160,18 @@ async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
 
 
 async def _repair_stores(ctx: CheckContext) -> int:
+    from repowise.core.persistence import get_repository_by_path, get_session
+
     engine, sf = await open_store(ctx.repo_path)
+    repo_id = ctx.repo_id
+    if repo_id is None:
+        async with get_session(sf) as session:
+            repo = await get_repository_by_path(session, str(ctx.repo_path))
+            repo_id = repo.id if repo is not None else None
     drift = ctx.drift
     repaired = 0
     if drift.missing_from_fts or drift.orphaned_fts:
-        repaired += await _repair_fts(engine, sf, drift)
+        repaired += await _repair_fts(engine, sf, drift, repo_id=repo_id)
     from repowise.core.persistence.database import VECTORS_DIRNAME
 
     from ._checks.stores import _store_present
@@ -162,7 +179,7 @@ async def _repair_stores(ctx: CheckContext) -> int:
     if (_store_present(ctx.repowise_dir / VECTORS_DIRNAME) or drift.vector_store_empty) and (
         drift.missing_from_vector or drift.orphaned_vector
     ):
-        repaired += await _repair_vectors(sf, ctx.repo_path, drift)
+        repaired += await _repair_vectors(sf, ctx.repo_path, drift, repo_id=repo_id)
     await engine.dispose()
     return repaired
 

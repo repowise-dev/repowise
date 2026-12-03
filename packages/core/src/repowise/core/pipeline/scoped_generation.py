@@ -339,9 +339,16 @@ async def execute_scoped_generation(
     # touch after that session has closed.
     if fts is not None:
         try:
+            scoped_repo = getattr(fts, "_repository_id", None) == repo_id
             if swept_page_ids:
-                await fts.delete_many(swept_page_ids)
-            await fts.index_pages(generated_pages)
+                if scoped_repo:
+                    await fts.delete_many(swept_page_ids)
+                else:
+                    await fts.delete_many(swept_page_ids, repository_id=repo_id)
+            if scoped_repo:
+                await fts.index_pages(generated_pages)
+            else:
+                await fts.index_pages(generated_pages, repository_id=repo_id)
         except Exception as exc:
             logger.debug("fts_index_skipped", error=str(exc))
 

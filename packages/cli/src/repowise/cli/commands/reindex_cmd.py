@@ -80,8 +80,9 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from repowise.cli.helpers import load_config_for_write
+    from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import create_engine, init_db
-    from repowise.core.persistence.models import Page
+    from repowise.core.persistence.models import DecisionRecord, Page
 
     # The run ends by writing config.yaml: refuse a file that does not parse
     # now, not after vectors from the new embedder are in the table.
@@ -124,22 +125,30 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     await init_db(engine)
     factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
-    # --- Load all live pages ---
+    # --- Load all live pages and decision records for this repository ---
     # A tombstone's file is gone or its page is no longer selected; update takes
     # it out of both indexes, and doctor counts its vector as an orphan that
     # ``--repair`` deletes. Embedding it here put every tombstone back, so a
     # reindex followed by ``doctor --repair`` never converged.
     async with factory() as session:
-        result = await session.execute(select(Page).where(Page.freshness_status != "tombstone"))
-        pages = list(result.scalars().all())
+        repo = await get_repository_by_path(session, str(Path(repo_path).resolve()))
+        if repo is None:
+            pages: list[Page] = []
+            decisions: list[DecisionRecord] = []
+        else:
+            result = await session.execute(
+                select(Page).where(
+                    Page.repository_id == repo.id,
+                    Page.freshness_status != "tombstone",
+                )
+            )
+            pages = list(result.scalars().all())
+            dec_result = await session.execute(
+                select(DecisionRecord).where(DecisionRecord.repository_id == repo.id)
+            )
+            decisions = list(dec_result.scalars().all())
 
-    # --- Load decision records ---
     from repowise.core.analysis.decision_semantic_match import decision_vector_item
-    from repowise.core.persistence.models import DecisionRecord
-
-    async with factory() as session:
-        result = await session.execute(select(DecisionRecord))
-        decisions = list(result.scalars().all())
 
     total = len(pages) + len(decisions)
     console.print(

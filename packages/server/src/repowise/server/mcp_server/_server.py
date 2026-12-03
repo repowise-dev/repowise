@@ -776,7 +776,14 @@ async def _lifespan(server: FastMCP):
 
     await _state.publish_served_repo_id(_state._session_factory)
 
-    _state._fts = FullTextSearch(engine)
+    from repowise.core.persistence.database import get_session as _get_db_session
+    from repowise.server.mcp_server._helpers import active_repo_id
+
+    fts_repo_id: str | None = None
+    with contextlib.suppress(Exception):
+        async with _get_db_session(_state._session_factory) as _session:
+            fts_repo_id = await active_repo_id(_session)
+    _state._fts = FullTextSearch(engine, repository_id=fts_repo_id)
     try:
         await _state._fts.ensure_index()
     except Exception:

@@ -428,7 +428,7 @@ async def delete_repo(
     # repo's own FTS instance when it lives in a per-repo database.
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
-        await repo_fts.delete_many(page_ids)
+        await repo_fts.delete_many(page_ids, repository_id=repo_id)
 
     # Clear the repo's vector rows too (pages and decisions alike: the store
     # belongs to this repository). Left in place, semantic search kept

@@ -252,7 +252,7 @@ async def run_scoped_generation(
         # Best-effort: a failure to open the FTS index must not abort a run whose
         # pages are already generated. Nulling fts skips indexing (as the old
         # blanket-guarded _index_fts did) rather than raising.
-        fts: Any | None = FullTextSearch(engine)
+        fts: Any | None = FullTextSearch(engine, repository_id=repo_id)
         try:
             await fts.ensure_index()
         except Exception as exc:

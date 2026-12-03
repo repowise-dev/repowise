@@ -666,7 +666,7 @@ async def test_a_retired_file_page_serves_the_page_that_superseded_it(
     assert resp.headers["x-repowise-redirected-from"] == page_id
 
     async with get_session(app.state.session_factory) as session:
-        await session.delete(await session.get(Page, contract_id))
+        await session.delete(await session.get(Page, (repo_id, contract_id)))
         await mark_tombstone_pages(session, repo_id, [("src/main.py", [])])
     resp = await client.get(f"/api/pages/{page_id}")
     assert resp.json()["id"] == page_id

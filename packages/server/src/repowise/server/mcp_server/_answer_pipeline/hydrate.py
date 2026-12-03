@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page
+from repowise.server.mcp_server._helpers import active_repo_id
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope, pageless_path
 
 _log = logging.getLogger("repowise.mcp.answer")
@@ -20,15 +21,17 @@ _PAGERANK_BIAS_MAX = 0.3
 async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str, str]]:
     """Path, summary, type and freshness of each page id that has a page row."""
     async with get_session(ctx.session_factory) as session:
-        res = await session.execute(
-            select(
-                Page.id,
-                Page.target_path,
-                Page.summary,
-                Page.page_type,
-                Page.freshness_status,
-            ).where(Page.id.in_(page_ids))
-        )
+        repo_id = await active_repo_id(session)
+        stmt = select(
+            Page.id,
+            Page.target_path,
+            Page.summary,
+            Page.page_type,
+            Page.freshness_status,
+        ).where(Page.id.in_(page_ids))
+        if repo_id is not None:
+            stmt = stmt.where(Page.repository_id == repo_id)
+        res = await session.execute(stmt)
         return {
             row[0]: {
                 "target_path": row[1] or "",
@@ -103,12 +106,14 @@ async def hydrate_hits(hits: list[dict], ctx: Any, *, scope: str | None = None) 
 async def _file_pageranks(ctx: Any, paths: list[str]) -> dict[str, float]:
     """PageRank of each file node among *paths*."""
     async with get_session(ctx.session_factory) as session:
-        res = await session.execute(
-            select(GraphNode.node_id, GraphNode.pagerank).where(
-                GraphNode.node_id.in_(paths),
-                GraphNode.node_type == "file",
-            )
+        repo_id = await active_repo_id(session)
+        stmt = select(GraphNode.node_id, GraphNode.pagerank).where(
+            GraphNode.node_id.in_(paths),
+            GraphNode.node_type == "file",
         )
+        if repo_id is not None:
+            stmt = stmt.where(GraphNode.repository_id == repo_id)
+        res = await session.execute(stmt)
         return {row[0]: float(row[1] or 0.0) for row in res.all()}
 
 

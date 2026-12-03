@@ -34,10 +34,12 @@ async def _rewrite(session, kwargs: dict, times: int, *, start: int = 0) -> None
         await session.commit()
 
 
-async def _count(session, page_id: str | None = None) -> int:
+async def _count(session, page_id: str | None = None, repository_id: str | None = None) -> int:
     query = select(func.count()).select_from(PageVersion)
     if page_id is not None:
         query = query.where(PageVersion.page_id == page_id)
+    if repository_id is not None:
+        query = query.where(PageVersion.repository_id == repository_id)
     return (await session.execute(query)).scalar_one()
 
 
@@ -72,14 +74,18 @@ async def test_a_write_never_trims_another_repositorys_history(async_session, tm
     second = await insert_repo(async_session, name="b", local_path=str(tmp_path / "b"))
     a = make_page_kwargs(first.id, page_id="file_page:shared.py")
     await _rewrite(async_session, a, 5)
-    # The same global page id, written by the other repository whose cap is 1.
-    await _rewrite(async_session, dict(a, repository_id=second.id), 2, start=5)
-    assert await _count(async_session, a["page_id"]) == 6
+    # Same page_id written in the second repository with cap=1 keeps separate history
+    # and never trims the first repository's snapshots.
+    b = dict(a, repository_id=second.id)
+    await _rewrite(async_session, b, 4, start=5)
+    assert await _count(async_session, a["page_id"], repository_id=first.id) == 4
+    assert await _count(async_session, a["page_id"], repository_id=second.id) == 1
 
-    # The owner's cap still holds for snapshots another repository's writes take.
-    _write_keep(tmp_path / "a", 3)
-    await _rewrite(async_session, dict(a, repository_id=second.id), 2, start=7)
-    assert await _count(async_session, a["page_id"]) == 3
+    # Trimming the first repository leaves the second repository's snapshot alone.
+    _write_keep(tmp_path / "a", 2)
+    await _rewrite(async_session, a, 2, start=9)
+    assert await _count(async_session, a["page_id"], repository_id=first.id) == 2
+    assert await _count(async_session, a["page_id"], repository_id=second.id) == 1
 
 
 async def test_a_loaded_snapshot_leaves_the_session_when_trimmed(async_session):
