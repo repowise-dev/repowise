@@ -106,14 +106,18 @@ def _scope(target: Any) -> tuple[list[tuple[str | None, Path]], dict]:
 
 def _renderer(fmt: str) -> Any:
     """The renderer *fmt* names on the ``report-renderer`` seam; a usage error otherwise."""
+    from repowise.core.report.first_look.render import PREFIX
     from repowise.core.report.render import report_renderers
 
-    if fmt not in report_renderers.names:
+    # Loads plugins, so plugin formats count. The repo report renderers read
+    # another document; `report repo` picks them.
+    available = {k: v for k, v in report_renderers.all() if not k.startswith(PREFIX)}
+    if fmt not in available:
         raise click.BadParameter(
-            f"unknown format {fmt!r}; available: {', '.join(report_renderers.names)}",
+            f"unknown format {fmt!r}; available: {', '.join(available)}",
             param_hint="--format",
         )
-    return report_renderers.get(fmt)
+    return available[fmt]
 
 
 def _emit(text: str, fmt: str, out_path: str | None, document: dict) -> None:

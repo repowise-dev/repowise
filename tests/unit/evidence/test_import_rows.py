@@ -1,0 +1,361 @@
+"""Import time as rows: a Python module body's time is the row ``<path>::<module>``."""
+
+from __future__ import annotations
+
+import json
+import marshal
+
+import pytest
+
+from repowise.core.evidence import parse_evidence
+from repowise.core.evidence.format_v1 import is_import_row
+from repowise.core.evidence.ingest import IndexedSymbol, join_entries, symbol_lookup
+from repowise.core.evidence.next_step import next_step
+from repowise.core.evidence.profile_convert import convert_profile, package_name
+from repowise.core.evidence.profile_formats import profile_formats
+from tests.unit.evidence.test_profile_formats import ROOT, SYMBOLS, _f
+
+_SITE = "C:\\venv\\Lib\\site-packages"
+# Indexed files with no symbols: only a top level.
+_INDEXED = {**SYMBOLS, "pkg/db.py": [], "pkg/other.py": []}
+
+FRAMES = [
+    {"name": "<module>", "file": "C:\\venv\\Scripts\\app.py", "line": 1},  # 0 entry script
+    {"name": "<module>", "file": _f("pkg\\app.py"), "line": 1},  # 1
+    {"name": "_find_and_load", "file": "<frozen importlib._bootstrap>", "line": 1},  # 2
+    {"name": "<module>", "file": _f("pkg\\db.py"), "line": 1},  # 3
+    {"name": "<module>", "file": f"{_SITE}\\sqlalchemy\\__init__.py", "line": 1},  # 4
+    {"name": "Mapper.configure", "file": f"{_SITE}\\sqlalchemy\\orm\\mapper.py", "line": 9},  # 5
+    {"name": "get_code", "file": "<frozen importlib._bootstrap_external>", "line": 1},  # 6
+    {"name": "<module>", "file": "C:\\Python\\Lib\\json\\__init__.py", "line": 1},  # 7
+    {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 8
+    {"name": "<module>", "file": _f("pkg\\other.py"), "line": 1},  # 9
+    {"name": "loads", "file": "C:\\Python\\Lib\\json\\decoder.py", "line": 3},  # 10
+]
+SAMPLES = [
+    ([0, 1, 2, 3, 2, 4, 5], 6),  # app imports db, which imports sqlalchemy
+    ([0, 1, 2, 3], 2),  # db's own top-level code
+    ([0, 1, 2, 6], 1),  # the machinery loading db's code
+    ([0, 1, 2, 7], 1),  # app imports json
+    ([0, 1, 8, 2, 9], 3),  # App.run imports other lazily: an import of its own
+    ([0, 1, 8, 2, 10], 2),  # App.run imports a library itself: its own cost
+    ([0, 1, 8], 5),  # App.run's own code
+]
+
+
+def _convert(frames=FRAMES, samples=SAMPLES):
+    doc = {
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "py-spy@0.4.3",
+        "shared": {"frames": frames},
+        "profiles": [
+            {
+                "type": "sampled",
+                "unit": "seconds",
+                "samples": [s for s, _ in samples],
+                "weights": [w for _, w in samples],
+            }
+        ],
+    }
+    run = profile_formats.get("speedscope").read(json.dumps(doc).encode())
+    return convert_profile(run, root=ROOT, symbols_by_file=_INDEXED, value_kind="wall")
+
+
+def _entries(conv) -> dict[tuple[str, str], dict]:
+    return {(e["path"], e["function"]): e for e in conv.document["symbols"]}
+
+
+def test_an_import_and_the_repo_modules_it_imports_are_one_row_of_self_time() -> None:
+    conv = _convert()
+    entries = _entries(conv)
+    app = entries[("pkg/app.py", "<module>")]
+    # db.py is imported by app.py with only import machinery between: one import.
+    assert ("pkg/db.py", "<module>") not in entries
+    assert "line" not in app
+    assert app["self"] == 10 and app["total"] == 20
+    # Libraries by top-level package (the standard library too), never by frame.
+    assert app["inside"] == [
+        {"name": "pkg.app.App.run", "kind": "repo", "share": 0.5},
+        {"name": "sqlalchemy", "kind": "library", "share": 0.3},
+        {"name": "(own code)", "kind": "own", "share": 0.1},
+    ]
+    # A module a function imports starts its own row, driven by that function.
+    other = entries[("pkg/other.py", "<module>")]
+    assert other["self"] == 3
+    assert other["drivers"] == [
+        {"function": "pkg.app.App.run", "path": "pkg/app.py", "line": 3, "share": 1.0}
+    ]
+    # A library a function imports stays that function's cost.
+    run = entries[("pkg/app.py", "pkg.app.App.run")]
+    assert run["self"] == 7
+    assert ("_find_and_load", "import", 0.5) in [
+        (c["name"], c["kind"], c["share"]) for c in run["inside"]
+    ]
+    # Import time is now charged to rows; the run split is unchanged: the
+    # standard library App.run imports (json) counts as libraries, not repo code.
+    assert conv.self_unattributed == {}
+    assert conv.repo_self == 5
+    assert conv.libraries == 9
+
+
+def test_import_rows_rank_with_functions_by_self_time() -> None:
+    order = [(e["path"], e["function"]) for e in _convert().document["symbols"]]
+    assert order == [
+        ("pkg/app.py", "<module>"),
+        ("pkg/app.py", "pkg.app.App.run"),
+        ("pkg/other.py", "<module>"),
+    ]
+
+
+def test_the_rest_of_an_import_is_the_machinery_and_own_code() -> None:
+    conv = _convert(samples=[([0, 1, 2, 3], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
+    inside = _entries(conv)[("pkg/app.py", "<module>")]["inside"]
+    assert inside == [
+        {"name": "_find_and_load", "kind": "import", "share": 0.6},
+        {"name": "(own code)", "kind": "own", "share": 0.2},
+        {"name": "json", "kind": "library", "share": 0.2},
+    ]
+
+
+def test_a_module_body_outside_python_still_charges_no_row() -> None:
+    frames = [{"name": "main.init", "file": _f("pkg\\app.go"), "line": 3}]
+    symbols = {"pkg/app.go": []}
+    doc = {
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "shared": {"frames": frames},
+        "profiles": [{"type": "sampled", "unit": "none", "samples": [[0]], "weights": [4]}],
+    }
+    run = profile_formats.get("speedscope").read(json.dumps(doc).encode())
+    conv = convert_profile(run, root=ROOT, symbols_by_file=symbols, value_kind="cpu")
+    assert conv.document["symbols"] == []
+    assert conv.self_unattributed == {"module_body": 4.0}
+
+
+def test_package_name_is_the_top_level_import_name() -> None:
+    assert package_name(f"{_SITE}\\sqlalchemy\\orm\\__init__.py") == "sqlalchemy"
+    assert package_name("/usr/lib/python3/dist-packages/yaml/loader.py") == "yaml"
+    assert package_name("C:\\Python\\Lib\\json\\decoder.py") == "json"
+    assert package_name("/usr/lib/python3.12/typing.py") == "typing"
+    assert package_name("/usr/lib64/python3.12/json/decoder.py") == "json"
+    assert package_name("<frozen posixpath>") == "posixpath"
+    assert package_name("/opt/tools/helpers/__init__.py") == "helpers"
+    assert package_name("/opt/tools/six.py") == "six"
+
+
+def test_an_import_row_joins_to_its_reserved_id_when_the_file_is_indexed() -> None:
+    doc = parse_evidence(
+        json.dumps(
+            {
+                "format": "repowise-evidence-v1",
+                "kind": "profile",
+                "value_kind": "wall",
+                "unit": "seconds",
+                "workload": {"name": "cli", "class": "entry_point"},
+                "symbols": [
+                    {"path": "src/app.py", "function": "<module>", "self": 3, "total": 4},
+                    {"path": "src/gone.py", "function": "<module>", "self": 1, "total": 1},
+                ],
+            }
+        )
+    )
+    by_file = {"src/app.py": symbol_lookup([IndexedSymbol("src/app.py::f", "f", "f", 3)])}
+    joined = join_entries(doc, by_file, {"src/app.py": "production"}, frozenset())
+    assert [(r["symbol_id"], r["line"]) for r in joined.rows] == [("src/app.py::<module>", None)]
+    assert joined.skipped == {"unknown_file": 1}
+    assert is_import_row("src/app.py::<module>") and not is_import_row("src/app.py::f")
+
+
+def test_an_import_row_takes_no_next_step() -> None:
+    row = {
+        "symbol_id": "src/app.py::<module>",
+        "inside": [{"name": "_find_and_load", "kind": "import", "share": 0.9}],
+        "drivers": [],
+        "workload_name": "app status",
+        "workload_class": "entry_point",
+    }
+    assert next_step(row, "python") is None
+    # The same callees on a function still say what to do.
+    assert next_step({**row, "symbol_id": "src/app.py::load"}, "python").rule == "import"
+
+
+# --- a library the run loaded and never ran ----------------------------------
+
+_LOADER = [
+    {"name": "<module>", "file": "C:\\venv\\Scripts\\app.py", "line": 1},  # 0 entry script
+    {"name": "_find_and_load", "file": "<frozen importlib._bootstrap>", "line": 1},  # 1
+    {"name": "<module>", "file": _f("pkg\\app.py"), "line": 1},  # 2 imported module
+    {"name": "<module>", "file": f"{_SITE}\\dateutil\\__init__.py", "line": 1},  # 3
+    {"name": "_handle_fromlist", "file": "<frozen importlib._bootstrap>", "line": 1},  # 4
+    {"name": "__getattr__", "file": f"{_SITE}\\dateutil\\__init__.py", "line": 9},  # 5
+    {"name": "<module>", "file": f"{_SITE}\\sqlalchemy\\__init__.py", "line": 1},  # 6
+    {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 7
+    {"name": "Mapper.configure", "file": f"{_SITE}\\sqlalchemy\\orm\\mapper.py", "line": 9},  # 8
+    {"name": "<module>", "file": f"{_SITE}\\structlog\\__init__.py", "line": 1},  # 9
+    {"name": "get_logger", "file": f"{_SITE}\\structlog\\_config.py", "line": 4},  # 10
+    {"name": "_parse", "file": f"{_SITE}\\dateutil\\parser\\_parser.py", "line": 7},  # 11
+]
+
+
+def _loaded(samples, frames=_LOADER):
+    return _entries(_convert(frames, samples))[("pkg/app.py", "<module>")]["inside"]
+
+
+def test_a_library_an_import_loads_and_the_run_never_runs_reads_called_false() -> None:
+    inside = _loaded(
+        [
+            ([0, 1, 2, 1, 3], 4),  # importing app loads dateutil
+            ([0, 1, 2, 4, 5], 1),  # ``from dateutil import parser``: loading, not use
+            ([0, 1, 2, 3, 11], 1),  # dateutil's own top level runs its code: loading
+            ([0, 1, 2, 1, 6], 3),  # it loads sqlalchemy, which App.run calls later
+            ([0, 7, 8], 5),
+            ([0, 1, 2, 1, 9], 2),  # and structlog, which its top level calls
+            ([0, 1, 2, 10], 1),
+        ]
+    )
+    called = {item["name"]: item.get("called", True) for item in inside}
+    assert called == {"dateutil": False, "sqlalchemy": True, "structlog": True}
+    # Only a never-run library says so: every other item reads as before.
+    assert [set(item) for item in inside if item["name"] != "dateutil"] == [
+        {"name", "kind", "share"},
+        {"name", "kind", "share"},
+    ]
+
+
+def test_the_entry_scripts_libraries_carry_no_called() -> None:
+    # pkg/app.py runs as the program (no import machinery above it): what it
+    # loads is the program's start, and no item says whether the run ran it.
+    inside = _loaded([([2, 1, 3], 4), ([2, 1, 6], 3)])
+    assert [item["name"] for item in inside] == ["dateutil", "sqlalchemy"]
+    assert all("called" not in item for item in inside)
+
+
+def test_called_false_survives_the_v1_parser() -> None:
+    doc = {
+        "format": "repowise-evidence-v1",
+        "kind": "profile",
+        "value_kind": "wall",
+        "unit": "s",
+        "symbols": [
+            {
+                "path": "pkg/app.py",
+                "function": "<module>",
+                "self": 1.0,
+                "inside": [
+                    {"name": "dateutil", "kind": "library", "share": 0.6, "called": False},
+                    {"name": "click", "kind": "library", "share": 0.2, "called": True},
+                    {"name": "_find_and_load", "kind": "import", "share": 0.1, "called": False},
+                ],
+            },
+            {
+                "path": "pkg/app.py",
+                "function": "load",
+                "line": 3,
+                "self": 1.0,
+                "inside": [
+                    {
+                        "name": "parse",
+                        "kind": "library",
+                        "share": 0.6,
+                        "called": False,
+                        "leaf": {"name": "f", "kind": "library", "share": 0.5, "called": False},
+                    }
+                ],
+            },
+        ],
+    }
+    module, fn = parse_evidence(json.dumps(doc).encode()).entries
+    # Only an import row's library item says the run never ran it.
+    assert module["inside"] == [
+        {"name": "dateutil", "kind": "library", "share": 0.6, "called": False},
+        {"name": "click", "kind": "library", "share": 0.2},
+        {"name": "_find_and_load", "kind": "import", "share": 0.1},
+    ]
+    assert fn["inside"] == [
+        {
+            "name": "parse",
+            "kind": "library",
+            "share": 0.6,
+            "leaf": {"name": "f", "kind": "library", "share": 0.5},
+        }
+    ]
+
+
+def test_the_standard_library_and_repo_reentry_are_never_judged_unused() -> None:
+    stdlib = FRAMES[7]  # the standard library: json
+    frames = [*_LOADER, stdlib]
+    inside = _loaded(
+        [
+            ([0, 1, 2, 1, 12], 3),  # app imports json, which the run never calls
+            # dateutil's import calls repo code, which calls back into dateutil: use.
+            ([0, 1, 2, 1, 3, 7, 11], 2),
+        ],
+        frames,
+    )
+    assert [(item["name"], "called" in item) for item in inside] == [
+        ("json", False),
+        ("dateutil", False),
+    ]
+
+
+def test_a_package_function_named_like_import_machinery_still_calls() -> None:
+    # A plugin package's own ``import_module`` calls into sqlalchemy: a call,
+    # whatever the function's name; only the interpreter's machinery loads.
+    plugin = {"name": "import_module", "file": f"{_SITE}\\plugins\\loader.py", "line": 3}
+    inside = _loaded([([0, 1, 2, 1, 6], 3), ([0, 7, 12, 8], 2)], [*_LOADER, plugin])
+    assert [(item["name"], "called" in item) for item in inside] == [("sqlalchemy", False)]
+
+
+def test_a_cprofile_import_is_the_same_row() -> None:
+    main = (_f("pkg\\app.py"), 1, "<module>")
+    boot = ("<frozen importlib._bootstrap>", 1, "_find_and_load")
+    lib = (f"{_SITE}\\sqlalchemy\\__init__.py", 1, "<module>")
+    raw = {
+        main: (1, 1, 0.02, 0.5, {}),
+        boot: (1, 1, 0.01, 0.48, {main: (1, 1, 0.01, 0.48)}),
+        lib: (1, 1, 0.3, 0.47, {boot: (1, 1, 0.3, 0.47)}),
+    }
+    run = profile_formats.get("pstats").read(marshal.dumps(raw))
+    conv = convert_profile(run, root=ROOT, symbols_by_file=_INDEXED)
+    [row] = conv.document["symbols"]
+    assert (row["path"], row["function"]) == ("pkg/app.py", "<module>")
+    assert row["self"] == pytest.approx(0.33)
+    assert row["inside"][0]["name"] == "sqlalchemy"
+
+
+def test_a_module_level_lambda_a_function_calls_is_not_import_time() -> None:
+    frames = [
+        FRAMES[8],
+        {"name": "<lambda>", "file": FRAMES[3]["file"], "line": 4},
+    ]
+    conv = _convert(frames, [([0, 1], 2)])
+    assert [(e["path"], e["function"]) for e in conv.document["symbols"]] == [
+        ("pkg/app.py", "pkg.app.App.run")
+    ]
+    assert conv.self_unattributed == {"module_body": 2.0}
+    # Run while importing, the same lambda is that import's time.
+    genexpr = {"name": "<genexpr>", "file": FRAMES[1]["file"], "line": 50}
+    frames = [FRAMES[1], FRAMES[2], genexpr]
+    [row] = _convert(frames, [([0, 1, 2], 3)]).document["symbols"]
+    assert (row["path"], row["function"], row["self"]) == ("pkg/app.py", "<module>", 3)
+
+
+def test_measured_hotspots_mint_no_item_for_import_time() -> None:
+    from repowise.core.analysis.health.perf.opportunities import measured_hotspots
+
+    module, fn = "src/app.py::<module>", "src/app.py::load"
+    items = measured_hotspots({}, {module: "15% of run", fn: "9% of run"}, frozenset({module, fn}))
+    assert [i.evidence[0]["function_name"] for i in items] == ["load"]
+
+
+def test_an_import_row_with_a_step_is_an_item_that_may_lead() -> None:
+    from repowise.core.analysis.health.perf.opportunities import measured_hotspots
+
+    module, fn = "src/app.py::<module>", "src/app.py::load"
+    step = {"rule": "unused_import", "why": "60% of this import loads dateutil", "next": "x"}
+    rows = {module: {"share": 0.15, "next_step": step}, fn: {"share": 0.09, "next_step": None}}
+    items = measured_hotspots(
+        {}, {module: "15% of run", fn: "9% of run"}, frozenset({module, fn}), rows=rows
+    )
+    by_name = {i.evidence[0]["function_name"]: i for i in items}
+    assert set(by_name) == {"<module>", "load"}
+    assert by_name["<module>"].may_lead and not by_name["load"].may_lead

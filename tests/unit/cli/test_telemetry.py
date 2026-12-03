@@ -16,7 +16,7 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.platform import identity, settings, store
-from repowise.cli.platform.telemetry import emitter, spool
+from repowise.cli.platform.telemetry import emitter, environment, spool
 from repowise.cli.platform.telemetry.events import CommandRunEvent
 
 
@@ -38,6 +38,8 @@ def isolated_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(emitter, "_flush_thread", None, raising=False)
+    # These tests exercise delivery itself, so they opt back in to it.
+    monkeypatch.setenv("REPOWISE_TELEMETRY_IN_TESTS", "1")
 
 
 class TestConsentPrecedence:
@@ -224,14 +226,35 @@ class TestSpooledDelivery:
         emitter._flush()
         assert spawned == [True]
 
-    def test_exit_spawns_nothing_under_pytest(self, monkeypatch: pytest.MonkeyPatch):
+    def test_nothing_is_queued_or_spawned_under_pytest(self, monkeypatch: pytest.MonkeyPatch):
         spawned: list = []
         monkeypatch.setattr(emitter, "_spawn_flusher", lambda: spawned.append(True) or True)
+        monkeypatch.delenv("REPOWISE_TELEMETRY_IN_TESTS")
 
         emitter.record(CommandRunEvent(command="health"))
         emitter._flush()
 
+        assert spool.claim() == []
         assert spawned == []
+
+    def test_debug_still_prints_under_pytest(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ):
+        monkeypatch.delenv("REPOWISE_TELEMETRY_IN_TESTS")
+        monkeypatch.setenv("REPOWISE_TELEMETRY_DEBUG", "1")
+        emitter.record(CommandRunEvent(command="health"))
+        assert "would send" in capsys.readouterr().err
+
+    def test_envelope_carries_a_client_label(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(environment, "client", lambda: "codex")
+        envelope = emitter.build_envelope(CommandRunEvent(command="health"))
+        assert envelope["properties"]["client"] == "codex"
+        assert "client" not in envelope  # a property, not a top-level field
+
+    def test_a_command_outcome_client_wins(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(environment, "client", lambda: "terminal")
+        event = CommandRunEvent(command="augment", extra={"client": "cursor"})
+        assert emitter.build_envelope(event)["properties"]["client"] == "cursor"
 
     def test_flusher_posts_and_drains(self, monkeypatch: pytest.MonkeyPatch):
         from repowise.cli.platform import client
@@ -477,6 +500,67 @@ class TestOutcomeClassification:
         rec = self._run(monkeypatch, body)
         assert rec and rec[0]["properties"]["status"] == "ok"
         assert rec[0]["properties"].get("error_type") is None
+
+    def test_intended_exit_records_its_own_status(self, monkeypatch: pytest.MonkeyPatch):
+        # doctor's failed check and init's gaps exit non-zero on purpose.
+        from repowise.cli.exit_codes import IntendedExit
+
+        def body() -> None:
+            raise IntendedExit(1, "check_failed")
+
+        rec = self._run(monkeypatch, body)
+        assert rec and rec[0]["properties"]["status"] == "check_failed"
+        assert rec[0]["properties"].get("error_type") is None
+
+    def test_closed_pipe_is_ok_and_exits_1(self, monkeypatch: pytest.MonkeyPatch):
+        # ``repowise status | head``: the reader left, the command did its job.
+        import click
+
+        from repowise.cli._instrumented_group import InstrumentedGroup
+
+        @click.group(cls=InstrumentedGroup)
+        def root() -> None: ...
+
+        @root.command()
+        def sub() -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        res = CliRunner().invoke(root, ["sub"])
+        assert res.exit_code == 1
+        props = spool.claim()[0]["properties"]
+        assert props["status"] == "ok"
+        assert props["pipe_closed"] is True
+
+    @pytest.mark.parametrize(
+        ("platform", "filename", "status"),
+        [
+            ("win32", None, "ok"),  # Windows' form of the closed pipe
+            ("win32", "C:\\a:b", "error"),  # a bad path, a real failure
+            ("linux", None, "error"),  # EINVAL means something else here
+        ],
+    )
+    def test_windows_einval_counts_only_without_a_file(
+        self, monkeypatch: pytest.MonkeyPatch, platform, filename, status
+    ):
+        import errno
+
+        monkeypatch.setattr(sys, "platform", platform)
+
+        def body() -> None:
+            raise OSError(errno.EINVAL, "Invalid argument", filename)
+
+        rec = self._run(monkeypatch, body)
+        assert rec and rec[0]["properties"]["status"] == status
+
+    def test_distill_passes_a_failing_exit_through_as_ok(self):
+        from repowise.cli.main import cli
+
+        cmd = f'"{sys.executable}" -c "import sys; sys.exit(3)"'
+        res = CliRunner().invoke(cli, ["distill", cmd])
+        assert res.exit_code == 3
+        props = spool.claim()[0]["properties"]
+        assert props["status"] == "ok"
+        assert props["child_exit_nonzero"] is True
 
 
 class TestBucketCount:

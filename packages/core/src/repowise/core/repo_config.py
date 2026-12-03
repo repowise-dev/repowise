@@ -22,7 +22,8 @@ MANIFEST_BASENAME = "decisions.yaml"
 CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
     "traversal": frozenset({"exclude_patterns"}),
     "git_history": frozenset({"commit_limit", "follow_renames"}),
-    "health": frozenset({"assertions", "coverage", "refactoring"}),
+    # ``health`` holds switches for parts of the health pass (duplication).
+    "health": frozenset({"assertions", "coverage", "health", "refactoring"}),
     "generation": frozenset(
         {
             "provider",
@@ -34,14 +35,38 @@ CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
             "wiki_style",
             "language",
             "max_file_pages",
+            "folder_coverage",
             "generation_context",
             "enable_onboarding",
+            "context_window",
         }
     ),
     # Agent-surface preferences. init records `hooks` and `editor_files` after
     # it fingerprints the config, so leaving them in "other" turned the first
-    # update after every init into a full rebuild.
-    "state_only": frozenset({"distill", "editor_files", "events", "hooks", "mcp"}),
+    # update after every init into a full rebuild. `managed_checkout` says how
+    # the server keeps the checkout current, not what the index holds.
+    "state_only": frozenset(
+        {
+            # Opt-in contract extraction keeps its own stamp in contracts.json;
+            # wiki.db does not depend on it.
+            "contracts",
+            "distill",
+            "editor_files",
+            "editor_setup",
+            "events",
+            # Caps read by `evidence add`; the index does not depend on them.
+            "evidence",
+            "hooks",
+            "managed_checkout",
+            "mcp",
+            # Read by a process when it starts (the MCP cache warmup).
+            "performance",
+            # Plugin settings, read by a plugin's source when it syncs.
+            "plugins",
+            # Version history kept per page: trims old rows, never changes a page.
+            "wiki",
+        }
+    ),
 }
 
 
@@ -74,13 +99,40 @@ def get_repowise_dir(repo_path: Path | str) -> Path:
     return Path(repo_path) / ".repowise"
 
 
+def user_config_dir() -> Path:
+    """The user-level ``~/.repowise``: machine-wide config and caches (not created)."""
+    return Path.home() / ".repowise"
+
+
+def is_user_config_dir(path: Path | str) -> bool:
+    """Whether *path* is :func:`user_config_dir`, which is never a repository index."""
+    from repowise.core.git_head import same_path
+
+    return same_path(path, user_config_dir())
+
+
+def has_repo_index(repo_path: Path | str) -> bool:
+    """Whether *repo_path* holds its own ``.repowise/`` index directory.
+
+    The home folder's ``.repowise/`` is :func:`user_config_dir`, so a server
+    started in home, or a walk up that reaches it, finds no index there. A
+    repository rooted at home itself would share that directory, so it has
+    no index of its own.
+    """
+    index_dir = get_repowise_dir(repo_path)
+    return index_dir.is_dir() and not is_user_config_dir(index_dir)
+
+
 def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
     """Load ``.repowise/config.yaml`` or return an empty dict if absent."""
     config_path = get_repowise_dir(repo_path) / CONFIG_FILENAME
     if not config_path.exists():
         return {}
 
-    text = config_path.read_text(encoding="utf-8")
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise RepoConfigError(f"Could not parse {config_path}: {exc}") from exc
     try:
         import yaml  # type: ignore[import-untyped]
 
@@ -161,6 +213,92 @@ def save_repo_config(repo_path: Path | str, config: dict[str, Any]) -> None:
         resolver.forget_cached(target)
 
 
+#: Repo settings whose one home is ``.repowise/config.yaml``, so the CLI and the
+#: web UI read and write the same value. A server row's ``settings_json`` may
+#: still hold them from before: that stored value is a fallback while the file
+#: lacks the key, and moves into the file on the next save.
+FILE_SETTING_KEYS: tuple[str, ...] = ("exclude_patterns", "wiki_style")
+
+
+def _file_setting_default(key: str) -> Any:
+    """What an absent ``key`` means, so writing it would change nothing."""
+    if key == "wiki_style":
+        from repowise.core.generation.styles import DEFAULT_STYLE
+
+        return DEFAULT_STYLE
+    return []
+
+
+def resolve_file_settings(repo_path: Path | str, stored: dict[str, Any]) -> dict[str, Any]:
+    """The effective :data:`FILE_SETTING_KEYS` values: config.yaml's, else *stored*'s.
+
+    *stored* is the legacy server copy (``settings_json``). Keys neither source
+    sets are left out; a bare ``key:`` (null) in the file counts as unset.
+    Raises :class:`RepoConfigError` for a broken config file.
+    """
+    config = load_repo_config(repo_path)
+    resolved = {}
+    for key in FILE_SETTING_KEYS:
+        value = config.get(key)
+        if value is None:
+            value = stored.get(key)
+        if value is not None:
+            resolved[key] = value
+    return resolved
+
+
+def save_file_settings(
+    repo_path: Path | str, updates: dict[str, Any], stored: dict[str, Any]
+) -> dict[str, Any]:
+    """Write *updates* for :data:`FILE_SETTING_KEYS` into config.yaml.
+
+    Legacy *stored* values the file lacks move in with this save, so the server
+    copy can be dropped afterwards. A value equal to what the file already
+    means is not written, and the default removes the key: a save that changes
+    nothing leaves the bytes, and so the config fingerprint, alone. Other keys
+    are preserved. Returns the saved :data:`FILE_SETTING_KEYS` values.
+    """
+    config = load_repo_config(repo_path)
+    before = dict(config)
+    for key in FILE_SETTING_KEYS:
+        default = _file_setting_default(key)
+        if config.get(key) is None and stored.get(key) not in (None, default):
+            config[key] = stored[key]
+        if key in updates:
+            _set_file_setting(config, key, updates[key], default)
+    if config != before:
+        save_repo_config(repo_path, config)
+    return {key: config[key] for key in FILE_SETTING_KEYS if config.get(key) is not None}
+
+
+def write_file_setting(repo_path: Path | str, key: str, value: Any) -> None:
+    """Write one :data:`FILE_SETTING_KEYS` value through :func:`save_file_settings`.
+
+    The settings-registry writer for these keys; ``None`` restores the default.
+    A style must be a built-in or one under ``.repowise/styles/``: generation
+    reads an unknown name as the default, so saving one would change nothing.
+    """
+    if key == "wiki_style" and value is not None:
+        from repowise.core.generation.styles import is_known_style, list_styles
+
+        if not is_known_style(value, repo_path):
+            names = ", ".join(spec.name for spec in list_styles(repo_path))
+            raise ValueError(f"wiki_style: no style named {value!r}; known: {names}")
+    save_file_settings(repo_path, {key: value}, {})
+
+
+def _set_file_setting(config: dict[str, Any], key: str, value: Any, default: Any) -> None:
+    """Set *key* to *value* in *config*; the default (or ``None``) removes it."""
+    value = default if value is None else value
+    current = config.get(key)
+    if value == (default if current is None else current):
+        return
+    if value == default:
+        config.pop(key, None)
+    else:
+        config[key] = value
+
+
 def config_fingerprint(repo_path: Path | str) -> str:
     """SHA-256 hex of ``.repowise/config.yaml`` + ``health-rules.json`` content.
 
@@ -177,6 +315,37 @@ def config_fingerprint(repo_path: Path | str) -> str:
             h.update(name.encode())
             h.update(p.read_bytes())
     return h.hexdigest()
+
+
+def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
+    """Move state.json's config fingerprints past a config.yaml write that changes nothing.
+
+    *before* is ``(config_fingerprint, config_dependency_fingerprints)`` read
+    ahead of the write. Only a fingerprint that still matched it moves, so a
+    real config change waiting for the next update is still seen.
+    """
+    from repowise.core.fsutils import atomic_write_text
+
+    state_path = get_repowise_dir(repo_path) / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(state, dict):
+        return
+    old_fp, old_deps = before
+    changed = False
+    if state.get("config_fingerprint") == old_fp:
+        state["config_fingerprint"] = config_fingerprint(repo_path)
+        changed = True
+    stored = state.get("config_dependency_fingerprints")
+    if isinstance(stored, dict):
+        for bucket, value in config_dependency_fingerprints(repo_path).items():
+            if stored.get(bucket) == old_deps.get(bucket) and value != old_deps.get(bucket):
+                stored[bucket] = value
+                changed = True
+    if changed:
+        atomic_write_text(state_path, json.dumps(state, indent=2))
 
 
 def health_rules_fingerprint(repo_path: Path | str) -> str:
@@ -216,6 +385,13 @@ def config_dependency_fingerprints(
     }
     grouped["other"] = {key: config[key] for key in sorted(config) if key not in known}
 
+    # The stored commit rows are scored without the ``.riskignore`` paths, so an
+    # edit to it re-walks the commit window. Added only when it has patterns, so
+    # a repository without one keeps the bucket hash it had.
+    riskignore = _riskignore_for_fingerprint(repo_path)
+    if riskignore:
+        grouped["git_history"] = {**grouped["git_history"], ".riskignore": list(riskignore)}
+
     rules_path = get_repowise_dir(repo_path) / "health-rules.json"
     grouped["health"] = {
         "config": grouped["health"],
@@ -230,6 +406,18 @@ def config_dependency_fingerprints(
         ).hexdigest()
         for name, value in grouped.items()
     }
+
+
+def _riskignore_for_fingerprint(repo_path: Path | str) -> tuple[str, ...]:
+    """The repository's ``.riskignore`` patterns; none when git cannot say where the root is."""
+    import subprocess
+
+    from repowise.core.analysis.change_risk.service import user_riskignore_patterns
+
+    try:
+        return user_riskignore_patterns(str(repo_path))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ()
 
 
 def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[str] | None:
@@ -473,6 +661,7 @@ def _git_ignores(repo_path: Path | str, pattern: str) -> bool:
             ["git", "check-ignore", "-v", "--no-index", pattern],
             cwd=repo_path,
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=10,
         )
