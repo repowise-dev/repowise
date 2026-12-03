@@ -205,7 +205,12 @@ def _swift_init_signature(def_node: Node, src: str) -> str:
             close_paren = child
     if open_paren is None or close_paren is None:
         return head
-    return head + src[open_paren.start_byte : close_paren.end_byte]
+    # Tree-sitter offsets count UTF-8 bytes, so slice the encoded text, not
+    # ``src``: any non-ASCII character earlier in the file would shift it.
+    data = def_node.text if def_node.text is not None else src.encode("utf-8")
+    base = def_node.start_byte if def_node.text is not None else 0
+    params = data[open_paren.start_byte - base : close_paren.end_byte - base]
+    return head + params.decode("utf-8", errors="replace")
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:

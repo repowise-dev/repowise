@@ -117,7 +117,7 @@ class TestSwiftParser:
 
     def test_initialisers_deinitialiser_and_typealias_are_symbols(self, parser: ASTParser) -> None:
         src = (
-            b"struct S {\n"
+            b"class S {\n"
             b"    init() {}\n"
             b"    private init?(x: Int = 0) { return nil }\n"
             b"    init(_ y: Int, label z: [String: Int]) { setup() }\n"
@@ -152,3 +152,14 @@ class TestSwiftParser:
         result = parser.parse_file(fi, src)
         init = next(s for s in result.symbols if s.name == "init")
         assert init.id == "swift_pkg/One.swift::One::init"
+
+    def test_initialiser_after_non_ascii_text_keeps_its_parameters(
+        self, parser: ASTParser
+    ) -> None:
+        # Two initialisers, so each id carries its argument labels.
+        src = "// héllo\nstruct S {\n    init?(x: Int) {}\n    init() {}\n}\n".encode()
+        fi = _make_file_info("swift_pkg/U.swift", "swift")
+        result = parser.parse_file(fi, src)
+        init = next(s for s in result.symbols if s.name == "init" and s.start_line == 3)
+        assert init.signature == "init?(x: Int)"
+        assert init.id == "swift_pkg/U.swift::S::init#(x:)"
