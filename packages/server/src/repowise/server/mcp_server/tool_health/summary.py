@@ -14,11 +14,11 @@ from repowise.core.analysis.health.grading import (
 from repowise.core.analysis.health.models import primary_finding, split_by_origin
 from repowise.core.analysis.health.perf.coverage import PerfCoverage
 from repowise.core.analysis.health.ranking import worst_kpis
-from repowise.core.analysis.health.rows import split_tests
 from repowise.core.analysis.health.scoring import (
+    headline_split,
     hotspot_health,
     nloc_weighted_attr,
-    nloc_weighted_score,
+    production_average,
 )
 from repowise.core.persistence.crud.analysis.performance import PerformanceHeadline
 from repowise.core.persistence.models import HealthFileMetric
@@ -86,6 +86,9 @@ def _gap_analysis(metrics: list[HealthFileMetric]) -> dict[str, Any]:
       whenever any file is below target, and per-file shares sum to 100%; the
       net gap would let one large file exceed 100% (issue #1437).
 
+    An average already at target carries ``target_met`` in place of the net
+    gap and the files needed to close it.
+
     Pure over the metrics in hand.
     """
     total_nloc = sum(max(m.nloc, 1) for m in metrics)
@@ -120,10 +123,19 @@ def _gap_analysis(metrics: list[HealthFileMetric]) -> dict[str, Any]:
                 return i
         return len(below)
 
-    # At or above target there is nothing to reach, but the gross gap still
-    # stands while any file is below target.
     # Rounded first, so a gap reported as 0 never needs a file to close it.
     reachable = round(max(net_gap, 0))
+    if not reachable:
+        # The average is at target, so there is nothing to reach; the gross gap
+        # still stands while any file is below it. Zero reach counts beside a
+        # four-digit files_below_target read as a contradiction, so the block
+        # says the target is met instead.
+        return {
+            "target_score": TARGET_SCORE,
+            "target_met": True,
+            "weighted_gross_gap_points": round(gross_gap),
+            "files_below_target": len(below),
+        }
     return {
         "target_score": TARGET_SCORE,
         "weighted_gap_points": reachable,
@@ -160,6 +172,13 @@ def _avg(metrics: list[HealthFileMetric], attr: str) -> float | None:
     return round(value, 2) if value is not None else None
 
 
+def _split_kpis(metrics: list[HealthFileMetric]) -> dict[str, float | None]:
+    """The headline's code-shape and history halves, in deduction points."""
+    halves = headline_split(metrics)
+    keys = ("structure_average", "history_average")
+    return {k: round(v, 2) if v is not None else None for k, v in zip(keys, halves, strict=True)}
+
+
 def _compute_kpis(
     metrics: list[HealthFileMetric],
     *,
@@ -193,15 +212,15 @@ def _compute_kpis(
     total_nloc = sum(max(m.nloc, 1) for m in metrics)
     avg = sum(m.score * max(m.nloc, 1) for m in metrics) / total_nloc
     share = analysed_share(len(metrics), unanalysed)
-    production, tests = split_tests(metrics)
+    production, production_count = production_average(metrics)
     return {
         "file_count": len(metrics),
         "average_health": round(avg, 2),
-        # Production code alone, weighted the same way; only said while tests
-        # are in ``average_health``, so ``scope="production"`` omits it.
+        # Production code alone, weighted the same way; only said while
+        # ``average_health`` also holds tests, tooling or other non-shipping code.
         **(
-            {"production_average": round(nloc_weighted_score(production), 2)}
-            if production and tests
+            {"production_average": production}
+            if production is not None and production_count < len(metrics)
             else {}
         ),
         # ``None`` with no hotspot files, not an empty set averaged to 10.0.
@@ -224,9 +243,7 @@ def _compute_kpis(
         # ``None`` until the pillar is measured.
         "maintainability_average": _avg(metrics, "maintainability_score"),
         "performance_average": _avg(metrics, "performance_score"),
-        # The headline's code-shape and history halves, in deduction points.
-        "structure_average": _avg(metrics, "structure_deduction"),
-        "history_average": _avg(metrics, "history_deduction"),
+        **_split_kpis(metrics),
         # Performance leads with the causes worth fixing now and coverage, not the diluted /10.
         **_perf_kpis(performance_causes, coverage),
     }

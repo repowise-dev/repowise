@@ -10,7 +10,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -31,6 +33,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -56,6 +60,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -81,6 +87,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -106,6 +114,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -133,6 +143,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -159,6 +171,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -184,6 +198,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -209,6 +225,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -234,6 +252,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -259,6 +279,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -284,6 +306,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -309,6 +333,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -332,6 +358,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -344,6 +372,7 @@
     "exports": [
       "AccountService"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -353,6 +382,7 @@
         "line": 19,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 551,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -360,7 +390,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "byName",
@@ -369,6 +400,7 @@
         "line": 20,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 608,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -378,7 +410,8 @@
         "argument_types": null,
         "argument_names": [
           "name"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "log",
@@ -387,6 +420,7 @@
         "line": 21,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 646,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -396,7 +430,8 @@
         "argument_types": null,
         "argument_names": [
           "name"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "debug",
@@ -405,6 +440,7 @@
         "line": 22,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 672,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -412,7 +448,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "size",
@@ -421,6 +458,7 @@
         "line": 22,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 683,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -428,7 +466,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "Account",
@@ -437,6 +476,7 @@
         "line": 27,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 852,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -444,7 +484,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "notify",
@@ -453,6 +494,7 @@
         "line": 29,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 906,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -462,7 +504,8 @@
         "argument_types": null,
         "argument_names": [
           "acc"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "Builder",
@@ -471,6 +514,7 @@
         "line": 30,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 938,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -478,7 +522,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "build",
@@ -487,6 +532,7 @@
         "line": 30,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 948,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -494,7 +540,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "lookup",
@@ -503,6 +550,7 @@
         "line": 31,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 978,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -512,7 +560,8 @@
         "argument_types": [
           "String"
         ],
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "helper",
@@ -521,6 +570,7 @@
         "line": 35,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 1045,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -528,7 +578,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [
@@ -637,7 +688,8 @@
           "Name"
         ]
       }
-    ]
+    ],
+    "grammar_missing": false
   },
   "apex/AccountTrigger.trigger": {
     "file_info": {
@@ -650,7 +702,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -671,6 +725,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -681,6 +737,7 @@
     "exports": [
       "AccountTrigger"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -690,6 +747,7 @@
         "line": 2,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 92,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -697,7 +755,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "AccountService",
@@ -706,6 +765,7 @@
         "line": 3,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 118,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -713,7 +773,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "execute",
@@ -722,6 +783,7 @@
         "line": 3,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 135,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -729,7 +791,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -753,7 +816,8 @@
         "line": 1,
         "path": []
       }
-    ]
+    ],
+    "grammar_missing": false
   },
   "apex/assertions.cls": {
     "file_info": {
@@ -766,7 +830,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -789,6 +855,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -816,6 +884,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -843,6 +913,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -868,6 +940,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -896,6 +970,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -923,6 +999,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -948,6 +1026,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -959,6 +1039,7 @@
     ],
     "imports": [],
     "exports": [],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -968,6 +1049,7 @@
         "line": 6,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 177,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -975,7 +1057,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "assertEquals",
@@ -984,6 +1067,7 @@
         "line": 7,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 203,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -997,7 +1081,8 @@
         "argument_names": [
           null,
           "x"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "assertNotEquals",
@@ -1006,6 +1091,7 @@
         "line": 8,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 238,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1019,7 +1105,8 @@
         "argument_names": [
           null,
           "x"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "areEqual",
@@ -1028,6 +1115,7 @@
         "line": 9,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 276,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1041,7 +1129,8 @@
         "argument_names": [
           null,
           "x"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "isTrue",
@@ -1050,6 +1139,7 @@
         "line": 10,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 307,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1057,7 +1147,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "assert",
@@ -1066,6 +1157,7 @@
         "line": 11,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 337,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1076,7 +1168,8 @@
           null,
           "String"
         ],
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "compute",
@@ -1085,6 +1178,7 @@
         "line": 16,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 440,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1092,7 +1186,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "areEqual",
@@ -1101,6 +1196,7 @@
         "line": 17,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 466,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1114,7 +1210,8 @@
         "argument_names": [
           null,
           "x"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "areEqual",
@@ -1123,6 +1220,7 @@
         "line": 19,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 524,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1136,7 +1234,8 @@
         "argument_names": [
           null,
           "y"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "compute",
@@ -1145,6 +1244,7 @@
         "line": 23,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 609,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1152,7 +1252,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "assertEquals",
@@ -1161,6 +1262,7 @@
         "line": 24,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 635,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1174,7 +1276,8 @@
         "argument_names": [
           null,
           "x"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "compute",
@@ -1183,6 +1286,7 @@
         "line": 29,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 716,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1190,7 +1294,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "Account",
@@ -1199,6 +1304,7 @@
         "line": 34,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 797,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1206,7 +1312,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -1230,7 +1337,8 @@
         "line": 34,
         "path": []
       }
-    ]
+    ],
+    "grammar_missing": false
   },
   "apex/classes.cls": {
     "file_info": {
@@ -1243,7 +1351,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -1264,6 +1374,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1289,6 +1401,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1314,6 +1428,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1339,6 +1455,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1364,6 +1482,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1389,6 +1509,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1414,6 +1536,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1439,6 +1563,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1464,6 +1590,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1489,6 +1617,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1514,6 +1644,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1539,6 +1671,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1564,6 +1698,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1589,6 +1725,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1614,6 +1752,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1639,6 +1779,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -1662,6 +1804,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1674,6 +1818,7 @@
     "exports": [
       "Classes"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -1683,6 +1828,7 @@
         "line": 52,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 1210,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1690,7 +1836,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "add",
@@ -1699,6 +1846,7 @@
         "line": 58,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1357,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -1708,7 +1856,8 @@
         "argument_types": null,
         "argument_names": [
           "item"
-        ]
+        ],
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -1719,7 +1868,8 @@
     "local_refs": [],
     "registrars": [],
     "references": [],
-    "schema_refs": []
+    "schema_refs": [],
+    "grammar_missing": false
   },
   "apex/health_markers.cls": {
     "file_info": {
@@ -1732,7 +1882,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -1753,6 +1905,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1778,6 +1932,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1803,6 +1959,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1828,6 +1986,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1853,6 +2013,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1878,6 +2040,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1903,6 +2067,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1928,6 +2094,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1953,6 +2121,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -1978,6 +2148,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2003,6 +2175,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2028,6 +2202,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2053,6 +2229,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2078,6 +2256,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2103,6 +2283,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2128,6 +2310,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2153,6 +2337,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2165,6 +2351,7 @@
     "exports": [
       "HealthMarkers"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -2174,6 +2361,7 @@
         "line": 13,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 587,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2181,7 +2369,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "trim",
@@ -2190,6 +2379,7 @@
         "line": 18,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 785,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2197,7 +2387,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2206,6 +2397,7 @@
         "line": 20,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 849,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2215,7 +2407,8 @@
         "argument_types": null,
         "argument_names": [
           "soql"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2224,6 +2417,7 @@
         "line": 24,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 943,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2231,7 +2425,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2240,6 +2435,7 @@
         "line": 28,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1099,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2247,7 +2443,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "join",
@@ -2256,6 +2453,7 @@
         "line": 28,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 1142,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2269,7 +2467,8 @@
         "argument_names": [
           "names",
           null
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2278,6 +2477,7 @@
         "line": 38,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1415,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2285,7 +2485,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "escapeSingleQuotes",
@@ -2294,6 +2495,7 @@
         "line": 38,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1456,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2303,7 +2505,8 @@
         "argument_types": null,
         "argument_names": [
           "name"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "escapeSingleQuotes",
@@ -2312,6 +2515,7 @@
         "line": 42,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1572,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2321,7 +2525,8 @@
         "argument_types": null,
         "argument_names": [
           "name"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2330,6 +2535,7 @@
         "line": 43,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1622,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2337,7 +2543,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2346,6 +2553,7 @@
         "line": 47,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1747,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2353,7 +2561,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2362,6 +2571,7 @@
         "line": 51,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1863,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2369,7 +2579,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2378,6 +2589,7 @@
         "line": 56,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2103,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2385,7 +2597,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "join",
@@ -2394,6 +2607,7 @@
         "line": 56,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 2128,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2407,7 +2621,8 @@
         "argument_names": [
           "fields",
           null
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -2416,6 +2631,7 @@
         "line": 60,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2245,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2423,7 +2639,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -2514,7 +2731,8 @@
           "OwnerId"
         ]
       }
-    ]
+    ],
+    "grammar_missing": false
   },
   "apex/HealthMarkersTest.cls": {
     "file_info": {
@@ -2527,7 +2745,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -2550,6 +2770,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2577,6 +2799,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2604,6 +2828,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2631,6 +2857,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2641,6 +2869,7 @@
     ],
     "imports": [],
     "exports": [],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -2650,6 +2879,7 @@
         "line": 7,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 263,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2660,7 +2890,8 @@
         "argument_names": [
           null,
           "fixtureId"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "Account",
@@ -2669,6 +2900,7 @@
         "line": 12,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 381,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -2676,7 +2908,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -2700,7 +2933,8 @@
         "line": 12,
         "path": []
       }
-    ]
+    ],
+    "grammar_missing": false
   },
   "apex/nested.cls": {
     "file_info": {
@@ -2713,7 +2947,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -2734,6 +2970,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2759,6 +2997,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2784,6 +3024,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2809,6 +3051,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2834,6 +3078,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2859,6 +3105,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2884,6 +3132,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2896,6 +3146,7 @@
     "exports": [
       "Nested"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [],
     "heritage": [],
@@ -2906,7 +3157,8 @@
     "local_refs": [],
     "registrars": [],
     "references": [],
-    "schema_refs": []
+    "schema_refs": [],
+    "grammar_missing": false
   },
   "apex/perf_io_in_loop.cls": {
     "file_info": {
@@ -2919,7 +3171,9 @@
       "is_entry_point": false,
       "is_manifest_entry": false,
       "is_reachability_root": false,
-      "is_application_main": false
+      "is_application_main": false,
+      "extractor_name": null,
+      "extractor_version": null
     },
     "symbols": [
       {
@@ -2940,6 +3194,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2965,6 +3221,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -2990,6 +3248,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3015,6 +3275,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3040,6 +3302,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3067,6 +3331,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3093,6 +3359,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3118,6 +3386,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3143,6 +3413,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3168,6 +3440,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3193,6 +3467,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3218,6 +3494,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3243,6 +3521,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3268,6 +3548,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3293,6 +3575,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3318,6 +3602,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3343,6 +3629,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3368,6 +3656,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3393,6 +3683,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3418,6 +3710,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -3430,6 +3724,7 @@
     "exports": [
       "PerfIoInLoop"
     ],
+    "module_name": null,
     "export_aliases": {},
     "calls": [
       {
@@ -3439,6 +3734,7 @@
         "line": 21,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 740,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3448,7 +3744,8 @@
         "argument_types": null,
         "argument_names": [
           "i"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "send",
@@ -3457,6 +3754,7 @@
         "line": 22,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 787,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3466,7 +3764,8 @@
         "argument_types": null,
         "argument_names": [
           "req"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "enqueueJob",
@@ -3475,6 +3774,7 @@
         "line": 28,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 908,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3482,7 +3782,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "Worker",
@@ -3491,6 +3792,7 @@
         "line": 28,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 923,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3500,7 +3802,8 @@
         "argument_types": null,
         "argument_names": [
           "i"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "notifyLater",
@@ -3509,6 +3812,7 @@
         "line": 29,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 947,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3518,7 +3822,8 @@
         "argument_types": null,
         "argument_names": [
           "i"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "Task",
@@ -3527,6 +3832,7 @@
         "line": 40,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1199,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3534,7 +3840,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "add",
@@ -3543,6 +3850,7 @@
         "line": 50,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 1492,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3552,7 +3860,8 @@
         "argument_types": null,
         "argument_names": [
           "a"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "Task",
@@ -3561,6 +3870,7 @@
         "line": 70,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2002,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3568,7 +3878,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "Task",
@@ -3577,6 +3888,7 @@
         "line": 73,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2112,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3584,7 +3896,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "size",
@@ -3593,6 +3906,7 @@
         "line": 78,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 2245,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3600,7 +3914,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "update",
@@ -3609,6 +3924,7 @@
         "line": 79,
         "argument_count": 2,
         "receiver_call": null,
+        "start_byte": 2287,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3622,7 +3938,8 @@
         "argument_names": [
           "rows",
           null
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "add",
@@ -3631,6 +3948,7 @@
         "line": 86,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 2479,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3640,7 +3958,8 @@
         "argument_types": null,
         "argument_names": [
           "a"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "size",
@@ -3649,6 +3968,7 @@
         "line": 87,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 2510,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3656,7 +3976,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "clear",
@@ -3665,6 +3986,7 @@
         "line": 89,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 2581,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3672,7 +3994,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "keySet",
@@ -3681,6 +4004,7 @@
         "line": 113,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 3166,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3688,7 +4012,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "get",
@@ -3697,6 +4022,7 @@
         "line": 114,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 3214,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3706,7 +4032,8 @@
         "argument_types": null,
         "argument_names": [
           "objectName"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "query",
@@ -3715,6 +4042,7 @@
         "line": 115,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 3273,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3722,7 +4050,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "keySet",
@@ -3731,6 +4060,7 @@
         "line": 120,
         "argument_count": 0,
         "receiver_call": null,
+        "start_byte": 3444,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3738,7 +4068,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "get",
@@ -3747,6 +4078,7 @@
         "line": 121,
         "argument_count": 1,
         "receiver_call": null,
+        "start_byte": 3482,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -3756,7 +4088,8 @@
         "argument_types": null,
         "argument_names": [
           "t"
-        ]
+        ],
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -4125,6 +4458,7 @@
           "Id"
         ]
       }
-    ]
+    ],
+    "grammar_missing": false
   }
 }

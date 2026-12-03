@@ -17,7 +17,7 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
-from repowise.core.persistence.vector_store import LanceDBVectorStore
+from repowise.core.persistence.vector_store import NumpyVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
 from repowise.core.workspace.update import update_single_repo_index
 
@@ -58,7 +58,7 @@ def _rows(db: Path, query: str) -> list[tuple]:
 
 def _snapshot(repo: Path) -> dict[str, object]:
     db = repo / ".repowise" / "wiki.db"
-    store = LanceDBVectorStore(str(repo / ".repowise" / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=MockEmbedder())
     return {
         "commits": _rows(db, "SELECT sha FROM git_commits ORDER BY sha"),
         "git": _rows(
@@ -210,8 +210,7 @@ def test_config_updates_converge_with_clean_index(
         if excluded_id in content
     ]
     assert not stale_content_pages, stale_content_pages
-    incremental_store = LanceDBVectorStore(
-        str(incremental / ".repowise" / "lancedb"), embedder=MockEmbedder()
+    incremental_store = NumpyVectorStore(incremental / ".repowise" / "vectors", embedder=MockEmbedder()
     )
     assert not any(
         excluded_id in page_id for page_id in asyncio.run(incremental_store.list_page_ids())
@@ -319,7 +318,7 @@ def test_workspace_full_reindex_reconciles_authoritative_empty_scope(
         "src/a.py" in page_id
         for (page_id,) in _rows(db, "SELECT page_id FROM page_fts")
     )
-    store = LanceDBVectorStore(str(repo / ".repowise" / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", embedder=MockEmbedder())
     assert not any(
         "src/a.py" in page_id for page_id in asyncio.run(store.list_page_ids())
     )

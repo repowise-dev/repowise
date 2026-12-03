@@ -94,6 +94,69 @@ async def test_block_names_only_the_overlapping_branch_and_states_its_basis(tmp_
     assert "edit files this change also edits" in block["summary"]
 
 
+def _counted_scans(monkeypatch) -> list[str]:
+    """Each git scan of the branches, counted; a kept scan answers without one."""
+    from repowise.core.analysis import branch_overlap
+
+    scans: list[str] = []
+    real = branch_overlap.scan_branches
+
+    def _scan(path, files, **kwargs):
+        scans.append(kwargs["current"])
+        return real(path, files, **kwargs)
+
+    monkeypatch.setattr(branch_overlap, "scan_branches", _scan)
+    return scans
+
+
+async def _block(repo: Path, changed: dict[str, set[int]], tmp_path: Path) -> dict | None:
+    return await _branch_overlap_block(
+        _ctx(repo), changed, OmissionCollector("t", repo_root=tmp_path)
+    )
+
+
+async def test_a_repeat_over_unmoved_tips_is_answered_without_rescanning(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, others={"overlapping": {"a.py": "a theirs\n"}})
+    scans = _counted_scans(monkeypatch)
+
+    first = await _block(repo, {"a.py": {1}}, tmp_path)
+    # Uncommitted edits move no tip and no head: the kept scan answers.
+    (repo / "a.py").write_text("a edited\n", encoding="utf-8")
+    again = await _block(repo, {"a.py": {1}}, tmp_path)
+
+    assert first == again and len(scans) == 1
+    # Other files are another question.
+    await _block(repo, {"b.py": {1}}, tmp_path)
+    assert len(scans) == 2
+
+
+async def test_a_moved_branch_tip_rescans_and_sees_the_new_overlap(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, others={"elsewhere": {"c.py": "c theirs\n"}})
+    scans = _counted_scans(monkeypatch)
+
+    assert await _block(repo, {"a.py": {1}}, tmp_path) is None
+    _git(repo, "checkout", "-q", "elsewhere")
+    _commit(repo, {"a.py": "a theirs\n"}, "now on a.py too")
+    _git(repo, "checkout", "-q", "work")
+
+    block = await _block(repo, {"a.py": {1}}, tmp_path)
+    assert [entry["branch"] for entry in block["branches"]] == ["elsewhere"]
+    assert len(scans) == 2
+
+
+async def test_a_new_commit_on_a_detached_head_rescans(tmp_path, monkeypatch):
+    """No branch tip moves, but the reviewed commit does, and the scan reads from it."""
+    repo = _repo(tmp_path, others={"overlapping": {"a.py": "a theirs\n"}})
+    _git(repo, "checkout", "-q", "--detach")
+    scans = _counted_scans(monkeypatch)
+
+    await _block(repo, {"a.py": {1}}, tmp_path)
+    _commit(repo, {"b.py": "b detached\n"}, "detached work")
+    await _block(repo, {"a.py": {1}}, tmp_path)
+
+    assert len(scans) == 2
+
+
 async def test_a_branch_reviewed_by_its_sha_is_the_change_not_a_rival(tmp_path):
     """A worktree branch reviewed from the served checkout: the scan is from its head."""
     repo = _repo(tmp_path, others={"reviewed": {"a.py": "a reviewed\n"}})
@@ -210,7 +273,7 @@ def _stored_text(tmp_path: Path, payload: dict) -> str:
 
 
 async def test_a_scan_that_cannot_answer_yields_no_block(tmp_path, monkeypatch):
-    """A timeout or a wedged git is silence, never a half-built block."""
+    """A wedged git is silence; a timeout reports status without a half-built block."""
     from repowise.server.mcp_server import tool_change_risk as module
 
     repo = _repo(tmp_path, others={"overlapping": {"a.py": "a theirs\n"}})
@@ -226,7 +289,40 @@ async def test_a_scan_that_cannot_answer_yields_no_block(tmp_path, monkeypatch):
         raise TimeoutError
 
     monkeypatch.setattr(module, "_scan_overlap", _never_returns)
-    assert await _branch_overlap_block(_ctx(repo), {"a.py": {1}}, collector) is None
+    assert await _branch_overlap_block(_ctx(repo), {"a.py": {1}}, collector) == {
+        "status": "timed_out"
+    }
+
+
+async def test_timed_out_scan_is_not_cached_and_next_call_returns_the_block(
+    tmp_path, monkeypatch
+):
+    """Timeout then healthy call on the same range returns the block on the second call."""
+    from repowise.server.mcp_server import tool_change_risk as module
+
+    repo = _repo(tmp_path, others={"other": {"a.py": "a theirs\n"}})
+
+    async def _context(_: str | None) -> SimpleNamespace:
+        return SimpleNamespace(path=str(repo))
+
+    monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    real_scan = module._scan_overlap
+
+    async def _timed_out(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(module, "_scan_overlap", _timed_out)
+    first = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert first["branch_overlap"] == {"status": "timed_out"}
+
+    monkeypatch.setattr(module, "_scan_overlap", real_scan)
+    second = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert "cached" not in second["_meta"]
+    assert [e["branch"] for e in second["branch_overlap"]["branches"]] == ["other"]
+
+    third = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert third["_meta"]["cached"] is True
+    assert [e["branch"] for e in third["branch_overlap"]["branches"]] == ["other"]
 
 
 def test_branch_overlap_participates_in_the_response_ceiling(tmp_path):

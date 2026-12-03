@@ -33,21 +33,32 @@ Two quirks preserved from the existing implementation, both load-bearing:
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
 from repowise.cli.errors import reasoned_error
 from repowise.core.agents import identity
 
+from ..formats.server_entry import (
+    RENAME_HINT,
+    RemoteServerEntryError,
+    ServerSpec,
+    agents_remove_command,
+    read_servers,
+)
 from ..types import (
     Capability,
     DoctorReport,
     DoctorStatus,
     FileAction,
     FileWrite,
+    HostedSupport,
     InstallMethod,
+    InstallOptions,
     Registration,
     Scope,
+    ServerMap,
     WriteResult,
 )
 
@@ -84,6 +95,17 @@ METHODS = (
 )
 
 
+#: The hosted entry is a ``url`` table in the project ``.codex/config.toml``, so
+#: it serves this repo only. Codex signs in to a remote server that asks for
+#: OAuth through ``codex mcp login``.
+HOSTED = HostedSupport(
+    scope=Scope.PROJECT,
+    next_step=(
+        'Run "codex mcp login {name}" in this repo and approve Repowise in the '
+        "browser, then restart Codex."
+    ),
+)
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -113,7 +135,15 @@ def user_prompts_dir() -> Path:
     Global and flat. It is shared with every other tool the user has installed,
     which is why every file we put there is prefixed ``repowise-``.
     """
-    return Path.home() / ".codex" / "prompts"
+    return user_hooks_path().parent / "prompts"
+
+
+def _user_homes() -> list[Path]:
+    """Codex's home, then ``~/.codex`` when earlier releases may have written there."""
+    from repowise.core.codex_home import legacy_codex_home
+
+    legacy = legacy_codex_home()
+    return [user_hooks_path().parent, *([legacy] if legacy else [])]
 
 
 # ---------------------------------------------------------------------------
@@ -124,16 +154,79 @@ def user_prompts_dir() -> Path:
 def server_table(repo_path: Path) -> dict[str, object]:
     """The ``[mcp_servers.repowise]`` table Codex reads.
 
-    Bare ``repowise`` command: this file is repo-local and may be committed, so
-    it follows the same rule as ``.mcp.json`` rather than pinning an absolute
-    path only valid on the machine that ran ``init``.
+    This file is repo-local and may be committed, so it follows the same rule
+    as ``.mcp.json``: the bare ``repowise`` when it launches, else the absolute
+    path (:func:`~repowise.cli.mcp_config.repo_shared_repowise_command`). The
+    table is ``required``, so a bare name that cannot launch stops Codex.
     """
+    from repowise.cli.mcp_config import repo_shared_repowise_command
+
     return {
-        "command": "repowise",
+        "command": repo_shared_repowise_command(),
         "args": ["mcp"],
         "cwd": str(repo_path.resolve()),
-        "startup_timeout_sec": 20,
+        "required": True,
+        "startup_timeout_sec": STARTUP_TIMEOUT_SEC,
+        "env_vars": forwarded_env_vars(),
     }
+
+
+#: Variables the server reads to pick its database, embedder, provider or
+#: model, beside the per-provider keys and URLs (and ``DB_ENV_VARS``). Without
+#: them, a shell that selects one by environment gets a different one in the server.
+_SELECTION_ENV_VARS = (
+    "REPOWISE_POSTGRES_KEEPALIVE",
+    "REPOWISE_CONFIG_DIR",
+    "REPOWISE_EMBEDDER",
+    "REPOWISE_EMBEDDING_MODEL",
+    "REPOWISE_EMBEDDING_DIMS",
+    "REPOWISE_EMBEDDING_DECLARED_DIMS",
+    "OLLAMA_EMBEDDING_MODEL",
+    "OLLAMA_EMBEDDING_DIMS",
+    "REPOWISE_PROVIDER",
+    "REPOWISE_MODEL",
+    "REPOWISE_DOC_MODEL",
+    "REPOWISE_REASONING",
+)
+
+
+def forwarded_env_vars() -> list[str]:
+    """The provider variables Codex should pass from the shell to the server.
+
+    Codex starts a stdio server with a cleared environment: only a fixed set of
+    system variables (PATH, HOME, USERPROFILE and the like) plus the names in
+    ``env_vars`` reach it. A key exported in the shell is therefore invisible
+    to the server, and a repo indexed with a keyed embedder answers on keyless
+    vectors while the agent sees a working tool. Names only, never values: the
+    file may be committed. Every provider's key and base-URL variables, because
+    the embedder and the answer model can each be any of them, plus the
+    selection variables in :data:`_SELECTION_ENV_VARS`.
+    """
+    from repowise.core.persistence.database import DB_ENV_VARS
+    from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+    return sorted(
+        {
+            *DB_ENV_VARS,
+            *_SELECTION_ENV_VARS,
+            *(
+                var
+                for spec in PROVIDER_SPECS.values()
+                for var in (*spec.api_key_envs, *spec.base_url_envs)
+            ),
+        }
+    )
+
+
+#: How long Codex waits for the server before giving up on it. ``required``
+#: (above) is what makes Codex wait at all: without it the first turn starts
+#: while the server is still booting, the deferred repowise tools are not in the
+#: tool catalog yet, and an agent that looks once concludes there are none. The
+#: cost of ``required`` is that Codex will not start when the command is missing,
+#: which ``doctor`` reports. A healthy server answers in seconds, so this is
+#: only the ceiling on a slow cold start (a large index on a cold disk), set well
+#: above the measured handshake so a slow machine is not cut off.
+STARTUP_TIMEOUT_SEC = 60
 
 
 #: Seconds a Codex augment hook may run before Codex gives up on it. This is a
@@ -157,6 +250,21 @@ _LEGACY_HOOK_TIMEOUTS = (30,)
 _RETIRED_EVENTS = ("UserPromptSubmit",)
 
 
+def hook_command() -> str:
+    """The command the context and freshness hooks run.
+
+    ``.codex/hooks.json`` is repo-local and may be committed, so it follows the
+    ``.codex/config.toml`` rule: the bare ``repowise-augment`` when PATH finds
+    it, else the absolute path of the install writing it. A bare name that does
+    not resolve made every hook a silent no-op.
+    """
+    from repowise.cli.mcp_config import repo_shared_hook_command
+    from repowise.core.owned_paths import CODEX_HOOK_COMMAND
+
+    script, _, args = CODEX_HOOK_COMMAND.partition(" ")
+    return repo_shared_hook_command(script, args)
+
+
 def hooks_config() -> dict[str, object]:
     """Project-local Codex hooks for context injection and freshness checks.
 
@@ -169,17 +277,17 @@ def hooks_config() -> dict[str, object]:
     startup and edits alone.
     """
     from repowise.cli.agent_adapters.codex import SHELL_TOOL_MATCHER
-    from repowise.core.owned_paths import CODEX_HOOK_COMMAND
 
+    command = hook_command()
     context_hook = {
         "type": "command",
-        "command": CODEX_HOOK_COMMAND,
+        "command": command,
         "timeout": _HOOK_TIMEOUT,
         "statusMessage": "Loading repowise context...",
     }
     freshness_hook = {
         "type": "command",
-        "command": CODEX_HOOK_COMMAND,
+        "command": command,
         "timeout": _HOOK_TIMEOUT,
         "statusMessage": "Checking repowise freshness...",
     }
@@ -205,11 +313,13 @@ def _migrate_hooks_config(hooks: dict) -> None:
     repair anyone would think to try, because the install reports success either
     way.
 
-    Two repairs, both scoped to hooks whose command is ours:
+    Three repairs, all scoped to hooks whose command is ours:
 
     * **Retired events are dropped** — see :data:`_RETIRED_EVENTS`.
     * **Legacy timeouts move to** :data:`_HOOK_TIMEOUT`, and only from the values
       we shipped, so a user who raised it keeps their number.
+    * **The command follows** :func:`hook_command` when it is the bare one we
+      wrote or a pinned path that is gone, so a path the user chose is kept.
 
     Returns nothing on purpose. The obvious shape here is a ``changed`` boolean,
     and the Claude Code twin does return one — but its caller needs it to decide
@@ -245,6 +355,9 @@ def _migrate_hooks_config(hooks: dict) -> None:
         else:
             hooks.pop(event)
 
+    from repowise.core.owned_paths import CODEX_HOOK_COMMAND, unpinned_hook_command
+
+    command = hook_command()
     for entries in hooks.values():
         if not isinstance(entries, list):
             continue
@@ -257,6 +370,12 @@ def _migrate_hooks_config(hooks: dict) -> None:
                     continue
                 if hook.get("timeout") in _LEGACY_HOOK_TIMEOUTS:
                     hook["timeout"] = _HOOK_TIMEOUT
+                current = hook["command"]
+                if unpinned_hook_command(current) != CODEX_HOOK_COMMAND:
+                    continue
+                exe = current.split(maxsplit=1)[0]
+                if current == CODEX_HOOK_COMMAND or not Path(exe).is_file():
+                    hook["command"] = command
 
 
 # ---------------------------------------------------------------------------
@@ -264,8 +383,14 @@ def _migrate_hooks_config(hooks: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def write_server_config(repo_path: Path) -> FileWrite:
-    """Merge the repowise server table into project-local ``.codex/config.toml``."""
+def write_server(repo_path: Path, spec: ServerSpec) -> tuple[str, FileWrite]:
+    """Merge *spec* (the local server or the hosted one) into ``.codex/config.toml``.
+
+    The table is ``[mcp_servers.<name>]``, where the spec picks the name: the
+    local server is always ``repowise``, and refuses a ``repowise`` table that
+    holds a ``url`` (a remote server it would half-convert); the hosted one
+    follows ``formats.server_entry``.
+    """
 
     from ..formats.toml_merge import (
         ensure_valid_toml,
@@ -288,11 +413,10 @@ def write_server_config(repo_path: Path) -> FileWrite:
     # Both levels are checked before the regex runs: a scalar where a table
     # belongs means the merge would produce a duplicate key, and refusing is
     # the only answer that leaves the user's file intact.
-    stored: dict[str, object] = {}
-    if doc is not None:
-        servers = require_table(doc, "mcp_servers", config_path, "mcp_servers")
-        if servers is not None:
-            stored = dict(require_table(servers, "repowise", config_path, "mcp_servers.repowise") or {})
+    servers = (require_table(doc, "mcp_servers", config_path, "mcp_servers") or {}) if doc else {}
+    name = spec.name_in(servers, local_type="stdio")
+    table = f"mcp_servers.{name}"
+    stored: dict[str, object] = dict(require_table(servers, name, config_path, table) or {})
 
     # Generated keys overwrite stored ones so a moved repo repoints, but any
     # key the user added to the table survives. ``replace_table`` rewrites the
@@ -305,19 +429,38 @@ def write_server_config(repo_path: Path) -> FileWrite:
     # TypeError. This function is on init's path with no try around it, so the
     # difference is a ClickException naming the file against a traceback
     # mid-run.
-    merged = {**stored, **server_table(repo_path)}
+    merged = {**spec.merge_base(stored), **spec.entry}
+    # ``env_vars`` is a list both sides write to, so the user's names are kept
+    # ahead of ours instead of being replaced by them.
+    stored_vars = stored.get("env_vars")
+    if "env_vars" in spec.entry and stored_vars is not None and not isinstance(stored_vars, list):
+        raise reasoned_error(
+            f"Cannot update {config_path}: env_vars in [{table}] must be a list. "
+            "Fix it and retry; no changes were written.",
+            reason="editor_config_unmergeable",
+        )
+    if "env_vars" in spec.entry and isinstance(stored_vars, list):
+        merged["env_vars"] = [
+            *stored_vars,
+            *(var for var in spec.entry["env_vars"] if var not in stored_vars),
+        ]
     try:
-        block = table_block("mcp_servers.repowise", merged)
+        block = table_block(table, merged)
     except TypeError as exc:
         raise reasoned_error(
-            f"Cannot update {config_path}: [mcp_servers.repowise] holds a value repowise "
+            f"Cannot update {config_path}: [{table}] holds a value repowise "
             f"cannot rewrite ({exc}). Remove that key and retry; no changes were written.",
             reason="editor_config_unmergeable",
         ) from exc
-    merged_text = replace_table(existing_text, "mcp_servers.repowise", block)
+    merged_text = replace_table(existing_text, table, block)
     merged_doc = ensure_valid_toml(merged_text, config_path)
     action = write_if_changed(config_path, merged_text, merged_doc, doc)
-    return FileWrite(path=config_path, action=action)
+    return name, FileWrite(path=config_path, action=action, reason=spec.repointed_from(stored))
+
+
+def write_server_config(repo_path: Path) -> FileWrite:
+    """Merge the local repowise server table into project-local ``.codex/config.toml``."""
+    return write_server(repo_path, ServerSpec(server_table(repo_path)))[1]
 
 
 def enable_hooks_feature(repo_path: Path) -> FileWrite:
@@ -667,7 +810,7 @@ def _config_parse_refusal(repo_path: Path) -> str | None:
     return None
 
 
-def _user_hooks_leftover_reason() -> str | None:
+def _user_hooks_leftover_reason(path: Path | None = None) -> str | None:
     """Why ``~/.codex/hooks.json`` still has us in it, read from disk. None when clean.
 
     Scoped to **exactly what the remover removes**, which is the rewrite hook.
@@ -683,7 +826,7 @@ def _user_hooks_leftover_reason() -> str | None:
     """
     from repowise.cli.editor_integrations.codex_config import _is_rewrite_hook
 
-    path = user_hooks_path()
+    path = path or user_hooks_path()
     if not path.exists():
         return None
     try:
@@ -839,7 +982,7 @@ def write_prompts() -> list[FileWrite]:
     return writes
 
 
-def remove_prompts() -> list[FileWrite]:
+def remove_prompts(directory: Path | None = None) -> list[FileWrite]:
     """Delete the prompts repowise ships, and nothing else in that directory.
 
     Scoped to the **currently bundled names**, deliberately, and not to
@@ -852,7 +995,7 @@ def remove_prompts() -> list[FileWrite]:
     a file of ours is a wasted kilobyte, losing one of theirs is data loss. That is
     it is why :data:`PROMPT_PREFIX` documents itself as a namespace.
     """
-    directory = user_prompts_dir()
+    directory = directory or user_prompts_dir()
     if not directory.is_dir():
         return []
     removed: list[FileWrite] = []
@@ -975,6 +1118,74 @@ def detect(repo_path: Path | None = None) -> list[Registration]:
     return found
 
 
+#: What to run when repowise is not installed where Codex can launch it.
+INSTALL_COMMAND = "pip install repowise"
+
+
+def resolve_command_missing() -> bool:
+    """True when this install has no console script to point an entry at."""
+    from repowise.cli.mcp_config import resolve_repowise_command
+
+    return resolve_repowise_command() == "repowise"
+
+
+def _unlaunchable_fix(command: str, *, in_project: bool) -> str:
+    """The edit that lets Codex launch an entry whose *command* cannot be found."""
+    from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
+
+    pinned = resolve_repowise_command()
+    # PATH does not change what a command with a directory in it launches, so
+    # that entry also needs its command reset.
+    rebare = 'set command = "repowise" in that table, then ' if re.search(r"[\\/]", command) else ""
+    if pinned == "repowise":
+        return f"{rebare}install repowise so `repowise` is on PATH ({INSTALL_COMMAND})"
+    if in_project:
+        # The project file may be committed: a machine's absolute path there
+        # would break every other checkout, so PATH is the fix. A uv tool or
+        # pipx install's own folder is private, so path_fix names the tool's
+        # command for it.
+        return f"{rebare}{path_fix()}"
+    if rebare:
+        return f'set command = "{pinned}" in that table'
+    return f'set command = "{pinned}" in that table, or {path_fix()}'
+
+
+def unlaunchable_required_servers(repo_path: Path | None = None) -> list[str]:
+    """One issue per ``required`` repowise server whose command Codex cannot find.
+
+    ``required`` makes Codex refuse to start when the server fails to launch, so
+    a ``repowise`` that is not on PATH (a venv that is not activated, an
+    uninstall) stops the whole agent rather than just the tools. Reads the user
+    ``config.toml`` and the project one; an unreadable file says nothing.
+    """
+    import shutil
+
+    from repowise.cli.editor_integrations.claude_config import _is_our_entry
+
+    paths = [user_hooks_path().parent / "config.toml"]
+    if repo_path is not None:
+        paths.append(project_config_path(repo_path))
+    issues: list[str] = []
+    for path in paths:
+        try:
+            servers = tomllib.loads(path.read_text(encoding="utf-8")).get("mcp_servers")
+        except (OSError, ValueError):
+            continue
+        for name, entry in (servers or {}).items() if isinstance(servers, dict) else ():
+            if not isinstance(entry, dict) or entry.get("required") is not True:
+                continue
+            if not _is_our_entry(entry) or shutil.which(entry["command"]):
+                continue
+            in_project = repo_path is not None and path == project_config_path(repo_path)
+            fix = _unlaunchable_fix(entry["command"], in_project=in_project)
+            issues.append(
+                f"Codex will not start: [mcp_servers.{name}] in {path} is required and "
+                f"launches `{entry['command']}`, which cannot be found. To fix, {fix}."
+            )
+    return issues
+
+
 class CodexTarget:
     """Descriptor for the Codex CLI. See the module docstring."""
 
@@ -986,6 +1197,7 @@ class CodexTarget:
     capture_adapter = IDENTITY.capture_adapter
     methods = METHODS
     project_file_id = PROJECT_FILE_ID
+    hosted = HOSTED
 
     def supports_scope(self, scope: Scope) -> bool:
         return True
@@ -1000,7 +1212,7 @@ class CodexTarget:
         answer: the setup path warns when it writes config for a CLI that is
         installed and signed out.
         """
-        return IDENTITY.is_installed() or (Path.home() / ".codex").is_dir()
+        return IDENTITY.is_installed() or user_hooks_path().parent.is_dir()
 
     def detect(self, repo_path: Path | None = None) -> list[Registration]:
         return detect(repo_path)
@@ -1017,13 +1229,29 @@ class CodexTarget:
         from ..formats.observe import observed_action, read_bytes
 
         result = WriteResult()
+        hosted_url = options.hosted_url if isinstance(options, InstallOptions) else None
+        if scope is Scope.PROJECT and hosted_url:
+            from ..formats.server_entry import install_hosted
+
+            if repo_path is None:
+                raise ValueError("the hosted entry needs a repo_path")
+            return install_hosted(
+                project_config_path(repo_path),
+                lambda spec: write_server(repo_path, spec),
+                {"url": hosted_url},
+            )
         if scope is Scope.PROJECT:
             if repo_path is None:
                 raise ValueError("project-scope install needs a repo_path")
             # Server table first, then the hooks file (which flips the feature
             # flag in the same config.toml). The order is the one init has
             # always used and it is what the file's table order records.
-            server = write_server_config(repo_path)
+            try:
+                server = write_server_config(repo_path)
+            except RemoteServerEntryError:
+                result.record(project_config_path(repo_path), FileAction.KEPT, RENAME_HINT)
+                result.note(f".codex/config.toml left unchanged: {RENAME_HINT}.")
+                return result
             hooks, feature = write_hooks_config(repo_path)
             result.record(server.path, _combined(server.action, feature.action))
             result.record(hooks.path, hooks.action)
@@ -1057,22 +1285,24 @@ class CodexTarget:
 
         result = WriteResult()
         if scope is Scope.USER:
-            removed = uninstall_codex_rewrite_hook()
-            # Asked of the file rather than inferred from the boolean, for the
-            # same reason Claude Code's user scope is: that return is False for
-            # "nothing of ours was here", "could not parse" and "the write
-            # failed" alike, and calling the last two not-found claims we looked
-            # and the file was clean.
-            leftover = _user_hooks_leftover_reason()
-            if leftover is not None:
-                result.record(user_hooks_path(), FileAction.KEPT, leftover)
-            else:
-                result.record(
-                    user_hooks_path(),
-                    FileAction.REMOVED if removed else FileAction.NOT_FOUND,
-                )
-            for deleted in remove_prompts():
-                result.record(deleted.path, deleted.action, deleted.reason)
+            for home in _user_homes():
+                hooks_path = home / "hooks.json"
+                removed = uninstall_codex_rewrite_hook(hooks_path)
+                # Asked of the file rather than inferred from the boolean, for the
+                # same reason Claude Code's user scope is: that return is False for
+                # "nothing of ours was here", "could not parse" and "the write
+                # failed" alike, and calling the last two not-found claims we looked
+                # and the file was clean.
+                leftover = _user_hooks_leftover_reason(hooks_path)
+                if leftover is not None:
+                    result.record(hooks_path, FileAction.KEPT, leftover)
+                else:
+                    result.record(
+                        hooks_path,
+                        FileAction.REMOVED if removed else FileAction.NOT_FOUND,
+                    )
+                for deleted in remove_prompts(home / "prompts"):
+                    result.record(deleted.path, deleted.action, deleted.reason)
             return result
 
         if repo_path is None:
@@ -1182,13 +1412,33 @@ class CodexTarget:
 
     def describe_paths(self, scope: Scope, *, repo_path: Path | None = None) -> list[str]:
         if scope is Scope.USER:
-            return [str(user_hooks_path()), str(user_prompts_dir())]
+            return [
+                str(path)
+                for home in _user_homes()
+                for path in (home / "hooks.json", home / "prompts")
+            ]
         repo = repo_path or Path.cwd()
         return [
             str(project_config_path(repo)),
             str(project_hooks_path(repo)),
             str(instructions_path(repo)),
         ]
+
+    def server_maps(self, repo_path: Path | None = None) -> list[ServerMap]:
+        """``[mcp_servers]`` in the user ``config.toml`` and the project's ``.codex/config.toml``."""
+        user = user_hooks_path().parent / "config.toml"
+        maps = [ServerMap(user, Scope.USER, read_servers(user, "mcp_servers"))]
+        if repo_path is not None:
+            project = project_config_path(repo_path)
+            maps.append(
+                ServerMap(
+                    project,
+                    Scope.PROJECT,
+                    read_servers(project, "mcp_servers"),
+                    remove_command=agents_remove_command(ID, "project"),
+                )
+            )
+        return maps
 
     def doctor(self, repo_path: Path | None = None) -> DoctorReport:
         """Health of the Codex wiring.
@@ -1205,12 +1455,19 @@ class CodexTarget:
 
         from ..formats.json_merge import is_damaged
 
+        # A required server that cannot launch stops Codex itself, so it is
+        # reported first, even beside a damaged hooks file or no hook at all.
+        unlaunchable = unlaunchable_required_servers(repo_path)
+
         hooks = user_hooks_path()
         if is_damaged(hooks):
             return DoctorReport(
                 target_id=ID,
                 status=DoctorStatus.BROKEN,
-                issues=(f"{hooks} is not valid JSON, so Codex loads none of its hooks.",),
+                issues=(
+                    *unlaunchable,
+                    f"{hooks} is not valid JSON, so Codex loads none of its hooks.",
+                ),
                 fix_command="repowise hook rewrite install",
                 # Not the refresh pass's job: detection cannot see a registration
                 # inside a file it could not parse, so `--repair` would skip this
@@ -1224,7 +1481,7 @@ class CodexTarget:
         stale = stale_prompts()
 
         matcher = codex_rewrite_hook_matcher()
-        if matcher is None and not stale:
+        if matcher is None and not stale and not unlaunchable:
             return DoctorReport(
                 target_id=ID,
                 status=DoctorStatus.NOT_INSTALLED,
@@ -1232,7 +1489,7 @@ class CodexTarget:
                 fix_command="repowise hook rewrite install",
             )
 
-        issues: list[str] = []
+        issues: list[str] = list(unlaunchable)
         if stale:
             issues.append(
                 f"{len(stale)} of the {len(bundled_prompts())} Codex slash commands in "
@@ -1260,6 +1517,17 @@ class CodexTarget:
 
         if not issues:
             return DoctorReport(target_id=ID, status=DoctorStatus.OK)
+        # An unlaunchable server's fix is spelled out in its own issue (no
+        # repowise command changes what an entry launches), so the slot goes to
+        # the command that repairs the other issues. Only when the server is the
+        # sole issue and the fix is the install itself does the install take it.
+        fix_command: str | None = None
+        if stale:
+            fix_command = "repowise agents add --target=codex"
+        elif len(issues) > len(unlaunchable):
+            fix_command = "repowise hook rewrite install"
+        elif resolve_command_missing():
+            fix_command = INSTALL_COMMAND
         # Stale prompts win the fix slot: `agents add` rewrites them *and* the
         # hook, where `hook rewrite install` only does the hook. It is also the
         # honest command for the case `refresh` cannot reach: a machine with
@@ -1268,14 +1536,13 @@ class CodexTarget:
         #
         # `repairable` follows the same rule as Claude Code's: it names what the
         # refresh pass rewrites, which is the hook, and a stale prompt set must
-        # not suppress that repair the way the first cut of this let it.
+        # not suppress that repair the way the first cut of this let it. Nor
+        # does an unlaunchable server: refresh still rewrites the hook.
         return DoctorReport(
             target_id=ID,
             status=DoctorStatus.STALE,
             issues=tuple(issues),
-            fix_command=(
-                "repowise agents add --target=codex" if stale else "repowise hook rewrite install"
-            ),
+            fix_command=fix_command,
             repairable=matcher_stale,
         )
 

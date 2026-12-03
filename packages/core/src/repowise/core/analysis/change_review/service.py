@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ...repo_config import health_rules_fingerprint
@@ -29,6 +29,7 @@ from ..change_health import ChangeHealthDeltaService, DeltaRequest, RevisionSour
 from ..change_health.models import ChangeHealthDelta, RevisionId
 from ..change_health.sources import RevisionPair, filter_changes
 from ..change_risk import ChangeRiskResult, score_live_change
+from ..change_risk.service import scored_revspec
 from ..independent_changes import IndependentChangeEvidence, partition_independent_changes
 from ..review_directive import (
     CoveringTestEvidence,
@@ -114,6 +115,13 @@ class ChangeReviewService:
         """Review the change *request* names, with whatever *evidence* allows."""
         request = request or ChangeReviewRequest()
         evidence = evidence or ChangeReviewEvidence()
+        lanes: dict[str, LaneState] = {}
+        # Scored first: with no revspec the score decides the subject (a clean
+        # tree is HEAD), and the manifest and health lanes must read that same
+        # change, not the empty working tree.
+        risk = self._risk(request, evidence, lanes)
+        if risk is not None:
+            request = replace(request, revspec=scored_revspec(risk, request.revspec))
         try:
             pair = self.source.resolve(request.revspec)
         except ValueError as exc:
@@ -125,14 +133,13 @@ class ChangeReviewService:
             exclude_patterns=request.exclude_patterns,
         )
         manifest = tuple(ChangeManifestEntry.from_file_change(c) for c in changes)
-        lanes: dict[str, LaneState] = {
-            "manifest": LaneState("available")
+        lanes["manifest"] = (
+            LaneState("available")
             if manifest
             else LaneState("unavailable", "the change touches no file this request counts")
-        }
+        )
 
         health = self._health(request, evidence, lanes)
-        risk = self._risk(request, evidence, lanes)
         self._prior_fixes(risk, lanes)
         contracts = self._contracts(manifest, evidence, lanes)
         tests = self._tests(evidence, lanes)

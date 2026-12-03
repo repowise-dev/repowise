@@ -2,6 +2,7 @@ import * as React from "react";
 import type { CommitStats } from "@repowise-dev/types/git";
 import { PageLede } from "../shared/page-lede";
 import { ReadsColumn, type ReadItem } from "../overview/reads-column";
+import { formatNumber } from "../lib/format";
 
 export interface CommitsLedeProps {
   stats: CommitStats;
@@ -26,9 +27,8 @@ function pct(part: number, whole: number): number {
  * The headline is the review backlog rather than the commit count, because
  * that is the thing this page exists to work through. Every figure here is
  * server-computed over the whole history: reducing the loaded page instead
- * would under-count fixes and, since the feed defaults to risk-sorted and is
- * therefore entirely top-tercile, would report the high-priority share as
- * roughly 100%.
+ * would under-count fixes and, when the feed is sorted by size and so
+ * entirely top-tercile, would report the high-priority share as roughly 100%.
  *
  * No median score: `CommitStats` does not carry one, and deriving it from the
  * histogram bins would be an estimate printed as a measurement.
@@ -42,7 +42,7 @@ export function CommitsLede({ stats, base, LinkComponent }: CommitsLedeProps) {
     {
       key: "fixes",
       label: "Fix commits",
-      value: stats.fix_commit_count.toLocaleString(),
+      value: formatNumber(stats.fix_commit_count),
       unit: `${fixPct}%`,
       why: "Commits whose subject reads as a bug fix rather than new work.",
       href: `${base}/code-health`,
@@ -55,7 +55,7 @@ export function CommitsLede({ stats, base, LinkComponent }: CommitsLedeProps) {
     reads.push({
       key: "agent",
       label: "Written by an agent",
-      value: stats.agent_commit_count.toLocaleString(),
+      value: formatNumber(stats.agent_commit_count),
       unit:
         stats.agent_pct_of_covered != null
           ? `at least ${Math.round(stats.agent_pct_of_covered)}% of covered, coverage ${coverage}%`
@@ -98,15 +98,15 @@ export function CommitsLede({ stats, base, LinkComponent }: CommitsLedeProps) {
       <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-10">
         <PageLede
           label="Needs review"
-          value={stats.high_priority_count.toLocaleString()}
-          unit={`of ${total.toLocaleString()} scored`}
+          value={formatNumber(stats.high_priority_count)}
+          unit={`of ${formatNumber(total)} scored`}
         >
           <p>
             <strong className="font-semibold text-[var(--color-text-primary)]">
-              {stats.high_priority_count.toLocaleString()} commits
+              {formatNumber(stats.high_priority_count)} commits
             </strong>{" "}
             sit in this repo&apos;s top risk tercile, which is {highPct}% of the{" "}
-            {total.toLocaleString()} scored. The cut is drawn against this
+            {formatNumber(total)} scored. The cut is drawn against this
             codebase&apos;s own history rather than a global curve, so a quiet repo
             still fills its top band
             {stats.high_cut != null

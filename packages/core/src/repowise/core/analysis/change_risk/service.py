@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ...owned_paths import OWNED_PATTERNS
-from ..git_cli import generated_worktree_paths
 from ..risk_semantics import change_risk_authority, change_risk_scales
 from .baseline import (
     BaselineSample,
@@ -21,11 +21,11 @@ from .features import (
     GIT_TIMEOUT_SECONDS,
     ChangeFeatures,
     _git,
+    dirty_worktree,
     extract_commit_features,
     extract_range_features,
     extract_worktree_features,
     split_revspec,
-    working_tree_is_dirty,
 )
 from .fix_history import (
     FixHistoryUnavailableError,
@@ -35,9 +35,7 @@ from .fix_history import (
     hot_files,
 )
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, score_change
-from .normalize import RiskNormalizer, review_priority_classification
-
-_MIN_BASELINE = 8
+from .normalize import MIN_RANK_SAMPLE, RiskNormalizer, review_priority_classification
 
 
 @dataclass(frozen=True)
@@ -78,6 +76,15 @@ class ChangeRiskResult:
     baseline_as_of: str | None = None
 
 
+def owned_patterns(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """The exclusions in *patterns* that name repowise's own output.
+
+    For a committed change these are :func:`riskignore_patterns`' owned paths,
+    the ``owned_excludes`` its score reports.
+    """
+    return tuple(p for p in patterns if p in OWNED_PATTERNS)
+
+
 def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
     """Non-comment patterns of the repository-root ``.riskignore``, then repowise's own paths.
 
@@ -86,8 +93,27 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
     score, commits and ranges included, so a tracked, hand-edited Kiro steering
     file or workspace config is not scored either. Only those present are
     listed, so a repo that never ran repowise reports no exclusions it did not
-    ask for.
+    ask for. The indexed commit rows read the same list, so a stored score and
+    ``repowise risk <sha>`` count the same files.
     """
+    root = _git_root(repo_path)
+    if root is None:
+        return ()
+    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return _riskignore_lines(root) + owned
+
+
+def user_riskignore_patterns(repo_path: str) -> tuple[str, ...]:
+    """The repository's own ``.riskignore`` patterns, without repowise's paths.
+
+    What the index fingerprints: a change to these re-scores the stored commit
+    rows, while repowise's own paths are a fixed rule, not the user's setting.
+    """
+    root = _git_root(repo_path)
+    return _riskignore_lines(root) if root is not None else ()
+
+
+def _git_root(repo_path: str) -> Path | None:
     proc = subprocess.run(
         ["git", "-C", repo_path, "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -96,20 +122,17 @@ def riskignore_patterns(repo_path: str) -> tuple[str, ...]:
         stdin=subprocess.DEVNULL,
         timeout=GIT_TIMEOUT_SECONDS,
     )
-    if proc.returncode != 0:
-        return ()
-    root = Path(proc.stdout.strip())
-    owned = tuple(p for p in OWNED_PATTERNS if (root / p).exists())
+    return Path(proc.stdout.strip()) if proc.returncode == 0 else None
+
+
+def _riskignore_lines(root: Path) -> tuple[str, ...]:
     ignore_file = root / ".riskignore"
     if not ignore_file.is_file():
-        return owned
-    return (
-        tuple(
-            line
-            for line in ignore_file.read_text(encoding="utf-8").splitlines()
-            if line and not line.startswith("#")
-        )
-        + owned
+        return ()
+    return tuple(
+        line
+        for line in ignore_file.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
     )
 
 
@@ -147,9 +170,56 @@ def history_ref(repo_path: str, revspec: str | None, *, working_tree: bool = Fal
     return f"{target}^"
 
 
+def scored_revspec(result: ChangeRiskResult, revspec: str | None) -> str | None:
+    """The revspec naming the change *result* scored, ``None`` for the working tree.
+
+    With no *revspec* the score decides the subject: uncommitted work when the
+    tree is dirty in a path it counts, else ``HEAD``. Every other read of the
+    same change (health, changed lines, evidence) takes this value, so no block
+    reads the working tree while the score read ``HEAD``.
+    """
+    return None if result.working_tree else (revspec or "HEAD")
+
+
 def normalize_extensions(extensions: tuple[str, ...]) -> tuple[str, ...]:
     """Add a leading dot to requested suffixes, matching the CLI contract."""
     return tuple(ext if ext.startswith(".") else f".{ext}" for ext in extensions)
+
+
+def _pressure_or_none(repo_path: str, history: str) -> dict[str, float] | None:
+    """:func:`fix_pressure` at *history*, or ``None`` when the walk could not run."""
+    try:
+        return fix_pressure(repo_path, history)
+    except FixHistoryUnavailableError:
+        return None
+
+
+def _committed_features(
+    repo_path: str,
+    target: str,
+    extensions: tuple[str, ...],
+    exclude_patterns: tuple[str, ...],
+    include_paths: tuple[str, ...],
+) -> ChangeFeatures:
+    """The features of the commit or ``base..head`` range *target* names."""
+    if (parts := split_revspec(target)) is not None:
+        base, sep, head = parts
+        return extract_range_features(
+            repo_path,
+            base,
+            head,
+            extensions=extensions,
+            exclude_patterns=exclude_patterns,
+            include_paths=include_paths,
+            sep=sep,
+        )
+    return extract_commit_features(
+        repo_path,
+        target,
+        extensions=extensions,
+        exclude_patterns=exclude_patterns,
+        include_paths=include_paths,
+    )
 
 
 def score_live_change(
@@ -184,10 +254,11 @@ def score_live_change(
     target = revspec or "HEAD"
     uncommitted = None
     generated: tuple[str, ...] = ()
-    if revspec is None and working_tree_is_dirty(repo_path):
+    dirty = dirty_worktree(repo_path) if revspec is None else None
+    if dirty is not None:
+        generated = dirty
         # A managed file (CLAUDE.md, .mcp.json) whose edit is only repowise's
         # block or entry is repowise's output too, while the user's edits count.
-        generated = generated_worktree_paths(repo_path)
         worktree_ignores = from_riskignore + generated
         uncommitted = extract_worktree_features(
             repo_path,
@@ -203,45 +274,32 @@ def score_live_change(
     effective_excludes = from_riskignore + exclude_patterns
     # Ref the fix record and the baseline sample are read from (see ``history_ref``).
     history = history_ref(repo_path, target, working_tree=working_tree)
-    if working_tree:
-        features = uncommitted
-    elif (parts := split_revspec(target)) is not None:
-        base, sep, head = parts
-        features = extract_range_features(
-            repo_path,
-            base,
-            head,
-            extensions=extensions,
-            exclude_patterns=effective_excludes,
-            include_paths=include_paths,
-            sep=sep,
-        )
-    else:
-        features = extract_commit_features(
-            repo_path,
-            target,
-            extensions=extensions,
-            exclude_patterns=effective_excludes,
-            include_paths=include_paths,
-        )
-
+    # The fix walk is mostly git's own work, so it runs while the change and
+    # the baseline are read. A failed read raises without waiting for the walk.
+    pool = ThreadPoolExecutor(max_workers=1)
     try:
-        pressure: dict[str, float] | None = fix_pressure(repo_path, history)
-    except FixHistoryUnavailableError:
-        pressure = None
-
-    samples: list[BaselineSample] = []
-    as_of = None
-    if baseline:
-        as_of = resolve_anchor_sha(repo_path, history)
-        samples = baseline_samples_cached(
-            repo_path,
-            history,
-            baseline,
-            extensions,
-            exclude_patterns=baseline_excludes,
-            include_paths=include_paths,
-        )
+        walk = pool.submit(_pressure_or_none, repo_path, history)
+        if working_tree:
+            features = uncommitted
+        else:
+            features = _committed_features(
+                repo_path, target, extensions, effective_excludes, include_paths
+            )
+        samples: list[BaselineSample] = []
+        as_of = None
+        if baseline:
+            as_of = resolve_anchor_sha(repo_path, history)
+            samples = baseline_samples_cached(
+                repo_path,
+                history,
+                baseline,
+                extensions,
+                exclude_patterns=baseline_excludes,
+                include_paths=include_paths,
+            )
+        pressure = walk.result()
+    finally:
+        pool.shutdown(wait=False)
 
     result = assess_change(
         features,
@@ -253,9 +311,114 @@ def score_live_change(
         riskignore_excludes=from_riskignore,
         request_excludes=exclude_patterns,
     )
-    owned = tuple(p for p in from_riskignore if p in OWNED_PATTERNS)
+    owned = owned_patterns(from_riskignore)
     owned += generated if working_tree else ()
     return replace(result, history_ref=history, owned_excludes=owned, baseline_as_of=as_of)
+
+
+@dataclass(frozen=True)
+class RangeCommits:
+    """Each commit of a range scored on its own, oldest first, up to a limit."""
+
+    results: list[ChangeRiskResult]
+    #: Non-merge commits in the range; more than ``len(results)`` when capped.
+    total: int
+    #: Merge commits left out: their first-parent diff repeats the merged commits.
+    merges: int
+    #: The resolved anchor every commit is ranked and fix-weighted at.
+    history_ref: str
+    baseline_as_of: str | None
+
+
+def _range_commit_shas(repo_path: str, base: str, head: str) -> tuple[list[str], int]:
+    """``(non-merge shas oldest first, merge count)`` for the commits *head* adds to *base*.
+
+    Topological order puts every ancestor of a commit before it, so the commits
+    after a cut are all in ``<last kept>..head``: a continuation never misses one.
+    On a branchy range it can repeat a kept commit that is not an ancestor of the cut.
+    """
+    out = _git(["rev-list", "--reverse", "--topo-order", "--parents", f"{base}..{head}"], repo_path)
+    rows = [line.split() for line in out.splitlines() if line.strip()]
+    shas = [row[0] for row in rows if len(row) <= 2]
+    return shas, len(rows) - len(shas)
+
+
+def score_range_commits(
+    repo_path: str,
+    revspec: str,
+    *,
+    extensions: tuple[str, ...] = (),
+    exclude_patterns: tuple[str, ...] = (),
+    include_paths: tuple[str, ...] = (),
+    baseline: int = 200,
+    limit: int = 30,
+) -> RangeCommits:
+    """Score every non-merge commit of a ``base..head`` range as its own change.
+
+    One fix-history walk and one baseline sample serve every commit: both are
+    read at the range's anchor (its merge-base), so the commits rank against
+    the same history the whole range does. A commit scored alone ranks
+    against history up to its own parent instead, so its percentile can
+    differ slightly; reading N walks for N commits is what this avoids.
+    """
+    if baseline < 0:
+        raise ValueError("baseline must be non-negative")
+    parts = split_revspec(revspec)
+    if parts is None:
+        raise ValueError(f"Per-commit scoring needs a base..head range, got {revspec!r}.")
+    if any(p.startswith("-") for p in parts):
+        raise ValueError(f"Invalid revspec {revspec!r}: a ref cannot start with '-'.")
+    base, _, head = parts
+    extensions = normalize_extensions(extensions)
+    ignores = riskignore_patterns(repo_path)
+    excludes = ignores + exclude_patterns
+    history = range_anchor(repo_path, base, head)
+    shas, merges = _range_commit_shas(repo_path, base, head)
+    pool = ThreadPoolExecutor(max_workers=5)  # the walk holds one worker throughout
+    try:
+        walk = pool.submit(_pressure_or_none, repo_path, history)
+        # Each commit costs a few short git calls, so they overlap.
+        features = list(
+            pool.map(
+                lambda sha: extract_commit_features(
+                    repo_path,
+                    sha,
+                    extensions=extensions,
+                    exclude_patterns=excludes,
+                    include_paths=include_paths,
+                ),
+                shas[:limit],
+            )
+        )
+        samples: list[BaselineSample] = []
+        as_of = None
+        if baseline:
+            as_of = resolve_anchor_sha(repo_path, history)
+            samples = baseline_samples_cached(
+                repo_path, history, baseline, extensions, excludes, include_paths
+            )
+        pressure = walk.result()
+    finally:
+        # A failed read stops the queued commits instead of leaving them spawning git.
+        pool.shutdown(wait=False, cancel_futures=True)
+    scores = scores_excluding(samples, "")
+    densities = densities_excluding(samples, "", pressure or {})
+    results = [
+        replace(
+            assess_change(
+                feats,
+                fix_pressure=pressure,
+                baseline_scores=scores,
+                baseline_fix_densities=densities,
+                riskignore_excludes=ignores,
+                request_excludes=exclude_patterns,
+            ),
+            history_ref=history,
+            baseline_as_of=as_of,
+        )
+        for feats in features
+    ]
+    return RangeCommits(results, len(shas), merges, history, as_of)
 
 
 def assess_change(
@@ -264,7 +427,7 @@ def assess_change(
     fix_pressure: Mapping[str, float] | None = None,
     baseline_scores: Sequence[float] = (),
     baseline_fix_densities: Sequence[float] = (),
-    min_baseline: int = _MIN_BASELINE,
+    min_baseline: int = MIN_RANK_SAMPLE,
     working_tree: bool = False,
     riskignore_excludes: tuple[str, ...] = (),
     request_excludes: tuple[str, ...] = (),
@@ -292,15 +455,11 @@ def assess_change(
     pressure = dict(fix_pressure or {})
     density = change_fix_density(pressure, features.file_churn)
 
-    percentile: float | None = None
-    priority: str | None = None
-    if len(baseline_scores) >= min_baseline:
-        normalizer = RiskNormalizer.from_scores(list(baseline_scores))
-        # Author experience is a property of the author, not of the change, so
-        # it is excluded from the score this change is *ranked* by.
-        rank_score = score_change(replace(features, exp=None)).score
-        percentile = normalizer.percentile(rank_score)
-        priority = normalizer.priority(rank_score)
+    # Author experience is a property of the author, not of the change, so
+    # it is excluded from the score this change is *ranked* by.
+    percentile, priority = RiskNormalizer.from_scores(list(baseline_scores)).rank(
+        score_change(replace(features, exp=None)).score, min_sample=min_baseline
+    )
 
     return ChangeRiskResult(
         features=features,
