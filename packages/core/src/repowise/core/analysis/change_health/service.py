@@ -32,7 +32,7 @@ from .analyzer import (
     language_for,
     language_of,
 )
-from .attribution import FindingAttributor, changed_symbols_for
+from .attribution import FindingAttributor, changed_symbols, changed_symbols_for
 from .file_scores import file_score_deltas
 from .identity import change_finding_id, finding_key, severity_rank
 from .matcher import FindingMatcher, MatchedFinding, MatchResult
@@ -287,8 +287,10 @@ class ChangeHealthDeltaService:
         if scope.eligible > MAX_CHANGED_FILES:
             return _unavailable(
                 "too_large",
-                f"{scope.eligible} changed files exceeds the {MAX_CHANGED_FILES}-file "
-                "ceiling for a two-sided analysis.",
+                # Named as the scored subset of the change, so it never reads
+                # as a second, contradicting count of the changed files.
+                f"{scope.eligible} health-scored files of {scope.changed} changed exceed "
+                f"the {MAX_CHANGED_FILES}-file ceiling for a two-sided analysis.",
                 base=base_id,
                 head=head_id,
                 scope=scope,
@@ -316,7 +318,7 @@ class ChangeHealthDeltaService:
             1 for r in skipped.values() if r.removeprefix("base_") in {"parse_failed", "unreadable"}
         )
         match = _match(sides, subject, gone, FindingMatcher(sides.rename, _hunks(eligible), moves))
-        findings = self._surface(match, eligible, sides.head_run.findings_for(subject), pair)
+        findings = self._surface(match, eligible, sides, subject, pair)
 
         status, explanation = _status_for(scope, skipped, findings, deleted=len(gone))
         delta = ChangeHealthDelta(
@@ -342,6 +344,13 @@ class ChangeHealthDeltaService:
                 subject,
                 sides.rename,
                 departed={old: moves.destinations().get(old, []) for old in gone},
+            ),
+            changed_symbols=changed_symbols(
+                [c for c in eligible if c.head_path in subject]
+                + [c for c in departed if c.base_path in gone],
+                sides.head_run.symbols,
+                sides.base_run.symbols,
+                moves,
             ),
         )
         delta.timing_ms = (time.perf_counter() - started) * 1000
@@ -440,16 +449,19 @@ class ChangeHealthDeltaService:
         self,
         match: MatchResult,
         eligible: list[FileChange],
-        head_findings: list[HealthFindingData],
+        sides: _Sides,
+        subject: set[str],
         pair: RevisionPair,
     ) -> list[ChangeFinding]:
         """The introduced and worsened findings, attributed and in priority order."""
         by_file: dict[str, list[HealthFindingData]] = {}
-        for finding in head_findings:
+        for finding in sides.head_run.findings_for(subject):
             by_file.setdefault(finding.file_path, []).append(finding)
         change_map = {c.head_path: c for c in eligible if c.head_path}
         attributor = FindingAttributor(change_map)
-        changed_symbols = changed_symbols_for(change_map, by_file)
+        changed_symbols = changed_symbols_for(
+            change_map, by_file, sides.head_run.symbols, sides.base_run.symbols
+        )
 
         surfaced = match.of_kind("introduced", "worsened")
         perf_views = opportunities_for([m.head for m in surfaced])
@@ -662,7 +674,8 @@ def _status_for(
         return (
             "partial",
             f"Compared {scope.analyzed} of {scope.changed} changed files; "
-            f"{code_skipped} that may hold code were not analysed.",
+            f"{code_skipped} that may hold code "
+            f"{'was' if code_skipped == 1 else 'were'} not analysed.",
         )
     if not findings:
         return (

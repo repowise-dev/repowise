@@ -70,25 +70,25 @@ _FIXTURES = [
     ),
     (
         "java",
-        b"class A { void m(){ try { go(); fail(\"x\"); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try { go(); fail("x"); } catch (Exception e) {} } }\n',
         {},
         "Java try ending in fail() -> expected exception idiom, not swallowed",
     ),
     (
         "java",
-        b"class A { void m(){ try { go(); Assert.fail(\"x\"); } catch (Exception e) { // expected\n } } }\n",
+        b'class A { void m(){ try { go(); Assert.fail("x"); } catch (Exception e) { // expected\n } } }\n',
         {},
         "Java try ending in Assert.fail() -> clean",
     ),
     (
         "java",
-        b"class A { void m(){ try (var r = open()) { go(); Assertions.fail(\"x\"); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try (var r = open()) { go(); Assertions.fail("x"); } catch (Exception e) {} } }\n',
         {},
         "Java try-with-resources ending in Assertions.fail() -> clean",
     ),
     (
         "java",
-        b"class A { void m(){ try { fail(\"x\"); go(); } catch (Exception e) {} } }\n",
+        b'class A { void m(){ try { fail("x"); go(); } catch (Exception e) {} } }\n',
         {"swallowed_catch": 1},
         "Java fail() not last in try -> swallowed",
     ),
@@ -624,3 +624,97 @@ def test_swallowed_catch_in_grammars_without_a_block_child(
     for h in _hits(language, source):
         by_kind[h.kind] = by_kind.get(h.kind, 0) + 1
     assert by_kind == expected, f"{note}: expected {expected}, got {by_kind}"
+
+
+_REASON = "If the method is somehow not hashable."
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "swallowed", "note"),
+    [
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:  # {_REASON}\n    pass\n".encode(),
+            False,
+            "reason on the except line",
+        ),
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:\n    pass  # {_REASON}\n".encode(),
+            False,
+            "reason beside pass",
+        ),
+        (
+            "python",
+            f"try:\n    x()\nexcept TypeError:\n    # {_REASON}\n    pass\n".encode(),
+            False,
+            "reason above pass",
+        ),
+        (
+            "javascript",
+            b"try { go(); } catch (e) { // the cache is optional here\n}\n",
+            False,
+            "js line comment",
+        ),
+        (
+            "java",
+            b"class A { void m(){ try { go(); } catch (IOException e) "
+            b"{ /* stream already closed by the peer */ } } }\n",
+            False,
+            "java block comment",
+        ),
+        ("ruby", b"begin\n  g\nrescue Foo\n  # the lock is gone already\nend\n", False, "ruby"),
+        ("python", b"try:\n    x()\nexcept TypeError:\n    pass  # ignore\n", True, "label"),
+        (
+            "python",
+            b"try:\n    x()\nexcept TypeError:\n    pass  # TODO handle this later\n",
+            True,
+            "todo",
+        ),
+        (
+            "python",
+            b"try:\n    x()\nexcept TypeError:\n    pass  # type: ignore[attr-defined]\n",
+            True,
+            "pragma",
+        ),
+        ("python", b"try:\n    x()\nexcept TypeError:\n    pass\n", True, "no comment"),
+    ],
+)
+def test_explained_swallow_is_not_reported(
+    language: str, source: bytes, swallowed: bool, note: str
+):
+    kinds = {h.kind for h in _hits(language, source)}
+    assert ("swallowed_catch" in kinds) is swallowed, note
+
+
+@pytest.mark.parametrize(
+    ("body", "idiom"),
+    [
+        (b"    tb = fallback(filename)\n", "fallback"),
+        (b"    return {}\n", "fallback"),
+        (b"    pass  # optional label lookup, never required\n", "explained"),
+        (b"    return None\n", None),
+        (b"    pass\n", None),
+    ],
+)
+def test_deliberate_broad_except_is_labelled(body: bytes, idiom: str | None):
+    source = b"def f():\n  try:\n    tb = fmt()\n  except Exception:\n  " + body.replace(
+        b"\n", b"\n  "
+    ).rstrip(b" ")
+    broad = [h for h in _hits("python", source) if h.kind == "broad_except"]
+    assert len(broad) == 1
+    assert broad[0].idiom == idiom
+
+
+def test_deliberate_broad_except_is_not_scored():
+    ctx = FileContext(
+        file_path="a.py",
+        language="python",
+        nloc=20,
+        has_test_file=False,
+        module=None,
+        error_handling_hits=[ErrorHandlingHit("broad_except", 3, "fallback")],
+    )
+    (finding,) = ErrorHandlingDetector().detect(ctx)
+    assert finding.deduction == 0.0
+    assert finding.details["kind"] == "broad_except"

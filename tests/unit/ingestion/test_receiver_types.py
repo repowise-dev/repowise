@@ -777,6 +777,50 @@ class TestGoFields:
         body = "func f() {\n\tcfg Config\n\treturn err\n}"
         assert declared_types(body, "go") == {}
 
+    def test_a_single_line_struct_field(self) -> None:
+        """``type C struct{ A *Api }`` types its field like a multi-line one."""
+        assert go_fields("type C struct{ parent *Command }") == {"parent": "Command"}
+        assert go_fields("type C struct{ cfg Config }") == {"cfg": "Config"}
+
+    def test_single_line_fields_separated_by_semicolons(self) -> None:
+        assert go_fields("type C struct{ a *Api; b *Bee }") == {"a": "Api", "b": "Bee"}
+
+    def test_single_line_fields_sharing_one_type(self) -> None:
+        assert go_fields("type C struct{ left, right *Node }") == {
+            "left": "Node",
+            "right": "Node",
+        }
+
+    def test_a_single_line_struct_field_keeps_its_tag(self) -> None:
+        assert go_fields('type C struct{ Cmd GitCmd `json:"cmd"` }') == {"Cmd": "GitCmd"}
+
+    def test_a_single_line_embedded_field(self) -> None:
+        assert go_fields("type C struct{ *Base }") == {"Base": "Base"}
+        assert go_fields("type C struct{ Logger }") == {"Logger": "Logger"}
+
+    def test_a_single_line_package_qualified_type_is_still_refused(self) -> None:
+        assert go_fields("type C struct{ fd *sftp.File }") == {}
+
+    def test_a_field_inside_a_nested_single_line_struct_is_not_the_outer_type(self) -> None:
+        """``Cfg struct{ A *Api }`` nests its field: ``A`` stays the outer type's."""
+        source = "type C struct {\n\tA   *Real\n\tCfg struct{ A *Api }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_field_inside_a_nested_single_line_struct_after_an_embedded_type(self) -> None:
+        """An embedded ``Base`` still types ``A``; the slice's anon struct does not."""
+        source = "type C struct {\n\tBase\n\topts []struct{ A *Api }\n}"
+        assert go_fields(source) == {"Base": "Base"}
+
+    def test_an_embedded_field_inside_a_nested_single_line_struct_is_not_the_outer_type(
+        self,
+    ) -> None:
+        source = "type C struct {\n\tA *Real\n\tCfg struct{ Base }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_generic_single_line_struct_still_types_its_field(self) -> None:
+        """The type header's parameters must not read as a nested struct."""
+        assert go_fields("type C[T any] struct{ A *Api }") == {"A": "Api"}
+
 
 class TestKotlinTrailingLambda:
     """A trailing lambda is the call's last argument, not more expression (#3761)."""
@@ -819,6 +863,14 @@ class TestGoCallAssignments:
     def test_a_multiple_result_call_names_its_first_result(self) -> None:
         body = "func f() {\n\td, err := New()\n}"
         assert scan_call_assignments(body, "go") == (CallAssignment(2, "d", None, "New"),)
+
+    def test_a_generic_call(self) -> None:
+        body = "func f() {\n\tx := New[T](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", None, "New"),)
+
+    def test_a_generic_qualified_call_with_nested_type_args(self) -> None:
+        body = "func f() {\n\tx := pkg.New[Pair[int, string]](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", "pkg", "New"),)
 
     def test_arguments_may_span_lines_and_quote_parens(self) -> None:
         body = 'func f() {\n\td := New(\n\t\t")", `(`,\n\t)\n\td.Run()\n}'
@@ -955,6 +1007,13 @@ class TestClassScope:
         source = "class C {\nprivate final CacheLoader loader;\n}"
         assert fields(source, "java", [])["loader"] == "CacheLoader"
 
+    def test_a_java_field_named_by_capitals(self) -> None:
+        source = (
+            "class C {\npublic static final ImmutableSet<Kind>\n"
+            "    KINDS = ImmutableSet.of(Kind.A);\n}"
+        )
+        assert fields(source, "java", [])["KINDS"] == "ImmutableSet"
+
     def test_a_local_inside_a_method_is_not_a_field(self) -> None:
         source = "class C {\nvoid run() {\nCacheLoader loader = a();\n}\n}"
         assert fields(source, "java", [(2, 4)]) == {}
@@ -1052,6 +1111,49 @@ class TestCppDeclarations:
     def test_the_shapes_it_reads(self, body: str, expected: dict[str, str]) -> None:
         assert declared_types(body, "cpp") == expected
 
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("Iterator* const iter_;", {"iter_": "Iterator"}),
+            ("Context *const ctx_;", {"ctx_": "Context"}),
+            ("class Pool* pool_;", {"pool_": "Pool"}),
+            ("const Poly* prev, *poly, *next;", {"prev": "Poly", "poly": "Poly", "next": "Poly"}),
+            ("Node* a = nullptr, *b = f(1, 2), c;", {"a": "Node", "b": "Node", "c": "Node"}),
+        ],
+    )
+    def test_the_field_and_declarator_forms_it_reads(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("void f(Slice key, int n);", {"key": "Slice"}),
+            ("Slice a, b(3);", {"a": "Slice"}),
+            ("Slice a, b) {", {"a": "Slice"}),
+            ("x = y < z, w;", {}),
+            ('Label a = "x, q;";', {"a": "Label"}),
+            ("typedef Foo a, b;", {"a": "Foo"}),
+            ("total = a * b, c;", {"b": "a"}),
+            ("Foo a{1}, b;", {"a": "Foo"}),
+            ("Peer * factor, item;", {"factor": "Peer"}),
+            ("Peer* a = make<int, item == 0>(), *b;", {"a": "Peer"}),
+        ],
+    )
+    def test_a_list_that_ends_no_declaration_adds_no_later_name(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        """Only a list closed by ``;`` declares its later names."""
+        assert declared_types(body, "cpp") == expected
+
+    def test_a_later_declarator_of_a_field_list_is_a_field(self) -> None:
+        source = "class Host {\n  Peer a, *b;\n};\n"
+        assert {(d.name, d.closer) for d in scan_declarations(source, "cpp")} == {
+            ("a", ";"),
+            ("b", ";"),
+        }
+
     def test_a_method_declaration_is_not_a_variable(self) -> None:
         """The commonest line in a C++ header, and the reason ``(`` cannot close.
 
@@ -1060,9 +1162,46 @@ class TestCppDeclarations:
         """
         assert declared_types("Status doIt(int x);", "cpp") == {}
 
-    def test_a_constructed_local_is_given_up_rather_than_guessed(self) -> None:
-        """Same exclusion seen from the other side: a real declaration, dropped."""
-        assert declared_types("BtRequestMessage msg(0, 16);", "cpp") == {}
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("BtRequestMessage msg(0, 16);", {"msg": "BtRequestMessage"}),
+            ("EdgeEnv env(this, EdgeEnv::kShellEscape);", {"env": "EdgeEnv"}),
+            ("GraphViz graph(&state_,\n    &disk_);", {"graph": "GraphViz"}),
+            ("for (Cursor it(str); it.ok(); it.next()) {}", {"it": "Cursor"}),
+            ("for (Node* node : nodes) {}", {"node": "Node"}),
+            ("for (const Edge& edge : edges) {}", {"edge": "Edge"}),
+            ("auto peer = new Peer(1, 2);", {"peer": "Peer"}),
+            ("auto* peer = new Peer;", {"peer": "Peer"}),
+            ("auto spec = Spec{1};", {"spec": "Spec"}),
+            ("auto buf = detail::counting_buffer<>();", {"buf": "counting_buffer"}),
+            ("auto rule = std::unique_ptr<Rule>(new Rule(name));", {"rule": "Rule"}),
+        ],
+    )
+    def test_a_constructed_local_is_typed(self, body: str, expected: dict[str, str]) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Peer make(Config);",
+            "Peer make(const Config&);",
+            "Peer make(int);",
+            "Peer make();",
+            "Peer make(config) {",
+            "Peer make(x) const;",
+            "return a * b(c);",
+            "for (auto* node : nodes) {}",
+            "auto peer = makePeer(1);",
+            "auto peer = makePeer();",
+            "auto spec = Spec(s).Clone();",
+            "auto spec = Spec{1}.Clone();",
+            "auto peer = new Peer(1)\n  ->Next();",
+        ],
+    )
+    def test_a_function_declaration_or_call_is_not_a_construction(self, body: str) -> None:
+        """``T name(..)`` also declares a function, and ``auto x = f(..)`` is typed by ``f``."""
+        assert declared_types(body, "cpp") == {}
 
     def test_auto_names_no_type(self) -> None:
         assert declared_types("auto it = m.begin();", "cpp") == {}
@@ -1259,6 +1398,85 @@ class TestTypeScriptRefusals:
         types = declared_types(source, "typescript")
         assert "service" not in types
         assert types["realService"] == "RealService"
+
+    @pytest.mark.parametrize(
+        "prefix", ["", "service: UserService,\n    ", "other: { value: Other },\n    "]
+    )
+    @pytest.mark.parametrize("closing", ["})", "}\n)"])
+    def test_multiline_inline_object_parameter_properties_are_not_declarations(
+        self, prefix: str, closing: str
+    ) -> None:
+        source = (
+            f"function run(\n    {prefix}options: {{\n"
+            "        client: HttpClient;\n"
+            "        nested: { handler: EventHandler };\n"
+            f"    {closing} {{\n"
+            "    const realService: RealService = make();\n"
+            "}\n"
+        )
+        expected = {"realService": "RealService"}
+        if prefix.startswith("service:"):
+            expected["service"] = "UserService"
+        assert {d.name: d.type_name for d in scan_declarations(source, "typescript")} == expected
+        assert declared_types(source, "typescript") == expected
+
+    def test_label_after_automatic_semicolon_insertion_keeps_runtime_declarations(self) -> None:
+        source = (
+            "function run() {\n"
+            "    const setup = make()\n"
+            "    outer: {\n"
+            "        const inner: Item = getItem();\n"
+            "    }\n"
+            "}\n"
+        )
+        assert declared_types(source, "typescript") == {"inner": "Item"}
+
+    @pytest.mark.parametrize("pattern", ["/'/g", "/['\"]/g"])
+    def test_quotes_in_regex_do_not_hide_type_bodies(self, pattern: str) -> None:
+        source = (
+            f"const apostrophe = {pattern};\n"
+            "interface Options {\n    client: HttpClient;\n}\n"
+            "const real: RealService = make();"
+        )
+        assert declared_types(source, "typescript") == {"real": "RealService"}
+
+    def test_parenthesis_in_string_does_not_turn_label_into_type(self) -> None:
+        source = (
+            'function run() {\n    const marker = "("\n'
+            "    outer: {\n        const inner: Item = getItem();\n    }\n}"
+        )
+        assert declared_types(source, "typescript") == {"inner": "Item"}
+
+    @pytest.mark.parametrize(
+        "prefix, suffix, expected",
+        [
+            (
+                "function run() {\n    const options = (enabled ?\n    fallback : {\n",
+                "    });\n}",
+                {"client": "HttpClient", "service": "UserService"},
+            ),
+            (
+                "switch (value) { case (enabled ? fallback : {\n",
+                "}): { const real: RealService = make(); } }",
+                {"client": "HttpClient", "service": "UserService"},
+            ),
+        ],
+    )
+    def test_parenthesized_conditional_object_is_not_a_type(
+        self, prefix: str, suffix: str, expected: dict[str, str]
+    ) -> None:
+        source = prefix + "        client: HttpClient,\n        service: UserService\n" + suffix
+        assert declared_types(source, "typescript") == expected
+
+    def test_runtime_object_literal_properties_are_still_scanned(self) -> None:
+        source = (
+            "const options = {\n    first: make(),\n"
+            "    nested: {\n        client: HttpClient,\n        service: UserService\n    }\n};"
+        )
+        assert declared_types(source, "typescript") == {
+            "client": "HttpClient",
+            "service": "UserService",
+        }
 
     def test_inline_object_type_in_variable_is_not_declaration(self) -> None:
         source = (

@@ -47,6 +47,14 @@ def test_only_collected_tests_are_selectors() -> None:
     # A case marked by an annotation cannot be read off a name: never guessed.
     assert runnable_selector("src/FooTest.java::FooTest::testParse") is None
     assert runnable_selector("src/lib_test.rs::test_parse") is None
+    # C++ ``TEST(...)`` / ``TEST_CASE(...)`` bodies sit on the module too; a named
+    # helper in the test file is walked through, never quoted.
+    assert runnable_selector("tests/parser_test.cpp::__module__") == "tests/parser_test.cpp"
+    assert runnable_selector("tests/parser_test.cpp::RunCase") is None
+    # GoogleTest's ``TEST(Suite, Name) { ... }`` parses as a function named ``TEST``.
+    assert runnable_selector("tests/parser_test.cpp::TEST") == "tests/parser_test.cpp"
+    assert runnable_selector("tests/parser_test.cpp::TEST_F#2(Fix,Two)") == "tests/parser_test.cpp"
+    assert runnable_selector("src/a.test.ts::test") is None
 
 
 def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> None:
@@ -77,6 +85,23 @@ def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> Non
     assert found["src/a.ts::load"] == (MappedTest("src/a.test.ts", 1),)
     # Test-file symbols are walked through, never mapped.
     assert not any(node.startswith(T) for node in found)
+
+
+def test_cpp_test_macros_map_through_the_test_files_module() -> None:
+    test = "UnitTests/ShapeTests.cpp"
+    index = _index(
+        {
+            f"{test}::__module__": ["Lib/Shape.cpp::Shape::Cast", f"{test}::sCheck"],
+            f"{test}::sCheck": ["Lib/Shape.cpp::Shape::Collide"],
+            "Lib/World.cpp::World::Step": ["Lib/Shape.cpp::Shape::Integrate"],
+        }
+    )
+    found = function_test_map(index, {test})
+    assert found["Lib/Shape.cpp::Shape::Cast"] == (MappedTest(test, 1),)
+    assert found["Lib/Shape.cpp::Shape::Collide"] == (MappedTest(test, 2),)
+    # Called, and no test edge reaches it: C++ call recall is too low to say untested.
+    assert "Lib/Shape.cpp::Shape::Integrate" not in found
+    assert "Lib/World.cpp::World::Step" not in found
 
 
 def test_each_function_keeps_k_tests_nearest_first_naming_it_first() -> None:

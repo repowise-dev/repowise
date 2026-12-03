@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -24,6 +25,7 @@ import structlog
 
 from repowise.core.analysis.changed_lines import shallow_roots
 from repowise.core.forges import detect_forge
+from repowise.core.procutils import available_memory_bytes as _available_memory_bytes
 from repowise.core.settings.model import flag
 
 from ._constants import (
@@ -56,7 +58,15 @@ from .file_history import DECAY_REFRESH_KEYS, _window_anchor, decay_meta, index_
 from .fix_shape_cache import FixShapeCache
 from .fix_walk_cache import FixWalkCache
 from .function_blame import build_blame_index
-from .prior_defects import FixWalk, PriorDefects, collect_fix_commits, compute_prior_defects
+from .prior_defects import (
+    NO_TRACKER_FIXES,
+    FixWalk,
+    PriorDefects,
+    TrackerFixes,
+    collect_fix_commits,
+    compute_prior_defects,
+    window_commits,
+)
 from .records import (
     GitIndexSummary,
     RepoTotals,
@@ -65,11 +75,14 @@ from .records import (
     _should_skip_index,
     _tz_offset_minutes,
     capture_repo_totals,
+    repo_people,
 )
 from .tiers import GitIndexTier
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
+
+    from repowise.core.author_identity import IdentityResolver
 
 # Silence GitPython's _CatFileContentStream.__del__ ValueError spam.
 # When git cat-file streams are GC'd after the subprocess pipe is closed,
@@ -107,39 +120,6 @@ _GIT_WORKER_MEMORY_BYTES = 384 * 1024 * 1024
 _GIT_MEMORY_RESERVE_BYTES = 512 * 1024 * 1024
 
 
-def _available_memory_bytes() -> int | None:
-    """Best-effort available physical memory without an optional dependency."""
-    if os.name == "nt":
-        try:
-            import ctypes
-
-            class _MemoryStatus(ctypes.Structure):
-                _fields_ = [
-                    ("length", ctypes.c_ulong),
-                    ("memory_load", ctypes.c_ulong),
-                    ("total_physical", ctypes.c_ulonglong),
-                    ("available_physical", ctypes.c_ulonglong),
-                    ("total_page_file", ctypes.c_ulonglong),
-                    ("available_page_file", ctypes.c_ulonglong),
-                    ("total_virtual", ctypes.c_ulonglong),
-                    ("available_virtual", ctypes.c_ulonglong),
-                    ("available_extended_virtual", ctypes.c_ulonglong),
-                ]
-
-            status = _MemoryStatus()
-            status.length = ctypes.sizeof(status)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return int(status.available_physical)
-        except (AttributeError, OSError, TypeError, ValueError):
-            return None
-    try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        return int(pages) * int(page_size)
-    except (AttributeError, OSError, TypeError, ValueError):
-        return None
-
-
 def git_worker_count(
     pending: int,
     *,
@@ -155,9 +135,7 @@ def git_worker_count(
     affinity_count = getattr(os, "process_cpu_count", None)
     cpus = cpu_count or (affinity_count() if affinity_count else None) or os.cpu_count() or 1
     available = (
-        available_memory_bytes
-        if available_memory_bytes is not None
-        else _available_memory_bytes()
+        available_memory_bytes if available_memory_bytes is not None else _available_memory_bytes()
     )
     memory_workers = _MAX_GIT_WORKERS
     if available is not None:
@@ -191,6 +169,8 @@ class _FilePassInputs:
     note_agents: dict[str, Any]
     trace_index: Any
     shallow_roots: frozenset[str] = frozenset()
+    # The repo's people resolver; every per-file author figure keys on it.
+    resolve: IdentityResolver | None = None
 
 
 @dataclass
@@ -215,6 +195,7 @@ class _IndexSetup:
     fallback_note_agents: dict[str, Any] = field(default_factory=dict)
     as_of_ts: Any = None
     blame_graph: BlameGraph = field(default_factory=BlameGraph)
+    people: IdentityResolver | None = None
 
 
 class _ChangedScope(NamedTuple):
@@ -225,6 +206,16 @@ class _ChangedScope(NamedTuple):
     history_files: set[str]
     history_changed: set[str]
     co_change_files: set[str] | None
+
+
+def _repo_people_or_none(repo: Any) -> IdentityResolver | None:
+    """The repo's people resolver, or ``None`` when the author walk fails: each
+    file then merges its own authors (see ``index_file``)."""
+    try:
+        return repo_people(repo)
+    except Exception as exc:
+        logger.debug("repo_people_failed", error=str(exc))
+        return None
 
 
 def _successful_rows(raw: list[Any], failure_message: str) -> list[dict]:
@@ -296,6 +287,7 @@ class GitIndexer:
         record_episodes: bool = False,
         max_workers: int | None = None,
         read_only: bool = False,
+        tracker_fixes: TrackerFixes = NO_TRACKER_FIXES,
     ) -> None:
         self.repo_path = Path(repo_path)
         # Normalised here, the one place every caller's config value meets
@@ -314,6 +306,10 @@ class GitIndexer:
         # never rewrites it.
         self.read_only = read_only
         self.max_workers = max_workers
+        # Commits a stored bug or incident issue names (``issue_links``): the
+        # fix walk counts them as fixes. Read from the index by the caller,
+        # never fetched here. Keyed by sha, with the issue keys on each.
+        self.tracker_fixes: TrackerFixes = dict(tracker_fixes)
         # Read once: which forge's merge messages name a commit's PR or MR.
         self.forge = detect_forge(self.repo_path)
 
@@ -411,6 +407,7 @@ class GitIndexer:
             note_agents=fallback_note_agents,
             trace_index=trace_index,
             shallow_roots=shallow_roots(str(self.repo_path)),
+            resolve=setup.people,
         )
 
         async def _co_change_task() -> CoChangeWalk:
@@ -458,7 +455,9 @@ class GitIndexer:
             metadata_list, walk, (fix_walk, prior_defects, repo_totals) = await asyncio.gather(
                 _file_pass(),
                 _co_change_task(),
-                asyncio.to_thread(self._repo_wide_passes, set(indexable_files), as_of_ts, timings),
+                asyncio.to_thread(
+                    self._repo_wide_passes, set(indexable_files), as_of_ts, timings, setup.people
+                ),
             )
         finally:
             # Abandon timed-out threads immediately instead of letting
@@ -483,7 +482,9 @@ class GitIndexer:
         # History-tier rows take none of the code signals.
         code_results = [meta for meta in results if meta["file_path"] not in history_files]
         merge_code_signals(code_results, walk, prior_defects, trace_index)
-        commit_rows, commit_file_rows = build_commit_tables(commit_sink, self._scope_prefix(repo))
+        commit_rows, commit_file_rows = build_commit_tables(
+            commit_sink, self._scope_prefix(repo), self._risk_excludes()
+        )
 
         duration = time.monotonic() - start
         hotspots = sum(1 for m in results if m.get("is_hotspot", False))
@@ -504,6 +505,7 @@ class GitIndexer:
             history_coverage=history_coverage(
                 indexable_files, code_results, sample, self.commit_limit, workers
             ),
+            commit_limit=self.commit_limit,
         )
         repo.close()
 
@@ -583,6 +585,7 @@ class GitIndexer:
             fallback_note_agents = load_git_ai_note_agents(repo, None)
 
         as_of_ts = self._resolve_as_of_ts(repo)
+        people = _repo_people_or_none(repo)
         return _IndexSetup(
             outcome="ready",
             repo=repo,
@@ -597,6 +600,7 @@ class GitIndexer:
             fallback_files=fallback_files,
             fallback_note_agents=fallback_note_agents,
             as_of_ts=as_of_ts,
+            people=people,
             blame_graph=graph_job.result() if graph_job else BlameGraph(),
         )
 
@@ -674,7 +678,12 @@ class GitIndexer:
 
     def _fix_walk_cache(self, repo: Any) -> FixWalkCache | None:
         """The fix walk's record cache in the index directory, when there is one."""
-        return FixWalkCache.load(self._window_cache_dir(), repo, writable=not self.read_only)
+        return FixWalkCache.load(
+            self._window_cache_dir(),
+            repo,
+            writable=not self.read_only,
+            tracker_fixes=self.tracker_fixes,
+        )
 
     def _window_cache_dir(self) -> Path | None:
         """Where the commit-window cache lives: the index directory, once it exists.
@@ -768,6 +777,7 @@ class GitIndexer:
         history_changed -= fallback_files
         fallback_note_agents = fallback_note_agents_for(repo, fallback_files, changed_file_paths)
         as_of_ts = self._resolve_as_of_ts(repo)
+        people = _repo_people_or_none(repo)
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-idx")
         get_thread_repo, close_thread_repos = self._thread_repo_pool()
         executor_closed = False
@@ -799,6 +809,7 @@ class GitIndexer:
             note_agents=fallback_note_agents,
             trace_index=trace_index,
             shallow_roots=shallow_roots(str(self.repo_path)),
+            resolve=people,
         )
         try:
             with timed(timings, "rebuild.git.changed_files"):
@@ -836,6 +847,7 @@ class GitIndexer:
             abort=_abort,
             cache_dir=self._window_cache_dir(),
             cache_writable=not self.read_only,
+            tracker_fixes=self.tracker_fixes,
         )
         # Idle files are counted too, so one whose only fix aged out drops to 0.
         prior_defects = prior_defect_stage(
@@ -858,6 +870,7 @@ class GitIndexer:
                     prov_clf,
                     prior_defects,
                     history_files,
+                    people,
                 ),
             )
 
@@ -985,6 +998,7 @@ class GitIndexer:
                 trace_index=inputs.trace_index,
                 history_only=file_path in inputs.history_only,
                 shallow_roots=inputs.shallow_roots,
+                resolve=inputs.resolve,
             )
         except Exception:
             return {"file_path": file_path}
@@ -1047,6 +1061,7 @@ class GitIndexer:
         walk: CoChangeWalk,
         prior_defects: PriorDefects,
         history_files: set[str],
+        people: IdentityResolver | None = None,
     ) -> dict[str, dict]:
         """Decay-only partial rows for *idle_paths* (see ``index_changed_files``).
 
@@ -1080,6 +1095,7 @@ class GitIndexer:
                     provenance_classifier=prov_clf,
                     history_only=True,
                     shallow_roots=cut,
+                    resolve=people,
                 )
                 continue
             meta = decay_meta(fp, commit_index.get(fp, []), as_of_ts, cut)
@@ -1093,12 +1109,18 @@ class GitIndexer:
         return out
 
     def capture_new_commit_rows(
-        self, *, since_ts: int | None = None, file_rows_sink: list[dict] | None = None
+        self,
+        *,
+        since_ts: int | None = None,
+        file_rows_sink: list[dict] | None = None,
+        known_shas: set[str] | None = None,
     ) -> list[dict]:
         """Build ``git_commits`` rows for commits newer than *since_ts*.
 
         *file_rows_sink*, when given, is extended with the matching
         ``git_commit_files`` rows from the same walk.
+        When *known_shas* is supplied, commits sharing *since_ts* whose shas
+        are not in *known_shas* are retained (#6150).
 
         The incremental counterpart to the ``commit_sink`` capture on
         ``index_repo``: walks the repo-wide commit index (one ``git log`` pass,
@@ -1128,9 +1150,10 @@ class GitIndexer:
                 set(),
                 commit_sink=sink,
                 since_ts=since_ts,
+                known_shas=known_shas,
                 provenance_classifier=self._provenance_classifier(),
             )
-            rows = build_commit_rows(sink)
+            rows = build_commit_rows(sink, self._risk_excludes())
             files = build_commit_file_rows(sink, self._scope_prefix(repo))
             # Only after both succeed: the sink is the caller's list, and a
             # partial extend would outlive the failure that caused it.
@@ -1244,8 +1267,13 @@ class GitIndexer:
                 repo,
                 tracked,
                 as_of_ts=self._resolve_as_of_ts(repo),
-                skip_shas=known_shas,
+                # A commit an issue links to is rebuilt every time: whether it
+                # counts on a file depends on the issue's other commits.
+                skip_shas=(
+                    None if known_shas is None else set(known_shas) - set(self.tracker_fixes)
+                ),
                 walk_cache=self._fix_walk_cache(repo),
+                tracker_fixes=self.tracker_fixes,
             )
             rows, ok = self._build_fix_events(walk)
             self._record_git_episodes(walk)
@@ -1261,7 +1289,11 @@ class GitIndexer:
                 repo.close()
 
     def _repo_wide_passes(
-        self, indexable_files: set[str], as_of_ts: float | None, timings: Any | None
+        self,
+        indexable_files: set[str],
+        as_of_ts: float | None,
+        timings: Any | None,
+        people: IdentityResolver | None = None,
     ) -> tuple[FixWalk, PriorDefects, RepoTotals]:
         """The fix-commit walk, its prior-defect counts, and whole-history totals.
 
@@ -1292,6 +1324,7 @@ class GitIndexer:
                         as_of_ts=as_of_ts,
                         shape_cache=shape_cache,
                         walk_cache=self._fix_walk_cache(repo),
+                        tracker_fixes=self.tracker_fixes,
                     )
                     if not self.read_only:
                         shape_cache.save()
@@ -1301,7 +1334,7 @@ class GitIndexer:
                 except Exception as exc:
                     logger.debug("prior_defect_pass_failed", error=str(exc))
             with timed(timings, "git.repo_totals"):
-                totals = capture_repo_totals(repo)
+                totals = capture_repo_totals(repo, people=people)
         finally:
             repo.close()
         return fix_walk, prior_defects, totals
@@ -1423,6 +1456,21 @@ class GitIndexer:
             return _window_anchor(None)
         try:
             return _window_anchor(self._resolve_as_of_ts(repo))
+        finally:
+            with contextlib.suppress(Exception):
+                repo.close()
+
+    def fix_window_commits(self) -> list[tuple[str, str, str]]:
+        """``(sha, subject, body)`` of every commit the fix walk reads.
+
+        What an ``issue-source`` is asked about, so a stored link always lands
+        on a commit the defect window holds. Empty when git is unreadable.
+        """
+        repo = self._get_repo()
+        if repo is None:
+            return []
+        try:
+            return window_commits(repo, as_of_ts=self._resolve_as_of_ts(repo))
         finally:
             with contextlib.suppress(Exception):
                 repo.close()
@@ -1602,6 +1650,20 @@ class GitIndexer:
         if os.environ.get("REPOWISE_GIT_SCOPE", "module").strip().lower() == "repo":
             return ""
         return self._module_prefix(repo)
+
+    def _risk_excludes(self) -> tuple[str, ...]:
+        """The paths ``repowise risk`` leaves out of a score, for the commit rows.
+
+        The repository's ``.riskignore`` and repowise's own paths, read through
+        the same helper the live score uses. A read that fails excludes nothing:
+        the rows then count every file, as they did before ``.riskignore`` was read.
+        """
+        from ...analysis.change_risk.service import riskignore_patterns
+
+        try:
+            return riskignore_patterns(str(self.repo_path))
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return ()
 
     # ------------------------------------------------------------------
     # Backward-compatible instance shims

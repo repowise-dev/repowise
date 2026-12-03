@@ -1,0 +1,210 @@
+"""``load_setup_facts`` over a real index and checkout: each fact from its own read."""
+
+from __future__ import annotations
+
+import datetime
+import shutil
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from repowise.core.persistence import create_engine, create_session_factory, get_session
+from repowise.core.persistence.crud import upsert_repository
+from repowise.core.persistence.crud.analysis.actions import load_actions_view
+from repowise.core.persistence.crud.analysis.setup_facts import (
+    dismiss_setup,
+    load_setup_facts,
+    with_current_call,
+)
+from repowise.core.persistence.database import init_db
+from repowise.core.persistence.models import GitCommit
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "evidence"
+
+
+@pytest.fixture
+async def indexed(tmp_path: Path):
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".repowise").mkdir()
+    engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
+    await init_db(engine)
+    factory = create_session_factory(engine)
+    async with get_session(factory) as session:
+        repo = await upsert_repository(session, name="repo", local_path=str(root), url="")
+        later = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
+        session.add_all(
+            GitCommit(repository_id=repo.id, sha=f"c{i}", author_name="Ada",
+                      author_email="ada@x.io", committed_at=later, subject="feat")
+            for i in range(3)
+        )  # fmt: skip
+        await session.commit()
+        repo_id = repo.id
+    try:
+        yield root, factory, repo_id
+    finally:
+        await engine.dispose()
+
+
+async def test_facts_come_from_the_index_and_the_checkout(indexed) -> None:
+    root, factory, repo_id = indexed
+    (root / "coverage.xml").write_text("<coverage/>", encoding="utf-8")
+    bench = root / ".benchmarks" / "Linux-CPython-3.13-64bit"
+    bench.mkdir(parents=True)
+    shutil.copy(_FIXTURES / "pytest_benchmark.json", bench / "0001_base.json")
+
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.sync_hook is False
+    assert facts.coverage_ingested is False and facts.runtime_stored is False
+    assert [r.path for r in facts.coverage_reports] == ["coverage.xml"]
+    assert [(f.path, f.kind) for f in facts.evidence_files] == [
+        (".benchmarks/Linux-CPython-3.13-64bit/0001_base.json", "pytest-benchmark")
+    ]
+    assert facts.synced_commits == 3
+    assert facts.agent_calls == 0 and facts.first_call_at is None
+    assert facts.always_load is False and facts.rewrite_hook is False
+    assert facts.distill_declined is False
+    assert not facts.unavailable
+
+
+async def test_a_distill_decline_init_recorded_is_read(indexed) -> None:
+    root, factory, repo_id = indexed
+    (root / ".repowise" / "config.yaml").write_text(
+        "distill:\n  commands:\n    enabled: false\n", encoding="utf-8"
+    )
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.distill_declined is True
+
+
+async def test_the_view_records_the_answer_and_a_dismissal_holds(indexed) -> None:
+    root, factory, repo_id = indexed
+    async with get_session(factory) as session:
+        facts = with_current_call(await load_setup_facts(session, repo_id, root))
+        view = await load_actions_view(session, repo_id, setup=facts)
+        assert view["setup"]["offer"] == "finish_setup"
+        assert (root / ".repowise" / "setup.json").exists()
+
+        await dismiss_setup(session, repo_id)
+        await session.commit()
+        view = await load_actions_view(session, repo_id, setup=facts)
+    assert view["setup"]["dismissed"] is True and view["setup"]["offer"] is None
+    assert view["setup"]["open"] >= 1
+
+
+async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
+    from repowise.core.setup_state import offered_steps, read_setup_state
+
+    root, factory, repo_id = indexed
+    async with get_session(factory) as session:
+        facts = with_current_call(await load_setup_facts(session, repo_id, root))
+        offered = await load_actions_view(session, repo_id, setup=facts)
+        assert offered["setup"]["offer"] == "finish_setup"
+        assert offered_steps(root) == offered["setup"]["open"]
+
+        # Every step done: zero left, recorded as completed.
+        done = replace(facts, sync_hook=True, background_records=0)
+        view = await load_actions_view(session, repo_id, setup=done)
+        assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
+        assert read_setup_state(root)["completed"] is True
+
+        # A row unlocked later appears, but the offer and the lines stay gone.
+        facts = with_current_call(await load_setup_facts(session, repo_id, root))
+        assert facts.completed is True
+        later = replace(facts, sync_hook=True, background_records=0, claude_code_calls=25)
+        view = await load_actions_view(session, repo_id, setup=later)
+    assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None
+    assert "always_load_suggested" in {a["rule"] for a in view["horizons"]["week"]["actions"]}
+    assert offered_steps(root) == 0
+    assert read_setup_state(root)["completed"] is True
+
+
+async def test_the_cli_probe_runs_once_and_a_set_provider_clears_the_step(
+    indexed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_overview and the Setup page load these facts per request: the agent
+    CLI is probed once per process, and the provider check stays live."""
+    from repowise.core.providers.llm import subscription
+
+    root, factory, repo_id = indexed
+    probes: list[str] = []
+    plan = subscription.CliAuth("Claude max plan: uses your plan quota", plan_quota=True)
+
+    def _auth(name: str):
+        probes.append(name)
+        return plan if name == "claude_cli" else None
+
+    monkeypatch.setattr(subscription, "agent_cli_auth", _auth)
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.resolve.credentialed_providers", lambda _repo: ()
+    )
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    for _ in range(2):
+        async with get_session(factory) as session:
+            facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        assert facts.free_route == (
+            "claude_cli",
+            "Claude Code",
+            "uses your Claude Code sign-in and plan quota",
+        )
+    assert probes == ["claude_cli"]
+
+    (root / ".repowise" / "config.yaml").write_text("provider: claude_cli\n", encoding="utf-8")
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert facts.free_route is None
+    assert probes == ["claude_cli"]
+
+
+def test_a_signed_in_agent_cli_is_a_model_for_the_docs_step(monkeypatch, tmp_path) -> None:
+    """No key, but Claude Code on a paid plan: the docs row names it, probed once per process."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.index_scope import FreeRoute
+    from repowise.core.persistence.crud.analysis import setup_facts
+    from repowise.core.providers.llm import subscription
+
+    calls: list[bool] = []
+
+    def route(_root, *, cached=False):
+        calls.append(cached)
+        return FreeRoute(provider="claude_cli", cli_name="Claude Code")
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda _r: {"content_provenance": "template"}
+    )
+    monkeypatch.setattr(subscription, "keyed_model_source", lambda _r: None)
+    monkeypatch.setattr(subscription, "detect_free_route", route)
+    assert setup_facts._model(tmp_path)["model_source"] == (
+        "claude_cli",
+        "Uses your Claude Code sign-in and plan quota",
+        "repowise generate --provider claude_cli",
+    )
+    assert calls == [True]
+    # A key wins, and the CLI is not probed.
+    monkeypatch.setattr(
+        subscription, "keyed_model_source", lambda _r: ("anthropic", "Uses your Anthropic key")
+    )
+    assert setup_facts._model(tmp_path)["model_source"][0] == "anthropic"
+    assert calls == [True]
+
+
+def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
+    from repowise.core.providers.llm import resolve, subscription
+
+    probes: list[str] = []
+    monkeypatch.setattr(subscription, "_route_cache", {})
+    monkeypatch.setattr(resolve, "credentialed_providers", lambda _p: [])
+    monkeypatch.setattr(
+        resolve, "resolve_llm", lambda _p, autodetect=False: type("S", (), {"provider": None})()
+    )
+    monkeypatch.setattr(subscription, "agent_cli_auth", lambda name: probes.append(name))
+    assert subscription.detect_free_route(None, cached=True) is None
+    first = len(probes)
+    assert first and subscription.detect_free_route(None, cached=True) is None
+    assert len(probes) == first
+    subscription.detect_free_route(None)
+    assert len(probes) == 2 * first

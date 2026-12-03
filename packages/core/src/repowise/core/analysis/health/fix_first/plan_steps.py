@@ -6,10 +6,8 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from repowise.core.analysis.health.refactoring.recipe import ELSEWHERE_NOTE, plan_anchors
 from repowise.core.analysis.health.rows import field, json_field
 from repowise.core.analysis.health.worth import LowPriority
-from repowise.core.ci.markdown import code as md_code
 
 from . import text
 from ._parts import _helper_code, _open, object_code, shared_object
@@ -113,25 +111,18 @@ def _move_method_text(sym: str, path: str, plan: Any, body: Mapping[str, Any]) -
 
 
 def _extract_text(sym: str, body: Mapping[str, Any], start: Any, end: Any) -> str:
-    """An Extract Method step: its span by the text it starts and ends with
-    when the plan anchored it (line numbers move with every edit), else by
-    its lines; a staged plan's step is its first stage."""
+    """An Extract Method step in words: its span by its lines, the helper it
+    becomes; a staged plan's step is its first stage. The plan's text anchors
+    stay on the plan (``recipe._extract_step``) for an agent's string-matching
+    edit: quoted here they put raw, indented source lines in a one-line step."""
     into = text.signature(
         body.get("suggested_name"),
         list(body.get("params") or []),
         list(body.get("returns") or []),
         is_async=bool(body.get("needs_async", False)),
     )
-    anchors = plan_anchors(body.get("anchors"))
-    # Worded like the plan's own step (``recipe._extract_step``).
-    if anchors is not None:
-        where = f"{sym} from {md_code(anchors['first'])} to {md_code(anchors['last'])}"
-    else:
-        where = f"lines {start}-{end} of {sym}" if start and end else f"part of {sym}"
-    line_text = _stage_one(f"Extract {where} into {into}", body)
-    if anchors is not None and anchors["unique_in"] == "function":
-        line_text = f"{line_text}. {ELSEWHERE_NOTE}"
-    return line_text
+    where = f"lines {start}-{end} of {sym}" if start and end else f"part of {sym}"
+    return _stage_one(f"Extract {where} into {into}", body)
 
 
 def _extract_ready(body: Mapping[str, Any]) -> bool:
@@ -247,6 +238,25 @@ def _concrete(step: Mapping[str, Any], plan: Any) -> bool:
 def _extraction_worth(plan: Any) -> tuple[int, int]:
     evidence = _evidence(plan)
     return int(evidence.get("ccn_removed") or 0), int(evidence.get("slice_nloc") or 0)
+
+
+#: A stored plan is a finding's first step only when it removes at least this
+#: share of the function's CCN, or ``MIN_STEP_DECISIONS``, whichever is smaller.
+MIN_STEP_SHARE = 0.10
+MIN_STEP_DECISIONS = 5
+
+
+def _meaningful_step(plan: Any, ccn: int) -> bool:
+    """Whether an Extract Method plan is worth naming as a finding's first step.
+
+    Lifting two decisions out of a CCN-90 function reads as a fix and leaves the
+    problem where it was, so the plan must remove a meaningful share of the
+    function's ``ccn`` (``MIN_STEP_SHARE`` / ``MIN_STEP_DECISIONS``; the floor
+    alone when no CCN is measured). A staged plan's ``ccn_removed`` is the whole
+    split, which its step names.
+    """
+    bar = min(MIN_STEP_SHARE * ccn, MIN_STEP_DECISIONS) if ccn else MIN_STEP_DECISIONS
+    return _extraction_worth(plan)[0] >= bar
 
 
 def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:

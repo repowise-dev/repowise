@@ -58,6 +58,8 @@ export interface OverviewModelCopy {
   docsLabel: string;
   docsUnit: string;
   docsSplit: (prose: number, withoutProse: number) => string;
+  /** No page has model prose: the split would be one empty bar. */
+  docsIndexOnly: string;
   docsModules: (modules: number) => string;
   docsProseBar: string;
   docsIndexBar: string;
@@ -70,10 +72,12 @@ export interface OverviewModelCopy {
   healthScored: string;
   healthHotspots: (hotspots: number, files: number) => string;
   ownershipEmpty: string;
-  ownershipSole: (files: number) => string;
+  /** After the sole-owned count: "of 7,747 files have a single author". */
+  ownershipSole: (files: number, total: number) => string;
   architectureModules: (modules: number, entryPoints: number) => string;
   decisionsEmpty: string;
-  decisionsRecorded: (accepted: number, candidates: number) => string;
+  /** After the in-force count: "in force, 160 to review". */
+  decisionsInForce: (toReview: number) => string;
   refactoringEmpty: string;
   refactoringOpen: (opportunities: number) => string;
   testsCoverage: string;
@@ -104,6 +108,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   docsUnit: "pages",
   docsSplit: (prose, withoutProse) =>
     `${formatNumber(prose)} with model-written prose, ${formatNumber(withoutProse)} built from the index`,
+  docsIndexOnly: "All built from the index; no page has model-written prose yet",
   docsModules: (modules) => `Across ${formatNumber(modules)} modules`,
   docsProseBar: "Pages with model-written prose",
   docsIndexBar: "Pages built from the index alone",
@@ -115,18 +120,18 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   cardTests: "Tests",
   healthScored: "files scored",
   healthHotspots: (hotspots, files) =>
-    `${plural(hotspots, "hotspot", "hotspots")} across ${formatNumber(files)} files`,
+    `of ${formatNumber(files)} files ${plural(hotspots, "is a hotspot", "are hotspots")}`,
   ownershipEmpty: "Who knows each file, and what depends on them",
-  ownershipSole: (files) => `sole-owned ${plural(files, "file", "files")}: one author, no second reader`,
+  ownershipSole: (files, total) =>
+    `of ${formatNumber(total)} files ${plural(files, "has", "have")} a single author`,
   architectureModules: (modules, entryPoints) =>
     `${plural(modules, "module", "modules")}, ${formatNumber(entryPoints)} entry points`,
   decisionsEmpty: "No decisions recorded yet",
-  decisionsRecorded: (accepted, candidates) =>
-    `recorded, of which ${formatNumber(accepted)} in force and ${formatNumber(candidates)} background`,
+  decisionsInForce: (toReview) => `in force, ${formatNumber(toReview)} to review`,
   refactoringEmpty: "No refactoring analysis yet",
   refactoringOpen: (opportunities) =>
     `open ${plural(opportunities, "opportunity", "opportunities")}, one per file`,
-  testsCoverage: "line coverage from the latest report",
+  testsCoverage: "of lines covered, from the latest report",
   testsUnknown: "Coverage and the tests that reach each file",
   testsNone: "No coverage report yet. Run your tests with coverage on, then add the report:",
   exploreLabels: {
@@ -172,10 +177,10 @@ export interface InventoryCopy {
 
 export const INVENTORY_COPY: InventoryCopy = {
   healthUnit: "open findings",
-  securityUnit: "in shipped source",
+  securityUnit: "findings in shipped source",
   securityElsewhere: (elsewhere) => `${formatNumber(elsewhere)} more in tests and docs`,
   refactoringUnit: "open opportunities",
-  decisionsUnit: "drifting from the code",
+  decisionsUnit: "to review",
   ownershipUnit: "sole-owned files",
   ownershipDetail: "One author, no second reader",
 };
@@ -211,6 +216,10 @@ export interface OverviewRoutes {
   /** The tests and coverage page, `${base}/tests` by default. `null` means the
    *  host has no such page, and the Tests card is not rendered. */
   tests?: string | null;
+  /** The repo report, linked from the snapshot. Absent, no link is shown. */
+  report?: string;
+  /** The security page, `${base}/security` by default. */
+  security?: string;
   /** The command the Tests card offers when no coverage report exists,
    *  {@link COVERAGE_ADD_COMMAND} by default. */
   coverageCommand?: string;
@@ -236,6 +245,8 @@ export function resolveOverviewRoutes(routes: OverviewRoutes) {
     settings: routes.settings,
     costs: routes.costs,
     tests: routes.tests === undefined ? `${base}/tests` : routes.tests,
+    report: routes.report,
+    security: routes.security ?? `${base}/security`,
     coverageCommand: routes.coverageCommand ?? COVERAGE_ADD_COMMAND,
   };
 }
@@ -312,7 +323,7 @@ export function buildReads(
     // "without") rather than the tempting shorthand "deterministic": a page can
     // lack prose because its provider call failed, and calling that
     // deterministic reports an outage as a design choice.
-    const hasSplit = prosePages != null;
+    const hasSplit = prosePages != null && prosePages > 0;
     const withoutProse = hasSplit ? Math.max(0, docPages - prosePages) : 0;
     reads.push({
       key: "docs",
@@ -320,7 +331,11 @@ export function buildReads(
       value: formatNumber(docPages),
       unit: c.docsUnit,
       href: `${r.base}/docs`,
-      why: hasSplit ? c.docsSplit(prosePages, withoutProse) : c.docsModules(stats.module_count),
+      why: hasSplit
+        ? c.docsSplit(prosePages, withoutProse)
+        : prosePages === 0
+          ? c.docsIndexOnly
+          : c.docsModules(stats.module_count),
       ...(hasSplit
         ? {
             bar: [
@@ -446,7 +461,12 @@ export function buildExploreCards(
   const { stats, explore } = summary;
   return [
     { key: "code-health", label: c.cardHealth, href: `${base}/code-health`, ...healthFigure(stats, c) },
-    { key: "contributors", label: c.cardOwnership, href: `${base}/owners`, ...ownershipFigure(explore, c) },
+    {
+      key: "contributors",
+      label: c.cardOwnership,
+      href: `${base}/owners`,
+      ...ownershipFigure(explore, stats.file_count, c),
+    },
     {
       key: "architecture",
       label: c.cardArchitecture,
@@ -471,12 +491,12 @@ function healthFigure(stats: OverviewSummaryResponse["stats"], c: OverviewModelC
   };
 }
 
-function ownershipFigure(explore: Explore, c: OverviewModelCopy): CardFigure {
+function ownershipFigure(explore: Explore, files: number, c: OverviewModelCopy): CardFigure {
   const sole = explore?.ownership?.sole_owned_files;
   if (sole == null) return { caption: c.ownershipEmpty };
   return {
     value: formatNumber(sole),
-    caption: c.ownershipSole(sole),
+    caption: c.ownershipSole(sole, files),
   };
 }
 
@@ -484,8 +504,8 @@ function decisionsFigure(explore: Explore, c: OverviewModelCopy): CardFigure {
   const d = explore?.decisions;
   if (!d || d.total === 0) return { caption: c.decisionsEmpty };
   return {
-    value: formatNumber(d.total),
-    caption: c.decisionsRecorded(d.accepted, d.candidates),
+    value: formatNumber(d.accepted),
+    caption: c.decisionsInForce(d.needs_review),
   };
 }
 

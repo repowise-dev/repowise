@@ -18,15 +18,17 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.file_reachability import BARREL_FILENAMES
-from repowise.core.analysis.execution_graph import ExecutionGraphIndex, file_of_symbol
+from repowise.core.analysis.execution_graph import ExecutionGraphIndex
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.index_cache import IndexStampCache, index_stamp
 from repowise.core.persistence.models import GraphNode, HealthFileMetric, Repository
 from repowise.core.persistence.read_snapshots import read_snapshot, refresh_snapshot, snapshot_key
+from repowise.core.test_paths import is_test_support_module
 
 from .forward import CallGraphView, files_reached_by_tests
 from .hubs import call_hub_files
-from .maps import LEGACY_CONFTEST_HINT, ImportGraph, Need, Walk
+from .maps import LEGACY_CONFTEST_HINT, NEVER_RUN_SUFFIXES, ImportGraph, Need, Walk
 from .mocks import MASKABLE_SUFFIXES, replaced_files
 from .model import (
     DEFAULT_CALL_DEPTH,
@@ -119,14 +121,14 @@ async def call_graph_from_db(session: AsyncSession, repo_id: str) -> CallGraphVi
 
 
 async def load_test_files(session: AsyncSession, repo_id: str) -> set[str]:
-    """Paths of every file node ingestion classified as a test."""
+    """Paths of every file node ingestion classified as a test, test-tree support modules aside."""
     res = await session.execute(
         select(GraphNode.node_id).where(
             GraphNode.repository_id == repo_id,
             GraphNode.is_test == True,  # noqa: E712
         )
     )
-    return {row[0] for row in res.all()}
+    return {row[0] for row in res.all() if not is_test_support_module(row[0])}
 
 
 # Answers kept in process per (database, repository, index stamp), so one
@@ -333,10 +335,20 @@ async def reach_states_from_db(
 
 
 async def stored_origins(
-    session: AsyncSession, repo_id: str, paths: list[str]
+    session: AsyncSession, repo_id: str, paths: list[str] | None
 ) -> dict[str, str | None]:
-    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent."""
+    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent.
+
+    ``None`` reads every scored file in one read.
+    """
     out: dict[str, str | None] = {}
+    if paths is None:
+        res = await session.execute(
+            select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+                HealthFileMetric.repository_id == repo_id
+            )
+        )
+        return dict(res.tuples().all())
     paths = list(dict.fromkeys(paths))
     for start in range(0, len(paths), _IN_BATCH):
         res = await session.execute(
@@ -616,7 +628,7 @@ async def imported_names_by_test(
         return {}
     out: dict[str, dict[str, frozenset[str]]] = {}
     barrels: dict[str, dict[str, frozenset[str]]] = {}
-    for source, target, names in await _imported_names(session, repo_id, targets):
+    for source, target, names in await imported_names(session, repo_id, targets):
         if source in test_files:
             _add_names(out, target, source, names)
         elif PurePosixPath(source).name in BARREL_FILENAMES:
@@ -634,7 +646,7 @@ async def _add_barrel_imports(
     out: dict[str, dict[str, frozenset[str]]],
 ) -> None:
     """Credit each test importing a barrel with the names the barrel passes on from each file."""
-    for source, barrel, names in await _imported_names(session, repo_id, sorted(barrels)):
+    for source, barrel, names in await imported_names(session, repo_id, sorted(barrels)):
         if source not in test_files:
             continue
         for target, exported in barrels[barrel].items():
@@ -651,7 +663,7 @@ def _add_names(
     by_test[test] = by_test.get(test, frozenset()) | names
 
 
-async def _imported_names(
+async def imported_names(
     session: AsyncSession, repo_id: str, targets: list[str]
 ) -> list[tuple[str, str, frozenset[str]]]:
     """``(importer, imported file, names)`` for every import edge into *targets*."""
@@ -691,6 +703,7 @@ async def load_import_graph(session: AsyncSession, repo_id: str) -> ImportGraph:
         text(
             "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
             f"WHERE repository_id = :repo_id AND edge_type IN ({ets}){_LEGACY_CONFTEST_FILTER}"
+            f"{_runs_filter(params)}"
         ),
         params,
     )
@@ -698,6 +711,23 @@ async def load_import_graph(session: AsyncSession, repo_id: str) -> ImportGraph:
     for source, target in rows:
         importers.setdefault(target, []).append(source)
     # Sorted, so a bounded walk does not depend on the order rows come back in.
+    return ImportGraph({t: tuple(sorted(s)) for t, s in importers.items()})
+
+
+async def load_time_importers(session: AsyncSession, repo_id: str) -> ImportGraph:
+    """The import edges that run when a module loads, reversed: type-only and deferred
+    (function-body) imports left out, as cycle detection leaves them out."""
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+            "WHERE repository_id = :repo_id AND edge_type = 'imports' "
+            "AND type_only = :no AND deferred = :no"
+        ),
+        {"repo_id": repo_id, "no": False},
+    )
+    importers: dict[str, list[str]] = {}
+    for source, target in rows:
+        importers.setdefault(target, []).append(source)
     return ImportGraph({t: tuple(sorted(s)) for t, s in importers.items()})
 
 
@@ -711,6 +741,35 @@ async def cached_import_graphs(
         return _cache.get(key)
     graph = await load_import_graph(session, repo_id)
     return _cache.remember(key, (graph, graph.with_package_inits()))
+
+
+async def cached_call_importers(session: AsyncSession, repo_id: str) -> ImportGraph:
+    """Every execution edge between two files, reversed as :class:`ImportGraph` holds
+    them, read once per index state.
+
+    A call can reach a file its caller does not import (a dispatch to an
+    override, a framework binding), so a walk over files that must miss no
+    route reads these beside the imports. Name-guessed calls stay in: they
+    only add reach.
+    """
+    key = await _cache.key(session, repo_id, "call_importers")
+    if key in _cache:
+        return _cache.get(key)
+    params: dict[str, Any] = {"repo_id": repo_id}
+    ets = _in_clause("e", sorted(EXECUTION_EDGE_TYPES), params)
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+            f"WHERE repository_id = :repo_id AND edge_type IN ({ets})"
+        ),
+        params,
+    )
+    importers: dict[str, set[str]] = {}
+    for source, target in rows:
+        caller, callee = file_of_symbol(source), file_of_symbol(target)
+        if caller != callee:
+            importers.setdefault(callee, set()).add(caller)
+    return _cache.remember(key, ImportGraph({t: tuple(sorted(s)) for t, s in importers.items()}))
 
 
 async def direct_dependents(
@@ -741,6 +800,13 @@ _LEGACY_CONFTEST_FILTER = (
     " AND NOT (edge_type = 'dynamic_uses' "
     f"AND COALESCE(hint_source, '') = '{LEGACY_CONFTEST_HINT}')"
 )
+
+
+def _runs_filter(params: dict[str, Any]) -> str:
+    """SQL leaving out the edges :func:`~.maps.never_runs` leaves out; binds into *params*."""
+    params["never_runs"] = True
+    sources = " OR ".join(f"source_node_id LIKE '%{s}'" for s in NEVER_RUN_SUFFIXES)
+    return f" AND NOT (type_only = :never_runs AND ({sources}))"
 
 
 #: Edges a test file writes itself: imports and references, not the wiring a
@@ -798,7 +864,7 @@ async def _edges_from(
             text(
                 "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
                 "WHERE repository_id = :repo_id "
-                f"AND source_node_id IN ({src}) AND edge_type IN ({ets})"
+                f"AND source_node_id IN ({src}) AND edge_type IN ({ets}){_runs_filter(params)}"
             ),
             params,
         )
@@ -828,6 +894,7 @@ async def _edges_into(
         # to survive the filter, and a bare NOT IN would drop it.
         bad = _in_clause("o", sorted(excluded_origins), shared)
         origin_filter = f" AND (resolution_origin IS NULL OR resolution_origin NOT IN ({bad}))"
+    origin_filter += _runs_filter(shared)
     out: list[tuple[str, str]] = []
     # Each target is in one batch only, so a pair is distinct across batches too.
     targets = list(dict.fromkeys(targets))

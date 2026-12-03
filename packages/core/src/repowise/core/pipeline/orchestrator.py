@@ -234,7 +234,7 @@ async def run_pipeline(
         A configured embedder instance for vector embeddings. Falls back to
         ``MockEmbedder`` when None.
     vector_store:
-        A pre-constructed vector store (e.g. ``LanceDBVectorStore``). Falls
+        A pre-constructed vector store (e.g. ``NumpyVectorStore``). Falls
         back to ``InMemoryVectorStore`` when None and *generate_docs* is True.
     concurrency:
         Maximum concurrent LLM calls during generation.

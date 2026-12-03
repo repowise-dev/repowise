@@ -15,7 +15,10 @@ from repowise.core.analysis.next_call import ActionCommand
 
 #: Bumped when a rule's output changes meaning or shape; stored views built
 #: under another version are rebuilt.
-ACTIONS_MODEL_VERSION = 2
+#:
+#: 4 (0.63): a hard-coded secret matched by keyword is a plan-tier check
+#: before any rotation; a provider key format is the act-now rotation.
+ACTIONS_MODEL_VERSION = 4
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3
@@ -30,8 +33,27 @@ ActionRule = Literal[
     "knowledge_loss",
     "broken_doc_refs",
     "dead_code_batch",
+    # The ``improve_signal`` tier, in setup ladder order: every row there has
+    # the same priority, so this order is the order ``repowise next``, Do next,
+    # the Setup page and the agent's setup pass list them in (index and agent
+    # come first, as ``setup.onboarding_step``). Sync, docs with a model,
+    # coverage (a found report ahead of "add a report"), runtime evidence,
+    # settings, then the rest. Live setup steps (``rules.setup``) and the
+    # stored signal rules interleave by rung.
+    "sync_hook_missing",
+    "docs_model_ready",
+    "provider_missing",
+    "coverage_found",
     "coverage_missing",
     "coverage_stale",
+    "evidence_found",
+    "runtime_missing",
+    "runtime_stale",
+    "settings_suggested",
+    "always_load_suggested",
+    "distill_suggested",
+    "decisions_unchecked",
+    "sources_unsynced",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
 
@@ -65,6 +87,7 @@ ActionSurface = Literal[
     "decisions",
     "commits",
     "coverage",
+    "setup",
 ]
 ACTION_SURFACES: tuple[str, ...] = get_args(ActionSurface)
 
@@ -107,9 +130,7 @@ def effective_value(value: int | None, severity: str) -> int:
     return value if value is not None else SEVERITY_VALUE.get(severity, 1)
 
 
-def shared_priority(
-    value: int | None, severity: str, confidence: str, effort: str
-) -> float:
+def shared_priority(value: int | None, severity: str, confidence: str, effort: str) -> float:
     """The number Do next orders a tier on: the queue's ``value x confidence /
     effort`` (``queue.order.priority``)."""
     # Imported here: the queue chain is heavy, and the overview reads this

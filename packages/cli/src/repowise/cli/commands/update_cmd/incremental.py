@@ -8,7 +8,6 @@ routing core log output through the CLI ``console``.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import console, run_async
@@ -21,26 +20,41 @@ def _build_update_vector_store(
     degraded: list[str] | None = None,
     *,
     required: bool = False,
+    summaries: bool = False,
 ) -> Any | None:
     """Build the shared page/decision vector store for the update path.
 
     Phase-2 follow-up + Phase-3 requirement: ``repowise update`` historically
     upserted decisions *without* a vector store, so semantic dedup, decision
     search visibility, and supersession detection were all off on incremental
-    runs. We mirror ``init``'s store construction (LanceDB at
-    ``.repowise/lancedb`` so previously-embedded decisions are matchable; a
-    missing or broken lancedb fails on first use, not here).
-    Returns ``None`` on any failure — the decision upsert still works without
+    runs. We mirror ``init``'s store construction (``.repowise/vectors``, so
+    previously-embedded decisions are matchable; an unreadable store fails on
+    first use, not here).
+    Returns ``None`` on any failure; the decision upsert still works without
     it. A failure is recorded in *degraded* (when given) so the run's degraded
     panel says why semantic dedup is off instead of silently skipping it
     (issue #1370).
+
+    *summaries*: page generation reads earlier summaries from this store, so a
+    keyless embedder still gets one (see ``build_vector_store``).
     """
     try:
         from repowise.cli.providers import build_embedder, build_vector_store, resolve_embedder
+        from repowise.cli.providers.vector_store import _mock_would_clobber, store_holds_vectors
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+        from repowise.core.providers.embedding import is_semantic_embedder
 
         embedder = build_embedder(resolve_embedder(cfg.get("embedder"), repo_path=repo_path), repo_path)
-        store = build_vector_store(repo_path, embedder)
-        if required and store is None and (Path(repo_path) / ".repowise" / "lancedb").exists():
+        store = build_vector_store(repo_path, embedder, summaries=summaries)
+        # A keyless run gets no store by design, and a keyless-width store it
+        # leaves alone needs no refresh; a refused write into a real one does.
+        store_dir = vectors_dir(repo_path)
+        if (
+            required
+            and store is None
+            and store_holds_vectors(store_dir)
+            and (is_semantic_embedder(embedder) or _mock_would_clobber(store_dir, embedder))
+        ):
             raise RuntimeError(
                 "the configured embedder cannot safely refresh the existing vector index"
             )
@@ -228,6 +242,7 @@ def _run_partial_analysis(
     repo_function_mod_p80: int | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
+    base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -259,6 +274,7 @@ def _run_partial_analysis(
         log=console.print,
         timings=timings,
         dead_code=dead_code,
+        base_ref=base_ref,
     )
 
 

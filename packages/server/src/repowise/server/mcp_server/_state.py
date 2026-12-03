@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -37,12 +40,13 @@ _store_error: Any = None
 _vector_store_ready: asyncio.Event | None = None
 
 # Set to an asyncio.Event by _lifespan; signals that the deferred `import
-# lancedb` has finished (successfully or not). Tool dispatch waits on this
-# before running any handler body, because that import runs on a worker thread
-# and holds import locks: a handler that lazily imports while it is in flight
-# deadlocks the event loop, and no asyncio timeout can recover a loop that is
-# itself blocked. ``None`` when no background import was started.
-_lancedb_ready: asyncio.Event | None = None
+# lancedb` the one-time LanceDB store conversion needs has finished (or was
+# not needed). Tool dispatch waits on this before running any handler body,
+# because that import runs on a worker thread and holds import locks: a
+# handler that lazily imports while it is in flight deadlocks the event loop,
+# and no asyncio timeout can recover a loop that is itself blocked. ``None``
+# when no background import was started.
+_converter_import_ready: asyncio.Event | None = None
 
 # Workspace mode — set by _lifespan when a workspace is detected.
 _registry: Any = None          # RepoRegistry | None
@@ -85,6 +89,59 @@ _release_check: Any = None
 _release_announced: str | None = None
 # Whether a search reply already said its rows are keyword matches only.
 _keyless_search_noted = False
+
+
+# The repo context one request is served from, set by a caller that embeds the
+# tools (see :func:`serving`). Unset on the stdio and HTTP servers, which serve
+# the globals above. A ContextVar, so concurrent requests on one loop never see
+# each other's repo.
+_request_context: ContextVar[Any] = ContextVar("repowise_mcp_request_context", default=None)
+# Whether a call in this request may send the anonymous ``mcp_tool_call``
+# event. Cleared by ``serving(ctx, telemetry=False)`` for a host that embeds
+# the tools and counts usage itself; the local savings ledger is unaffected.
+_request_telemetry: ContextVar[bool] = ContextVar("repowise_mcp_request_telemetry", default=True)
+
+
+def request_context() -> Any:
+    """The ``RepoContext`` this request is served from, or ``None`` for the globals."""
+    return _request_context.get()
+
+
+@contextmanager
+def serving(ctx: Any, *, telemetry: bool | None = None) -> Iterator[Any]:
+    """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
+
+    ``telemetry=False`` stops those calls sending the anonymous usage event;
+    ``None`` keeps whatever an enclosing ``serving`` block set.
+    """
+    token = _request_context.set(ctx)
+    telemetry_token = _request_telemetry.set(
+        _request_telemetry.get() if telemetry is None else telemetry
+    )
+    try:
+        yield ctx
+    finally:
+        _request_telemetry.reset(telemetry_token)
+        _request_context.reset(token)
+
+
+def telemetry_allowed() -> bool:
+    """Whether this request may send usage telemetry; ``False`` only inside ``serving(..., telemetry=False)``."""
+    return _request_telemetry.get()
+
+
+def served_path() -> str | None:
+    """The served checkout's path: the request context's, else :data:`_repo_path`."""
+    ctx = _request_context.get()
+    if ctx is None:
+        return _repo_path
+    return str(ctx.path) if ctx.path is not None else None
+
+
+def git_available() -> bool:
+    """Whether this request may read git history; ``False`` only when its context says so."""
+    ctx = _request_context.get()
+    return ctx is None or bool(ctx.git)
 
 
 def init_tool_state(

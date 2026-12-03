@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from rich.markup import escape
 from rich.table import Table
 
 from repowise.cli.helpers import console
@@ -21,7 +22,9 @@ def render_checks(ctx: CheckContext, checks: list[DoctorCheck], all_ok: bool) ->
     table.add_column("Detail")
     pct, color = ctx.coord_drift_pct, ctx.coord_drift_color
     for c in checks:
-        detail = c.detail
+        # Details are plain text (the JSON carries them as is): brackets such as
+        # an install line's `repowise[local-embed]` must print, not parse as markup.
+        detail = escape(c.detail)
         if c.name == "Coordinator drift":
             detail = detail.replace(f"Drift={pct}", f"Drift=[{color}]{pct}[/{color}]")
         table.add_row(c.name, _status_markup(c.level), detail)
@@ -34,10 +37,10 @@ def render_checks(ctx: CheckContext, checks: list[DoctorCheck], all_ok: bool) ->
 
     warnings = sum(c.level == "warn" for c in checks)
     if all_ok and warnings:
-        console.print(
-            f"[bold green]All checks passed[/bold green], "
-            f"[{WARN}]{warnings} warning(s) worth a look.[/{WARN}]"
-        )
+        # A warning is not a pass: it names what to look at, so the summary
+        # leads with the count and only says nothing failed.
+        noun = "warning" if warnings == 1 else "warnings"
+        console.print(f"[{WARN}]{warnings} {noun} worth a look[/{WARN}], nothing failed.")
     elif all_ok:
         console.print("[bold green]All checks passed![/bold green]")
     else:

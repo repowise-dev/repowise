@@ -7,7 +7,7 @@ import re
 
 from ..models import CallSite, Symbol
 from ..return_types import declared_return_type
-from ..symbol_identity import outer_scope, symbol_id_path
+from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
 from ..type_names import bare_type_name, strip_type_arguments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
 
@@ -106,13 +106,13 @@ class JavaTypeVisibility:
         Twins share the id past the file path; the caller's own platform's
         ``actual`` outranks the ``expect`` (see ``_most_visible``).
         """
-        path = symbol_id_path(expect_id)
+        path = file_of_symbol(expect_id)
         scoped = expect_id[len(path) :]
         name = self._symbols_by_id[expect_id].name
         twins = (
-            (symbol_id_path(sym_id), sym_id)
+            (file_of_symbol(sym_id), sym_id)
             for sym_id in self._global_symbols.get(name, ())
-            if sym_id[len(symbol_id_path(sym_id)) :] == scoped
+            if sym_id[len(file_of_symbol(sym_id)) :] == scoped
             and self._platform_twin(expect_id, sym_id)
         )
         return self._most_visible(file_path, twins)
@@ -126,19 +126,34 @@ class JavaTypeVisibility:
         if "actual" not in symbol.modifiers and (owner is None or "actual" not in owner.modifiers):
             return False
         index = self._get_jvm_index()
-        expect_path = symbol_id_path(expect_id)
-        return index is not None and symbol_id_path(sym_id) in index.same_package_files(expect_path)
+        expect_path = file_of_symbol(expect_id)
+        return index is not None and file_of_symbol(sym_id) in index.same_package_files(expect_path)
 
-    def _visible_java_type(self, file_path: str, bare: str, type_file: str) -> bool:
+    def _visible_java_type(
+        self, file_path: str, bare: str, type_file: str, *, wildcard: bool = True
+    ) -> bool:
         """Whether Java lets *file_path* write *bare* for the type in *type_file*.
 
-        Its own file, its package, or a single-type import of that file. A
-        wildcard import is not enough: the name may be another package's.
+        Its own file, its package, a single-type import of that file, or, with *wildcard*,
+        a wildcard import of the package of *type_file*. A type of the file, of its package
+        or of a single-type import shadows a type of the same name that a wildcard import
+        brings in, so a caller that asks for each of several declarations of a name
+        (``_visible_top_level_type``) asks with *wildcard* false first and with it true only
+        when none is seen. A caller that asks for a name the repository declares once
+        (``_inherited_typed_target``) asks with the wildcard at once.
+        A wildcard import of another package is not enough: the name may be its.
         """
         if type_file == file_path or self._import_names.get(file_path, {}).get(bare) == type_file:
             return True
         index = self._get_jvm_index()
-        return index is not None and type_file in index.same_package_files(file_path)
+        if index is None:
+            return False
+        if type_file in index.same_package_files(file_path):
+            return True
+        parsed, package = self._parsed_files.get(file_path), index.package_for_file(type_file)
+        if not wildcard or parsed is None or not package:
+            return False
+        return any(imp.module_path == f"{package}.*" for imp in parsed.imports)
 
     def _read_java_type(self, file_path: str, scope_id: str, spelled: str) -> str:
         """*spelled* as Java reads it in *scope_id*: a member type's id, else its bare name.
@@ -172,7 +187,7 @@ class JavaTypeVisibility:
         """The top-level type *name* of the Java package *package* that *from_file* may use."""
         index = self._get_jvm_index()
         files = index.files_for_fqn(f"{package}.{name}") if index is not None else ()
-        type_id = f"{files[0]}::{name}" if len(files) == 1 else ""
+        type_id = make_symbol_id(files[0], name) if len(files) == 1 else ""
         return type_id if self._accessible_type(type_id, from_file) else None
 
     def _enclosing_member_type(self, file_path: str, scope_id: str, name: str) -> str | None:
@@ -242,7 +257,7 @@ class JavaTypeVisibility:
         symbol = self._symbols_by_id.get(type_id)
         if symbol is None or symbol.kind not in _TYPE_KINDS:
             return False
-        type_file = symbol_id_path(type_id)
+        type_file = file_of_symbol(type_id)
         if symbol.visibility == "private":
             return type_file == from_file
         if symbol.visibility == "internal":
@@ -250,18 +265,30 @@ class JavaTypeVisibility:
         return True
 
     def _visible_top_level_type(self, file_path: str, name: str) -> str | None:
-        """The one top-level type *name* that *file_path* sees, by import, file or package."""
+        """The one top-level type *name* that *file_path* sees, by import, file or package.
+
+        A type of the file, of its package or of a single-type import shadows a type of
+        the same name that a wildcard import brings in, so the wildcard is asked last.
+        """
         found = self._class_named(file_path, name)
         if found is not None:
             return found[1]
         if name in self._externally_bound_names(file_path):
             return None
-        ids = {
-            identity[0]
+        top_level = [
+            path
             for path, identity, _ in self._declared_types_named(name)
-            if identity[0] == f"{path}::{name}" and self._visible_java_type(file_path, name, path)
-        }
-        return next(iter(ids)) if len(ids) == 1 else None
+            if identity[0] == make_symbol_id(path, name)
+        ]
+        for wildcard in (False, True):
+            ids = {
+                make_symbol_id(path, name)
+                for path in top_level
+                if self._visible_java_type(file_path, name, path, wildcard=wildcard)
+            }
+            if ids:
+                return next(iter(ids)) if len(ids) == 1 else None
+        return None
 
     def _java_member_target(
         self, file_path: str, call: CallSite, caller_id: str, type_id: str
@@ -272,7 +299,7 @@ class JavaTypeVisibility:
         )
         if sym_id is None:
             return None
-        type_file = symbol_id_path(type_id)
+        type_file = file_of_symbol(type_id)
         if type_file == file_path:
             return sym_id, "same_file"
         if posixpath.dirname(type_file) == posixpath.dirname(file_path):
@@ -322,7 +349,7 @@ class JavaTypeVisibility:
         if symbol is None or not symbol.parent_name:
             return False
         returned = declared_return_type(symbol.signature or "") or ""
-        path = symbol_id_path(callee_id)
+        path = file_of_symbol(callee_id)
         owner = self._symbols_by_id.get(self._only_type_in(path, symbol.parent_name) or "")
         if owner is None or not returned.isidentifier():
             return False

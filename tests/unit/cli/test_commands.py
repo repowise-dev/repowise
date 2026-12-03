@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -157,6 +158,7 @@ class TestErrorCases:
         the test below covers.
         """
         self._clear_provider_env_impl(monkeypatch)
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "No model configured" in result.output
@@ -183,6 +185,7 @@ class TestErrorCases:
         """
         self._clear_provider_env_impl(monkeypatch)
         monkeypatch.setenv("REPOWISE_PROVIDER", "")
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "Unknown provider" not in result.output
@@ -435,10 +438,10 @@ class TestBuildRepoGraph:
 
         real_parse = ASTParser.parse_file
 
-        def _maybe_raise(self, fi, source):
+        def _maybe_raise(self, fi, source, *facts):
             if fi.path.endswith("bad.py"):
                 raise ValueError("boom")
-            return real_parse(self, fi, source)
+            return real_parse(self, fi, source, *facts)
 
         monkeypatch.setattr(ASTParser, "parse_file", _maybe_raise)
         # The patch above cannot reach a spawned parse worker, so run the
@@ -479,7 +482,7 @@ class TestBuildRepoGraph:
         (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
 
         monkeypatch.setattr(
-            "repowise.core.generation.editor_files.tech_stack.detect_tech_stack",
+            "repowise.core.ingestion.tech_stack.detect_tech_stack",
             lambda _p: [],
         )
 
@@ -502,8 +505,10 @@ def test_required_vector_refresh_rejects_incompatible_existing_store(
 ):
     import repowise.cli.providers as providers
     from repowise.cli.commands.update_cmd.incremental import _build_update_vector_store
+    from repowise.core.persistence.vector_store import NumpyVectorStore
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
     monkeypatch.setattr(providers, "build_embedder", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(providers, "resolve_embedder", lambda *_args, **_kwargs: "mock")
     monkeypatch.setattr(providers, "build_vector_store", lambda *_args, **_kwargs: None)
@@ -513,3 +518,24 @@ def test_required_vector_refresh_rejects_incompatible_existing_store(
         _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
 
     assert degraded and "cannot safely refresh" in degraded[0]
+
+
+def test_delete_empties_the_repositorys_vector_stores(tmp_path):
+    """Every vector left after the repository's rows are gone is an orphan."""
+    from repowise.cli.commands.delete_cmd import _remove_vector_stores
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
+    asyncio.run(store.list_page_ids())  # a reader loaded it: it holds no file open
+    (tmp_path / ".repowise" / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"")
+
+    asyncio.run(_remove_vector_stores(str(tmp_path)))
+
+    # Emptied under the writer lock, with a manifest left so the removed
+    # LanceDB store can never be converted back.
+    assert asyncio.run(store.list_page_ids()) == set()
+    assert (tmp_path / ".repowise" / "vectors" / "manifest.json").is_file()
+    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert (tmp_path / ".repowise" / "wiki.db").exists()

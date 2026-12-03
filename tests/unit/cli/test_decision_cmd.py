@@ -45,12 +45,14 @@ def _seed_wiki_db(repo_root: Path, decisions: list[dict]) -> None:
                         context=spec.get("context", "forced by Z"),
                         status=spec.get("status", "active"),
                         source=spec.get("source", "cli"),
+                        kind=spec.get("kind"),
                         confidence=spec.get("confidence", 0.9),
                         staleness_score=spec.get("staleness", 0.0),
                         affected_files_json=json.dumps(
                             spec.get("affected_files", ["src/app.py"])
                         ),
                         evidence_file=spec["id"],
+                        evidence_commits_json=json.dumps(spec.get("evidence_commits", [])),
                     )
                 )
             await session.commit()
@@ -877,7 +879,7 @@ def test_decision_add_stays_silent_when_the_repo_has_no_real_embedder(tmp_path, 
     asyncio.run(decision_cmd._embed_decision(tmp_path, "abc123", "t", "d", None))
 
     assert built == [], "no store should be built without a real embedder"
-    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert not (tmp_path / ".repowise" / "vectors").exists()
 
 
 # -- index routing: worktrees and unindexed checkouts --------------------------

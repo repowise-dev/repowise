@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import is_named_block_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .body_facts import BodyTally, step
 from .languages import LanguageNodeMap
 from .models import ConditionComplexity
@@ -106,7 +106,16 @@ _FLAT_BRANCH_KINDS = frozenset(
         "while_modifier",
         "until_modifier",
         "rescue_modifier",
+        # Perl's statement modifiers (``return if $x`` / ``$i++ while $c``).
+        "postfix_conditional_expression",
+        "postfix_for_expression",
+        "postfix_loop_expression",
     }
+)
+
+# Perl's ``if`` / ``unless`` node names say "conditional" but are not ternaries.
+_CONDITIONAL_STATEMENT_KINDS = frozenset(
+    {"conditional_statement", "postfix_conditional_expression"}
 )
 
 
@@ -129,6 +138,9 @@ def _is_elif_continuation(node: Node) -> bool:
       sibling that immediately follows the parent ``if``'s else token
       (spelled ``else`` in those grammars, ``kElse`` in Pascal's).
     """
+    if node.type == "elseif":
+        # Tcl's named ``elseif`` arm; PHP's ``elseif`` is an unnamed keyword token.
+        return node.is_named
     if node.type not in _ELSE_IF_NODE_KINDS:
         return False
     if node.type in ("elif_clause", "elif_expression", "elsif", "else_if_clause"):
@@ -248,7 +260,11 @@ def _count_boolean_ops_in_condition(
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if cur is not node and (cur.type in lmap.function_kinds or cur.type in lmap.lambda_kinds):
+        if cur is not node and (
+            cur.type in lmap.function_kinds
+            or cur.type in lmap.lambda_kinds
+            or is_extra_function_unit(cur, lmap)
+        ):
             # Lambdas / arrow functions used as condition values (sort keys,
             # predicates) are a separate scope; their boolean operators are not
             # part of the enclosing branch's own decision logic.
@@ -271,6 +287,8 @@ def _enclosing_construct(node: Node, lmap: LanguageNodeMap) -> str:
     if node.type in lmap.catch_kinds:
         return "catch"
     if node.type in lmap.branch_kinds:
+        if node.type in _CONDITIONAL_STATEMENT_KINDS:
+            return "if"
         if "ternary" in node.type or "conditional" in node.type:
             return "ternary"
         return "if"
@@ -350,7 +368,7 @@ def _case_head(node: Node, lmap: LanguageNodeMap) -> list[Node] | None:
     return None
 
 
-_BLOCK_KINDS = frozenset({"block", "compound_statement", "statement_block"})
+_BLOCK_KINDS = frozenset({"block", "compound_statement", "statement_block", "braced_word"})
 
 
 def _non_body_children(node: Node, lmap: LanguageNodeMap) -> list[Node]:
@@ -380,6 +398,8 @@ def _collect_case_children(node: Node, lmap: LanguageNodeMap) -> list[Node]:
     turn holds the ``match_arm`` nodes. Other languages may place cases
     directly under the switch node.  This helper handles both layouts.
     """
+    if lmap.case_children is not None:
+        return lmap.case_children(node)
     cases: list[Node] = []
     for child in node.children:
         if child.type in lmap.case_kinds:
@@ -458,12 +478,15 @@ def _split_arms(node: Node, lmap: LanguageNodeMap) -> _Arms:
     Python's ``match_statement`` always keeps one point per case: ``match`` /
     ``case`` is pattern matching, the same decision as ``if`` / ``elif`` (a
     3-arm ``match`` would score 2 against the equivalent ``if`` / ``elif``'s 4).
+    Tcl's ``switch`` (glob / regexp / exact patterns) is pattern matching in
+    the same sense.
     """
     complex_types = lmap.branch_kinds | lmap.loop_kinds | lmap.switch_kinds
     cases = [arm for arm in _collect_case_children(node, lmap) if not _is_default_arm(arm)]
     defaults = {arm.id for arm in _collect_case_children(node, lmap)} - {c.id for c in cases}
     tangled = {c.id for c in cases if _subtree_contains_complex(c, complex_types)}
-    if node.type == "match_statement" or (tangled and not _has_subject(node)):
+    pattern_matching = node.type == "match_statement" or _effective_kind(node, lmap) == "tcl_switch"
+    if pattern_matching or (tangled and not _has_subject(node)):
         tangled = {c.id for c in cases}
     simple = {c.id for c in cases} - tangled
     return _Arms(defaults | simple, tangled, bool(simple))
@@ -519,13 +542,16 @@ def _is_decision_body(body_node: Node, lmap: LanguageNodeMap) -> bool:
 def _stops_at_unit(node: Node, lmap: LanguageNodeMap, tally: BodyTally | None, scope: int) -> bool:
     """Whether the CCN walk stops at *node*, a unit measured on its own.
 
-    A nested function, or a named block-bodied lambda, whose subtree the
-    facts *tally* still reads the way the walk would have.
+    A nested function, or a named lambda, whose subtree the facts *tally*
+    still reads the way the walk would have.
     """
     node_type = node.type
-    if node_type in lmap.function_kinds:
+    if (
+        node_type in lmap.function_kinds
+        and not (lmap.local_value is not None and lmap.local_value(node))
+    ) or is_extra_function_unit(node, lmap):
         return True
-    if node_type not in lmap.lambda_kinds or not is_named_block_lambda(node, lmap):
+    if node_type not in lmap.lambda_kinds or not is_named_lambda(node, lmap):
         return False
     if tally is not None:
         _tally_only(node, tally, lmap, scope)
@@ -535,7 +561,7 @@ def _stops_at_unit(node: Node, lmap: LanguageNodeMap, tally: BodyTally | None, s
 def _tally_only(node: Node, tally: BodyTally, lmap: LanguageNodeMap, scope: int) -> None:
     """Count *node*'s subtree into *tally* the way the CCN walk's visits would.
 
-    A named block-bodied lambda is a unit of its own for the complexity
+    A named lambda is a unit of its own for the complexity
     metrics, but the facts of the function holding it still read it as the
     lambda it is (a scope of its own that shares the receiver), so they come
     out the same as when the walk descended it.
@@ -553,6 +579,15 @@ def _tally_only(node: Node, tally: BodyTally, lmap: LanguageNodeMap, scope: int)
         stack.extend((child, cur_scope) for child in reversed(cur.children))
 
 
+def _effective_kind(node: Node, lmap: LanguageNodeMap) -> str:
+    """*node*'s type, or the control-flow kind a generic command stands for."""
+    if lmap.command_kind is not None and node.is_named:
+        kind = lmap.command_kind(node)
+        if kind is not None:
+            return kind
+    return node.type
+
+
 def _walk_function_body(
     body_node: Node,
     lmap: LanguageNodeMap,
@@ -563,8 +598,8 @@ def _walk_function_body(
     complex_conditions).
 
     Starts CCN at 1 (the entry path). Nested function bodies, and the
-    bodies of block-bodied arrow functions bound to a name
-    (:func:`.ast_utils.is_named_block_lambda`), are skipped — they will
+    bodies of JS/TS arrow functions bound to a name
+    (:func:`.ast_utils.is_named_lambda`), are skipped — they will
     (or already did) produce their own ``FunctionComplexity``.
 
     ``bumps`` counts how many *direct* children of the function body
@@ -608,7 +643,7 @@ def _walk_function_body(
         # Don't descend into nested function bodies — they're walked
         # separately at the top level. Lambdas / arrow functions DO
         # contribute to the enclosing function's complexity, unless one is
-        # bound to a name with a block body: that is a unit of its own too.
+        # bound to a name: that is a unit of its own too.
         node_type = node.type
         if _stops_at_unit(node, lmap, tally, scope):
             return
@@ -622,6 +657,7 @@ def _walk_function_body(
 
         is_flat_match_arm = node.id in flat_arm_ids
         is_switch_arm = node.id in switch_arm_ids
+        kind = _effective_kind(node, lmap)
 
         # ``node.is_named`` guards grammars (Ruby) whose keyword tokens share
         # the node-type name of their parent node (an ``if`` node contains an
@@ -632,10 +668,10 @@ def _walk_function_body(
             # Flat match arms: no CCN increment, no nesting increment.
             conditions.extend(_compound_condition(node, lmap))
         elif node.is_named and (
-            node.type in lmap.branch_kinds
-            or node.type in lmap.loop_kinds
-            or node.type in lmap.case_kinds
-            or node.type in lmap.catch_kinds
+            kind in lmap.branch_kinds
+            or kind in lmap.loop_kinds
+            or kind in lmap.case_kinds
+            or kind in lmap.catch_kinds
         ):
             ccn_increment = 1
             # An ``else if`` / ``elif`` chain arm, a ternary chain arm or
@@ -652,7 +688,9 @@ def _walk_function_body(
                 nesting_increment = 1
             # Side-channel: does not affect ccn/cognitive (boolean operators
             # are still tallied independently by the regular recursion below).
-            conditions.extend(_compound_condition(node, lmap))
+            # A command-named construct has no condition field to read.
+            if kind == node.type:
+                conditions.extend(_compound_condition(node, lmap))
         elif node.id in bare_handler_ids:
             # A bare ``on T { }`` handler branches and nests like a catch clause.
             ccn_increment = nesting_increment = 1
@@ -661,7 +699,7 @@ def _walk_function_body(
             # its own body, and the guarded and finally bodies stay at the
             # try's depth (Sonar's cognitive complexity spec).
             bare_handler_ids.update(_bare_on_handlers(node))
-        elif node.is_named and node.type in lmap.switch_kinds:
+        elif node.is_named and kind in lmap.switch_kinds:
             arms = _split_arms(node, lmap)
             flat_arm_ids.update(arms.flat)
             switch_arm_ids.update(arms.counted)

@@ -34,6 +34,7 @@ from .ast_utils import (
     _find_name,
     _node_text,
     function_start_line,
+    is_extra_function_unit,
     is_function_node,
 )
 from .languages import LanguageNodeMap
@@ -728,7 +729,7 @@ class _PerfWalk:
         )
         # Node kinds a loop, scope or call handler can apply to: one set test per node.
         self.loop_probe = self.loop_kinds | (self.call_kinds if self.do_block_loop else frozenset())
-        self.scope_probe = self.scope_kinds | self.async_fn_kinds
+        self.scope_probe = self.scope_kinds | self.async_fn_kinds | lmap.extra_unit_kinds
         self.call_probe = self.call_kinds | (
             self.bare_call_wrapper_kinds if self.do_bare_stmt_call else frozenset()
         )
@@ -892,20 +893,25 @@ class _PerfWalk:
         place. An inline-invoked closure (an IIFE) is reset too: a recall ceiling.
         """
         dialect = self.dialect
-        entering_fn = t in self.scope_kinds
+        extra_unit = is_extra_function_unit(node, self.lmap)
+        entering_fn = t in self.scope_kinds or extra_unit
         is_async_fn = t in self.async_fn_kinds or (entering_fn and dialect.is_async_fn(node))
         next_async = True if is_async_fn else (False if entering_fn else cur.in_async)
         body_scope = entering_fn and (
             (self.do_block_loop and _is_block_loop_body_scope(node, dialect, self.call_kinds))
             or (self.do_in_place and dialect.runs_in_place(node))
         )
-        func, start = self._scope_owner(node, t, cur)
+        func, start = self._scope_owner(node, t, cur, extra_unit=extra_unit)
         if body_scope or not entering_fn:
             return cur._replace(in_async=next_async, func=func, start=start)
         return _Frame(0, next_async, func, start, 0, cur.outer_iter, 0)
 
-    def _scope_owner(self, node: Node, t: str, cur: _Frame) -> tuple[str | None, int]:
+    def _scope_owner(
+        self, node: Node, t: str, cur: _Frame, *, extra_unit: bool = False
+    ) -> tuple[str | None, int]:
         """``(func, start)`` the hits under *node* key to; a top-level lambda's span is recorded."""
+        if extra_unit:
+            return _find_function_entry_name(node, self.lmap) or cur.func, function_start_line(node)
         if t in self.fn_kinds and is_function_node(node, self.lmap):
             return _perf_func_name(node) or cur.func, function_start_line(node)
         if t in self.lambda_kinds and cur.func is None:

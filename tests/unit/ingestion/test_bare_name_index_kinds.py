@@ -129,8 +129,8 @@ class TestFieldsAreNotCallable:
 class TestThePredicateStaysNarrow:
     """Kinds that look non-callable but are not. Regression guards."""
 
-    def test_only_property_is_denied(self) -> None:
-        assert frozenset({"property"}) == _NON_CALLABLE_KINDS
+    def test_only_property_and_module_are_denied(self) -> None:
+        assert frozenset({"property", "module"}) == _NON_CALLABLE_KINDS
 
     def test_a_rust_tuple_enum_variant_stays_callable(self, tmp_path: Path) -> None:
         """``enum_variant`` maps to ``variable``; ``Shape::Circle(1.0)`` is a call."""

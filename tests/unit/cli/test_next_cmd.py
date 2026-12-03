@@ -56,6 +56,8 @@ def _horizon(actions: list[dict[str, Any]], total: int | None = None) -> dict[st
 
 def _view(week: list[dict], quarter: list[dict], **extra: Any) -> dict[str, Any]:
     horizons = {"week": _horizon(week), "quarter": _horizon(quarter)}
+    # An agent has called the index unless a test says otherwise: past the connect step.
+    extra["setup"] = {"agent_calls": 1, **extra.get("setup", {})}
     return {
         "status": "available",
         "anchor": "2026-09-28T12:00:00",
@@ -71,6 +73,9 @@ def _view(week: list[dict], quarter: list[dict], **extra: Any) -> dict[str, Any]
 
 @pytest.fixture
 def canned(monkeypatch: pytest.MonkeyPatch):
+    # No agent is wired unless a test says so; the probe reads every agent's config.
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
+
     def install(view: dict[str, Any] | None) -> None:
         monkeypatch.setattr(next_cmd, "load_view", lambda root: view)
 
@@ -111,9 +116,14 @@ def test_groups_by_tier_under_the_status_sentence(canned, tmp_path: Path) -> Non
 
     out = _run(str(tmp_path)).output
 
-    assert out.startswith("2 things worth doing in the week to Sep 28, the last indexed commit")
+    # The setup row leads by name, then the sentence and the work by tier.
+    assert out.startswith("Finish setup first\n  - Add a test coverage report\n")
+    assert out.count("Add a test coverage report") == 1
+    assert "Improve what Repowise" not in out
+    sentence = "2 things worth doing in the week to Sep 28, the last indexed commit"
+    assert out.index("Add a test coverage report") < out.index(sentence)
     assert "1 of them now" in out
-    assert out.index("Now") < out.index("Worth planning") < out.index("Improve what Repowise")
+    assert out.index(sentence) < out.index("Now") < out.index("Worth planning")
     # Backticks are markup, not text.
     assert "Rotate the key in src/settings.py" in out
     assert "`" not in out
@@ -136,7 +146,8 @@ def test_falls_back_to_the_quarter_when_the_week_holds_no_work(canned, tmp_path:
 
     # Asking for the week by name keeps it, and the sentence points at the quarter.
     out = _run(str(tmp_path), "--horizon", "week").output
-    assert out.startswith("Nothing needs you in the week to Sep 28")
+    assert out.startswith("Finish setup first")
+    assert "\nNothing needs you in the week to Sep 28" in out
     assert "1 thing is worth planning this quarter." in out
     assert "Delete 9 unused symbols" not in out
 
@@ -154,13 +165,37 @@ def test_all_widens_the_preview(canned, tmp_path: Path) -> None:
     assert "Showing" not in out
 
 
+def test_the_footer_counts_the_setup_row_that_leads(canned, tmp_path: Path) -> None:
+    """The header counts the leading setup row, so the footer counts it too."""
+    rows = [_action(0, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(1, 8)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first")
+    assert "Task number 5" in out and "Task number 6" not in out
+    assert "Showing 6 of 8. --all shows up to 20." in out
+
+
 def test_json_dumps_the_raw_view(canned, tmp_path: Path) -> None:
     view = _view([_action(1, "act_now", "Fix `a`")], [], unavailable={"performance": "x"})
     canned(view)
 
     for flag in (("--json",), ("--format", "json")):
         result = _run(str(tmp_path), *flag)
-        assert json.loads(result.stdout) == view
+        assert json.loads(result.stdout) == {**view, "onboarding": None}
+
+
+def test_json_carries_the_onboarding_step_text_leads_with(canned, tmp_path: Path) -> None:
+    """An agent reading --format json sees the same first step a person does."""
+    canned(_view([_action(1, "act_now", "Fix `a`")], [], setup={"agent_calls": 0}))
+    step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
+    assert step == {
+        "stage": "connect_agent",
+        "title": "Connect your coding agent",
+        "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "command": "repowise agents add",
+    }
 
 
 def test_names_stores_the_index_predates(canned, tmp_path: Path) -> None:
@@ -186,7 +221,7 @@ def test_status_carries_a_next_block_and_json_counts() -> None:
     )
 
     lines = status_cmd._next_actions_lines(view)
-    assert lines[0].endswith("1 thing is worth planning this quarter.")
+    assert lines[0].endswith("1 thing is worth planning this quarter. 1 setup step to finish.")
     assert "src/big.py" in lines[1]
     assert status_cmd._next_actions_lines(None) == []
 
@@ -321,3 +356,153 @@ def test_a_local_store_with_multiple_repositories_requires_an_exact_path(tmp_pat
             assert opened is None
 
     asyncio.run(check())
+
+
+# -- setup steps -------------------------------------------------------------------
+
+
+def test_prompt_setup_prints_the_finish_setup_prompt(tmp_path: Path) -> None:
+    from repowise.core.agent_prompts import render_finish_setup
+
+    result = _run(str(tmp_path), "--prompt", "setup")
+    assert result.exit_code == 0
+    assert result.output == render_finish_setup() + "\n"
+
+
+def test_the_list_points_at_the_one_prompt_while_steps_are_shown(canned, tmp_path: Path) -> None:
+    step = _action(1, "improve_signal", "Keep the index in sync on commit")
+    canned(_view([step], [step], setup={"open": 1, "offer": None, "dismissed": False}))
+    assert "repowise next --prompt setup" in _run(str(tmp_path)).output
+
+    canned(_view([step], [step], setup={"open": 1, "offer": None, "dismissed": True}))
+    assert "--prompt setup" not in _run(str(tmp_path)).output
+
+    work = _action(2, "act_now", "Rotate the key")
+    canned(_view([work], [work]))
+    assert "--prompt setup" not in _run(str(tmp_path)).output
+
+
+def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_path: Path) -> None:
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+
+    view = json.loads(_run(str(repo_path), "--format", "json").stdout)
+    week = view["horizons"]["week"]["actions"]
+    sync = next(a for a in week if a["rule"] == "sync_hook_missing")
+    assert sync["tier"] == "improve_signal" and sync["command"] == "repowise hook install"
+    setup = view["setup"]
+    assert setup["open"] == view["horizons"]["week"]["by_tier"]["improve_signal"]
+    # No agent has called this index yet, so the pass is not offered.
+    assert setup["offer"] is None and setup["dismissed"] is False
+    stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))
+    assert stored["open"] == setup["open"] and stored["offer"] is None
+
+    result = _run(str(repo_path), "--dismiss", "setup")
+    assert result.exit_code == 0 and "stop offering" in result.output
+    view = json.loads(_run(str(repo_path), "--format", "json").stdout)
+    assert view["setup"]["dismissed"] is True
+    # The steps stay; only the offer goes.
+    assert any(a["rule"] == "sync_hook_missing" for a in view["horizons"]["week"]["actions"])
+    stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))
+    assert stored["dismissed"] is True
+
+
+def test_dismiss_without_an_index_says_so(tmp_path: Path) -> None:
+    result = _run(str(tmp_path), "--dismiss", "setup")
+    assert result.exit_code == 0 and "No readable index" in result.output
+
+
+def test_status_offers_the_agent_pass_once(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    offered = _view([], [], setup={"open": 4, "offer": "finish_setup", "dismissed": False})
+
+    line = status_cmd._setup_tail(tmp_path, offered)
+    assert line is not None
+    assert "4 setup steps left" in line and "repowise next --prompt setup" in line
+    assert status_cmd._setup_tail(tmp_path, offered) is None
+
+    fresh = tmp_path / "fresh"
+    (fresh / ".repowise").mkdir(parents=True)
+    quiet = _view([], [], setup={"open": 4, "offer": None, "dismissed": True})
+    assert status_cmd._setup_tail(fresh, quiet) is None
+    assert status_cmd._setup_tail(fresh, None) is None
+
+
+@pytest.mark.parametrize(
+    ("calls", "scope", "title", "command"),
+    [
+        (0, None, "Connect your coding agent", "$ repowise agents add"),
+        (
+            2,
+            {"content_provenance": "template"},
+            "Write the docs with a model",
+            "$ repowise generate --dry-run",
+        ),
+        (2, {"content_provenance": "none"}, "Build the documentation", "$ repowise update --full"),
+    ],
+    ids=["no-agent-call", "built-from-code", "index-only"],
+)
+def test_the_onboarding_step_leads_by_name(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls, scope, title, command
+) -> None:
+    import repowise.core.index_scope as index_scope
+
+    monkeypatch.setattr(index_scope, "load_index_scope", lambda root: scope)
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work, setup={"agent_calls": calls}))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith(f"Finish setup first\n  - {title}\n")
+    assert out.index(command) < out.index("1 thing worth doing")
+
+
+def test_the_docs_step_that_leads_is_not_listed_again(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pricing the docs leads; the docs row it stands for is not listed a second time."""
+    import repowise.core.index_scope as index_scope
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    docs = _action(
+        0,
+        "improve_signal",
+        "Write the docs with a model",
+        rule="docs_model_ready",
+        command="repowise generate --provider claude_cli",
+    )
+    rows = [docs, _action(1, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(2, 9)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first\n  - Write the docs with a model\n")
+    assert out.count("Write the docs with a model") == 1
+    assert "$ repowise generate --dry-run" in out
+    assert "--provider claude_cli" not in out
+    # The header counts the docs row, so the footer counts the step that stands for it.
+    assert "Showing 6 of 9. --all shows up to 20." in out
+
+
+def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work))
+    assert _run(str(tmp_path)).output.startswith("1 thing worth doing")
+
+
+def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Right after init wired an agent, next says what the init panel says: ask it."""
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ("Claude Code", "VS Code"))
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work, setup={"agent_calls": 0}))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first\n  - Ask your agent about this repo\n")
+    assert "Connected: Claude Code, VS Code." in out
+    assert "repowise agents add" not in out
+    step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
+    assert step["title"] == "Ask your agent about this repo" and step["command"] is None

@@ -29,6 +29,9 @@ class Population:
     excluded_paths: set[str]
     reported_scope: str
     scope_paths: set[str] | None
+    # Indexed files the ``scope`` left out, so a target among them says that
+    # instead of ``not_indexed``.
+    out_of_scope_paths: set[str]
     reported_counts: str
     unscored_files: int
     unscored_paths: set[str]
@@ -91,9 +94,12 @@ async def load_population(
     # the exclude config, so every block agrees on the file set.
     reported_scope = parse_scope(req.scope)
     scope_paths: set[str] | None = None
+    out_of_scope_paths: set[str] = set()
     if reported_scope == "production":
+        in_config = {m.file_path for m in all_metrics}
         all_metrics = rows_in_scope(reported_scope, all_metrics)
         scope_paths = {m.file_path for m in all_metrics}
+        out_of_scope_paths = in_config - scope_paths
 
     # Before ``counts``, so a file nobody measured is reported as that rather
     # than as a code-shape reading with no recorded split.
@@ -124,6 +130,7 @@ async def load_population(
         excluded_paths=excluded_paths,
         reported_scope=reported_scope,
         scope_paths=scope_paths,
+        out_of_scope_paths=out_of_scope_paths,
         reported_counts=reported_counts,
         unscored_files=unscored_files,
         unscored_paths=unscored_paths,

@@ -8,7 +8,7 @@ from pathlib import Path as _DoctorPath
 from repowise.cli.helpers import db_configured, read_state, run_async
 
 from .._types import DoctorCheck, _check
-from .context import CheckContext, open_store
+from .context import CheckContext, open_store, sqlite_page_counts
 from .settings import settings_rows
 
 
@@ -81,6 +81,8 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
             warn=True,
             fix="repowise hook install",
         )
+    if state.startswith("not installed ("):
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     # "not a git repository" is already the git row's fail; "unreadable" is not.
     return _check(name, True, state, check_id=check_id, warn=state == "unreadable")
 
@@ -109,9 +111,7 @@ def _attribution_notes_check(repo_path: _DoctorPath) -> DoctorCheck | None:
             name, True, "no origin remote, so notes stay on this machine", check_id=check_id
         )
     push = (
-        "push refspec set"
-        if status["push"]
-        else f"share them with 'git push origin {NOTES_REF}'"
+        "push refspec set" if status["push"] else f"share them with 'git push origin {NOTES_REF}'"
     )
     commands = []
     if not status["fetch"]:
@@ -199,6 +199,99 @@ def _database_rows(ctx: CheckContext) -> list[DoctorCheck]:
     except Exception as e:
         return [_check("Database", False, str(e), check_id="database")]
     return [_check("Database", True, f"{ctx.page_count} pages", check_id="database")]
+
+
+#: Share of wiki.db's pages that may sit free before doctor suggests a VACUUM.
+WIKI_DB_FREE_SHARE = 0.25
+
+
+def _wiki_db_free_row(ctx: CheckContext) -> DoctorCheck | None:
+    """A VACUUM suggestion when over a quarter of wiki.db is free pages.
+
+    Deletes (pruned page versions, a re-index) leave pages SQLite reuses before
+    it grows the file, so the file never shrinks by itself. Doctor never runs
+    the VACUUM: it rewrites the whole file, needs that much free disk again,
+    and blocks every other writer, open MCP sessions included, until it ends.
+    ``None`` below the threshold, or when the index lives in another database.
+    """
+    db_path = ctx.repowise_dir / "wiki.db"
+    if db_configured() or not db_path.is_file():
+        return None
+    import sqlite3
+
+    try:
+        page_size, pages, free = sqlite_page_counts(db_path)
+    except (sqlite3.Error, OSError):
+        return None
+    if not pages or free / pages <= WIKI_DB_FREE_SHARE:
+        return None
+    # A percent-encoded URI carries any path through both shells' quoting
+    # (no quote or ``$`` survives encoding); ``mode=rw`` never creates a file.
+    uri = f"{db_path.resolve().as_uri()}?mode=rw"
+    fix = f"python -c \"import sqlite3; sqlite3.connect('{uri}', uri=True).execute('VACUUM')\""
+    mb = 1024 * 1024
+    # The table prints only the detail, so the command is in it as well.
+    detail = (
+        f"{free * page_size / mb:.0f} MB of {pages * page_size / mb:.0f} MB is free space "
+        f"({free / pages:.0%}). To give it back, close every repowise process (MCP "
+        "sessions, serve, an update), have free disk the size of the file, and run: "
+        f"{fix}"
+    )
+    return _check(
+        "wiki.db free space",
+        True,
+        detail,
+        check_id="wiki-db-free-space",
+        warn=True,
+        fix=fix,
+        data={"free_bytes": free * page_size, "file_bytes": pages * page_size},
+    )
+
+
+def _vector_store_readable(store_dir: _DoctorPath) -> bool:
+    """Whether every segment the manifest names loads."""
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    try:
+        NumpyVectorStore(store_dir, MockEmbedder(), convert_legacy=False)._refresh()
+    except Exception:
+        return False
+    return True
+
+
+def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
+    """The LanceDB store an earlier version wrote, once its vectors were converted.
+
+    Conversion leaves it in place, so a downgrade still finds it. Nothing
+    reads it again, so doctor offers to delete it, and deletes it only under
+    ``--repair``. ``None`` while it is still the only copy.
+    """
+    from repowise.core.persistence.database import LANCEDB_DIRNAME, VECTORS_DIRNAME
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
+
+    legacy = ctx.repowise_dir / LANCEDB_DIRNAME
+    if not legacy.is_dir():
+        return None
+    manifest = read_vector_manifest(ctx.repowise_dir / VECTORS_DIRNAME)
+    if not manifest or not manifest.get("converted_from"):
+        return None
+    if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
+        # The converted copy is damaged: the old store may be the only good one.
+        return None
+    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    ctx.legacy_vector_dir = legacy
+    return _check(
+        "Old vector store",
+        True,
+        f".repowise/{LANCEDB_DIRNAME} ({size / (1024 * 1024):.0f} MB) was converted to "
+        f".repowise/{VECTORS_DIRNAME} and is no longer read; `repowise doctor --repair` "
+        "deletes it",
+        check_id="legacy-vector-store",
+        warn=True,
+        fix="repowise doctor --repair",
+        data={"path": str(legacy), "bytes": size},
+    )
 
 
 def _state_row(ctx: CheckContext) -> DoctorCheck:
@@ -312,6 +405,61 @@ def _store_format_row(repo_path: _DoctorPath) -> DoctorCheck:
         return _check(name, True, f"Could not check: {e}", check_id=check_id, warn=True)
 
 
+def _oversize_source_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
+    """One row naming the source files ingestion drops on size (#5415).
+
+    A file excluded at ingestion leaves no index row, so no other check here can
+    see it: the repo reported healthy while its largest classes were absent from
+    every search and every answer. The verdict comes from ``size_verdict``, the
+    same rule that dropped them, so this row cannot drift from the exclusion.
+
+    A warning rather than a failure: dropping a 12 MB generated file is correct,
+    and the point is that the user is told which files it happened to.
+    """
+    import subprocess
+
+    from repowise.core.ingestion.traverser import size_verdict
+
+    try:
+        listed = subprocess.run(
+            # Untracked, unignored files too: ingestion walks them as well.
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=repo_path,
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    skipped: list[tuple[str, int]] = []
+    for rel in filter(None, listed.split("\0")):
+        abs_path = repo_path / rel
+        try:
+            size = abs_path.stat().st_size
+        except OSError:
+            continue
+        verdict = size_verdict(abs_path, size)
+        if verdict is not None and verdict.is_source:
+            skipped.append((rel, size))
+
+    if not skipped:
+        return []
+    skipped.sort(key=lambda item: -item[1])
+    shown = ", ".join(f"{rel} ({size // 1024:,} KB)" for rel, size in skipped[:5])
+    more = "" if len(skipped) <= 5 else f", and {len(skipped) - 5} more"
+    return [
+        _check(
+            "Oversize sources",
+            True,
+            f"{len(skipped)} source file(s) exceed the ingestion size ceiling, so "
+            f"they have no symbols and no pages: {shown}{more}. Split them or raise "
+            "the ceiling.",
+            check_id="oversize-sources",
+            warn=True,
+        )
+    ]
+
+
 def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
     """One row per runtime-downloaded grammar the repo needs, read from the cache only."""
     import subprocess
@@ -380,6 +528,13 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
     checks.extend(_hook_rows(ctx.repo_path))
     checks.extend(settings_rows(ctx))
     checks.extend(_database_rows(ctx))
+    if ctx.db_ok:
+        free_space = _wiki_db_free_row(ctx)
+        if free_space is not None:
+            checks.append(free_space)
+    legacy_vectors = _legacy_vector_store_row(ctx)
+    if legacy_vectors is not None:
+        checks.append(legacy_vectors)
     checks.append(_state_row(ctx))
     if ctx.state_ok:
         freshness = _index_freshness_row(ctx.repo_path, ctx.state)
@@ -390,4 +545,5 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
     if stuck is not None:
         checks.append(stuck)
     checks.extend(_runtime_grammar_rows(ctx.repo_path))
+    checks.extend(_oversize_source_rows(ctx.repo_path))
     return checks

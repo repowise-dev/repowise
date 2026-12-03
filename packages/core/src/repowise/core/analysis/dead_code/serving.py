@@ -25,6 +25,7 @@ from repowise.core.analysis.finding_registry import (
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import path_origin
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -57,7 +58,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
 
 SUMMARY_SCOPE = (
     "total_findings, by_kind, deletable_lines and safe_to_delete_count cover every "
-    "open finding; filtered_findings and tiers cover what the filters kept "
+    "open finding in production code; filtered_findings and tiers cover what the filters kept "
     f"(min_confidence defaults to {RISK_CAP_CONFIDENCE})"
 )
 
@@ -225,9 +226,11 @@ def build_summary(
     filters: FindingFilters,
     withheld: dict[str, dict],
     gated: dict[str, dict] | None = None,
+    outside_production: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The summary block: *counts* from :func:`summary_counts`, plus what the
-    filters kept and what the registry held back."""
+    filters kept, what the registry held back and, by origin, the findings
+    outside production code (:func:`split_production`)."""
     summary: dict[str, Any] = {
         "total_findings": counts["total_findings"],
         "filtered_findings": filtered_count,
@@ -244,6 +247,8 @@ def build_summary(
         summary["withheld_types"] = withheld
     if gated:
         summary["gated"] = {**gated, "opt_in": {"include_unverified": True}}
+    if outside_production:
+        summary["outside_production"] = outside_production
     return summary
 
 
@@ -260,6 +265,51 @@ def is_safe(f: Any) -> bool:
         field(f, "file_path"),
         field(f, "safe_to_delete"),
         field(f, "kind"),
+    )
+
+
+PRODUCTION_ORIGIN = "production"
+
+
+def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
+    """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
+    path = field(f, "file_path")
+    return origins.get(path) or path_origin(path)
+
+
+def split_production(
+    findings: list, origins: Mapping[str, str | None]
+) -> tuple[list, dict[str, int]]:
+    """``(findings in production code, {other origin: count})``.
+
+    Dead code is cleanup work on the product. A docs example a docs build pulls
+    in by path, a sample or a test app reads as unused because nothing in the
+    product imports it, which is what it is for: litestar's ``docs/examples/``
+    made 172 of its 183 findings. Every list and count (``get_dead_code``,
+    ``repowise dead-code``, the reports and the web) reads this one split, and
+    says how many it set aside by origin.
+    """
+    kept: list = []
+    other: dict[str, int] = {}
+    for f in findings:
+        origin = finding_origin(f, origins)
+        if origin == PRODUCTION_ORIGIN:
+            kept.append(f)
+        else:
+            other[origin] = other.get(origin, 0) + 1
+    return kept, other
+
+
+def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
+    """The unreachable files a headline counts: production code only, as
+    :func:`split_production` reads it. *origins* is each file's stored
+    ``code_origin``; a file without one falls back on its path.
+    """
+    return sum(
+        1
+        for f in findings
+        if field(f, "kind") == "unreachable_file"
+        and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
 
 
@@ -294,13 +344,33 @@ def last_meaningful_change(gm: Any) -> str | None:
     return commits[0].get("date") if commits else None
 
 
+#: Row fields a list leaves out and a lookup by ``id`` serves. A list row keeps
+#: what triage needs (where, what, how sure, how big, whose, how stale): the
+#: repository is the call's (a workspace row carries ``repo``), ``file_path``
+#: and ``symbol_name`` locate it, and ``last_commit_at`` is the staleness.
+DETAIL_FIELDS = (
+    "repository",
+    "symbol_kind",
+    "start_line",
+    "end_line",
+    "commit_count_90d",
+    "age_days",
+    "last_meaningful_change",
+)
+
+
 def serialize_finding(
     f: Any,
     git_meta_map: dict | None = None,
     *,
     repository: str = "default",
+    detail: bool = False,
 ) -> dict:
-    """Serialize one stored finding to the shape every surface emits."""
+    """Serialize one stored finding to the shape every surface emits.
+
+    A list row leaves out :data:`DETAIL_FIELDS`; ``detail`` keeps them, for the
+    one finding a lookup by id serves.
+    """
     last_commit_at = field(f, "last_commit_at")
     result = {
         "id": dead_code_finding_id(f, repository),
@@ -332,6 +402,10 @@ def serialize_finding(
     note = field(f, "cross_repo_note")
     if note:
         result["cross_repo_note"] = note
+    if not detail:
+        for name in DETAIL_FIELDS:
+            result.pop(name, None)
+        return result
     if git_meta_map:
         meaningful = last_meaningful_change(git_meta_map.get(result["file_path"]))
         if meaningful:
@@ -399,9 +473,10 @@ def _rollup(findings: list, key: str, key_of: Callable[[Any], str]) -> list[dict
 
 
 def _directory_key(f: Any) -> str:
-    # The first two path segments, or just the first for a shallow path.
-    parts = field(f, "file_path").split("/")
-    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+    # The first two directories, or the one a shallow file sits in; a file at
+    # the repository root groups under ".", never under its own name.
+    parts = field(f, "file_path").split("/")[:-1]
+    return "/".join(parts[:2]) if parts else "."
 
 
 def rollup_by_directory(findings: list) -> list[dict]:
