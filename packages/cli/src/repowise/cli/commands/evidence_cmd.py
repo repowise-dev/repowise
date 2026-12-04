@@ -312,6 +312,12 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
+    if any(payload["skipped"].get(r) for r in _UNCOMMITTED_REASONS):
+        notices.print(
+            "[yellow]Some frames ran in uncommitted edits and were left out. To measure those "
+            "functions, commit, run `repowise update`, then add this profile again with "
+            "--commit at the new HEAD.[/yellow]"
+        )
     if payload["stored"]:
         _report_stored(
             notices,
@@ -458,14 +464,6 @@ def _report_stored(
         if counts:
             reasons = ", ".join(f"{reason} {count}" for reason, count in counts.items())
             notices.print(f"[yellow]{label}, by reason: {escape(reasons)}.[/yellow]")
-    uncommitted = sum(summary["skipped"].get(r, 0) for r in _UNCOMMITTED_REASONS)
-    if uncommitted:
-        notices.print(
-            f"[yellow]{uncommitted:,} skipped for uncommitted edits: their functions are not "
-            "the indexed ones, so they cannot rank in this run. To measure them, commit, run "
-            "`repowise update`, then add this profile again with --commit at the new "
-            "HEAD.[/yellow]"
-        )
     if truncated:
         notices.print(f"[yellow]{truncated} entries left out at the per-run cap.[/yellow]")
     if summary["tests_failed"]:

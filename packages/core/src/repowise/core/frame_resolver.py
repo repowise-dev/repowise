@@ -130,9 +130,11 @@ class WorkingTreeFile:
 
     A profile of uncommitted code carries the lines on disk, so its frames are
     checked against *symbols* (the on-disk parse) and join only to a function
-    whose body is the indexed one: *unchanged* maps such a function's id to
-    its indexed symbol. An edited function, one the index lacks, and the
-    file's module body never join.
+    whose source reads as it does at the commit measured: *unchanged* maps
+    such a function's id to its indexed symbol. An edited function, one the
+    index lacks, and the file's module body never join; nor does a JavaScript
+    frame, which joins by position alone, so a function moved onto the
+    profiled position would pass.
     """
 
     symbols: Sequence[IndexedSymbol]
@@ -355,7 +357,9 @@ def _resolve(
     indexed = paths.indexed(rel)
     if indexed is not None:
         rel = indexed
-    on_disk = working_tree.get(rel) if paths.is_dirty(rel) else None
+    on_disk = (
+        working_tree.get(rel) if paths.is_dirty(rel) and frame.language != "javascript" else None
+    )
     if on_disk is None and paths.is_dirty(rel):
         return "dirty"
     origin = (origins or {}).get(rel) or path_origin(rel)

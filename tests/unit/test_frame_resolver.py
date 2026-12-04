@@ -172,6 +172,15 @@ def test_a_frame_the_on_disk_parse_does_not_agree_with_never_joins() -> None:
     assert "edited" not in res.skipped
 
 
+def test_a_javascript_frame_in_a_dirty_file_never_joins_by_position_on_disk() -> None:
+    # Position is JavaScript's only signal: a function moved onto it would pass.
+    on_disk = WorkingTreeFile(symbols=[JS_SEND], unchanged={JS_SEND.symbol_id: JS_SEND})
+    frame = ProfileFrame(f"{ROOT}/lib/response.js", 5, "javascript", function="send", column=14)
+    res = _resolve(frame, dirty_paths={"lib/response.js"},
+                   working_tree={"lib/response.js": on_disk})
+    assert res.skipped == {"dirty": 1}
+
+
 def test_the_module_body_of_a_dirty_file_stays_skipped() -> None:
     res = _resolve(_py(1, "<module>"), dirty_paths={"pkg/app.py"},
                    working_tree={"pkg/app.py": ON_DISK})

@@ -716,11 +716,12 @@ is counted there as `unplaced`.
   line for Go, the start line and column for JavaScript, the name in any case
   for Object Pascal, the demangled name and class for C and C++.
 - **Uncommitted edits.** When `--commit` is HEAD and a file differs from it,
-  the file is parsed as it is on disk and a frame joins only a function whose
-  body is still the indexed one (the body digest the index stores), wherever
-  its lines moved. A frame in an edited or new function counts as `edited`,
-  the file's module body and a file that cannot be parsed as `dirty`; the
-  command says to commit, run `repowise update` and add the profile again.
+  the file is parsed as it is on disk and at HEAD, and a frame joins only a
+  function whose source reads the same in both, wherever its lines moved. A
+  frame in an edited, new or twice-declared function counts as `edited`; the
+  file's module body, a JavaScript frame (joined by position alone) and a file
+  that cannot be parsed count as `dirty`. The command says to commit, run
+  `repowise update` and add the profile again.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
   `unsupported_language`, `bad_line`, `dirty`, `edited`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
