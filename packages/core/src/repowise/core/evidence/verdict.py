@@ -79,7 +79,11 @@ class Verdict:
     symbol: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in (("kind", self.kind), ("reason", self.reason), ("symbol", self.symbol)) if v}
+        return {
+            k: v
+            for k, v in (("kind", self.kind), ("reason", self.reason), ("symbol", self.symbol))
+            if v
+        }
 
 
 @dataclass(frozen=True)
@@ -107,22 +111,26 @@ def run_verdicts(rows: Iterable[RunRow]) -> dict[str, Verdict]:
                 caller.symbol_id,
             )
     # Up the chain one row at a time: each pass settles at least one caller or stops.
-    changed = True
-    while changed:
-        changed = False
-        for row in rows:
-            helper = _waiting_helper(row, rows, verdicts)
-            if helper is not None:
-                found = row.found
-                share = found.share if isinstance(found, Silence) else None
-                verdicts[row.symbol_id] = Verdict(
-                    WAITS,
-                    f"{_pct(share)} of its time is in {_fn(helper)}: "
-                    f"{verdicts[helper].reason}",
-                    helper,
-                )
-                changed = True
+    while _inherit_waits(rows, verdicts):
+        pass
     return verdicts
+
+
+def _inherit_waits(rows: Sequence[RunRow], verdicts: dict[str, Verdict]) -> bool:
+    """One pass: each row whose helper waits takes that wait. Whether any did."""
+    changed = False
+    for row in rows:
+        helper = _waiting_helper(row, rows, verdicts)
+        if helper is None:
+            continue
+        share = row.found.share if isinstance(row.found, Silence) else None
+        verdicts[row.symbol_id] = Verdict(
+            WAITS,
+            f"{_pct(share)} of its time is in {_fn(helper)}: {verdicts[helper].reason}",
+            helper,
+        )
+        changed = True
+    return changed
 
 
 def _speaks(found: NextStep | Silence | None) -> bool:
@@ -146,7 +154,10 @@ def _own(found: NextStep | Silence) -> Verdict:
 _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     "wait": (WAITS, "{pct} of its time is blocked waiting ({callee})"),
     "response_write": (WAITS, "{pct} of its time writes the response to the connection ({callee})"),
-    "spine": (EXPECTED, "{pct} of its time is the framework's request chain ({callee}), not work of its own"),
+    "spine": (
+        EXPECTED,
+        "{pct} of its time is the framework's request chain ({callee}), not work of its own",
+    ),
     "input_decode": (
         EXPECTED,
         "{pct} of its time decodes the run's input ({callee}), which reads each byte once",
@@ -193,16 +204,18 @@ def _covering_caller(
         return None
     for driver in row.drivers:
         caller = by_id.get(str(driver.get("symbol") or ""))
-        if caller is None or caller.symbol_id == row.symbol_id:
-            continue
-        step = caller.found
         if (
-            float(driver.get("share") or 0.0) >= COVERS
-            and isinstance(step, NextStep)
-            and step.rule in _REMOVES_CALL
+            caller is not None
+            and caller.symbol_id != row.symbol_id
+            and float(driver.get("share") or 0.0) >= COVERS
+            and _removes_call(caller.found)
         ):
             return caller
     return None
+
+
+def _removes_call(found: NextStep | Silence | None) -> bool:
+    return isinstance(found, NextStep) and found.rule in _REMOVES_CALL
 
 
 def _waiting_helper(
@@ -212,13 +225,7 @@ def _waiting_helper(
     helper (:data:`.next_step.DOMINANT` of its time), the helper's run measured
     *row* among its drivers, and the helper waits. ``None`` otherwise."""
     found = row.found
-    if (
-        verdicts[row.symbol_id].kind != INVESTIGATE
-        or not isinstance(found, Silence)
-        or found.reason != UNNAMED
-        or found.kind != "repo"
-        or (found.share or 0.0) < DOMINANT
-    ):
+    if verdicts[row.symbol_id].kind != INVESTIGATE or not _in_repo_helper(found):
         return None
     name = _last(found.callee)
     for helper in rows:
@@ -230,6 +237,16 @@ def _waiting_helper(
         ):
             return helper.symbol_id
     return None
+
+
+def _in_repo_helper(found: NextStep | Silence | None) -> bool:
+    """Whether :data:`.next_step.DOMINANT` of a row's time is one repo callee no rule reads."""
+    return (
+        isinstance(found, Silence)
+        and found.reason == UNNAMED
+        and found.kind == "repo"
+        and (found.share or 0.0) >= DOMINANT
+    )
 
 
 def _drives(row: RunRow, caller: str) -> float | None:

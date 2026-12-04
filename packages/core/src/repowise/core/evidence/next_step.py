@@ -820,7 +820,17 @@ def explain(
     lang = _family(language)
     if lang in _NO_LEXICON:
         return Silence(NO_LEXICON)
-    findings = list(findings)
+    return _read_time(row, symbol, inside, lang, list(findings))
+
+
+def _read_time(
+    row: Mapping[str, Any],
+    symbol: str,
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    findings: Sequence[Mapping[str, Any]],
+) -> NextStep | Silence:
+    """:func:`explain` for a leading function row in a language with a lexicon."""
     eager = _eager_default(row, symbol, inside, lang, findings)
     if eager is not None:
         return eager
@@ -833,13 +843,18 @@ def explain(
     family, loop = _refine(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
+    lead = _lead(group)
     if family in _SILENT:
-        lead = _lead(group)
         return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
-    lead = _lead(group)
-    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
-    static = _agreeing(own_static, family)
+    ctx = _Ctx(lang, family, group, share, lead, drivers, loop, lazy)
+    return _step(row, ctx, _agreeing(own_static, family))
+
+
+def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -> NextStep:
+    """The step a rule names for *ctx*, with the static cause that agrees with it."""
+    family, share, lead = ctx.family, ctx.share, ctx.lead
+    why, step = _WORDS[family](ctx)
     leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else None
     return NextStep(
         rule=family,
@@ -1047,14 +1062,24 @@ def _dominant(
     family, share = max(families.items(), key=lambda kv: (kv[1], kv[0]))
     top = _lead(members[family])
     lead = str(top.get("name"))
-    if share < DOMINANT or family == "own" or family.startswith("other:"):
-        reason = SPREAD if share < DOMINANT else OWN if family == "own" else UNNAMED
+    reason = _unnamed_reason(family, share)
+    if reason is not None:
         return Silence(reason, "" if reason == OWN else lead, round(share, 4), top.get("kind"))
     # A V8 pattern's source is no call name (``RegExp: ^\/api\/end`` under ``end``).
     if not lead.startswith("RegExp: ") and _last(symbol.rsplit("::", 1)[-1]) == _last(lead):
         # A thin wrapper: the cost belongs to whoever calls it.
         return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
+
+
+def _unnamed_reason(family: str, share: float) -> str | None:
+    """Why no rule reads the largest family: :data:`SPREAD`, :data:`OWN` or
+    :data:`UNNAMED`; ``None`` when a rule does."""
+    if share < DOMINANT:
+        return SPREAD
+    if family == "own":
+        return OWN
+    return UNNAMED if family.startswith("other:") else None
 
 
 def _refine(
@@ -1803,13 +1828,13 @@ __all__ = [
     "DOMINANT",
     "EAGER_DEFAULT",
     "IMPORT_LEADS",
-    "PACKAGE_CALLS",
-    "STEP_CLASSES",
     "IMPORT_TIME",
     "NO_INSIDE",
     "NO_LEXICON",
     "OWN",
+    "PACKAGE_CALLS",
     "SPREAD",
+    "STEP_CLASSES",
     "UNNAMED",
     "WRAPPER",
     "NextStep",

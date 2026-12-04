@@ -24,7 +24,12 @@ def _driver(symbol: str, share: float) -> dict:
 
 
 STAT_WALK = [
-    {"name": "is_file", "kind": "library", "share": 0.6, "leaf": {"name": "stat", "kind": "native", "share": 0.6}},
+    {
+        "name": "is_file",
+        "kind": "library",
+        "share": 0.6,
+        "leaf": {"name": "stat", "kind": "native", "share": 0.6},
+    },
     {"name": "rglob", "kind": "library", "share": 0.3},
 ]
 
@@ -33,25 +38,42 @@ def test_a_row_with_a_step_acts_and_one_without_says_why_not() -> None:
     rows = [
         _row(f"{APP}::walk", STAT_WALK),
         _row(f"{APP}::busy", [{"name": "busy", "kind": "own", "share": 0.9}]),
-        _row(f"{APP}::mixed", [
-            {"name": "json.loads", "kind": "library", "share": 0.3},
-            {"name": "busy", "kind": "own", "share": 0.3},
-        ]),
+        _row(
+            f"{APP}::mixed",
+            [
+                {"name": "json.loads", "kind": "library", "share": 0.3},
+                {"name": "busy", "kind": "own", "share": 0.3},
+            ],
+        ),
     ]
     v = run_verdicts(rows)
     assert v[f"{APP}::walk"].kind == "act" and v[f"{APP}::walk"].reason is None
     assert v[f"{APP}::busy"].kind == "investigate"
-    assert v[f"{APP}::busy"].reason == "90% of its time is its own code, and no callee names the cost"
+    assert (
+        v[f"{APP}::busy"].reason == "90% of its time is its own code, and no callee names the cost"
+    )
     assert v[f"{APP}::mixed"].reason.startswith("no one kind of call holds half its time")
 
 
 def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
-    write = _row("lib/response.js::send", [{"name": "end", "kind": "library", "share": 0.72}], lang="javascript")
+    write = _row(
+        "lib/response.js::send",
+        [{"name": "end", "kind": "library", "share": 0.72}],
+        lang="javascript",
+    )
     spine = _row(f"{APP}::route", [{"name": "dispatch_request", "kind": "library", "share": 0.8}])
-    save = _row("m.go::SaveOne", [
-        {"name": "gorm.io/gorm.(*DB).Save", "kind": "library", "share": 1.0,
-         "leaf": {"name": "runtime.cgocall", "kind": "native", "share": 1.0}},
-    ], lang="go")
+    save = _row(
+        "m.go::SaveOne",
+        [
+            {
+                "name": "gorm.io/gorm.(*DB).Save",
+                "kind": "library",
+                "share": 1.0,
+                "leaf": {"name": "runtime.cgocall", "kind": "native", "share": 1.0},
+            },
+        ],
+        lang="go",
+    )
     v = run_verdicts([write, spine, save])
     assert v["lib/response.js::send"].kind == "waits"
     assert "writes the response" in v["lib/response.js::send"].reason
@@ -66,12 +88,16 @@ def test_a_caller_inherits_the_wait_of_the_helper_holding_its_time() -> None:
     helper = f"{APP}::Writer::flush_all"
     rows = [
         _row(caller, [{"name": "app.Writer.flush_all", "kind": "repo", "share": 0.8}]),
-        _row(helper, [{"name": "sendall", "kind": "library", "share": 0.9}], [_driver(caller, 1.0)]),
+        _row(
+            helper, [{"name": "sendall", "kind": "library", "share": 0.9}], [_driver(caller, 1.0)]
+        ),
     ]
     v = run_verdicts(rows)
     assert v[helper].kind == "waits"
     assert v[caller].kind == "waits" and v[caller].symbol == helper
-    assert v[caller].reason.startswith("80% of its time is in Writer.flush_all: 90% of its time writes")
+    assert v[caller].reason.startswith(
+        "80% of its time is in Writer.flush_all: 90% of its time writes"
+    )
 
 
 def test_a_wait_is_only_inherited_from_a_helper_its_run_saw_it_call() -> None:
@@ -79,8 +105,11 @@ def test_a_wait_is_only_inherited_from_a_helper_its_run_saw_it_call() -> None:
     caller = f"{APP}::render_page"
     rows = [
         _row(caller, [{"name": "app.Writer.flush_all", "kind": "repo", "share": 0.8}]),
-        _row(f"{APP}::Writer::flush_all", [{"name": "sendall", "kind": "library", "share": 0.9}],
-             [_driver(f"{APP}::other", 1.0)]),
+        _row(
+            f"{APP}::Writer::flush_all",
+            [{"name": "sendall", "kind": "library", "share": 0.9}],
+            [_driver(f"{APP}::other", 1.0)],
+        ),
     ]
     assert run_verdicts(rows)[caller].kind == "investigate"
 
@@ -112,7 +141,11 @@ def test_an_import_is_covered_by_the_caller_whose_step_moves_it() -> None:
     module = "pkg/database.py::<module>"
     rows = [
         _row(caller, [{"name": "_find_and_load", "kind": "import", "share": 0.83}]),
-        _row(module, [{"name": "sqlalchemy", "kind": "library", "share": 0.7}], [_driver(caller, 1.0)]),
+        _row(
+            module,
+            [{"name": "sqlalchemy", "kind": "library", "share": 0.7}],
+            [_driver(caller, 1.0)],
+        ),
     ]
     v = run_verdicts(rows)
     assert v[caller].kind == "act"
@@ -126,11 +159,19 @@ def test_a_caller_below_the_bar_or_without_an_import_step_covers_nothing() -> No
     importer = "pkg/state.py::read_synced_at"
     below = [
         _row(importer, [{"name": "_find_and_load", "kind": "import", "share": 0.83}]),
-        _row(module, [{"name": "sqlalchemy", "kind": "library", "share": 0.7}], [_driver(importer, 0.85)]),
+        _row(
+            module,
+            [{"name": "sqlalchemy", "kind": "library", "share": 0.7}],
+            [_driver(importer, 0.85)],
+        ),
     ]
     other_step = [
         _row(walker, STAT_WALK),
-        _row(module, [{"name": "sqlalchemy", "kind": "library", "share": 0.7}], [_driver(walker, 1.0)]),
+        _row(
+            module,
+            [{"name": "sqlalchemy", "kind": "library", "share": 0.7}],
+            [_driver(walker, 1.0)],
+        ),
     ]
     assert run_verdicts(below)[module].kind == "investigate"
     assert run_verdicts(other_step)[module].kind == "investigate"
@@ -139,8 +180,10 @@ def test_a_caller_below_the_bar_or_without_an_import_step_covers_nothing() -> No
 def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> None:
     test_row = {"symbol_id": f"{APP}::t", "inside": STAT_WALK, "workload_class": "unit_test"}
     bare = {"symbol_id": f"{APP}::bare", "inside": None, "workload_class": "entry_point"}
-    v = run_verdicts([
-        RunRow(f"{APP}::t", explain(test_row, "python")),
-        RunRow(f"{APP}::bare", explain(bare, "python")),
-    ])
+    v = run_verdicts(
+        [
+            RunRow(f"{APP}::t", explain(test_row, "python")),
+            RunRow(f"{APP}::bare", explain(bare, "python")),
+        ]
+    )
     assert v == {}
