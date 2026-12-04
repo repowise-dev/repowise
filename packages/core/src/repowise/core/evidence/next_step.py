@@ -853,16 +853,7 @@ def _unused_import(
     )
     if fact is None or fact.get("at_import") or not fact.get("callers"):
         return None
-    callers = [str(c) for c in fact["callers"]]
-    total = int(fact.get("callers_total") or len(callers))
-    files = {file_of_symbol(c) for c in callers}
-    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
-    if total == 1:
-        where = f"{named}, the one function that calls it"
-    elif total <= len(callers):
-        where = f"{named}, the functions that call it"
-    else:
-        where = f"the {total} functions that call it"
+    where = _callers_words(fact)
     return NextStep(
         rule="unused_import",
         why=f"{_pct(share)} of this import loads {package}, and no sample of the run ran {package}",
@@ -875,6 +866,19 @@ def _unused_import(
         callee=package,
         share=round(share, 4),
     )
+
+
+def _callers_words(fact: Mapping[str, Any]) -> str:
+    """The functions a :func:`package_calls` fact proves call its package, in words."""
+    callers = [str(c) for c in fact["callers"]]
+    total = int(fact.get("callers_total") or len(callers))
+    files = {file_of_symbol(c) for c in callers}
+    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
+    if total == 1:
+        return f"{named}, the one function that calls it"
+    if total <= len(callers):
+        return f"{named}, the functions that call it"
+    return f"the {total} functions that call it"
 
 
 def _is_module_import(item: Mapping[str, Any]) -> bool:
