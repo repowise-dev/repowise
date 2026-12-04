@@ -418,10 +418,7 @@ def _resolve(
         outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
-    if isinstance(outcome, _Nested):
-        enclosing = outcome.symbol if on_disk is None else on_disk.unchanged.get(outcome.symbol.symbol_id)
-        return "edited" if enclosing is None else (rel, _Nested(enclosing))
-    if not isinstance(outcome, tuple):
+    if isinstance(outcome, str):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
 
@@ -438,8 +435,14 @@ def _on_disk(
     return "dirty" if on_disk is None else on_disk
 
 
-def _unchanged_hit(rel: str, hit: _Hit, on_disk: WorkingTreeFile) -> tuple[str, _Hit] | SkipReason:
-    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is unchanged."""
+def _unchanged_hit(
+    rel: str, hit: _Hit | _Nested, on_disk: WorkingTreeFile
+) -> tuple[str, _Hit | _Nested] | SkipReason:
+    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is
+    unchanged; for a nested frame, the function it is written in."""
+    if isinstance(hit, _Nested):
+        enclosing = on_disk.unchanged.get(hit.symbol.symbol_id)
+        return "edited" if enclosing is None else (rel, _Nested(enclosing))
     symbol, folded = hit
     if symbol is None:
         # The module body of a changed file: nothing says it is the indexed one.
@@ -551,12 +554,15 @@ def _python_nested(
         # function as a driver when that function is above it on the stack
         # (it called its own default), so the claim stays true at run time.
         return symbol.start_line < line <= symbol.end_line
-    if not name.isidentifier():
-        return False
-    text = lines()
+    text = lines() if name.isidentifier() else None
     if text is None or not symbol.start_line < line <= min(symbol.end_line, len(text)):
         return False
-    body = range(symbol.start_line + 1, min(symbol.end_line, len(text)) + 1)
+    return _def_in_body(name, line, range(symbol.start_line + 1, min(symbol.end_line, len(text)) + 1), text)
+
+
+def _def_in_body(name: str, line: int, body: range, text: list[str]) -> bool:
+    """Whether a line of *body* defines *name* at or above *line*, or directly below
+    it when *line* is one of that def's decorators."""
     def_re = re.compile(rf"\s+(?:async\s+)?def\s+{re.escape(name)}\s*[(\[]")
     if any(n <= line and def_re.match(text[n - 1]) for n in body):
         return True
