@@ -7,6 +7,7 @@ payload field for field, so a builder's keys and their order are its contract.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import Any
@@ -24,6 +25,7 @@ from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
 from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
 from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GenerationJob,
@@ -46,15 +48,18 @@ async def _count(session: AsyncSession, stmt: Any) -> int:
 
 
 async def docs_split(session: AsyncSession, repo_id: str) -> dict:
-    """Page counts, model-written share, coverage and freshness."""
+    """Page counts, model-written share, coverage and freshness.
+
+    Every figure is over the pages the wiki holds (:func:`live_page`): the
+    Docs tree lists those, so a tombstone kept for stale-path tracking must
+    not add to the page count or dilute the share of fresh pages.
+    """
+    live = (Page.repository_id == repo_id, live_page())
     avg_confidence = float(
-        await session.scalar(select(func.avg(Page.confidence)).where(Page.repository_id == repo_id))
-        or 0.0
+        await session.scalar(select(func.avg(Page.confidence)).where(*live)) or 0.0
     )
     doc_coverage_pct = avg_confidence * 100
-    total_pages = await _count(
-        session, select(func.count(Page.id)).where(Page.repository_id == repo_id)
-    )
+    total_pages = await _count(session, select(func.count(Page.id)).where(*live))
     # Pages a model actually wrote, as opposed to the ones assembled from the
     # index alone. The discriminator is the provider: "template" is the stub
     # writer, so anything else means a real generation call produced the prose.
@@ -69,16 +74,14 @@ async def docs_split(session: AsyncSession, repo_id: str) -> dict:
     prose_pages = await _count(
         session,
         select(func.count(Page.id)).where(
-            Page.repository_id == repo_id,
+            *live,
             Page.provider_name.is_not(None),
             Page.provider_name != "template",
         ),
     )
     fresh_pages = await _count(
         session,
-        select(func.count(Page.id)).where(
-            Page.repository_id == repo_id, Page.freshness_status == "fresh"
-        ),
+        select(func.count(Page.id)).where(*live, Page.freshness_status == "fresh"),
     )
     return {
         "doc_page_count": total_pages,
@@ -384,7 +387,10 @@ async def savings_block(repo_local_path: str | None) -> dict:
 
     from repowise.core.savings.service import load_report
 
-    report = load_report(repo_local_path)
+    # The ledger is its own SQLite file, read with blocking calls that take
+    # seconds on a busy ledger; a worker thread keeps them off the event loop,
+    # so the index reads beside it and every other request keep running.
+    report = await asyncio.to_thread(load_report, repo_local_path)
     if report is None:
         return {"available": False}
     return {

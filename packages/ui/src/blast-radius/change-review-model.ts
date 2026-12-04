@@ -119,7 +119,7 @@ export interface Lane {
 }
 
 /** Where the health check stands for the change on screen. */
-export type HealthLane = "unsupported" | "not_run" | "running" | "done" | "error" | "not_a_change";
+export type HealthLane = "unsupported" | "unknown" | "not_run" | "running" | "done" | "error" | "not_a_change";
 
 export interface LaneFacts {
   /** The `review` block; undefined for a hand-picked file set, null when the server could not build one. */
@@ -158,6 +158,12 @@ const HEALTH_LANE: Partial<Record<HealthLane, Lane>> = {
     name: "Code health",
     state: "not checked",
     reason: "the health check reads both sides of the change from a checkout, and this server has none",
+  },
+  unknown: {
+    key: "health",
+    name: "Code health",
+    state: "not checked",
+    reason: "the list of changes did not load, and it says whether this server can run the check",
   },
   not_run: { key: "health", name: "Code health", state: "not checked yet", reason: null },
   error: { key: "health", name: "Code health", state: "not measured", reason: "the health check failed; its error is under Health check" },

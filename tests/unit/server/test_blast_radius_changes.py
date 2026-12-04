@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +82,7 @@ async def test_lists_work_in_progress_branches_and_commits(client, session, tmp_
     assert resp.status_code == 200
     body = resp.json()
     assert body["working_tree_supported"] is True
+    assert body["health_check_supported"] is True
     kinds = [(c["kind"], c["label"]) for c in body["changes"]]
     assert kinds == [
         ("working_tree", "Uncommitted changes"),
@@ -215,6 +217,7 @@ async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
 
 async def test_commit_resolves_from_the_index_without_a_checkout(client, session, tmp_path):
     repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo")
     rid = repo["id"]
     sha = "b" * 40
     session.add(GitCommit(repository_id=rid, sha=sha, subject="feat: y", files_changed=1))
@@ -227,6 +230,11 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["src/y.py"]
+
+    # The listing offers the indexed commits and no health check.
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+    assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
 
 
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
@@ -377,6 +385,19 @@ async def test_listing_warms_the_default_change_and_repeats_reuse_it(client, tmp
     # Another depth is another analysis.
     await client.post(url, json={**body, "max_depth": 1})
     assert runs == 2
+
+
+async def test_a_page_opening_its_own_change_lists_without_warming_the_default(client, tmp_path):
+    """A shared link asks for its change at once; a warm-up would hold its test selection back."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    resp = await client.get(f"/api/repos/{repo['id']}/blast-radius/changes?warm=false")
+
+    assert resp.status_code == 200
+    assert resp.json()["default_id"]
+    assert _warming_here(route) == []
 
 
 async def _fan_in(session, rid: str, importers: list[str]) -> None:
