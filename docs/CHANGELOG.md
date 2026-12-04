@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `repowise evidence add` reads `jfr print` text up to four times `evidence.max_file_mb` (80 MB by default). The text repeats every frame of every sample, so a 12-second JVM run printed with the documented command reached 25 MB and was refused at the 20 MB cap. A refusal names the `repowise config set evidence.max_file_mb` value that admits the file.
 - A Python import-time row ranks by the module's own import, not the whole import beneath it. `health/engine.py <module>` led `repowise status` at 8.5% to 20% self, while skipping that import saves about 1% of the run; it reads 0.2% to 1.2% self instead, with the whole import as its inclusive share and the repo modules it loads named by path in `inside`. Each module those imports load is a row of its own, so a library one of them loads and the run never runs carries `called: false` on that module's row, where the import-it-inside-its-callers step can name it.
 - **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
+- The Review page opened on a change link no longer says "Code health: not checked ... this server has none" while the list of changes is still loading on a server that has a checkout. It reads "not checked yet" and offers Run health check once the list answers. A list that fails to load says that, not that the server has no checkout.
 
 ## [0.63.0] - 2026-12-01
 
