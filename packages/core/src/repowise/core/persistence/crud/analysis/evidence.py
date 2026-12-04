@@ -914,16 +914,28 @@ async def statement_steps(
     ``(run_id, symbol_id)``. *workloads* maps a run id to its workload name
     and class. Two reads: the rows' statements, then the open database loop
     findings in their files."""
-    import json
-
-    from ....evidence.statement_step import LOOP_KINDS, StatementFacts, statement_step
+    from ....evidence.statement_step import statement_step
     from ....ingestion.symbol_identity import file_of_symbol
-    from ...models import HealthFinding
 
-    pairs = {(r.run_id, r.symbol_id) for r in rows}
+    held = await _statement_facts(session, {(r.run_id, r.symbol_id) for r in rows})
+    loops = await _database_loops(session, repository_id, {file_of_symbol(s) for _, s in held})
+    out = {}
+    for (run_id, symbol_id), statements in held.items():
+        name, klass = workloads.get(run_id, (None, None))
+        step = statement_step(statements, loops.get(file_of_symbol(symbol_id), ()), name, klass)
+        if step is not None:
+            out[(run_id, symbol_id)] = step
+    return out
+
+
+async def _statement_facts(
+    session: AsyncSession, pairs: set[tuple[str, str]]
+) -> dict[tuple[str, str], list[Any]]:
+    """Each ``(run_id, symbol_id)`` pair's statements as ``StatementFacts``."""
+    from ....evidence.statement_step import StatementFacts
+
     if not pairs:
         return {}
-    held: dict[tuple[str, str], list[StatementFacts]] = {}
     stats = EvidenceStatementStats
     result = await session.execute(
         select(
@@ -940,12 +952,25 @@ async def statement_steps(
             stats.symbol_id.in_(sorted({sid for _, sid in pairs})),
         )
     )
+    held: dict[tuple[str, str], list[Any]] = {}
     for run_id, symbol_id, *facts in result:
         if (run_id, symbol_id) in pairs:
             held.setdefault((run_id, symbol_id), []).append(StatementFacts(*facts))
-    files = sorted({file_of_symbol(sid) for _, sid in held})
+    return held
+
+
+async def _database_loops(
+    session: AsyncSession, repository_id: str, files: set[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The open loop findings with a database boundary in *files*, per file."""
+    import json
+
+    from ....evidence.statement_step import LOOP_KINDS
+    from ...models import HealthFinding
+
+    ordered = sorted(files)
     loops: dict[str, list[dict[str, Any]]] = {}
-    for i in range(0, len(files), _BATCH_SIZE):
+    for i in range(0, len(ordered), _BATCH_SIZE):
         found = await session.execute(
             select(
                 HealthFinding.file_path,
@@ -958,7 +983,7 @@ async def statement_steps(
                 HealthFinding.dimension == "performance",
                 HealthFinding.status == "open",
                 HealthFinding.biomarker_type.in_(sorted(LOOP_KINDS)),
-                HealthFinding.file_path.in_(files[i : i + _BATCH_SIZE]),
+                HealthFinding.file_path.in_(ordered[i : i + _BATCH_SIZE]),
             )
         )
         for path, kind, start, end, details in found:
@@ -966,13 +991,7 @@ async def statement_steps(
                 loops.setdefault(path, []).append(
                     {"kind": kind, "line_start": start, "line_end": end or start}
                 )
-    out = {}
-    for (run_id, symbol_id), statements in held.items():
-        name, klass = workloads.get(run_id, (None, None))
-        step = statement_step(statements, loops.get(file_of_symbol(symbol_id), ()), name, klass)
-        if step is not None:
-            out[(run_id, symbol_id)] = step
-    return out
+    return loops
 
 
 async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRun]:

@@ -56,24 +56,11 @@ def statement_step(
     *loops* are the open loop findings in the function's file
     (``{"kind", "line_start", "line_end"}``, a database boundary each).
     """
-    whole = sum(s.total_ms or 0.0 for s in statements)
-    if whole <= 0:
+    picked = _per_item(statements)
+    if picked is None:
         return None
-    top = max(statements, key=lambda s: s.total_ms or 0.0)
-    share = (top.total_ms or 0.0) / whole
-    if share < DOMINANT or top.calls < MIN_CALLS or top.batched is not False:
-        return None
-    if top.site_line is None:
-        return None
-    loop = next(
-        (
-            f
-            for f in loops
-            if f.get("kind") in LOOP_KINDS
-            and (f.get("line_start") or 0) <= top.site_line <= (f.get("line_end") or 0)
-        ),
-        None,
-    )
+    top, share = picked
+    loop = _loop_at(loops, top.site_line)
     shape = statement_shape(top.query_text)
     if loop is None or shape is None or shape.verb not in _NEXT:
         return None
@@ -89,6 +76,36 @@ def statement_step(
         callee=f"{shape.verb} {shape.name}",
         share=share,
         static=str(loop["kind"]),
+    )
+
+
+def _per_item(statements: Sequence[StatementFacts]) -> tuple[StatementFacts, float] | None:
+    """The costliest statement and its share of the function's statement time,
+    when it dominates, repeats and names one item from one known site."""
+    whole = sum(s.total_ms or 0.0 for s in statements)
+    if whole <= 0:
+        return None
+    top = max(statements, key=lambda s: s.total_ms or 0.0)
+    share = (top.total_ms or 0.0) / whole
+    if share < DOMINANT or top.calls < MIN_CALLS:
+        return None
+    if top.batched is not False or top.site_line is None:
+        return None
+    return top, share
+
+
+def _loop_at(loops: Iterable[Mapping[str, Any]], line: int | None) -> Mapping[str, Any] | None:
+    """The loop finding whose lines hold *line*, if any."""
+    if line is None:
+        return None
+    return next(
+        (
+            f
+            for f in loops
+            if f.get("kind") in LOOP_KINDS
+            and (f.get("line_start") or 0) <= line <= (f.get("line_end") or 0)
+        ),
+        None,
     )
 
 
