@@ -139,43 +139,52 @@ def runtime_missing(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     if ctx.production_files < COVERAGE_MIN_FILES:
         return RuleOutcome(rule, "not_applicable", "Too few files for a profile to change the list.")
     found = [_TARGET_WORDS[t] for t in rt.targets if t in _TARGET_WORDS]
-    # With an entry point to profile, the step is done only once a run of the
-    # program is stored: test and benchmark runs never lead a speed answer.
-    real_run = "entry_point" in rt.targets
+    impact, stored, done_when = _runtime_missing_words(tests_only, "entry_point" in rt.targets)
     action = Action(
         rule=rule,
         tier="improve_signal",
         horizons=("week", "quarter"),
         severity="low",
         title="Connect runtime evidence: profile a real run",
-        impact=(
-            "Only test or benchmark runs are stored, and a speed answer leads only with a "
-            "run of the program, so none leads one yet."
-            if tests_only
-            else "Without a profile or benchmark run, performance findings rest on code shape "
-            "alone, and none can be ranked by measured cost."
-        ),
-        why=(
-            WhyFact("runtime evidence", "Tests or benchmarks only", "measured")
-            if tests_only
-            else WhyFact("runtime evidence", "None stored", "unknown"),
-            WhyFact("found to run", ", ".join(found), "inferred"),
-        ),
+        impact=impact,
+        why=(stored, WhyFact("found to run", ", ".join(found), "inferred")),
         target_kind="repo",
         target_path="",
         surface="performance",
         effort="S",
         confidence="high",
-        done_when=(
-            "A profile of a real run of the program is ingested."
-            if real_run
-            else "A profile or benchmark run is ingested."
-        ),
+        done_when=done_when,
         command=EVIDENCE_SETUP,
         commands=_RUNTIME_COMMANDS,
         fingerprint=fingerprint("tests_only" if tests_only else "none"),
     )
     return RuleOutcome(rule, "evaluated", "", (action,))
+
+
+def _runtime_missing_words(tests_only: bool, real_run: bool) -> tuple[str, WhyFact, str]:
+    """``runtime_missing``'s impact, stored-evidence fact and done-when.
+
+    With an entry point to profile (*real_run*), the step is done only once a
+    run of the program is stored: test and benchmark runs never lead a speed answer.
+    """
+    if tests_only:
+        impact = (
+            "Only test or benchmark runs are stored, and a speed answer leads only with a "
+            "run of the program, so none leads one yet."
+        )
+        stored = WhyFact("runtime evidence", "Tests or benchmarks only", "measured")
+    else:
+        impact = (
+            "Without a profile or benchmark run, performance findings rest on code shape "
+            "alone, and none can be ranked by measured cost."
+        )
+        stored = WhyFact("runtime evidence", "None stored", "unknown")
+    done_when = (
+        "A profile of a real run of the program is ingested."
+        if real_run
+        else "A profile or benchmark run is ingested."
+    )
+    return impact, stored, done_when
 
 
 def runtime_stale(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:

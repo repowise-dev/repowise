@@ -573,6 +573,19 @@ def _next_call(
     )
     if leads or (best is not None and best["class"] == "entry_point"):
         return runnable
+    return _without_lead(root, planned, done, best, runnable)
+
+
+def _without_lead(
+    root: Path,
+    planned: Sequence[dict[str, Any]],
+    done: Collection[str],
+    best: dict[str, Any] | None,
+    runnable: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """``next_call`` while no run that may lead a speed answer is stored: an entry point
+    waiting for its arguments first (*runnable* as its fallback), else *runnable*, its
+    purpose saying it will not lead when no entry point is offered at all."""
     lead = _lead_call(root, planned, done, runnable)
     if lead is not None:
         return lead
