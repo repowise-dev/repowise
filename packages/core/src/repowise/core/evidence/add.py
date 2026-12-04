@@ -679,9 +679,8 @@ async def store_evidence(
     head_sha = live_head_commit(repo_path, repo)
     # Only a profile's frames are checked against the indexed commit; every
     # other kind keeps the uncommitted-edit check alone.
-    profile = prepared.run is not None or (prepared.doc is not None and prepared.doc.kind == "profile")
     code, dirty = _code_state(
-        root, prepared.commit, index_commit if profile else None, prepared.dirty
+        root, prepared.commit, index_commit if _is_profile(prepared) else None, prepared.dirty
     )
     changed = code.changed
 
@@ -932,6 +931,11 @@ _DEPLOYED_COMMIT_UNKNOWN = {
         "deployed) and base_commit_sha (the oldest) in the file."
     ),
 }
+
+
+def _is_profile(prepared: PreparedEvidence) -> bool:
+    """A profile converted from its tool's file, or a v1 profile document."""
+    return prepared.run is not None or (prepared.doc is not None and prepared.doc.kind == "profile")
 
 
 def _recount_changed(skipped: Any, code: _CodeState) -> None:
@@ -1242,7 +1246,10 @@ async def _convert(
     from .source_maps import remap_profile
 
     changed = code.changed
-    reader = checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at)
+    from_disk: set[str] = set()
+    reader = (
+        checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at, from_disk)
+    )
     # Read at the commit that ran, a bundle and its map place frames as they
     # ran; the functions they land on are checked like any other.
     map_dirty = changed if code.reason is None else ()
@@ -1272,7 +1279,7 @@ async def _convert(
     try:
         mapped = remap_profile(run, root=str(root), read_lines=reader,
                                origins=origins, dirty_paths=map_dirty or ())
-        code = _maps_from_disk(code, reader, mapped.frames != run.frames)
+        code = _maps_from_disk(code, from_disk, mapped.frames != run.frames)
         # Load original sources as well as the bundle paths in the profile.
         extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
         if extra:
@@ -1530,12 +1537,12 @@ def _read_at(root: Path, path: str, rev: str | None) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
-def _commit_reader(root: Path, rev: str) -> Any:
+def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
 
     A file git does not hold at *rev* (an untracked bundle or source map) is
-    read from disk; a tracked file that differs at the indexed commit is
-    skipped before its lines matter. Ceiling: one ``git show`` per file read,
+    read from disk and added to *from_disk*; a tracked file that differs at
+    the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
     from repowise.core.frame_resolver import checkout_reader
@@ -1555,17 +1562,15 @@ def _commit_reader(root: Path, rev: str) -> Any:
             cache[rel] = text.splitlines() if text is not None else on_disk(rel)
         return cache[rel]
 
-    from_disk: set[str] = set()
-    read_lines.from_disk = from_disk  # type: ignore[attr-defined]
     return read_lines
 
 
-def _maps_from_disk(code: _CodeState, reader: Any, remapped: bool) -> _CodeState:
+def _maps_from_disk(code: _CodeState, from_disk: set[str], remapped: bool) -> _CodeState:
     """*code*, unchecked when a source map placed frames from a file git does
     not hold at the profiled commit (a bundle rebuilt since may place them
     elsewhere): its rows join as before but read as unchecked, never as the
     indexed body."""
-    if code.checked and remapped and getattr(reader, "from_disk", None):
+    if code.checked and remapped and from_disk:
         return replace(code, checked=False)
     return code
 
