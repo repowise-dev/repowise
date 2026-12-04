@@ -194,16 +194,25 @@ def measured_block(
     view: dict[str, Any] | None, prefixes: tuple[str, ...] = (), question: str = ""
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
-    :data:`MEASURED_ANSWER_ROWS` rows, those of a function or file *question*
-    names first and then in the reader's order, each run they come from once
-    with how to verify a fix. ``None`` when no row is in scope."""
+    :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
+    to verify a fix. ``None`` when no row is in scope.
+
+    A function or file *question* names is never cut from the rows. They are
+    listed in the reader's order (within a run, by share, largest first) after
+    a function the question names: a file stem is often a plain word ("CLI",
+    "Z-machine"), so it keeps its row in but never moves the measured order.
+    Shares of different runs or groups have different wholes, so rows are
+    never sorted by share across them."""
     words = {w.lower() for w in _NAME.findall(question)}
-    candidates = list(_rows_in_scope(view or {}, prefixes))
-    # Stable: the reader's order holds within each half.
-    candidates.sort(key=lambda pair: not _named_by(pair[0]["symbol_id"], words))
-    picked = candidates[:MEASURED_ANSWER_ROWS]
-    if not picked:
+    candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
+    # Stable: the reader's order holds within each part. A named function
+    # outranks a named file, so a file with many rows never crowds it out.
+    candidates.sort(key=lambda item: _named_rank(item[1][0]["symbol_id"], words))
+    kept = candidates[:MEASURED_ANSWER_ROWS]
+    if not kept:
         return None
+    kept.sort(key=lambda item: (not _names_function(item[1][0]["symbol_id"], words), item[0]))
+    picked = [pair for _, pair in kept]
     runs = {run["run_id"]: _run(run) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
@@ -217,12 +226,19 @@ def measured_block(
     }
 
 
-def _named_by(symbol_id: str, words: set[str]) -> bool:
-    """Whether *words* name the function (its last name part) or its file (the stem)."""
-    path, _, qualified = symbol_id.partition("::")
+def _named_rank(symbol_id: str, words: set[str]) -> int:
+    """0 when *words* name the function (its last name part), 1 its file (the stem), else 2."""
+    if _names_function(symbol_id, words):
+        return 0
+    stem = symbol_id.partition("::")[0].rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return 1 if stem and stem in words else 2
+
+
+def _names_function(symbol_id: str, words: set[str]) -> bool:
+    """Whether *words* name the function itself (its last name part)."""
+    qualified = symbol_id.partition("::")[2]
     leaf = re.split(r"[.:]+", qualified)[-1].lower() if qualified else ""
-    stem = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-    return bool(words & ({leaf, stem} - {"", "<module>"}))
+    return leaf not in ("", "<module>") and leaf in words
 
 
 def _rows_in_scope(

@@ -182,7 +182,7 @@ async def _seed_tests_only(session, repo_id: str) -> None:
 @pytest.mark.asyncio
 async def test_a_function_the_question_names_leads(setup_mcp, session, materialized):
     rows = [_hot(f"src/app.py::f{i}", rank=i + 1) for i in range(3)]
-    rows += [_hot(LOGIN, rank=4)]
+    rows += [_hot(LOGIN, rank=4, self_share=0.05)]
     await _seed(session, materialized, rows)
 
     reply = await _ask("Why is login slow?")
@@ -191,6 +191,30 @@ async def test_a_function_the_question_names_leads(setup_mcp, session, materiali
         "src/app.py::f0",
         "src/app.py::f1",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_question_names_keeps_its_row_in_share_order(
+    setup_mcp, session, materialized
+):
+    put_char = "src/glk/objects.py::TextBufferWindow::put_char"
+    cli = "src/cli.py::<module>"
+    step = "src/machine.py::Machine::step"
+    rows = [
+        _hot(put_char, rank=1, self_share=0.085),
+        _hot(cli, rank=2, self_share=0.065),
+        _hot("src/app.py::f", rank=3, self_share=0.05),
+        _hot(step, rank=4, self_share=0.039),
+    ]
+    await _seed(session, materialized, rows)
+
+    # "CLI" and "Z-machine" name files by their stem: both rows stay in the
+    # three, and the rank-1 row still leads.
+    reply = await _ask("What is slow in the CLI when it runs Z-machine games?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [put_char, cli, step]
+    assert reply["answer"].startswith(
+        f"Measured by stored runtime evidence: `{put_char}` 8%, `{cli}` 6%, `{step}` 4% of"
+    )
 
 
 @pytest.mark.asyncio
@@ -208,6 +232,34 @@ async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialize
         ("r1", "w-r1"),
     ]
     assert f"`{LOGIN}` 10% of `w-r2`, `{SHARED}` 10% of `w-r1` (rows" in reply["answer"]
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_runs_are_never_sorted_by_share_across_them(
+    setup_mcp, session, materialized
+):
+    # Each run's share is of its own run: 60% of w-r1 does not outrank w-r2's row,
+    # and the file stem "shared" keeps its row without moving it first.
+    await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, self_share=0.6)])
+
+    reply = await _ask("Why is the shared loader slow?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [LOGIN, SHARED]
+
+
+@pytest.mark.asyncio
+async def test_a_named_function_is_not_crowded_out_by_a_named_file(
+    setup_mcp, session, materialized
+):
+    rows = [_hot(f"src/cli.py::f{i}", rank=i + 1) for i in range(3)]
+    rows += [_hot(LOGIN, rank=4, self_share=0.05)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask("Why is login slow when the cli runs it?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [
+        LOGIN,
+        "src/cli.py::f0",
+        "src/cli.py::f1",
+    ]
 
 
 @pytest.mark.asyncio
