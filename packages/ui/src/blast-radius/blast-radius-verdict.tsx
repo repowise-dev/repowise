@@ -642,10 +642,11 @@ export function BlastRadiusVerdict({
         total,
         testsTotal: tests.total,
         runAll: tests.runAll,
+        testsPending: reviewPending,
         missingPartners: partners,
         band: result.structural_impact_band,
       }),
-    [reach, total, tests.total, tests.runAll, partners, result.structural_impact_band],
+    [reach, total, tests.total, tests.runAll, reviewPending, partners, result.structural_impact_band],
   );
   const lanes = notMeasured({
     review,
@@ -719,7 +720,11 @@ export function BlastRadiusVerdict({
       <AiPromptModal
         open={promptOpen}
         onOpenChange={setPromptOpen}
-        getPrompt={(flavor) =>
+        // Built once the review lands, so the prompt never names tests the review would replace.
+        getPrompt={
+          reviewPending
+            ? null
+            : (flavor) =>
           buildBlastRadiusPrompt({
             input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
             flavor,
@@ -729,7 +734,7 @@ export function BlastRadiusVerdict({
         title="Review prompt"
         description={
           reviewPending
-            ? "Every fact on this page, with full paths, for your coding agent to review the change. The score and tests are still being read; they join the prompt when they land."
+            ? "The prompt is written once the change's score and tests are read, in a few seconds."
             : "Every fact on this page, with full paths, for your coding agent to review the change."
         }
       />

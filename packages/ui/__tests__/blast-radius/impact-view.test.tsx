@@ -883,12 +883,14 @@ describe("a review read on its own", () => {
     expect(analyzeChange).toHaveBeenCalledWith({ changeId: "working-tree", maxDepth: 3, review: false });
     // Asked for once the blast radius is on screen, with the id the analysis returned.
     await waitFor(() => expect(reviewChange).toHaveBeenCalledWith("x"));
-    // Nothing unmeasured is claimed while it is still being read.
+    // Nothing unmeasured, and no test count, is claimed while it is still being read.
     expect(screen.queryByText("Change size and test selection")).not.toBeInTheDocument();
+    expect(screen.getByText("2 files changed, its tests still being selected.")).toBeInTheDocument();
 
     answer({ change_id: "working-tree", review: makeReview() });
     expect(await screen.findByText("pytest tests/test_a.py tests/test_b.py")).toBeInTheDocument();
     expect(screen.queryAllByText("Scoring the change and selecting its tests...")).toHaveLength(0);
+    expect(screen.getByText("2 files changed, 2 tests to run.")).toBeInTheDocument();
   });
 
   it("reviews a merge request opened by number at the commits its analysis pinned", async () => {

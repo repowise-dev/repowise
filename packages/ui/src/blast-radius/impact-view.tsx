@@ -771,12 +771,16 @@ async function withReview(
   seen: Kept,
   current: () => boolean,
 ): Promise<{ analysis: Analysis; keep: boolean } | null> {
-  const known = reviewAtAnotherDepth(seen, selectionKeyOf(sel));
+  const changeId = (next.result as { change_id?: string }).change_id;
+  const known = reviewAtAnotherDepth(seen, selectionKeyOf(sel), changeId);
   if (known) return { analysis: { ...next, ...known, reviewPending: false }, keep: true };
   if (!current()) return null;
   const asked = sel.kind === "change" ? sel.id : "";
-  const reviewed = await readReview(adapter, (next.result as { change_id?: string }).change_id ?? asked);
-  return { analysis: { ...next, ...reviewed.answer, reviewPending: false }, keep: !reviewed.failed };
+  const reviewed = await readReview(adapter, changeId ?? asked);
+  return {
+    analysis: { ...next, ...reviewed.answer, reviewPending: false },
+    keep: !reviewed.failed && keepsReview(reviewed.answer),
+  };
 }
 
 type ReviewPart = Pick<Analysis, "review" | "reviewUnavailable">;
@@ -798,14 +802,25 @@ async function readReview(
 }
 
 /** The review a kept answer for the same pick at another depth already holds, if any. */
+/**
+ * Whether a review answer is worth keeping, as the server keeps one: not when
+ * it has none, nor when its tests waited on another change's selection.
+ */
+function keepsReview(part: ReviewPart): boolean {
+  return part.review != null && part.review.tests.status !== "busy";
+}
+
 function reviewAtAnotherDepth(
   seen: Kept,
   selectionKey: string,
+  changeId: string | undefined,
 ): ReviewPart | undefined {
   for (const [key, { at, analysis }] of seen) {
-    if (!key.startsWith(`${selectionKey}@`) || analysis.reviewPending || analysis.review === undefined) continue;
+    if (!key.startsWith(`${selectionKey}@`) || analysis.reviewPending || !keepsReview(analysis)) continue;
+    // A merge request asked for by number may have moved: reuse only a review of the same commits.
+    if ((analysis.result as { change_id?: string }).change_id !== changeId) continue;
     if (!keptIsFresh(analysis.selection, at)) continue;
-    return { review: analysis.review, reviewUnavailable: analysis.reviewUnavailable ?? null };
+    return { review: analysis.review ?? null, reviewUnavailable: analysis.reviewUnavailable ?? null };
   }
   return undefined;
 }
@@ -878,7 +893,9 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
     // It is asked for once the blast radius lands: run beside it, its test
     // selection's CPU work slowed the blast radius several times over. It reads
     // the id the analysis returns, so a merge or pull request is reviewed at
-    // the commits it was pinned to.
+    // the commits it was pinned to. Ceiling: a branch or uncommitted work that
+    // moves between the two requests is reviewed as it stands then; sending the
+    // commits the analysis read with the review request is the upgrade.
     const separate = sel.kind === "change" && Boolean(adapter.reviewChange);
     let next: Analysis;
     try {
