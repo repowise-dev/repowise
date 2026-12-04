@@ -102,6 +102,34 @@ def replace_with_retry(src: Path | str, dst: Path | str) -> None:
     os.replace(src, dst)
 
 
+def directory_bytes(root: Path | str) -> int:
+    """Total size of the files under *root*, 0 when it is not a directory.
+
+    One ``os.scandir`` per directory: each entry's type and, on Windows, its
+    size come with the listing, so a file costs no system call of its own
+    (``Path.rglob`` plus ``is_file`` and ``stat`` paid two or three per file).
+    A link to a directory is not descended, as ``rglob`` does not; a link to a
+    file counts its target's size. An entry that vanishes or refuses a stat
+    mid-walk is skipped.
+    """
+    total = 0
+    stack = [os.fspath(root)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file():
+                            total += entry.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
 def relative_files(files: Iterable[str], repo_root: Any) -> list[str]:
     """Repo-relative POSIX paths, in first-seen order; outsiders dropped.
 

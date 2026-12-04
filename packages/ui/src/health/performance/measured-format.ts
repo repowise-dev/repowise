@@ -24,6 +24,28 @@ export function intervalText(low: number | null, high: number | null): string | 
   return `${(low * 100).toFixed(1)} to ${shareText(high)}`;
 }
 
+/** What a verdict's kind says first: "Covered", "Waits", ... */
+const VERDICT_LEAD: Record<string, string> = {
+  act: "Act",
+  covered: "Covered",
+  waits: "Waits",
+  expected: "Expected",
+  investigate: "Investigate",
+};
+
+/**
+ * Whether to act on a row, in one line: "Act: <next step>" when a rule names
+ * it, else the verdict's reason ("Waits: 72% of its time writes the response
+ * ..."). Null on a row with no verdict (a unit-test run, or a run that
+ * recorded nothing inside its functions).
+ */
+export function verdictText(row: Pick<MeasuredRow, "verdict" | "next_step">): string | null {
+  const verdict = row.verdict;
+  if (!verdict) return null;
+  const text = verdict.kind === "act" ? row.next_step?.next : verdict.reason;
+  return text ? `${VERDICT_LEAD[verdict.kind] ?? verdict.kind}: ${text}` : null;
+}
+
 /** `path:line`, the line where the function starts when the index still holds it. */
 export function rowLocation(row: Pick<MeasuredRow, "file_path" | "lines">): string {
   const start = row.lines?.[0];

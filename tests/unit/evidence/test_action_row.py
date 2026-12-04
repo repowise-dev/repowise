@@ -201,6 +201,25 @@ def test_the_mcp_form_is_the_action_with_no_bookkeeping() -> None:
     }
 
 
+def test_a_verdict_that_does_not_act_says_why_in_text_and_mcp_forms() -> None:
+    from repowise.core.evidence.verdict import Verdict
+
+    acts = _row(verdict=Verdict("act")).as_dict()
+    waits = action_row(
+        _measured(),
+        verdict=Verdict("waits", "80% of its time is in flush: it writes the response", DRIVER),
+    ).as_dict()
+
+    # A row that acts: its step says so; the text and MCP forms are as before.
+    assert acts["verdict"] == {"kind": "act"}
+    assert row_text(acts) == row_text(_row().as_dict())
+    assert row_compact(acts) == row_compact(_row().as_dict())
+    assert waits["verdict"]["symbol"] == DRIVER and waits["sources"]["verdict"] == "run_inside"
+    assert row_text(waits)[0] == "waits: 80% of its time is in flush: it writes the response"
+    assert row_compact(waits)["verdict"] == row_text(waits)[0]
+    assert row_compact(waits)["via"] == DRIVER
+
+
 def test_why_and_drivers_for_get_context_name_full_ids_and_only_what_is_held() -> None:
     parts = row_why_drivers(_row().as_dict())
     assert parts[0].startswith("why: ") and "directory walk" in parts[0]
