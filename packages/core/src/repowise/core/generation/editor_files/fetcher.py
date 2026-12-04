@@ -148,11 +148,7 @@ class EditorFileDataFetcher:
             decisions=pinned,
             decisions_in_force=decisions_in_force,
             record_decisions=mode == "full",
-            measured_evidence=(
-                await self._has_measured_evidence()
-                if s & {"how_to_work", "how_to_work_full"}
-                else False
-            ),
+            measured_evidence=await self._has_measured_evidence(),
             build_commands=detect_build_commands(self._repo_path) if "commands" in s else {},
             avg_confidence=await self._get_avg_confidence(),
             code_health=(
@@ -173,6 +169,8 @@ class EditorFileDataFetcher:
         Only the pointer to the rows is written, never the rows: they change
         with every run, and the file is read on every turn.
         """
+        if not self._sections & {"how_to_work", "how_to_work_full"}:
+            return False  # no moment line renders it
         try:
             async with self._session.begin_nested():
                 return await crud.measured_costs(self._session, self._repo_id, limit=1) is not None

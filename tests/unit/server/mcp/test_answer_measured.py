@@ -13,13 +13,11 @@ import json
 import pytest
 
 from repowise.server.mcp_server.tool_answer.measured import MEASURED_ANSWER_ROWS, wants_measured
-from tests.unit.server.mcp.test_health_measured_costs import (
-    LOGIN,
-    SHARED,
-    _hot,
-    _seed,
-    materialized,  # noqa: F401  (fixture)
-)
+from tests.unit.server.mcp import test_health_measured_costs as _costs
+from tests.unit.server.mcp.test_health_measured_costs import LOGIN, SHARED, _hot, _seed
+
+#: Five callers behind one shared helper, materialized into the queue.
+materialized = _costs.materialized
 
 SPEED = "Why is login slow, and where are its hot loops?"
 OTHER = "How does login check the password?"
@@ -69,7 +67,7 @@ async def _ask(question: str, **kw) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session, materialized):  # noqa: F811
+async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session, materialized):
     rows = [_hot(LOGIN, self_share=0.6)]
     rows += [_hot(f"src/app.py::f{i}", rank=i + 2) for i in range(3)]
     # A unit-test run never leads, as on get_health.
@@ -97,7 +95,7 @@ async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session,
 
 
 @pytest.mark.asyncio
-async def test_other_questions_and_unmeasured_repos_do_not_move(setup_mcp, session, materialized):  # noqa: F811
+async def test_other_questions_and_unmeasured_repos_do_not_move(setup_mcp, session, materialized):
     before_speed = await _ask(SPEED + " (no evidence yet)")
     assert "measured" not in before_speed
     assert not before_speed["answer"].startswith("Measured")
@@ -109,7 +107,7 @@ async def test_other_questions_and_unmeasured_repos_do_not_move(setup_mcp, sessi
 
 
 @pytest.mark.asyncio
-async def test_rows_from_two_runs_name_their_workload(setup_mcp, session, materialized):  # noqa: F811
+async def test_rows_from_two_runs_name_their_workload(setup_mcp, session, materialized):
     await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, rank=2)])
 
     reply = await _ask(SPEED)
@@ -122,7 +120,7 @@ async def test_rows_from_two_runs_name_their_workload(setup_mcp, session, materi
 
 
 @pytest.mark.asyncio
-async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):  # noqa: F811
+async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):
     await _seed(session, materialized, [_hot(SHARED), _hot(LOGIN, rank=2)])
 
     scoped = await _ask(SPEED, scope="src/auth")

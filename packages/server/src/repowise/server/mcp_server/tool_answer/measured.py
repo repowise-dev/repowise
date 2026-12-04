@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -79,15 +81,19 @@ async def attach_measured(
     block = measured_block(view, prefixes)
     if block is None:
         return
+    _lead_with(payload, block)
+
+
+def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
+    """Open ``answer`` with the rows and place the block right after it."""
     lead = _lead_sentence(block)
-    # Rebuilt so the block reads right after the answer, ahead of the evidence rows.
     rebuilt: dict[str, Any] = {}
     for key, value in payload.items():
-        if key != "answer":
+        if key == "answer":
+            rebuilt[key] = f"{lead} {value}" if isinstance(value, str) and value else lead
+            rebuilt["measured"] = block
+        else:
             rebuilt[key] = value
-            continue
-        rebuilt[key] = f"{lead} {value}" if isinstance(value, str) and value else lead
-        rebuilt["measured"] = block
     rebuilt.setdefault("measured", block)
     payload.clear()
     payload.update(rebuilt)
@@ -126,42 +132,45 @@ def measured_block(
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows in the reader's order, each run they come
     from once with how to verify a fix. ``None`` when no row is in scope."""
-    from repowise.core.evidence.action_row import row_compact
+    picked = list(islice(_rows_in_scope(view or {}, prefixes), MEASURED_ANSWER_ROWS))
+    if not picked:
+        return None
+    runs = {run["run_id"]: _run(run) for _, run in picked if run}
+    # One run names its workload once, on the run.
+    named = len(runs) != 1
+    return {
+        "rows": [_row(row, run, named=named) for row, run in picked],
+        "runs": list(runs.values()),
+        "more": 'get_health(include=["performance"])',
+    }
+
+
+def _rows_in_scope(
+    view: dict[str, Any], prefixes: tuple[str, ...]
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each ranked row under *prefixes* with the run it came from, group by group."""
     from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-    if not view:
-        return None
-    rows: list[dict[str, Any]] = []
-    runs: dict[str, dict[str, Any]] = {}
     for group in _GROUPS:
         found = view.get(group) or {}
         by_id = {run["run_id"]: run for run in found.get("runs", [])}
         for row in found.get("rows", []):
-            if len(rows) == MEASURED_ANSWER_ROWS:
-                break
             path = file_of_symbol(row["symbol_id"])
-            if prefixes and not any(path == p or path.startswith(f"{p}/") for p in prefixes):
-                continue
-            run = by_id.get(row["run_id"], {})
-            compact = row_compact(row)
-            del compact["run_id"]
-            if isinstance(compact.get("share"), float):
-                compact["share"] = round(compact["share"], 3)
-            compact["workload"] = run.get("workload_name")
-            rows.append(compact)
-            if run and run["run_id"] not in runs:
-                runs[run["run_id"]] = _run(run)
-    if not rows:
-        return None
-    if len(runs) == 1:
-        # One run: it names the workload once.
-        for row in rows:
-            del row["workload"]
-    return {
-        "rows": rows,
-        "runs": list(runs.values()),
-        "more": 'get_health(include=["performance"])',
-    }
+            if not prefixes or any(path == p or path.startswith(f"{p}/") for p in prefixes):
+                yield row, by_id.get(row["run_id"], {})
+
+
+def _row(row: dict[str, Any], run: dict[str, Any], *, named: bool) -> dict[str, Any]:
+    """The row's ``get_health`` form, with its workload in place of the run id."""
+    from repowise.core.evidence.action_row import row_compact
+
+    out = row_compact(row)
+    del out["run_id"]
+    if isinstance(out.get("share"), float):
+        out["share"] = round(out["share"], 3)
+    if named:
+        out["workload"] = run.get("workload_name")
+    return out
 
 
 def _run(run: dict[str, Any]) -> dict[str, Any]:
