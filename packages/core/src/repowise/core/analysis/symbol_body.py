@@ -1,10 +1,16 @@
-"""A function's normalized body: what tells a moved or renamed function from new code.
+"""A function's normalized body: what tells a moved or renamed function from new code,
+and an unchanged body from an edited one.
 
-The body is the function's token rows (``duplication.tokenizer``: comments,
-whitespace and imports dropped) between its first and last line, each token as
-its source text and the function's own name blanked, so a reindent, a comment
-edit or a rename leaves it unchanged. Line-bounded: code sharing a line with the
-function joins its body.
+The body is the function's code between its first and last line with comments
+and whitespace dropped: each leaf token as its source text, any other text a
+node holds between its children (a string's words around an escape or an
+interpolation) as its own part, the function's own name blanked, and each part
+tagged with its depth in the syntax tree. So a reindent, a comment edit or a
+rename leaves it unchanged, while any edit to what runs changes it: imports
+inside the function count, and a statement dedented out of a block (which
+moves no token in Python) changes its depth. Depth is counted from the span's
+shallowest part, so a function nested one level deeper reads the same.
+Line-bounded: code sharing a line with the function joins its body.
 
 The digest is an unkeyed BLAKE2b of that stream. Unlike the builtin ``hash`` it
 does not change between processes, so it can be stored and compared with a
@@ -14,25 +20,89 @@ later run's.
 from __future__ import annotations
 
 import hashlib
+import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from .health.duplication.tokenizer import TokenRow
+from .health.duplication.tokenizer import _COMMENT_KINDS, _IDENTIFIER_KINDS, parse_source
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+#: One part of a body: (start_line, start_byte, end_byte, identifier name or "", tree depth).
+BodyRow = tuple[int, int, int, str, int]
 
 _NAME_MARK = b"\x00"
+_DEPTH_MARK = b"\x1e"
 _SEPARATOR = b"\x1f"
+_NEWLINE = re.compile(rb"\n")
+
+
+def body_rows(root: Node, source: bytes) -> list[BodyRow]:
+    """One :data:`BodyRow` per leaf token and per stretch of text a node holds
+    between its children, in source order; comments, parse-error leaves and
+    whitespace dropped.
+
+    A cursor walk, like ``tokenizer.token_rows``: the health walk stamps every
+    function of every file. Text between two kept leaves that no leaf covers
+    (whitespace aside) is a node's own text, such as a string's content around
+    an escape sequence.
+    """
+    out: list[BodyRow] = []
+    newlines = [m.start() for m in _NEWLINE.finditer(source)]
+    cursor = root.walk()
+    depth = 0
+    covered = root.start_byte
+    while True:
+        node = cursor.node
+        ntype = node.type
+        child_count = node.child_count
+        skipped = ntype in _COMMENT_KINDS or (child_count == 0 and node.has_error)
+        if skipped or child_count == 0:
+            start, end = node.start_byte, node.end_byte
+            if start > covered and source[covered:start].strip():
+                out.append((bisect_left(newlines, covered) + 1, covered, start, "", depth))
+            if not skipped and source[start:end].strip():
+                name = (
+                    source[start:end].decode("utf-8", errors="replace")
+                    if ntype in _IDENTIFIER_KINDS
+                    else ""
+                )
+                out.append((bisect_left(newlines, start) + 1, start, end, name, depth))
+            covered = max(covered, end)
+        elif cursor.goto_first_child():
+            depth += 1
+            continue
+        while not cursor.goto_next_sibling():
+            if not cursor.goto_parent():
+                return out
+            depth -= 1
+
+
+def file_body_rows(language: str, raw: bytes, path: str | None = None) -> list[BodyRow]:
+    """Parse *raw* and return its :func:`body_rows`; empty when it cannot be parsed."""
+    parsed = parse_source(language, raw, path)
+    return [] if parsed is None else body_rows(*parsed)
 
 
 def rows_between(
-    rows: Sequence[TokenRow], starts: Sequence[int], start_line: int, end_line: int
-) -> Sequence[TokenRow]:
+    rows: Sequence[BodyRow], starts: Sequence[int], start_line: int, end_line: int
+) -> Sequence[BodyRow]:
     """The rows starting on lines *start_line* to *end_line*; *starts* is each row's start line."""
     return rows[bisect_left(starts, start_line) : bisect_right(starts, end_line)]
 
 
-def body_parts(rows: Sequence[TokenRow], raw: bytes, name: str) -> list[bytes]:
-    """Each row's source text from *raw*, with identifiers spelled *name* blanked."""
-    return [_NAME_MARK if row[5] == name else raw[row[3] : row[4]] for row in rows]
+def body_parts(rows: Sequence[BodyRow], raw: bytes, name: str) -> list[bytes]:
+    """Each row's source text from *raw* (identifiers spelled *name* blanked),
+    tagged with its depth below the shallowest row."""
+    if not rows:
+        return []
+    top = min(row[4] for row in rows)
+    return [
+        b"%d%s%s" % (row[4] - top, _DEPTH_MARK, _NAME_MARK if row[3] == name else raw[row[1] : row[2]])
+        for row in rows
+    ]
 
 
 def body_digest(parts: Sequence[bytes]) -> str:
@@ -40,4 +110,4 @@ def body_digest(parts: Sequence[bytes]) -> str:
     return hashlib.blake2b(_SEPARATOR.join(parts), digest_size=16).hexdigest()
 
 
-__all__ = ["body_digest", "body_parts", "rows_between"]
+__all__ = ["BodyRow", "body_digest", "body_parts", "body_rows", "file_body_rows", "rows_between"]

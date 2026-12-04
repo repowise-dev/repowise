@@ -104,6 +104,47 @@ def test_the_walk_digests_each_body_as_the_move_map_does() -> None:
     assert changed["plain"] != digest["simple"]
 
 
+def _digest(language: str, source: str) -> str | None:
+    ext = {"python": "py", "typescript": "ts", "go": "go"}[language]
+    return walk_file(f"m.{ext}", language, source.encode()).functions[0].body_digest
+
+
+_FMT_GO = "package p\n\nfunc f(a int) int {\n\tif a > 0 {\n\t\tg(a)\n\t}\n\treturn a\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("language", "before", "after", "changed"),
+    [
+        # What runs changed, though no token moved or the tokenizer drops it.
+        ("python", "def f():\n    from cheap import work\n    work()\n",
+         "def f():\n    from costly import work\n    work()\n", True),
+        ("python", "def f(x):\n    if x:\n        a()\n        work()\n",
+         "def f(x):\n    if x:\n        a()\n    work()\n", True),
+        ("python", "def f():\n    return {'t': \"open('docs/a.md')\\n\"}\n",
+         "def f():\n    return {'t': \"open('../docs/a.md')\\n\"}\n", True),
+        # Layout and comments only.
+        ("python", "def f(x):\n  if x:\n    a()  # one\n  return x\n",
+         "def f(x):\n    if x:\n        a()  # two\n\n    return x\n", False),
+        ("python", "def f(a, b):\n    return g(a, b)\n",
+         "def f(a, b):\n    return g(\n        a,\n        b)\n", False),
+        ("typescript", "function f(a: number) { if (a) { g(a); } return a; }\n",
+         "function f(a: number) {\n  if (a) {\n    g(a);\n  }\n  return a;\n}\n", False),
+        ("go", "package p\nfunc f(a int) int {\n if a > 0 { g(a) }\n return a\n}\n", _FMT_GO, False),
+    ],
+)
+def test_the_body_digest_changes_with_what_runs_and_not_with_layout(
+    language: str, before: str, after: str, changed: bool
+) -> None:
+    assert (_digest(language, before) != _digest(language, after)) is changed
+
+
+def test_a_function_nested_one_level_deeper_keeps_its_body() -> None:
+    top = "def f(x):\n    if x:\n        a()\n    work()\n"
+    nested = "class C:\n    def f(x):\n        if x:\n            a()\n        work()\n"
+    fn = walk_file("m.py", "python", nested.encode()).functions
+    assert _digest("python", top) == next(f for f in fn if f.name == "f").body_digest
+
+
 def test_fact_rows_are_keyed_on_the_graph_symbol_and_skip_tests() -> None:
     fcx = walk_file("store.py", "python", _PY)
     graph = nx.DiGraph()
