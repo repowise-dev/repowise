@@ -638,6 +638,7 @@ def _render_headline(kpis: dict[str, Any], code_shape: bool, unanalysed: int) ->
         BAND_TERMINAL_COLOR,
         analysed_note,
         band_for,
+        format_score,
         headline_band,
         headline_scope,
     )
@@ -655,7 +656,9 @@ def _render_headline(kpis: dict[str, Any], code_shape: bool, unanalysed: int) ->
         if band is not None:
             color = BAND_TERMINAL_COLOR[band]
             tag = f" [[{color}]{BAND_LABEL[band]}[/{color}]]"
-        return f"{label}: [bold]{score if score is not None else '?'}[/bold]/10{tag}"
+        # Floored as every surface prints a score, so 8.07 reads 8.0 here too.
+        shown = format_score(float(score)) if score is not None else "?"
+        return f"{label}: [bold]{shown}[/bold]/10{tag}"
 
     avg = kpis.get("average_health")
     avg_band = headline_band(avg, share)
