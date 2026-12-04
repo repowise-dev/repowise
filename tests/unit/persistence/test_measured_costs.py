@@ -1559,3 +1559,33 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
     view = await measured_costs(async_session, repo.id, now=NOW)
     assert "covering" not in view["measured"]["runs"][0]
     assert view["measured"]["rows"] == before["measured"]["rows"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "rows", "reason"),
+    [
+        # Stale unit-test rows beside a current program run that mapped nothing:
+        # the program run decides, so the reason is its own, not the tests'.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale")], "not_ranked"),
+        # Only unit-test runs are stored: they decide, as before.
+        ({"t1": "unit_test"}, [("t1", "stale")], "stale"),
+        # The program's own rows are stale: fresh unit-test rows do not hide it.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "current"), ("p1", "stale")], "stale"),
+        # Both current: nothing changes.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale"), ("p1", "current")], "not_ranked"),
+    ],
+)
+async def test_runs_that_may_lead_decide_why_nothing_ranks(async_session, runs, rows, reason) -> None:
+    repo = await insert_repo(async_session)
+    async_session.add_all(_run(repo.id, run_id, cls=cls) for run_id, cls in runs.items())
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f{i}", "tier": "measured", "run_id": run, "freshness": fresh}
+            for i, (run, fresh) in enumerate(rows)
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason
+    assert await measured_status(async_session, repo.id) == reason

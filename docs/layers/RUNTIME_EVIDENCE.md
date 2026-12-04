@@ -1194,6 +1194,20 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     the workload again to measure them`. A function another run measured fresh
     is ranked there instead and not named here. A production run whose waits
     note fires points at the production statements and routes when they are stored.
+  - **Newer run that ranks nothing**: when a workload's newest run ranks no
+    function and an older run of it still does, the older run's rows are
+    listed and the run names the newer one in `newer_run`: its commit, the day
+    it ran (`measured_on` in `get_health` and `get_answer`, `measured_at` in
+    the REST view), why it ranks nothing (`ahead_of_index`, `not_ranked`,
+    `stale`) and, for `not_ranked`, the run's `note` when one is known (most of
+    its time outside repo code, or too few samples to rank). The rows then read
+    as the older run's, not the program's current state.
+  - **Why nothing ranks**: with no ranked row, the status (`stale`,
+    `ahead_of_index`, `needs_update`, `not_ranked`) is read from the runs of a
+    class that may lead a speed answer (entry point, load test, production)
+    when one is stored, else from every run. Stale unit-test rows never read
+    `stale` over a current run of the program, so that run's `note` and the
+    agent's speed line still reach the agent.
   - **Covering function**: rows rank by self time, so a caller whose time is all
     in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
     `share`: its inclusive share, `through`, `reason`), the production function

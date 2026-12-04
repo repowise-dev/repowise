@@ -1222,7 +1222,17 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
     nothing (a store from before it existed, until the next update or ingest
     rebuilds both). ``not_ranked``: current evidence that ranks nothing (too
     few samples in production code, or no production frame).
+
+    Per class: when a profile run of a class that may lead a speed answer
+    (``evidence.hotness.LEAD_CLASSES``) is stored, only those runs' functions
+    and runs decide, so stale unit-test rows never read as ``stale`` over a
+    current run of the program. Ceiling: a function is judged by its basis
+    run's class (``symbol_hotness.run_id``), so a leading run's stale
+    row under a fresh unit-test basis is not seen; such a repository reads
+    ``not_ranked``, as before this rule.
     """
+    from ....evidence.hotness import LEAD_CLASSES
+
     has_profile = select(EvidenceRun.id).where(
         EvidenceRun.repository_id == repository_id,
         or_(
@@ -1233,14 +1243,25 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
     )
     if (await session.execute(has_profile.limit(1))).first() is None:
         return "no_runtime_data"
-    mapped = select(SymbolHotness.symbol_id).where(SymbolHotness.repository_id == repository_id)
+    has_lead = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.kind == "profile",
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
+    )
+    lead = (await session.execute(has_lead.limit(1))).first() is not None
+    classes = LEAD_CLASSES if lead else None
+    mapped = _basis_of(
+        select(SymbolHotness.symbol_id).where(SymbolHotness.repository_id == repository_id),
+        repository_id,
+        classes,
+    )
     fresh = mapped.where(SymbolHotness.freshness != "stale")
     if (await session.execute(fresh.limit(1))).first() is not None:
-        if await _workload_view_missing(session, repository_id):
+        if await _workload_view_missing(session, repository_id, classes):
             return "needs_update"
         return "not_ranked"
     if (await session.execute(mapped.limit(1))).first() is not None:
-        if await _newest_ahead_of_index(session, repository_id):
+        if await _newest_ahead_of_index(session, repository_id, classes):
             return "ahead_of_index"
         return "stale"
     return "not_ranked"
@@ -1260,7 +1281,11 @@ async def newer_unranked(
     frame), else ``stale`` (another commit whose bodies changed since).
     Ceiling: a newer run at another commit is judged by its commit alone; one
     whose rows still match the index but are too thin to rank reads as ahead
-    or stale. Two statements, none of a run's rows.
+    or stale. A ``not_ranked`` run that says why (:func:`unranked_notes`: most
+    of its time outside repo code, or too few samples) carries that as
+    ``note``, so a reader of the older rows learns why the newer run ranks
+    nothing. Two statements, none of a run's rows; three more only when a
+    ``not_ranked`` run is named.
     """
     from ....evidence.hotness import _age_key, commit_position
 
@@ -1288,7 +1313,32 @@ async def newer_unranked(
             "measured_at": _utc_iso(top.measured_at or top.ingested_at),
             "reason": _SKIPPED_REASON.get(position, "stale"),
         }
+    notes = await _newer_notes(
+        session, repository_id, {n["run_id"] for n in out.values() if n["reason"] == "not_ranked"}
+    )
+    for named in out.values():
+        if named["run_id"] in notes:
+            named["note"] = notes[named["run_id"]]
     return out
+
+
+async def _newer_notes(
+    session: AsyncSession, repository_id: str, run_ids: set[str]
+) -> dict[str, str]:
+    """:func:`unranked_notes` for the runs *run_ids*, against the repository's
+    ``evidence.rank_min_samples``. One statement for the runs and one for the
+    repository, then :func:`unranked_notes`'s two; none when *run_ids* is empty."""
+    from ....evidence.hotness import rank_floor
+    from ...models import Repository
+
+    if not run_ids:
+        return {}
+    runs = (
+        await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(sorted(run_ids))))
+    ).scalars()
+    repository = await session.get(Repository, repository_id)
+    floor = rank_floor(getattr(repository, "local_path", None) or None)
+    return await unranked_notes(session, repository_id, list(runs), min_samples=floor)
 
 
 #: Why a workload's newer run ranks nothing, by where its commit sits.
@@ -1324,16 +1374,22 @@ async def _run_marks(session: AsyncSession, repository_id: str) -> tuple[list[An
     return list(result), head
 
 
-async def _newest_ahead_of_index(session: AsyncSession, repository_id: str) -> bool:
+async def _newest_ahead_of_index(
+    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
+) -> bool:
     """A profile workload's newest complete run is ahead of the index (a
-    benchmark profile never ranks, so it is not one)."""
+    benchmark profile never ranks, so it is not one); with *classes*, a
+    workload of one of them."""
     from ....evidence.hotness import BENCHMARK_CLASS, commit_position, newest_runs
 
     runs, head = await _run_marks(session, repository_id)
     newest = newest_runs(
         r
         for r in runs
-        if r.kind == "profile" and r.workload_class != BENCHMARK_CLASS and not r.mapping_partial
+        if r.kind == "profile"
+        and r.workload_class != BENCHMARK_CLASS
+        and (classes is None or r.workload_class in classes)
+        and not r.mapping_partial
     )
     return any(commit_position(r, runs, head) == "ahead" for r in runs if r.id in newest)
 
@@ -1481,9 +1537,12 @@ def unranked_command(status: str) -> str | None:
     return None
 
 
-async def _workload_view_missing(session: AsyncSession, repository_id: str) -> bool:
-    """A run is the basis of a fresh ranked function, yet ``workload_hotness``
-    is empty: the per-workload view was never built.
+async def _workload_view_missing(
+    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
+) -> bool:
+    """A run (with *classes*, one of them) is the basis of a fresh ranked
+    function, yet ``workload_hotness`` is empty: the per-workload view was
+    never built.
 
     Built, it lists each workload's newest run that ranks any function, so a
     run that ranked one would have rows there whatever runs came after it.
@@ -1496,7 +1555,21 @@ async def _workload_view_missing(session: AsyncSession, repository_id: str) -> b
         SymbolHotness.tier.in_(("ranked", "lead_candidate")),
         SymbolHotness.freshness != "stale",
     )
+    ranked = _basis_of(ranked, repository_id, classes)
     return (await session.execute(ranked.limit(1))).first() is not None
+
+
+def _basis_of(query: Any, repository_id: str, classes: frozenset[str] | None) -> Any:
+    """*query* over ``symbol_hotness`` kept to functions whose basis run is of
+    one of *classes*, or names no run (a row that cannot say is kept, as
+    before the rule); *query* itself when *classes* is ``None``."""
+    if classes is None:
+        return query
+    runs = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.workload_class.in_(sorted(classes)),
+    )
+    return query.where(or_(SymbolHotness.run_id.is_(None), SymbolHotness.run_id.in_(runs)))
 
 
 def _refuse_repeated_keys(table: Table, rows: list[dict[str, Any]]) -> None:

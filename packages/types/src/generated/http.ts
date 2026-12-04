@@ -3577,6 +3577,7 @@ export interface NewerRun {
   commit: string | null;
   measured_at: string | null;
   reason: "ahead_of_index" | "not_ranked" | "stale";
+  note?: string | null;
 }
 
 export interface NextAction {

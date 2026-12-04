@@ -354,6 +354,15 @@ def test_a_run_names_its_newer_unranked_run_only_when_it_has_one() -> None:
     assert _measured_run({**run, "newer_run": newer})["newer_run"] == {
         "commit": "d" * 12, "reason": "ahead_of_index",
     }
+    # A newer run that ranks nothing for a known reason says when it ran and why.
+    note = "most time is outside repo code (repo code itself 0%), so no function ranks"
+    newer = {
+        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked", "note": note,
+    }
+    assert _measured_run({**run, "newer_run": newer})["newer_run"] == {
+        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
+    }
 
 
 def test_only_a_production_run_names_its_window_as_its_rows_claim() -> None:
