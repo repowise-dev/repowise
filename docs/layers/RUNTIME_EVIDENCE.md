@@ -1066,6 +1066,25 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     A unit-test run has neither.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).
+  - **Verdict**: whether to act on the row, read over its whole run (so the
+    limit that shows it never changes it), for an entry-point, load-test or
+    production run whose profile recorded what is inside its functions.
+    `act` when a rule names its next step. Otherwise a `reason` in plain words
+    and one of: `covered` (a caller in the run drives at least 90% of it and
+    has its own next step about that call: act there first, then measure this
+    row again; today an import row whose importer has the import step), `waits` (its
+    time is blocked waiting or, in a load-test or production run, finishes and
+    sends the response; a caller whose time is mostly in such a helper
+    inherits it, naming the helper, when its name names that one helper and
+    the caller drives at least 90% of the helper's time), `expected` (the time is the work:
+    the framework's request chain, decoding the run's input once, a matcher's
+    own regular expression, a package metadata scan that finds plugins) or
+    `investigate` (no rule names what the time is: its own code, no callee
+    holding half of it, a callee no rule reads, a database write with no batch
+    rule). `investigate` never claims nothing can be done.
+    `repowise health` prints a row that does not act with its verdict line
+    (`waits: 72% of its time is in end, which finishes and sends the response`),
+    and `get_health` adds it as `verdict`, with `via` naming the other row.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,
   load-test or production run ranks, or a benchmark with stored results measures.

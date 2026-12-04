@@ -12,8 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
+
 ### Fixed
 
+- A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
+- A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
+- `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.
 - A Kotlin `catch` whose parameter ends in a trailing comma (`catch (e: E,)`, ktlint's own style) no longer ends its class early, so the methods after it keep their class in the index.
 - Kotlin profile frames join through inlined calls, nested lambdas (`run$lambda$2$0`), `internal` names (`check$module`) and companion objects. A frame whose line lies past its file's end (code an inline function put there) joins its method by name, or is counted as `inlined_line`. On a ktlint profile the repo frame time skipped drops from 77% to 4%.
 

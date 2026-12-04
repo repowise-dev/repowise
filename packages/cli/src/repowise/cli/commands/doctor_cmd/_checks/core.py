@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, open_store, sqlite_page_counts
@@ -279,7 +280,7 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
         # The converted copy is damaged: the old store may be the only good one.
         return None
-    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",
