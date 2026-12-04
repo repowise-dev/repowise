@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `repowise update` stops before any work when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and the command that fixes it. It used to find out in the decision pass, after the index rebuild and analysis.
+- `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.
 
 ## [0.63.0] - 2026-12-01
 

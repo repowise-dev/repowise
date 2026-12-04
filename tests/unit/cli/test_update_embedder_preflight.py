@@ -49,12 +49,12 @@ def test_a_mock_run_over_a_real_store_stops_with_the_fix(tmp_path):
     _real_store(tmp_path)
 
     with pytest.raises(click.ClickException) as raised:
-        _refuse_unsafe_vector_refresh(_run(tmp_path))
+        _refuse_unsafe_vector_refresh(_run(tmp_path), can_prompt=False)
 
     message = raised.value.message
+    assert "repowise config set embedder <name>" in message
     assert "cannot safely refresh the existing vector index" in message
     assert "16-wide" in message
-    assert "repowise reindex --embedder <name>" in message
     assert raised.value.reason == "embedder_cannot_refresh"
 
 
@@ -71,18 +71,50 @@ def test_a_mock_run_over_a_real_store_stops_with_the_fix(tmp_path):
 )
 def test_no_refusal_when_the_run_writes_no_vectors(tmp_path, run_kwargs):
     _real_store(tmp_path)
-    _refuse_unsafe_vector_refresh(_run(tmp_path, **run_kwargs))
+    _refuse_unsafe_vector_refresh(_run(tmp_path, **run_kwargs), can_prompt=False)
 
 
 def test_no_refusal_without_stored_vectors(tmp_path):
-    _refuse_unsafe_vector_refresh(_run(tmp_path))
+    _refuse_unsafe_vector_refresh(_run(tmp_path), can_prompt=False)
 
 
 def test_no_refusal_over_a_mock_width_store(tmp_path):
     from repowise.core.providers.embedding.base import MockEmbedder
 
     _real_store(tmp_path, width=MockEmbedder.dimensions)
-    _refuse_unsafe_vector_refresh(_run(tmp_path))
+    _refuse_unsafe_vector_refresh(_run(tmp_path), can_prompt=False)
+
+
+def _keyless_openai(tmp_path, monkeypatch):
+    import repowise.cli.providers as providers
+    from repowise.core.providers.embedding.base import KeylessEmbedder
+
+    _real_store(tmp_path)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setattr(providers, "build_embedder", lambda *_a, **_k: KeylessEmbedder())
+    run = _run(tmp_path)
+    run.cfg = {"embedder": "openai"}
+    return run
+
+
+def test_a_missing_key_is_refused_when_nothing_can_ask_for_it(tmp_path, monkeypatch):
+    run = _keyless_openai(tmp_path, monkeypatch)
+
+    with pytest.raises(click.ClickException, match="Set the API key"):
+        _refuse_unsafe_vector_refresh(run, can_prompt=False)
+
+
+def test_a_run_that_can_ask_for_the_key_is_left_to_the_late_check(tmp_path, monkeypatch):
+    # The docs pass may prompt for the provider key, which the embedder then finds.
+    _refuse_unsafe_vector_refresh(_keyless_openai(tmp_path, monkeypatch), can_prompt=True)
+
+
+def test_a_mock_pin_is_refused_even_when_a_prompt_could_follow(tmp_path, monkeypatch):
+    _real_store(tmp_path)
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+
+    with pytest.raises(click.ClickException, match="cannot safely refresh"):
+        _refuse_unsafe_vector_refresh(_run(tmp_path), can_prompt=True)
 
 
 def test_no_refusal_for_a_real_embedder(tmp_path, monkeypatch):
@@ -90,7 +122,7 @@ def test_no_refusal_for_a_real_embedder(tmp_path, monkeypatch):
 
     _real_store(tmp_path)
     monkeypatch.setattr(providers, "build_embedder", lambda *_a, **_k: object())
-    _refuse_unsafe_vector_refresh(_run(tmp_path))
+    _refuse_unsafe_vector_refresh(_run(tmp_path), can_prompt=False)
 
 
 def test_required_matches_the_two_vector_store_builds(tmp_path):

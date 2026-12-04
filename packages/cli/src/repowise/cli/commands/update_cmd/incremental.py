@@ -90,13 +90,20 @@ def _vector_refresh_required(run: Any) -> bool:
     )
 
 
-def _refuse_unsafe_vector_refresh(run: Any) -> None:
-    """Stop before any work when the vector write later in this run would be refused.
+def _refuse_unsafe_vector_refresh(run: Any, *, can_prompt: bool) -> None:
+    """Stop before the index rebuild when the vector write later in this run would be refused.
 
     The refusal in :func:`_build_update_vector_store` is right, but it fires in
     the decision pass, after the index rebuild and analysis, so a run could
     work for many minutes to fail on a fact it had at the start.
+
+    *can_prompt*: the docs pass may still ask for a provider key, and a key
+    typed there can give the embedder the key it lacks now. Such a run is left
+    to the late check unless the embedder is pinned to mock, which no key
+    changes.
     """
+    import os
+
     from repowise.cli.errors import reasoned_error
     from repowise.cli.providers import build_embedder, resolve_embedder
     from repowise.cli.providers.vector_store import (
@@ -105,11 +112,14 @@ def _refuse_unsafe_vector_refresh(run: Any) -> None:
         store_holds_vectors,
     )
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+    from repowise.core.providers.embedding.base import MockEmbedder
 
     if not _vector_refresh_required(run):
         return
-    from repowise.core.providers.embedding.base import MockEmbedder
-
+    pinned = os.environ.get("REPOWISE_EMBEDDER", "").strip() or run.cfg.get("embedder") or ""
+    pinned_mock = str(pinned).strip().lower() == "mock"
+    if can_prompt and not pinned_mock:
+        return
     store_dir = vectors_dir(run.repo_path)
     # Only a real-width store can be clobbered: skip building the embedder
     # (and repeating its fallback warning) for anything else.
@@ -123,12 +133,15 @@ def _refuse_unsafe_vector_refresh(run: Any) -> None:
     )
     if not _mock_would_clobber(store_dir, embedder):
         return
+    fix = (
+        "Name the embedder that built it (repowise config set embedder <name>)"
+        if pinned_mock
+        else "Set the API key for the embedder that built it"
+    )
     message = (
-        f"Update stopped before any work: {_REFRESH_REFUSED}. The search index at "
+        f"Update stopped before rebuilding the index: {_REFRESH_REFUSED}. "
         f"{store_dir} holds {existing_vector_dim(store_dir)}-wide vectors from a real "
-        "embedder, and this run has none (no key, or the embedder is mock). Set the key "
-        "for the embedder that built it and run repowise update again, or rebuild the "
-        "index with: repowise reindex --embedder <name>."
+        f"embedder, and this run has none. {fix}, then run repowise update again."
     )
     if run.emitter is not None:
         run.emitter.error(message)

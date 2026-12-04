@@ -2807,7 +2807,9 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         return _config_only_update(opts, run)
 
     if not opts.dry_run:
-        _refuse_unsafe_vector_refresh(run)
+        _refuse_unsafe_vector_refresh(
+            run, can_prompt=not run.index_only and _docs_provider_prompt_allowed(run.emitter)
+        )
     render_changed_files(run.file_diffs, verbose=opts.verbose)
     _rebuild_index(run)
     _plan_pages(opts, run)
