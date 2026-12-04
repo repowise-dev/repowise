@@ -747,6 +747,38 @@ function selectionKeyOf(selection: Selection | null): string {
   return selection.kind === "change" ? `change:${selection.id}` : `files:${selection.files.join("\n")}`;
 }
 
+type Kept = Map<string, { at: number; analysis: Analysis }>;
+
+/** Keep *answer* under *key*, newest last, dropping the oldest past the limit. */
+function keepAnswer(seen: Kept, key: string, answer: Analysis): void {
+  seen.delete(key);
+  seen.set(key, { at: Date.now(), analysis: answer });
+  // Oldest first in a Map, so the first key is the one to drop.
+  if (seen.size > KEPT_ANALYSES) seen.delete(seen.keys().next().value!);
+}
+
+/**
+ * *next* with its review filled in, and whether to keep it; null for a pick
+ * already replaced, which asks for nothing more (its review would only slow
+ * the next one). The review does not depend on the depth, so one read at
+ * another depth is reused; one that could not be fetched is not kept, so going
+ * back to the change asks again.
+ */
+async function withReview(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  next: Analysis,
+  seen: Kept,
+  current: () => boolean,
+): Promise<{ analysis: Analysis; keep: boolean } | null> {
+  const known = reviewAtAnotherDepth(seen, selectionKeyOf(sel));
+  if (known) return { analysis: { ...next, ...known, reviewPending: false }, keep: true };
+  if (!current()) return null;
+  const asked = sel.kind === "change" ? sel.id : "";
+  const reviewed = await readReview(adapter, (next.result as { change_id?: string }).change_id ?? asked);
+  return { analysis: { ...next, ...reviewed.answer, reviewPending: false }, keep: !reviewed.failed };
+}
+
 type ReviewPart = Pick<Analysis, "review" | "reviewUnavailable">;
 
 /** A change's score and tests from their own request; a failed read shows as a review the server could not build. */
@@ -767,7 +799,7 @@ async function readReview(
 
 /** The review a kept answer for the same pick at another depth already holds, if any. */
 function reviewAtAnotherDepth(
-  seen: Map<string, { at: number; analysis: Analysis }>,
+  seen: Kept,
   selectionKey: string,
 ): ReviewPart | undefined {
   for (const [key, { at, analysis }] of seen) {
@@ -859,35 +891,18 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
       }
       return;
     }
-    const keep = (answer: Analysis) => {
-      seen.current.delete(cacheKey);
-      seen.current.set(cacheKey, { at: Date.now(), analysis: answer });
-      // Oldest first in a Map, so the first key is the one to drop.
-      if (seen.current.size > KEPT_ANALYSES) seen.current.delete(seen.current.keys().next().value!);
-    };
     if (current()) {
       setAnalysis(next);
       setLoading(false);
     }
     if (!separate) {
-      keep(next);
+      keepAnswer(seen.current, cacheKey, next);
       return;
     }
-    // The review does not depend on the depth: one read at another depth is reused.
-    const known = reviewAtAnotherDepth(seen.current, selectionKeyOf(sel));
-    if (known) {
-      const filled: Analysis = { ...next, ...known, reviewPending: false };
-      keep(filled);
-      if (current()) setAnalysis(filled);
-      return;
-    }
-    // A pick already replaced asks for nothing more: its review would only slow the next one.
-    if (!current()) return;
-    const reviewed = await readReview(adapter, (next.result as { change_id?: string }).change_id ?? sel.id);
-    const filled: Analysis = { ...next, ...reviewed.answer, reviewPending: false };
-    // A review that could not be fetched is not kept, so going back to the change asks again.
-    if (!reviewed.failed) keep(filled);
-    if (current()) setAnalysis(filled);
+    const filled = await withReview(adapter, sel, next, seen.current, current);
+    if (!filled) return;
+    if (filled.keep) keepAnswer(seen.current, cacheKey, filled.analysis);
+    if (current()) setAnalysis(filled.analysis);
   }, []);
 
   const key = selectionKeyOf(selection);
