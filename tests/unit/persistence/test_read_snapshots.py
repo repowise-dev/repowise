@@ -660,12 +660,42 @@ async def test_an_input_write_during_the_queue_build_is_not_stored_over(
     assert await _queue_key(file_factory) is None
 
 
-@pytest.mark.parametrize("ask", [{"verify": False}, {"scope": "all"}])
-async def test_a_queue_the_snapshot_does_not_hold_is_not_stored(file_factory, ask) -> None:
-    """Only the verified production queue is the stored one."""
+async def test_an_unverified_queue_is_not_stored(file_factory) -> None:
+    """Only a verified queue is a stored one."""
     rid = await _seeded(file_factory)
-    assert (await _read_queue(file_factory, rid, **ask)).items
+    assert (await _read_queue(file_factory, rid, verify=False)).items
     assert await _queue_key(file_factory) is None
+
+
+async def _stored_kinds(factory) -> set[str]:
+    async with factory() as session:
+        return set((await session.execute(select(ReadSnapshot.kind))).scalars())
+
+
+async def test_the_whole_repository_queue_is_stored_under_its_own_kind(
+    file_factory, no_live_build
+) -> None:
+    """Code Health's default scope is stored apart from the production row, read
+    back by the next process, and dropped by an input write like it."""
+    rid = await _seeded(file_factory)
+    first = await _read_queue(file_factory, rid, scope="all")
+    assert first.items
+    assert await _queue_key(file_factory) is None
+    assert "fix_first_all" in await _stored_kinds(file_factory)
+
+    no_live_build()
+    again = await _read_queue(file_factory, rid, scope="all")
+    assert _wire(again.as_dict()) == _wire(first.as_dict())
+
+    async with file_factory() as session:
+        await _decision(session, rid)
+        await session.commit()
+    assert "fix_first_all" in await _stored_kinds(file_factory)  # the queue reads no decision
+
+    async with file_factory() as session:
+        await _triage(session, rid)
+        await session.commit()
+    assert "fix_first_all" not in await _stored_kinds(file_factory)
 
 
 async def test_the_queue_a_reader_stores_is_the_one_an_index_run_stores(file_factory) -> None:
@@ -718,3 +748,22 @@ async def test_an_index_run_after_a_reader_still_judges_the_findings(file_factor
             )
         ).scalars().all()
     assert verdicts and not any(verdicts)
+
+
+async def test_an_index_run_drops_the_whole_repository_queue_it_does_not_rebuild(
+    file_factory,
+) -> None:
+    """The writer rebuilds its own views over its writes; the reader-stored queue
+    saw none of them, so it goes in the same commit."""
+    rid = await _seeded(file_factory)
+    await _read_queue(file_factory, rid, scope="all")
+    assert "fix_first_all" in await _stored_kinds(file_factory)
+
+    async with file_factory() as session:
+        await _triage(session, rid)
+        await write_read_snapshots(session, rid)
+        await session.commit()
+
+    kinds = await _stored_kinds(file_factory)
+    assert "fix_first_all" not in kinds
+    assert {"fix_first", "fix_first_counts", "actions"} <= kinds
