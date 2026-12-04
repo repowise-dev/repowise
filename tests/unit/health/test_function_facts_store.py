@@ -105,7 +105,7 @@ def test_the_walk_digests_each_body_as_the_move_map_does() -> None:
 
 
 def _digest(language: str, source: str) -> str | None:
-    ext = {"python": "py", "typescript": "ts", "go": "go"}[language]
+    ext = {"python": "py", "typescript": "ts", "go": "go", "java": "java", "rust": "rs"}[language]
     return walk_file(f"m.{ext}", language, source.encode()).functions[0].body_digest
 
 
@@ -130,6 +130,15 @@ _FMT_GO = "package p\n\nfunc f(a int) int {\n\tif a > 0 {\n\t\tg(a)\n\t}\n\tretu
         ("typescript", "function f(a: number) { if (a) { g(a); } return a; }\n",
          "function f(a: number) {\n  if (a) {\n    g(a);\n  }\n  return a;\n}\n", False),
         ("go", "package p\nfunc f(a int) int {\n if a > 0 { g(a) }\n return a\n}\n", _FMT_GO, False),
+        ("python", "def f(a, b):\n    x = a + \\\n        b\n    return x\n",
+         "def f(a, b):\n    x = a + b\n    return x\n", False),
+        ("java", "class C {\n  int f(int a) { if (a > 0) { g(a); } return a; }\n}\n",
+         "class C {\n  int f(int a)\n  {\n    if (a > 0)\n    {\n      g(a);\n    }\n    return a;\n  }\n}\n",
+         False),
+        ("rust", "fn f(a: i32) -> i32 { if a > 0 { g(a); } a }\n",
+         "fn f(a: i32) -> i32 {\n    if a > 0 {\n        g(a);\n    }\n    a\n}\n", False),
+        # A string's spaces around an escape are its text.
+        ("python", "def f():\n    return \"  a\\n\"\n", "def f():\n    return \"a\\n\"\n", True),
     ],
 )
 def test_the_body_digest_changes_with_what_runs_and_not_with_layout(

@@ -37,12 +37,14 @@ _NAME_MARK = b"\x00"
 _DEPTH_MARK = b"\x1e"
 _SEPARATOR = b"\x1f"
 _NEWLINE = re.compile(rb"\n")
+#: Layout that parses as a node: a backslash line continuation (Python).
+_LAYOUT_KINDS = frozenset({"line_continuation"})
 
 
 def body_rows(root: Node, source: bytes) -> list[BodyRow]:
     """One :data:`BodyRow` per leaf token and per stretch of text a node holds
     between its children, in source order; comments, parse-error leaves and
-    whitespace dropped.
+    layout dropped.
 
     A cursor walk, like ``tokenizer.token_rows``: the health walk stamps every
     function of every file. Text between two kept leaves that no leaf covers
@@ -56,21 +58,13 @@ def body_rows(root: Node, source: bytes) -> list[BodyRow]:
     covered = root.start_byte
     while True:
         node = cursor.node
-        ntype = node.type
         child_count = node.child_count
-        skipped = ntype in _COMMENT_KINDS or (child_count == 0 and node.has_error)
-        if skipped or child_count == 0:
-            start, end = node.start_byte, node.end_byte
-            if start > covered and source[covered:start].strip():
-                out.append((bisect_left(newlines, covered) + 1, covered, start, "", depth))
-            if not skipped and source[start:end].strip():
-                name = (
-                    source[start:end].decode("utf-8", errors="replace")
-                    if ntype in _IDENTIFIER_KINDS
-                    else ""
-                )
-                out.append((bisect_left(newlines, start) + 1, start, end, name, depth))
-            covered = max(covered, end)
+        dropped = _dropped(node, child_count)
+        if dropped or child_count == 0:
+            _gap_row(out, source, newlines, covered, node.start_byte, depth)
+            if not dropped:
+                _leaf_row(out, node, source, newlines, depth)
+            covered = max(covered, node.end_byte)
         elif cursor.goto_first_child():
             depth += 1
             continue
@@ -78,6 +72,34 @@ def body_rows(root: Node, source: bytes) -> list[BodyRow]:
             if not cursor.goto_parent():
                 return out
             depth -= 1
+
+
+def _dropped(node: Node, child_count: int) -> bool:
+    """A comment, layout that parses as a node, or a parse-error leaf."""
+    ntype = node.type
+    return (
+        ntype in _COMMENT_KINDS or ntype in _LAYOUT_KINDS or (child_count == 0 and node.has_error)
+    )
+
+
+def _gap_row(
+    out: list[BodyRow], source: bytes, newlines: list[int], covered: int, start: int, depth: int
+) -> None:
+    """The text no leaf covers before *start*, when it holds any. Kept whole:
+    inside a string, its spaces are content."""
+    text = source[covered:start].lstrip()
+    if text:
+        out.append((bisect_left(newlines, start - len(text)) + 1, covered, start, "", depth))
+
+
+def _leaf_row(
+    out: list[BodyRow], node: Node, source: bytes, newlines: list[int], depth: int
+) -> None:
+    start, end = node.start_byte, node.end_byte
+    text = source[start:end]
+    if text.strip():
+        name = text.decode("utf-8", errors="replace") if node.type in _IDENTIFIER_KINDS else ""
+        out.append((bisect_left(newlines, start) + 1, start, end, name, depth))
 
 
 def file_body_rows(language: str, raw: bytes, path: str | None = None) -> list[BodyRow]:
@@ -100,7 +122,8 @@ def body_parts(rows: Sequence[BodyRow], raw: bytes, name: str) -> list[bytes]:
         return []
     top = min(row[4] for row in rows)
     return [
-        b"%d%s%s" % (row[4] - top, _DEPTH_MARK, _NAME_MARK if row[3] == name else raw[row[1] : row[2]])
+        b"%d%s%s"
+        % (row[4] - top, _DEPTH_MARK, _NAME_MARK if row[3] == name else raw[row[1] : row[2]])
         for row in rows
     ]
 
