@@ -94,7 +94,8 @@ export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
 
 /** The lede's sentence for the run: how much of it repo code can move. */
 export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
-  if (run?.repo_self_share == null) return null;
+  if (!run) return null;
+  if (run.repo_self_share == null) return <ChangedSince run={run} />;
   return (
     <p className="mt-2.5">
       Repo code explains{" "}
@@ -105,8 +106,34 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
       in <code className="font-mono text-[0.9em]">{run.workload_name}</code>. The rest is libraries,
       waits and time outside indexed code; a fix in repo code moves that share and the library calls
       it makes.
+      {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
+      <ChangedSince run={run} />
     </p>
   );
+}
+
+/** The functions a run measured whose code changed since: no longer ranked. */
+function ChangedSince({ run }: { run: MeasuredRun }) {
+  if (!run.changed_since?.length) return null;
+  return (
+    <span className="mt-1.5 block">
+      Changed since this run, so not ranked:{" "}
+      {run.changed_since.map((c, i) => (
+        <span key={c.symbol_id}>
+          {i > 0 ? ", " : ""}
+          <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code> (
+          {shareText(c.share)})
+        </span>
+      ))}
+      . Run the workload again to measure them.
+    </span>
+  );
+}
+
+/** A run note as a sentence: capitalized, with a full stop. */
+function sentence(text: string): string {
+  const body = text.charAt(0).toUpperCase() + text.slice(1);
+  return body.endsWith(".") ? body : `${body}.`;
 }
 
 function commitSub(run: MeasuredRun, summary: EvidenceRunSummary | undefined): string | undefined {

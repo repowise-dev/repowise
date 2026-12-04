@@ -48,7 +48,10 @@ a Fix first item ("Speed up `_index_storage_bytes`", gain `up to 9% of the
 An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
 measures the function), and `get_context` on the function adds the `why` and
-`driven by` parts to its `measured` line. The rules for each field are under
+`driven by` parts to its `measured` line. That line reads each workload's newest
+run, so after a fix the next run closes the loop: a function it no longer
+measures reads `dropped:` with the older numbers as history, never the older
+rank. The rules for each field are under
 [Where it shows up](#where-it-shows-up).
 
 ### When a change touches measured code
@@ -64,6 +67,20 @@ This change edits 1 measured function: run each verify before and after it and c
 
 It names functions, never a file that merely holds one, and it never moves the
 risk score.
+
+### Checking that a fix made it faster
+
+`repowise perf measure` times the workload before and after the fix and gives a
+verdict: `faster`, `slower`, `noise`, or `too_cheap` when a run is under twice what
+an empty shell takes to start. With `--base-dir <base checkout>` it runs paired
+rounds of base, head and an A/A control that repeats one of them, changing the order each
+round, and calls a change only when the 95% interval of the per-round head/base
+ratio clears the band the control measured on this machine in the same session.
+A result that looks like a change but does not clear the band runs up to twice
+the rounds and is decided once more, held to a 97.5% interval.
+CPU time, child processes included, sits next to wall time, and every saved run
+records the machine it ran on. The rules are under
+[`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command).
 
 ### What got slower, and which commit did it
 
@@ -1129,6 +1146,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   measurement, the function's own owner and last change, its tests and one
   `verify` command. Each row names where every field it holds came from in
   `sources`.
+  - **Run note**: an entry-point, load-test or production run with under 10%
+    of its time in repo code itself (`note`) says faster code of its own moves
+    it little and names where the time is instead, when waits or libraries hold
+    at least 25% of it: waits (fewer round-trips and queries, batched or
+    cached) or libraries (call them less); otherwise the time no bucket names
+    (start-up, imports, frames outside indexed code). On fourteen
+    real profiles, runs bound by a database, a framework or imports sat at
+    0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
+  - **Changed since**: a function a run measured at a cost its ranked rows
+    reach, whose body changed after the run, leaves the ranked rows (its
+    evidence is stale). The run names up to 3 of them in `changed_since`
+    (`symbol_id`, `share`), so they are not dropped without a word, and
+    `repowise health` prints `changed since this run, so not ranked: ...: run
+    the workload again to measure them`. A function another run measured fresh
+    is ranked there instead and not named here. A production run whose waits
+    note fires points at the production statements and routes when they are stored.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).
@@ -1138,6 +1171,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
+    A run stores its workload's name, not its command, so the entry-point form
+    runs the name only when it reads as a command (an interpreter, a package
+    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
+    `-- <command that runs wiki compile>` for the agent to fill in.
     A unit-test run has neither.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).

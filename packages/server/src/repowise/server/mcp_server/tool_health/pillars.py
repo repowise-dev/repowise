@@ -245,6 +245,10 @@ def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
     if newer:
         commit = newer["commit"]
         out["newer_run"] = {"commit": commit[:12] if commit else None, "reason": newer["reason"]}
+    # Only a run that repo code barely explains, or one whose functions changed since, says so.
+    for key in ("note", "changed_since"):
+        if run.get(key):
+            out[key] = run[key]
     return out
 
 

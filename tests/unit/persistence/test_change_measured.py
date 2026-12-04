@@ -55,7 +55,7 @@ async def test_a_changed_function_a_leading_workload_ranks_gets_its_rerun(async_
     assert found.as_dict() == {
         "fn": f"{APP}::serve",
         "measured": 'rank 2 in entry_point "w-r1"',
-        "verify": "repowise perf measure --save before -- w-r1 before the change, "
+        "verify": "repowise perf measure --save before -- <command that runs w-r1> before the change, "
         "then --against before after it",
     }
     assert found.verify_basis == "workload"

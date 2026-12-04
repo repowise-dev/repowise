@@ -128,3 +128,14 @@ def test_weighted_callers_without_drivers_keep_the_graph_order() -> None:
     callers = ["a.py::a", "b.py::b"]
     for drivers in (None, "", "not json", json.dumps({"symbol": "a.py::a"})):
         assert weighted_callers(callers, drivers, 3) == (callers, {})
+
+
+def test_a_superseded_row_validates_and_never_carries_a_step() -> None:
+    from repowise.server.schemas.runtime_evidence import MeasuredFunction
+
+    row = _hot("lib/view.js::tryStat", "measured")
+    row.workload_name, row.workload_class, row.freshness = "api load", "load_test", "superseded"
+    row.inside_json = '[{"name": "statSync", "kind": "library", "share": 0.99, "leaf": {"name": "stat", "kind": "native", "share": 0.76}}]'
+    out = function_payload(row)
+    assert (out["freshness"], out["rank"], out["next_step"]) == ("superseded", None, None)
+    MeasuredFunction.model_validate(out)

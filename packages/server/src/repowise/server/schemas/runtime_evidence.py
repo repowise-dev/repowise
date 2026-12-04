@@ -15,7 +15,7 @@ run's whole value (0-1); intervals come from the core statistics module.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
@@ -36,6 +36,9 @@ EvidenceStatusToken = Literal[
 #: ``current`` at the indexed commit; ``body_unchanged`` from an older commit
 #: whose function body is the same; ``stale`` otherwise (never ranked).
 MeasuredFreshness = Literal["current", "body_unchanged", "stale"]
+#: A function's basis row adds ``superseded``: only older runs of its
+#: workloads measured it, so its numbers are history (no rank, no step).
+FunctionFreshness = Literal["current", "body_unchanged", "stale", "superseded"]
 
 
 class _Strict(BaseModel):
@@ -67,11 +70,15 @@ class ProductionWindow(_Strict):
 class _OmitAbsentWindow(_Strict):
     """A run model whose ``window`` is sent only on a production run, so other runs do not grow."""
 
+    #: Fields sent only when they hold a value.
+    _omit_absent: ClassVar[tuple[str, ...]] = ("window",)
+
     @model_serializer(mode="wrap")
     def _omit_absent_window(self, handler):  # no return annotation: keeps the schema
         data = handler(self)
-        if getattr(self, "window", None) is None:
-            data.pop("window", None)
+        for name in self._omit_absent:
+            if getattr(self, name, None) is None:
+                data.pop(name, None)
         return data
 
 
@@ -156,6 +163,14 @@ class NewerRun(_Strict):
     reason: Literal["ahead_of_index", "not_ranked", "stale"]
 
 
+class MeasuredChanged(_Strict):
+    """A function a run measured whose body changed since the run."""
+
+    symbol_id: str
+    #: Its self share of the run when it was measured.
+    share: float
+
+
 class MeasuredRun(_OmitAbsentWindow):
     """A run's basis: workload, commit, age, samples and where its time went."""
 
@@ -184,6 +199,15 @@ class MeasuredRun(_OmitAbsentWindow):
     newer_run: NewerRun | None = None
     #: A production run's window; absent for every other class.
     window: ProductionWindow | None = None
+    #: Why faster repo code moves this run little and where to look instead,
+    #: on a run that may lead under ``evidence.status.REPO_BOUND`` repo code
+    #: itself; absent otherwise.
+    note: str | None = None
+    #: Functions this run measured whose code changed since, so it no longer
+    #: ranks them (costliest first, at most three); absent when none did.
+    changed_since: list[MeasuredChanged] | None = None
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since")
 
 
 class MeasuredOwner(_Strict):
@@ -601,7 +625,7 @@ class MeasuredFunction(_Strict):
     workload_class: str | None
     value_kind: str | None
     ordering_only: bool | None
-    freshness: MeasuredFreshness | None
+    freshness: FunctionFreshness | None
     evidence_commit_sha: str | None
     measured_at: UTCDateTime | None
     repo_self_share: float | None

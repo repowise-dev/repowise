@@ -30,6 +30,7 @@ from typing import Any
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from .hotness import SUPERSEDED
 from .next_step import next_step
 from .status import evidence_status, run_status
 
@@ -163,6 +164,10 @@ def functions_payload(
 def function_payload(row: Any, findings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """One ``symbol_hotness`` row as the route lists it, with its next step."""
     payload = _function_fields(row)
+    # A function the newest run no longer measures has nothing to act on.
+    if row.freshness == SUPERSEDED:
+        payload["next_step"] = None
+        return payload
     step = next_step(payload, file_language(payload["file_path"]), findings)
     payload["next_step"] = step.as_dict() if step else None
     return payload

@@ -257,6 +257,29 @@ describe("PerformanceView runtime evidence", () => {
     expect(screen.queryByRole("heading", { name: "Production routes" })).toBeNull();
   });
 
+  it("says when repo code barely explains the run and names what changed since", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const runs = res.measured?.runs.map((run) =>
+        run.run_id === "run-cli"
+          ? {
+              ...run,
+              note: "faster code of its own moves this run little",
+              changed_since: [{ symbol_id: "src/render/page.py::render_page", share: 0.09 }],
+            }
+          : run,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, runs: runs! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    await table();
+    expect(
+      screen.getByText("Faster code of its own moves this run little."),
+    ).toBeTruthy();
+    expect(screen.getByText(/Changed since this run, so not ranked:/)).toBeTruthy();
+    expect(screen.getByText("render_page")).toBeTruthy();
+  });
+
   it("says on each row whether to act, and why not when not", async () => {
     const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
       const res = await measured(opts);
@@ -579,6 +602,18 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain(
       "Production callers: `src/cli.py::build` (drove 82.0% of its time), `src/render/page.py::render_page`",
     );
+  });
+
+  it("passes on the run's note and the functions that changed since", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun({
+        note: "faster code of its own moves this run little",
+        changed_since: [{ symbol_id: "src/x.py::gone", share: 0.09 }],
+      }),
+      rows: [measuredRow()],
+    });
+    expect(prompt).toContain("Note: faster code of its own moves this run little.");
+    expect(prompt).toContain("Changed since this run, so no longer ranked: `src/x.py::gone` (9.0%)");
   });
 
   it("gives a rank and no share for an ordering-only run", () => {
