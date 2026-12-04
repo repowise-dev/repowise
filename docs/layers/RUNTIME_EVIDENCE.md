@@ -70,7 +70,7 @@ risk score.
 `repowise perf measure` times the workload before and after the fix and gives a
 verdict: `faster`, `slower`, `noise`, or `too_cheap` when a run is under twice what
 an empty shell takes to start. With `--base-dir <base checkout>` it runs paired
-rounds of base, base again (an A/A control) and head, rotating the order each
+rounds of base, head and an A/A control that repeats one of them, rotating the order each
 round, and calls a change only when the 95% interval of the per-round head/base
 ratio clears the band the control measured on this machine in the same session.
 CPU time, child processes included, sits next to wall time, and every saved run

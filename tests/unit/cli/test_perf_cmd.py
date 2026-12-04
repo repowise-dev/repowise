@@ -80,8 +80,7 @@ def test_save_then_against_round_trip(repo: Path, monkeypatch) -> None:
     assert set(doc["ratio"]) == {"estimate", "low", "high", "q1", "q3", "confidence", "method"}
     assert doc["ratio"]["high"] < 1 - doc["threshold"]
     assert set(doc["head"]) == {
-        "runs", "median_s", "samples_s", "noise", "cpu_median_s", "cpu_samples_s",
-        "commit", "dirty", "cwd",
+        "runs", "median_s", "samples_s", "noise", "cpu_median_s", "commit", "dirty", "cwd",
     }  # fmt: skip
     assert len(doc["head"]["samples_s"]) == 10
     assert doc["machine"] == doc["baseline_machine"]
@@ -150,9 +149,9 @@ def test_base_dir_runs_rotated_rounds_with_an_aa_control(
     assert sides == [
         "base", "head",
         "base", "base", "head",
-        "base", "head", "base",
+        "head", "head", "base",
         "head", "base", "base",
-        "base", "base", "head",
+        "base", "head", "head",
     ]  # fmt: skip
 
 
@@ -178,6 +177,18 @@ def test_a_command_quicker_than_twice_an_empty_shell_gets_no_speed_verdict(
     assert result.exit_code == 0, result.output
     assert any(line.startswith("Too cheap to time (") for line in result.stdout.splitlines())
     assert "an empty shell takes to start" in result.stdout
+
+
+def test_against_keeps_a_baseline_too_cheap_to_time_too_cheap(repo: Path, monkeypatch) -> None:
+    # The empty shell took 20 ms when the baseline was saved and 5 ms now: the
+    # 30 ms base run is too cheap in the session that measured it.
+    _fake_runner(monkeypatch, _steady(0.03), spawn=0.02)
+    _invoke("--save", "base", "--", "make")
+    _fake_runner(monkeypatch, _steady(0.06), spawn=0.005)
+    result = _invoke("--against", "base", "--format", "json", "--", "make")
+    assert result.exit_code == 0
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "too_cheap" and doc["spawn_s"] == 0.02
 
 
 def test_against_refuses_a_baseline_from_other_hardware(repo: Path, monkeypatch) -> None:

@@ -96,7 +96,7 @@ def test_round_order_rotates_so_each_run_takes_each_slot() -> None:
     assert round_order(3) == round_order(0)
 
 
-def test_collect_rounds_warms_both_sides_then_runs_the_control_in_base(tmp_path: Path) -> None:
+def test_collect_rounds_alternates_which_checkout_the_control_repeats(tmp_path: Path) -> None:
     base_dir, head_dir = tmp_path / "base", tmp_path / "head"
     calls: list[str] = []
 
@@ -105,10 +105,12 @@ def test_collect_rounds_warms_both_sides_then_runs_the_control_in_base(tmp_path:
         return _ok(2.0 if cwd == base_dir else 1.0)
 
     runs = collect_rounds(runner, base_dir, head_dir, rounds=2, warmup=1)
-    assert calls == ["base", "head", "base", "base", "head", "base", "head", "base"]
+    # Warmups; round 0 (base, control=base, head); round 1 (control=head, head, base).
+    assert calls == ["base", "head", "base", "base", "head", "head", "head", "base"]
     assert [r.seconds for r in runs["base"]] == [2.0, 2.0]
-    assert [r.seconds for r in runs["control"]] == [2.0, 2.0]
+    assert [r.seconds for r in runs["control"]] == [2.0, 1.0]
     assert [r.seconds for r in runs["head"]] == [1.0, 1.0]
+    assert calls.count("base") == calls.count("head")
 
 
 def test_a_failing_control_run_names_its_round(tmp_path: Path) -> None:
@@ -121,12 +123,33 @@ def _paired(base: list[float], control: list[float], head: list[float], **kw):
     return compare_paired(Side(base), Side(control), Side(head), **kw)
 
 
+def test_a_checkout_that_warms_per_run_favours_neither_side(tmp_path: Path) -> None:
+    # Identical code; each checkout gets 3% faster every time it runs (a cache it
+    # fills). With the control always in base, base would run twice as often and
+    # head would read slower.
+    base_dir, head_dir = tmp_path / "base", tmp_path / "head"
+    count = {base_dir: 0, head_dir: 0}
+
+    def runner(cwd: Path) -> CommandRun:
+        count[cwd] += 1
+        return _ok(0.97 ** count[cwd])
+
+    runs = collect_rounds(runner, base_dir, head_dir, rounds=10, warmup=1)
+    sides = {k: Side(timings(v)[0]) for k, v in runs.items()}
+    result = compare_paired(sides["base"], sides["control"], sides["head"])
+    assert result.verdict == "noise"
+    assert result.interval.estimate == pytest.approx(1.0, abs=0.05)
+
+
 def test_paired_rounds_cancel_drift_that_swamps_unpaired_medians() -> None:
     # The machine slows 4% every round; head is 8% faster within every round.
+    # The control repeats base in even rounds and head in odd ones.
     drift = [1.04**r for r in range(10)]
     base = [d * j for d, j in zip(drift, _STEADY, strict=True)]
-    control = [d * j for d, j in zip(drift, reversed(_STEADY), strict=True)]
     head = [d * j * 0.92 for d, j in zip(drift, _STEADY, strict=True)]
+    control = [
+        (b if r % 2 == 0 else h) * 1.005 for r, (b, h) in enumerate(zip(base, head, strict=True))
+    ]
     paired = _paired(base, control, head)
     assert paired.verdict == "faster"
     assert paired.interval.estimate == pytest.approx(0.92)
@@ -144,14 +167,22 @@ def test_the_aa_band_is_the_control_quartile_farthest_from_one() -> None:
 
 def test_a_change_inside_the_aa_band_is_noise() -> None:
     # The control swings 6% either way, so a steady 5% speedup is not called.
-    control = [v * f for v, f in zip(_STEADY, [0.94, 1.06] * 5, strict=True)]
-    result = _paired(_STEADY, control, _scaled(0.95))
+    head = _scaled(0.95)
+    control = [
+        (b if r % 2 == 0 else h) * f
+        for r, (b, h, f) in enumerate(
+            zip(_STEADY, head, ([0.94, 0.94, 1.06, 1.06] * 3)[:10], strict=True)
+        )
+    ]
+    result = _paired(_STEADY, control, head)
     assert result.threshold >= 0.06
     assert result.verdict == "noise"
 
 
 def test_a_quiet_control_lets_a_small_steady_change_through() -> None:
-    result = _paired(_STEADY, list(_STEADY), _scaled(0.96))
+    head = _scaled(0.96)
+    control = [b if r % 2 == 0 else h for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))]
+    result = _paired(_STEADY, control, head)
     assert result.threshold == INTERLEAVED_FLOOR
     assert result.verdict == "faster"
     assert result.spread == pytest.approx((0.96, 0.96))
@@ -164,8 +195,8 @@ def _simulate(factor: float, seed: int, noise: float = 0.05) -> str:
         return rng.lognormvariate(0, noise)
 
     base = [run() for _ in range(10)]
-    control = [run() for _ in range(10)]
     head = [run() * factor for _ in range(10)]
+    control = [run() * (1.0 if r % 2 == 0 else factor) for r in range(10)]
     return _paired(base, control, head).verdict
 
 
@@ -207,7 +238,9 @@ def test_cpu_time_sits_next_to_wall_and_flags_parallel_runs() -> None:
 
 
 def test_paired_json_carries_every_field() -> None:
-    doc = _paired(_STEADY, list(_STEADY), _scaled(1.5)).to_json()
+    head = _scaled(1.5)
+    control = [b if r % 2 == 0 else h for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))]
+    doc = _paired(_STEADY, control, head).to_json()
     assert doc["mode"] == "interleaved" and doc["paired"] is True and doc["verdict"] == "slower"
     assert set(doc) == {
         "mode", "verdict", "paired", "base", "control", "head", "ratio", "control_ratio",

@@ -1612,11 +1612,12 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 - The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
   base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
   `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
-- `--base-dir` (paired): each round runs the base, the base again (the A/A control) and the head, in
-  an order that rotates every round, so each takes the first, second and third slot equally. The
-  speed is the median of the per-round head/base ratios, shown with their Q1 and Q3; the interval
-  resamples whole rounds. The band is the A/A band: how far the control/base ratios' Q1 or Q3 sits
-  from 1, at least 2%. Machine drift during the session lands on all three runs of a round, so the
+- `--base-dir` (paired): each round runs the base, the head and an A/A control, in an order that
+  rotates every round, so each takes the first, second and third slot equally. The control repeats
+  the base in even rounds and the head in odd ones, so both checkouts run equally often and a cache
+  one checkout warms run by run favours neither. The speed is the median of the per-round head/base
+  ratios, shown with their Q1 and Q3; the interval resamples whole rounds. The band is the A/A band:
+  how far the ratios of each control to the run it repeats sit from 1 at Q1 or Q3, at least 2%. Machine drift during the session lands on all three runs of a round, so the
   per-round ratios cancel it.
 - `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
   of the two medians, each side resampled on its own, and the band is twice the larger split-half
@@ -1638,7 +1639,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   measured (a run failed, a missing or unreadable baseline, a baseline from other hardware, a usage
   error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
-  `cpu_median_s`, `cpu_samples_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
+  `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
   `q1`, `q3`, `confidence`, `method`), `control_ratio` (`q1`, `q3`), `threshold`, `threshold_rule`
   (`aa_band` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,

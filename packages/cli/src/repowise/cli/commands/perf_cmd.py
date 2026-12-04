@@ -137,9 +137,10 @@ def perf_measure_command(
         repowise perf measure --against base -- pytest tests/test_parse.py
 
     Pick one mode. --base-dir (paired, the stronger) runs rounds of base,
-    base again as an A/A control, and head, rotating the order each round.
-    The speed is the median of the per-round head/base ratios with a 95%
-    bootstrap interval; the A/A band is how far the control/base ratios'
+    head and an A/A control that repeats base or head in turn, rotating the
+    order each round. The speed is the median of the per-round head/base
+    ratios with a 95% bootstrap interval; the A/A band is how far the control
+    ratios'
     Q1 or Q3 sits from 1, at least 2%. --save stores runs in
     .repowise/perf/NAME.json with the commit, the machine and whether the
     tree was dirty; --against runs the same command again and compares the
@@ -266,7 +267,10 @@ def _against(job: _Job, name: str) -> None:
             "[yellow]Warning:[/yellow] base and head are the same commit with "
             "clean trees, so this compares the code with itself"
         )
-    result = compare(baseline.side, head, spawn_s=job.spawn())
+    # The larger start-up cost of the two sessions: a run too cheap to time in
+    # either is too cheap to compare.
+    spawns = [s for s in (baseline.spawn_s, job.spawn()) if s is not None]
+    result = compare(baseline.side, head, spawn_s=max(spawns, default=None))
     _emit_comparison(result, job, baseline=baseline, machine=machine)
 
 
@@ -303,7 +307,7 @@ def _interleaved(job: _Job, base_root: Path) -> None:
     runs = collect_rounds(job.runner, base_root, job.here, rounds=job.runs, warmup=job.warmup)
     result = compare_paired(
         _side(runs["base"], base_root),
-        _side(runs["control"], base_root),
+        Side(*timings(runs["control"])),  # repeats base and head in turn: no one commit
         _side(runs["head"], job.here),
         spawn_s=job.spawn(),
     )
@@ -354,9 +358,7 @@ def _dirty(root: Path) -> bool | None:
 
 def _plan_line(command: str, runs: int, warmup: int, *, paired: bool) -> str:
     if paired:
-        what = (
-            f"{warmup} warmup per side + {runs} rounds of base, base again (A/A control) and head"
-        )
+        what = f"{warmup} warmup per side + {runs} rounds of base, head and an A/A control"
     else:
         what = f"{warmup} warmup + {runs} runs"
     return f"[dim]Timing `{escape(command)}`: {what}[/dim]"
@@ -489,7 +491,7 @@ def _speed_line(result: Comparison) -> str:
 def _band_line(result: Comparison) -> str:
     if result.control_spread is not None:
         q1, q3 = result.control_spread
-        source = f"A/A band {result.threshold:.1%} (control/base Q1 {q1:.3f} to Q3 {q3:.3f})"
+        source = f"A/A band {result.threshold:.1%} (control ratios Q1 {q1:.3f} to Q3 {q3:.3f})"
     else:
         source = (
             f"threshold {result.threshold:.1%} (twice the split-half noise, at least 5% unpaired)"

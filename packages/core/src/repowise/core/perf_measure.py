@@ -4,13 +4,15 @@ The owner of ``repowise perf measure``'s rule. Two modes, one verdict:
 ``faster``, ``slower`` or ``noise``, or ``too_cheap`` when the command is too
 quick for process timing to say anything.
 
-Interleaved (``--base-dir``, paired): each round runs the base, the base again
-(the A/A control) and the head, in an order that rotates every round so no
-side always goes first. Each round gives two ratios, head/base and
-control/base. The speed is the median of the head/base ratios, with their
-Q1-Q3 and a 95% bootstrap interval that resamples whole rounds. The control
-ratios are what the same code does to itself on this machine right now: the
-A/A band is the larger distance of their Q1 or Q3 from 1, at least 2%. The
+Interleaved (``--base-dir``, paired): each round runs the base, the head and
+an A/A control, in an order that rotates every round so no side always goes
+first. The control repeats the base in even rounds and the head in odd ones,
+so each checkout runs equally often and a cache one checkout warms per run
+favours neither. Each round gives two ratios, head/base and the control over
+the run it repeats. The speed is the median of the head/base ratios, with
+their Q1-Q3 and a 95% bootstrap interval that resamples whole rounds. The
+control ratios are what the same code does to itself on this machine right
+now: the A/A band is the larger distance of their Q1 or Q3 from 1, at least 2%. The
 verdict is ``faster`` only when the whole interval sits below ``1 - band``,
 ``slower`` only when it sits above ``1 + band``, else ``noise``. Machine drift
 during the session lands on every run of a round alike, so the per-round
@@ -83,7 +85,7 @@ METRIC = "median wall time"
 
 Verdict = Literal["faster", "slower", "noise", "too_cheap"]
 Mode = Literal["before_after", "interleaved"]
-#: The three runs of an interleaved round: base, base again (A/A), head.
+#: The three runs of an interleaved round: base, the A/A control, head.
 RoundSide = Literal["base", "control", "head"]
 ROUND_SIDES: tuple[RoundSide, ...] = ("base", "control", "head")
 
@@ -133,12 +135,18 @@ def round_order(index: int) -> tuple[RoundSide, ...]:
     return ROUND_SIDES[k:] + ROUND_SIDES[:k]
 
 
+def control_repeats(index: int) -> Literal["base", "head"]:
+    """The side round *index*'s A/A control runs again: base in even rounds, head in odd."""
+    return "base" if index % 2 == 0 else "head"
+
+
 def collect_rounds(
     runner: Runner, base_cwd: Path, head_cwd: Path, *, rounds: int, warmup: int
 ) -> dict[RoundSide, list[CommandRun]]:
     """*rounds* rounds in :func:`round_order`, after *warmup* untimed runs per side.
 
-    The control runs in the base checkout. Run *i* of each side is round *i*.
+    The control runs in the checkout :func:`control_repeats` names. Run *i* of
+    each side is round *i*.
     """
     for i in range(warmup):
         _checked(runner(base_cwd), "base", -(i + 1))
@@ -146,7 +154,8 @@ def collect_rounds(
     runs: dict[RoundSide, list[CommandRun]] = {side: [] for side in ROUND_SIDES}
     for r in range(rounds):
         for side in round_order(r):
-            cwd = head_cwd if side == "head" else base_cwd
+            which = control_repeats(r) if side == "control" else side
+            cwd = head_cwd if which == "head" else base_cwd
             runs[side].append(_checked(runner(cwd), side, r + 1))
     return runs
 
@@ -210,9 +219,9 @@ def quartiles(values: Sequence[float]) -> tuple[float, float]:
 
 
 def aa_band(control_ratios: Sequence[float]) -> float:
-    """The A/A band: how far the control/base ratios' Q1 or Q3 sits from 1.
+    """The A/A band: how far the control ratios' Q1 or Q3 sits from 1.
 
-    The control is the base run again, so its ratios are pure noise, and their
+    The control runs base or head again, so its ratios are pure noise, and their
     middle half spans what this machine does to the same code right now.
     At least :data:`INTERLEAVED_FLOOR`.
     """
@@ -255,7 +264,6 @@ class Side:
             "samples_s": list(self.samples),
             "noise": split_noise(self.samples),
             "cpu_median_s": self.cpu_median,
-            "cpu_samples_s": list(self.cpu_samples) if self.cpu_samples else None,
             "commit": self.commit,
             "dirty": self.dirty,
             "cwd": self.cwd,
@@ -275,7 +283,7 @@ class Comparison:
     control: Side | None = None
     #: Q1 and Q3 of the per-round head/base ratios (paired only).
     spread: tuple[float, float] | None = None
-    #: Q1 and Q3 of the per-round control/base ratios (paired only).
+    #: Q1 and Q3 of the per-round control ratios, each over the run it repeats (paired only).
     control_spread: tuple[float, float] | None = None
     #: The median start-up cost of an empty shell in this session, in seconds.
     spawn_s: float | None = None
@@ -363,7 +371,10 @@ def compare_paired(
     """Paired: run *i* of each side is round *i* of :func:`collect_rounds`."""
     interval = bootstrap_paired_median_ratio(head.samples, base.samples, confidence=CONFIDENCE)
     ratios = [h / b for h, b in zip(head.samples, base.samples, strict=True)]
-    control_ratios = [c / b for c, b in zip(control.samples, base.samples, strict=True)]
+    control_ratios = [
+        c / (b if control_repeats(r) == "base" else h)
+        for r, (c, b, h) in enumerate(zip(control.samples, base.samples, head.samples, strict=True))
+    ]
     limit = aa_band(control_ratios)
     return Comparison(
         "interleaved",
@@ -569,6 +580,7 @@ __all__ = [
     "collect_rounds",
     "compare",
     "compare_paired",
+    "control_repeats",
     "load_baseline",
     "machine_mismatch",
     "machine_scope",

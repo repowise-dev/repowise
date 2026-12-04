@@ -31,7 +31,7 @@ def _verdict_rule(measure: Mapping[str, Any]) -> str:
     return (
         "Report the verdict `perf measure` prints (faster, slower, noise or too cheap to time) "
         "with its ratio and interval. Call the change faster only when the verdict is faster: "
-        f"noise means the {measure['metric']} did not move by more than "
+        f"noise means the interval of the {measure['metric']} ratio did not clear "
         f"{measure['tolerance']:.0%} or twice the measured noise. The timing informs; "
         "the tests decide."
     )
