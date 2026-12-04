@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
+
 ### Fixed
 
 - A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
