@@ -85,6 +85,14 @@ def test_no_refusal_over_a_mock_width_store(tmp_path):
     _refuse_unsafe_vector_refresh(_run(tmp_path))
 
 
+def test_no_refusal_for_a_real_embedder(tmp_path, monkeypatch):
+    import repowise.cli.providers as providers
+
+    _real_store(tmp_path)
+    monkeypatch.setattr(providers, "build_embedder", lambda *_a, **_k: object())
+    _refuse_unsafe_vector_refresh(_run(tmp_path))
+
+
 def test_required_matches_the_two_vector_store_builds(tmp_path):
     # Docs path: any traversal or generation change.
     assert _vector_refresh_required(_run(tmp_path, rebuild=False))
@@ -96,15 +104,38 @@ def test_required_matches_the_two_vector_store_builds(tmp_path):
     )
 
 
-def test_update_stops_before_rebuilding_the_index(tmp_path, monkeypatch):
-    _real_store(tmp_path)
-    run = _run(tmp_path)
-    run.file_diffs = []
+def _stub_update_steps(monkeypatch):
     for name in ("_prepare_locked_run", "_stage", "_detect_changes", "sweep_orphan_temps"):
         monkeypatch.setattr(command, name, lambda *_a, **_k: None)
     monkeypatch.setattr(command, "_acquire_update_lock", lambda _run: None)
     monkeypatch.setattr(command, "_nothing_to_do", lambda _run: False)
     monkeypatch.setattr(command, "_config_change_only", lambda _run: False)
+
+
+def test_a_dry_run_is_not_refused(tmp_path, monkeypatch):
+    _real_store(tmp_path)
+    run = _run(tmp_path)
+    run.file_diffs = []
+    _stub_update_steps(monkeypatch)
+
+    class _Reached(Exception):
+        pass
+
+    def _rebuild(*_a, **_k):
+        raise _Reached
+
+    monkeypatch.setattr(command, "render_changed_files", lambda *_a, **_k: None)
+    monkeypatch.setattr(command, "_rebuild_index", _rebuild)
+
+    with pytest.raises(_Reached):
+        command._update_changed_files(SimpleNamespace(dry_run=True, verbose=False), run)
+
+
+def test_update_stops_before_rebuilding_the_index(tmp_path, monkeypatch):
+    _real_store(tmp_path)
+    run = _run(tmp_path)
+    run.file_diffs = []
+    _stub_update_steps(monkeypatch)
 
     def _no_work(*_a, **_k):
         raise AssertionError("the index rebuild ran before the embedder check")

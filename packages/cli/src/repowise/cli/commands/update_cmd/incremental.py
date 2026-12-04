@@ -108,8 +108,15 @@ def _refuse_unsafe_vector_refresh(run: Any) -> None:
 
     if not _vector_refresh_required(run):
         return
+    from repowise.core.providers.embedding.base import MockEmbedder
+
     store_dir = vectors_dir(run.repo_path)
-    if not store_holds_vectors(store_dir):
+    # Only a real-width store can be clobbered: skip building the embedder
+    # (and repeating its fallback warning) for anything else.
+    if not store_holds_vectors(store_dir) or existing_vector_dim(store_dir) in (
+        None,
+        MockEmbedder.dimensions,
+    ):
         return
     embedder = build_embedder(
         resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path), run.repo_path
