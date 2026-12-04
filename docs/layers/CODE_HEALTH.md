@@ -31,7 +31,7 @@ Fix first (3 of 41 eligible items, 12 due; 230 in the inventory, tests, tooling 
     CCN 47 and nesting 6 in a file changed 19 times this quarter.
     verify: pytest tests/unit/test_loader.py
 
-Code health: 7.42/10 [Good] · Production code: 6.93/10 [Fair] · Hotspot: 6.10/10 [Fair] · Worst: 2.3/10 [At risk] (src/config/loader.py)
+Code health: 7.4/10 [Good] · Production code: 6.9/10 [Fair] · Hotspot: 6.1/10 [Fair] · Worst: 2.3/10 [At risk] (src/config/loader.py)
 ```
 
 Every headline score carries its band, and Production code leaves test files out. A

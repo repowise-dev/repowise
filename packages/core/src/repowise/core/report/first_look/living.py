@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.analysis.health.grading import format_score
+
 from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
@@ -144,6 +146,19 @@ def _kept_sections(
     return out
 
 
+def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
+    """The repo-level figures a summary or headline may state, as a page prints them.
+
+    Item fingerprints do not cover these, so a model's summary written at index
+    time is kept only while the health figure, its band and the headline facts
+    still read the same; otherwise the template states the live figures.
+    """
+    health = report.repo.get("health") or {}
+    score = health.get("score")
+    shown = format_score(float(score)) if score is not None else None
+    return shown, health.get("band"), report.repo.get("headline_facts") or None
+
+
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:
     """Template text, with a model's baseline text wherever its facts still hold."""
     prose = template_prose(report)
@@ -157,7 +172,8 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
         k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
-    if set(before) == {i.id for i in report.items()} == same:
+    unchanged = set(before) == {i.id for i in report.items()} == same
+    if unchanged and _repo_facts(baseline) == _repo_facts(report):
         prose.update({k: was[k] for k in ("summary", "headline") if was.get(k)})
     prose["writer"] = was["writer"]
     return prose

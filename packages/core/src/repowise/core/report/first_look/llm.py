@@ -24,6 +24,7 @@ from typing import Any
 import structlog
 
 from repowise.core.analysis.health.fix_first.text import basename
+from repowise.core.analysis.health.grading import format_score
 
 from .model import FirstLookReport, Item, SectionBlock, section_cap
 
@@ -267,6 +268,11 @@ def build_input(report: FirstLookReport) -> dict[str, Any]:
     keep their template text, so the call stays one size on any repo.
     """
     repo = {k: v for k, v in report.repo.items() if k in ("name", "branch", "files", "health")}
+    health = repo.get("health") or {}
+    if health.get("score") is not None:
+        # The figure as every page prints it (floored), so the model cannot
+        # round 8.07 up to an "8.1" no other surface shows.
+        repo["health"] = {**health, "score": float(format_score(float(health["score"])))}
     repo["commit"] = (report.stamp.commit or "")[:12] or None
     if report.repo.get("headline_facts"):
         repo["headline_facts"] = [_facts(f) for f in report.repo["headline_facts"]]

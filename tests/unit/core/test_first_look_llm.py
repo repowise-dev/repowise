@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -158,6 +159,12 @@ def test_input_holds_facts_and_basenames_only() -> None:
     docs = sent["sections"][2]["items"][0]
     assert docs["facts"]["targets"] == ["OLD_NOTES.md"]
     assert sent["top"] == [SECRET.id, SLOW.id]
+
+
+def test_input_sends_the_health_figure_a_page_prints() -> None:
+    """Floored, so the model cannot round 8.07 up to an 8.1 no page shows."""
+    report = dataclasses.replace(_report(), repo={"name": "r", "health": {"score": 8.07, "band": "good"}})
+    assert build_input(report)["repo"]["health"] == {"score": 8.0, "band": "good"}
 
 
 def test_input_drops_names_of_people() -> None:

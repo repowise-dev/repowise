@@ -12,6 +12,7 @@ from repowise.core.persistence.models import (
     GitCommitFile,
     PerformanceOpportunity,
 )
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.first_look.living import build_living
 from repowise.core.report.first_look.marks import mark_item
 from repowise.core.report.first_look.render import render_first_look_markdown
@@ -126,3 +127,24 @@ async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, t
     assert data["prose_source"] == {
         "writer": "model-x", "written_at": report.stamp.created_at, "cost_usd": 0.003,
     }
+
+
+async def test_a_models_summary_goes_when_the_health_figure_moved(async_session, tmp_path) -> None:
+    """Item fingerprints miss the repo score, so the summary is checked against it."""
+    rid = await _seed(async_session)
+    report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
+    live = report.repo["health"]["score"]
+    prose = {**report.prose, "writer": "model-x", "summary": "Model summary."}
+
+    def store(score: float) -> None:
+        repo = {**report.repo, "health": {**report.repo["health"], "score": score}}
+        write_report_file(tmp_path, dataclasses.replace(report, repo=repo, prose=prose))
+
+    # Same figure as a page prints it (floored): the model's summary still holds.
+    store(live)
+    assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] == "Model summary."
+    # Written when the score was 0.1 higher: the live figure replaces it.
+    store(live + 0.1)
+    summary = (await build_living(async_session, rid, tmp_path)).report.prose["summary"]
+    assert summary != "Model summary."
+    assert f"Health is {format_score(live)} out of 10" in summary
