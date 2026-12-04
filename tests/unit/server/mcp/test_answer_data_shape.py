@@ -511,3 +511,158 @@ class Real:
     assert out["fields"] == ["author", "commit_sha", "line_count"]
     # No served source may point at the gitignored copy.
     assert all(s["file"] != "ignored/leak.py" for s in out["sources"])
+
+
+# --- Text that only looks like a documented shape --------------------------
+
+
+def test_contraction_apostrophes_are_not_fields(tmp_path):
+    """``"doesn't" : "don't"`` pairs a double quote with an apostrophe.
+
+    Read as quotes it yields fields ``doesn`` and ``don``; a field's closing
+    quote must match its opening one.
+    """
+    _write(
+        tmp_path,
+        "pkg/copy.py",
+        """\
+LABELS = {
+    "agent_status": "listed",
+    # agent_status note: {"doesn't" if one else "don't"} have this tool
+}
+""",
+    )
+    assert mine_data_shape(tmp_path, {"agent_status"}) is None
+
+
+def test_template_interpolation_is_not_a_shape(tmp_path):
+    """A backtick line holding ``${...}`` is a template literal, which is code."""
+    _write(
+        tmp_path,
+        "ui/copy.ts",
+        """\
+export const links = { get_summary: "Open" };
+export const line = (o) => `${o["mode_name"] + o["mode_kind"]} for get_summary`;
+""",
+    )
+    assert mine_data_shape(tmp_path, {"get_summary"}) is None
+
+
+def test_value_tokens_are_not_fields(tmp_path):
+    """In ``{"fts": "ok"}`` the token after the colon is a value, not a key."""
+    _write(
+        tmp_path,
+        "pkg/legs.py",
+        '''\
+def leg_outcomes() -> dict[str, str]:
+    """Outcomes, e.g. ``{"fts": "ok", "vector": "timeout"}``."""
+    return {}
+''',
+    )
+    out = mine_data_shape(tmp_path, {"leg_outcomes"})
+    assert out is not None
+    assert out["fields"] == ["fts", "vector"]
+
+
+def test_dict_unpacking_is_not_a_comment_line(tmp_path):
+    """``**{...}`` starts with ``*`` like a JSDoc line but is executable code."""
+    _write(
+        tmp_path,
+        "pkg/project.py",
+        """\
+TABLE = {
+    "summary": "x",
+    **{k: k for k in ("trend", "coverage", "untested_score")},
+}
+""",
+    )
+    assert mine_data_shape(tmp_path, {"untested_score"}) is None
+
+
+def test_docstring_shape_belongs_to_its_function_not_a_name_used_below(tmp_path):
+    """A docstring documents the def above it; a name the body uses after the
+    docstring is not what the shape describes."""
+    _write(
+        tmp_path,
+        "pkg/store.py",
+        '''\
+def vector_breakdown(store):
+    """Returns ``{"total", "page_count", "decision_count"}``."""
+    from pkg.semantic_index import PREFIX
+    return semantic_index_count(store, PREFIX)
+''',
+    )
+    assert mine_data_shape(tmp_path, {"semantic_index_count"}) is None
+    out = mine_data_shape(tmp_path, {"vector_breakdown"})
+    assert out is not None
+    assert out["fields"] == ["total", "page_count", "decision_count"]
+
+
+def test_comment_shape_belongs_to_the_line_below_it(tmp_path):
+    """``# {...}`` documents its own block and the declaration after it, not a
+    column declared above with code between."""
+    _write(
+        tmp_path,
+        "pkg/models.py",
+        """\
+class Event:
+    happened_at: str
+    commit_sha: str
+    stamp: str
+    # {"evidence", "vcs", "source"}: what the wire form needs.
+    payload_json: str
+""",
+    )
+    assert mine_data_shape(tmp_path, {"happened_at"}) is None
+    out = mine_data_shape(tmp_path, {"payload_json"})
+    assert out is not None
+    assert out["fields"] == ["evidence", "vcs", "source"]
+
+
+# --- Scope -----------------------------------------------------------------
+
+
+def _two_package_tree(tmp_path: Path) -> None:
+    for pkg, fields in (("core", '"alpha", "beta"'), ("ui", '"gamma", "delta"')):
+        _write(
+            tmp_path,
+            f"{pkg}/shape.py",
+            f'''\
+def row_summary():
+    """Returns ``{{{fields}}}``."""
+''',
+        )
+
+
+def test_scope_limits_where_a_shape_is_mined(tmp_path):
+    """A shape outside the scope answers a question the caller did not ask."""
+    _two_package_tree(tmp_path)
+    assert mine_data_shape(tmp_path, {"row_summary"}, "core")["fields"] == ["alpha", "beta"]
+    assert mine_data_shape(tmp_path, {"row_summary"}, "ui")["fields"] == ["gamma", "delta"]
+    assert mine_data_shape(tmp_path, {"row_summary"}, "docs") is None
+    # Several prefixes are one union, joined as resolve_scope joins them.
+    assert mine_data_shape(tmp_path, {"row_summary"}, "docs\nui")["fields"] == ["gamma", "delta"]
+
+
+@pytest.mark.asyncio
+async def test_get_answer_data_shape_reads_the_resolved_scope(monkeypatch):
+    """get_answer hands the miner the resolved scope, and mines nothing when no
+    prefix of the scope holds an indexed file."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+    from repowise.server.mcp_server.tool_answer.scope import ScopeResolution
+
+    seen: list = []
+    monkeypatch.setattr(
+        answer_mod, "mine_data_shape", lambda root, ids, scope=None: seen.append(scope)
+    )
+    ask = SimpleNamespace(
+        question="what fields does row_summary return?",
+        ctx=SimpleNamespace(path="."),
+        repository=None,
+        t0=0.0,
+    )
+    await answer_mod._data_shape_answer(ask, ScopeResolution("core", [], []))
+    await answer_mod._data_shape_answer(ask, ScopeResolution(None, ["nowhere"], []))
+    assert seen == ["core"]

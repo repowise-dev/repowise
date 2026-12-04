@@ -16,6 +16,7 @@ from pathlib import Path
 from repowise.core.exclusion import build_exclude_spec, is_excluded
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server.tool_answer.config import (
     _DATA_SHAPE_ACCESS_WINDOW,
     _DATA_SHAPE_DOC_WINDOW,
@@ -118,9 +119,17 @@ def _clause_carries_shape_cue(clause: str) -> bool:
 
 # --- Source mining --------------------------------------------------------
 
-_QUOTED_FIELD = re.compile(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
-_BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
-_COMMENT_LEAD = ("#", "*", "//", "--")
+# The closing quote must match the opening one: ``"doesn't" : "don't"`` holds no
+# field.
+_QUOTED_FIELD = re.compile(r"""(['"])([A-Za-z_][A-Za-z0-9_]*)\1""")
+# A token right after ``:`` or ``|`` is a value (``{"fts": "ok"}``,
+# ``{path: "vendored" | "generated"}``), not a key.
+_VALUE_LEAD = re.compile(r"[:|]\s*$")
+# ``(?<!\$)``: a ``${...}`` template interpolation is code, not a shape.
+_BRACE_GROUP = re.compile(r"(?<!\$)\{([^{}]*)\}")
+# ``*`` leads a JSDoc/block-comment line only before a space, ``/`` or the end:
+# Python's ``**{...}`` and ``*args`` are code.
+_COMMENT_LINE = re.compile(r"^(?:#|//|--|\*(?:\s|/|$))")
 
 
 def _neg_str(s: str) -> tuple[int, ...]:
@@ -275,7 +284,9 @@ def _fields_in_order(text: str) -> list[str]:
     """Quoted field-name tokens inside ``text``, in order, deduped, >=2 chars."""
     seen: list[str] = []
     for m in _QUOTED_FIELD.finditer(text):
-        tok = m.group(1)
+        tok = m.group(2)
+        if _VALUE_LEAD.search(text, 0, m.start()):
+            continue
         if len(tok) >= 2 and tok not in seen:
             seen.append(tok)
     return seen
@@ -295,29 +306,52 @@ def _doc_shape_in_file(
     A brace group counts only when it is in documentation context (inside a
     docstring, on a comment line, or wrapped in RST/markdown backticks), carries
     >= _DATA_SHAPE_MIN_FIELDS quoted tokens, and sits within
-    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier. Returns
-    ``(fields, line)`` for the first such brace, or ``None``.
+    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier that the
+    documentation is about (:func:`_documents`). Returns ``(fields, line)`` for
+    the first such brace, or ``None``.
     """
     text = "\n".join(lines)
     doc_lines = _docstring_line_set(lines)
+    comment_lines = {i for i, ln in enumerate(lines, 1) if _COMMENT_LINE.match(ln.lstrip())}
     for m in _BRACE_GROUP.finditer(text):
         start_line = text.count("\n", 0, m.start()) + 1
         line_str = lines[start_line - 1] if start_line - 1 < len(lines) else ""
-        stripped = line_str.lstrip()
-        doc_ctx = start_line in doc_lines or stripped.startswith(_COMMENT_LEAD) or "`" in line_str
-        if not doc_ctx:
+        if start_line in doc_lines:
+            block = doc_lines
+        elif start_line in comment_lines:
+            block = comment_lines
+        elif "`" in line_str:
+            block = None
+        else:
             continue
         fields = _fields_in_order(m.group(1))
         if len(fields) < _DATA_SHAPE_MIN_FIELDS:
             continue
-        # The mention must sit near the brace, on either side: the identifier is
-        # named then its shape documented (``blob is a list of {...}``), or the
-        # shape is commented just above the field declaration (``# {...}`` then
-        # ``field: type``). Both are common documentation styles.
-        if not any(abs(start_line - ml) <= _DATA_SHAPE_DOC_WINDOW for ml in mentions):
+        if not any(_documents(block, start_line, ml, comment_lines) for ml in mentions):
             continue
         return fields, start_line
     return None
+
+
+def _documents(block: set[int] | None, brace: int, mention: int, comment_lines: set[int]) -> bool:
+    """Whether the doc holding the brace at line *brace* is about the *mention*.
+
+    A docstring documents what it is in or under (``def f():`` then a docstring
+    ``Returns {...}``): a mention below it, past the docstring, is the body
+    using the name, not the name the shape belongs to. A comment documents its
+    own block and the code right after it (``# {...}`` then ``field: type``): a
+    mention above it with code between belongs to another line. A backtick
+    line (``block`` None) is read either side, as before.
+    """
+    if abs(brace - mention) > _DATA_SHAPE_DOC_WINDOW:
+        return False
+    if block is None:
+        return True
+    lo, hi = sorted((brace, mention))
+    same_block = all(i in block for i in range(lo, hi + 1))
+    if block is comment_lines:
+        return mention >= brace or same_block
+    return mention <= brace or same_block
 
 
 # A ``<receiver>.get("<key>")`` access - group(1) receiver, group(2) key.
@@ -398,13 +432,16 @@ def _accessed_fields_in_file(
     return found
 
 
-def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | None:
+def mine_data_shape(
+    repo_root: Path | None, question_ids: set[str], scope: str | None = None
+) -> dict | None:
     """Ground the field set of a named data blob directly from source.
 
     Blocking (subprocess grep + file reads) - call via ``asyncio.to_thread``.
     Tries each specific identifier the question named; the first that grounds
     wins. Returns ``None`` when nothing is grounded so the caller falls through
-    to normal retrieval.
+    to normal retrieval. Under a *scope* only files inside it ground: a shape
+    from elsewhere answers a question the caller did not ask.
 
     Return shape::
 
@@ -430,7 +467,9 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
     exclude_spec = build_exclude_spec(root)
 
     for identifier in _specific_identifiers(question_ids):
-        files = _grep_identifier_files(root, identifier, exclude_spec)
+        files = [
+            p for p in _grep_identifier_files(root, identifier, exclude_spec) if in_scope(p, scope)
+        ]
         if not files:
             continue
         # Scan documenting files first, then cap: the file that documents the
