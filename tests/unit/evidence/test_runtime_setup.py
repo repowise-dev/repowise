@@ -173,6 +173,13 @@ def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path:
     again = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=tests_run)["next_call"]
     assert again["purpose"].startswith("Profile a real run of app first")
     assert again["fallback"]["purpose"].startswith("Run the python tests")
+    # With the tests and their coverage stored, only the program is left, and its purpose
+    # says to stop when it cannot run here.
+    measured = frozenset({("python tests", SHA), ("pytest tests", SHA)})
+    last = evidence_setup(
+        tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(measured=measured), coverage_commit=SHA
+    )["next_call"]
+    assert "fallback" not in last and last["purpose"].endswith("if the program cannot run here, stop.")
     # Measured under filled arguments, the program's run leads and the loop moves on.
     filled = RuntimeInputs(measured=frozenset({("app build", SHA)}), leads=True)
     moved = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=filled)["next_call"]

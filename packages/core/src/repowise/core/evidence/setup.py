@@ -277,6 +277,11 @@ _NO_LEAD_NOTE = (
 )
 
 
+#: Ends the lead call's purpose when nothing else is left to run, so an agent that
+#: cannot run the program here stops instead of repeating it.
+_ONLY_LEAD_LEFT = "Nothing else is left to run here: if the program cannot run here, stop."
+
+
 def _lead_call(
     root: Path,
     planned: Sequence[dict[str, Any]],
@@ -299,7 +304,10 @@ def _lead_call(
         lead=f"Profile a real run of {target['workload']} first: a speed answer leads only "
         f"with a run of the program, never with its tests. {target['reason']}",
     )
-    return {**call, "fallback": fallback} if fallback else call
+    if fallback:
+        return {**call, "fallback": fallback}
+    # Everything else is measured: an agent that cannot run the program here is done.
+    return {**call, "purpose": call["purpose"] + " " + _ONLY_LEAD_LEFT}
 
 
 def evidence_setup(
