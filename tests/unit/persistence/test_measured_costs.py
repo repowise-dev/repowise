@@ -22,7 +22,6 @@ from repowise.core.persistence.models import (
     EvidenceRouteLatency,
     EvidenceRun,
     EvidenceStatementStats,
-    StatementSiteRow,
     EvidenceSymbolCost,
     FunctionFact,
     GitCommit,
@@ -32,6 +31,7 @@ from repowise.core.persistence.models import (
     GraphNode,
     HealthFinding,
     PerformanceOpportunity,
+    StatementSiteRow,
     TestCoverageSource,
     TestCoverageTest,
 )
