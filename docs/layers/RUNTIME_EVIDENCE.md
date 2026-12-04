@@ -73,6 +73,8 @@ an empty shell takes to start. With `--base-dir <base checkout>` it runs paired
 rounds of base, head and an A/A control that repeats one of them, changing the order each
 round, and calls a change only when the 95% interval of the per-round head/base
 ratio clears the band the control measured on this machine in the same session.
+A result that looks like a change but does not clear the band runs up to twice
+the rounds and is decided once more, held to a 97.5% interval.
 CPU time, child processes included, sits next to wall time, and every saved run
 records the machine it ran on. The rules are under
 [`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command).

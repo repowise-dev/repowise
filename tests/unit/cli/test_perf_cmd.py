@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -151,6 +152,36 @@ def test_base_dir_runs_mirrored_rounds_with_an_aa_control(
     # checkouts, so both run equally often.
     assert sides[:2] == ["base", "head"] and len(sides) == 14
     assert sides.count("base") == sides.count("head") == 7
+
+
+def test_a_paired_result_on_the_band_edge_runs_more_rounds(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = tmp_path_factory.mktemp("base").resolve()
+    seeded = random.Random
+    # The session draws its round orders unseeded; seed them so the runs line up.
+    monkeypatch.setattr(perf_cmd.random, "Random", lambda *a: seeded(*(a or (1,))))
+    # Head runs are 1.0 or 1.06 s by turns: the interval spans the 2% band edge.
+    calls = _fake_runner(
+        monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else (1.06 if i % 4 < 2 else 1.0)
+    )
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    doc = json.loads(result.stdout)
+    assert doc["rounds"] == {"used": 8, "planned": 4, "extended": True}
+    assert doc["ratio"]["confidence"] == pytest.approx(0.975)
+    assert len(calls) == 2 + 8 * 3  # warmups, then 8 rounds of three runs
+    assert "running up to 8 rounds" in result.stderr
+
+
+def test_a_clean_paired_result_stays_at_its_rounds(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = tmp_path_factory.mktemp("base").resolve()
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "make")
+    assert result.exit_code == 0
+    assert "Noise (interleaved: 4 paired rounds with an A/A control)" in result.stdout
+    assert "running up to" not in result.stderr
 
 
 def test_paired_text_names_the_control_and_the_aa_band(

@@ -12,6 +12,8 @@ import pytest
 from repowise.core.command_runner import CommandRun
 from repowise.core.perf_measure import (
     BEFORE_AFTER_FLOOR,
+    CONFIDENCE,
+    EXTENDED_CONFIDENCE,
     INTERLEAVED_FLOOR,
     Baseline,
     BaselineError,
@@ -24,6 +26,7 @@ from repowise.core.perf_measure import (
     compare,
     compare_paired,
     control_repeats,
+    extend_rounds,
     load_baseline,
     machine_mismatch,
     machine_scope,
@@ -31,6 +34,7 @@ from repowise.core.perf_measure import (
     save_baseline,
     spawn_cost,
     split_noise,
+    straddles,
     threshold,
     timings,
     too_cheap,
@@ -147,6 +151,82 @@ def test_a_slot_that_runs_slower_favours_neither_side(
             sides = {k: Side(timings(v)[0]) for k, v in runs.items()}
             result = compare_paired(sides["base"], sides["control"], sides["head"])
             assert result.verdict == "noise", (seed, rounds)
+
+
+def test_extend_rounds_adds_pairs_up_to_the_cap_and_keeps_the_control_alternating(
+    tmp_path: Path,
+) -> None:
+    base_dir, head_dir = tmp_path / "base", tmp_path / "head"
+
+    def runner(cwd: Path) -> CommandRun:
+        return _ok(2.0 if cwd == base_dir else 1.0)
+
+    rng = random.Random(3)
+    runs = collect_rounds(runner, base_dir, head_dir, rounds=5, warmup=1, rng=rng)
+    runs = extend_rounds(runner, base_dir, head_dir, runs, rounds=10, rng=rng)
+    # Pairs only: 5 -> 7 -> 9, and a tenth round would split a pair.
+    assert len(runs["base"]) == len(runs["control"]) == len(runs["head"]) == 9
+    # Round 5 is odd, so its control repeats head, as the round count goes on.
+    expected = [2.0 if control_repeats(r) == "base" else 1.0 for r in range(9)]
+    assert [r.seconds for r in runs["control"]] == expected
+
+
+def test_extend_rounds_stops_when_its_time_budget_is_spent(tmp_path: Path) -> None:
+    ticks = iter(range(0, 1000, 100))  # each look at the clock is 100 s later
+
+    def runner(_cwd: Path) -> CommandRun:
+        return _ok(1.0)
+
+    rng = random.Random(0)
+    runs = collect_rounds(runner, tmp_path / "b", tmp_path / "h", rounds=10, warmup=0, rng=rng)
+    runs = extend_rounds(
+        runner,
+        tmp_path / "b",
+        tmp_path / "h",
+        runs,
+        rounds=20,
+        rng=rng,
+        budget_s=250,
+        clock=lambda: next(ticks),
+    )
+    # Started at 0; pairs begin at 100 and 200; at 300 the budget is spent.
+    assert len(runs["base"]) == 14
+
+
+def test_only_a_noise_whose_interval_reaches_past_the_band_straddles() -> None:
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(_STEADY, _STEADY, strict=True))
+    ]
+    clean = _paired(_STEADY, control, _STEADY)
+    assert clean.verdict == "noise" and not straddles(clean)
+    # Half the rounds 6% slower: the interval runs from 1 to 1.06 across a 2% band.
+    head = [b * (1.06 if r % 4 < 2 else 1.0) for r, b in enumerate(_STEADY)]
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))
+    ]
+    edge = _paired(_STEADY, control, head)
+    assert edge.verdict == "noise" and straddles(edge)
+    slow = _paired(_STEADY, control, _scaled(1.5))
+    assert slow.verdict == "slower" and not straddles(slow)
+    assert not straddles(compare(Side(_STEADY), Side(head)))
+
+
+def test_an_extended_result_holds_its_interval_to_the_stricter_confidence() -> None:
+    base = _STEADY * 2
+    head = _scaled(1.1, base)
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(base, head, strict=True))
+    ]
+    first = _paired(base, control, head, planned_rounds=20)
+    grown = _paired(base, control, head, planned_rounds=10)
+    assert first.interval.confidence == CONFIDENCE
+    assert grown.interval.confidence == EXTENDED_CONFIDENCE
+    assert grown.to_json()["rounds"] == {"used": 20, "planned": 10, "extended": True}
+    assert first.to_json()["rounds"] == {"used": 20, "planned": 20, "extended": False}
+    assert compare(Side(base), Side(head)).to_json()["rounds"] is None
 
 
 def test_a_failing_control_run_names_its_round(tmp_path: Path) -> None:
@@ -312,7 +392,7 @@ def test_paired_json_carries_every_field() -> None:
     assert doc["mode"] == "interleaved" and doc["paired"] is True and doc["verdict"] == "slower"
     assert set(doc) == {
         "mode", "verdict", "paired", "base", "control", "head", "ratio", "control_ratio",
-        "threshold", "threshold_rule", "too_cheap", "spawn_s", "cpu",
+        "rounds", "threshold", "threshold_rule", "too_cheap", "spawn_s", "cpu",
     }  # fmt: skip
     assert set(doc["ratio"]) == {"estimate", "low", "high", "q1", "q3", "confidence", "method"}
     assert doc["threshold_rule"] == "aa_band" and doc["control_ratio"] == {

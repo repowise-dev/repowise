@@ -9,6 +9,7 @@ in :mod:`repowise.core.perf_check`.
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from repowise.core.command_runner import (
 from repowise.core.git_head import find_checkout, read_head_commit
 from repowise.core.perf_measure import (
     DEFAULT_RUNS,
+    EXTEND_FACTOR,
     HARDWARE_KEYS,
     MIN_RUNS,
     NOOP_COMMAND,
@@ -47,18 +49,21 @@ from repowise.core.perf_measure import (
     BaselineError,
     CommandFailedError,
     Comparison,
+    RoundSide,
     Side,
     baseline_path,
     collect,
     collect_rounds,
     compare,
     compare_paired,
+    extend_rounds,
     load_baseline,
     machine_mismatch,
     machine_scope,
     save_baseline,
     spawn_cost,
     split_noise,
+    straddles,
     timings,
     too_cheap,
 )
@@ -139,8 +144,10 @@ def perf_measure_command(
     Pick one mode. --base-dir (paired, the stronger) runs rounds of base,
     head and an A/A control that repeats base or head in turn, each pair of
     rounds in a random order and then that order with head and base swapped.
-    The speed is the median of the per-round head/base ratios with a 95% bootstrap interval; the A/A band is how far the control
-    ratios' median sits from 1, at least 2%. --save stores runs in
+    The speed is the median of the per-round head/base ratios with a 95%
+    bootstrap interval; the A/A band is how far the control ratios' median
+    sits from 1, at least 2%. A noise whose estimate is past the band runs up
+    to twice --runs rounds and is decided again at 97.5%. --save stores runs in
     .repowise/perf/NAME.json with the commit, the machine and whether the
     tree was dirty; --against runs the same command again and compares the
     medians, unpaired, against twice the split-half noise, at least 5%. It
@@ -303,15 +310,33 @@ def _interleaved(job: _Job, base_root: Path) -> None:
             job.fmt, "usage", "--base-dir is the current directory; name another checkout"
         )
     job.announce(paired=True)
-    runs = collect_rounds(job.runner, base_root, job.here, rounds=job.runs, warmup=job.warmup)
+    rng = random.Random()
+    runs = collect_rounds(
+        job.runner, base_root, job.here, rounds=job.runs, warmup=job.warmup, rng=rng
+    )
+    spawn_s = job.spawn()
+    result = _paired(runs, base_root, job, spawn_s)
+    if straddles(result):
+        most = EXTEND_FACTOR * job.runs
+        notice_console(job.fmt).print(
+            f"The interval reaches past the band: running up to {most} rounds in all"
+        )
+        runs = extend_rounds(job.runner, base_root, job.here, runs, rounds=most, rng=rng)
+        result = _paired(runs, base_root, job, spawn_s)
+    _emit_comparison(result, job, baseline=None, machine=machine_scope())
+
+
+def _paired(
+    runs: dict[RoundSide, list[CommandRun]], base_root: Path, job: _Job, spawn_s: float | None
+) -> Comparison:
     control_wall, control_cpu = timings(runs["control"])
-    result = compare_paired(
+    return compare_paired(
         _side(runs["base"], base_root),
         Side(control_wall, cpu_samples=control_cpu),  # base and head in turn: no one commit
         _side(runs["head"], job.here),
-        spawn_s=job.spawn(),
+        spawn_s=spawn_s,
+        planned_rounds=job.runs,
     )
-    _emit_comparison(result, job, baseline=None, machine=machine_scope())
 
 
 def _same_code(base: Side, head: Side) -> bool:
@@ -457,7 +482,13 @@ def _emit_comparison(
 
 def _comparison_lines(result: Comparison) -> list[str]:
     if result.paired:
-        how = f"interleaved: {len(result.base.samples)} paired rounds with an A/A control"
+        used, planned = len(result.base.samples), result.planned_rounds
+        grown = (
+            f" (extended from {planned}: the first interval reached past the band)"
+            if planned is not None and used > planned
+            else ""
+        )
+        how = f"interleaved: {used} paired rounds{grown} with an A/A control"
     else:
         how = "before and after: unpaired, runs from two sessions"
     lines = [f"{_VERDICT_LABEL[result.verdict]} ({how})", _side_line("base", result.base)]

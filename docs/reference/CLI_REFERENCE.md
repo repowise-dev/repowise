@@ -1603,7 +1603,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 | `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
 | `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired. A different command, or a baseline from other hardware, is refused. | |
 | `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. | |
-| `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds. | `10` |
+| `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
 | `--format` | `table` or `json`. | `table` |
@@ -1622,6 +1622,11 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
   interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
   session lands on all three runs of a round, so the per-round ratios cancel it.
+- A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
+  rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
+  first, and is decided once more over every round. That second look uses a 97.5% interval, since
+  two looks share the 5% error. A noise whose estimate sits inside the band, and any clear verdict,
+  stop at `--runs`. The output says how many rounds ran.
 - `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
   of the two medians, each side resampled on its own, and the band is twice the larger split-half
   noise (each side's later half of runs against its earlier half), at least 5%. A baseline whose OS,
@@ -1643,7 +1648,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
-  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `threshold`, `threshold_rule`
+  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
+  `planned`, `extended`; paired only), `threshold`, `threshold_rule`
   (`aa_band` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
   `baseline_machine` and `baseline_measured_at`; an error is `{"error", "message"}`.

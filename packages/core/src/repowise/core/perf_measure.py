@@ -49,6 +49,7 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -69,6 +70,16 @@ BEFORE_AFTER_FLOOR = 0.05
 INTERLEAVED_FLOOR = 0.02
 NOISE_MULTIPLIER = 2.0
 CONFIDENCE = 0.95
+#: A paired result whose interval reaches past the band grows to this many
+#: times ``--runs`` rounds, then is decided once more (:func:`straddles`).
+EXTEND_FACTOR = 2
+#: Wall seconds the extra rounds may take. Ceiling: checked before each pair of
+#: rounds, so the last pair can run past it; a slow command stops short of
+#: :data:`EXTEND_FACTOR` and the result says how many rounds ran.
+EXTEND_BUDGET_S = 300.0
+#: The interval's confidence on that second look. Two looks at one session
+#: share the 5% error between them, so the second is held to 97.5%.
+EXTENDED_CONFIDENCE = 0.975
 #: A base run under this many times an empty shell's start-up is too cheap to time.
 TOO_CHEAP_MULTIPLE = 2.0
 #: Runs of :data:`NOOP_COMMAND` whose median is the start-up cost.
@@ -162,11 +173,12 @@ def collect_rounds(
     rounds: int,
     warmup: int,
     rng: random.Random | None = None,
+    first: int = 0,
 ) -> dict[RoundSide, list[CommandRun]]:
     """*rounds* rounds in :func:`round_orders`, after *warmup* untimed runs per side.
 
     The control runs in the checkout :func:`control_repeats` names. Run *i* of
-    each side is round *i*. Ceiling: a checkout that keeps getting much faster
+    each side is round *first + i*. Ceiling: a checkout that keeps getting much faster
     run after run (a cache still filling, each run about 10% quicker than the
     last) can lean the median after the one warm-up; ``--warmup`` covers it.
     """
@@ -174,12 +186,46 @@ def collect_rounds(
         _checked(runner(base_cwd), "base", -(i + 1))
         _checked(runner(head_cwd), "head", -(i + 1))
     runs: dict[RoundSide, list[CommandRun]] = {side: [] for side in ROUND_SIDES}
-    for r, order in enumerate(round_orders(rounds, rng or random.Random())):
+    for r, order in enumerate(round_orders(rounds, rng or random.Random()), start=first):
         for side in order:
             which = control_repeats(r) if side == "control" else side
             cwd = head_cwd if which == "head" else base_cwd
             runs[side].append(_checked(runner(cwd), side, r + 1))
     return runs
+
+
+def extend_rounds(
+    runner: Runner,
+    base_cwd: Path,
+    head_cwd: Path,
+    runs: dict[RoundSide, list[CommandRun]],
+    *,
+    rounds: int,
+    rng: random.Random,
+    budget_s: float = EXTEND_BUDGET_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[RoundSide, list[CommandRun]]:
+    """*runs* with pairs of rounds added until it holds *rounds* rounds, or the
+    added rounds have taken *budget_s* seconds. Pairs keep each order next to its
+    head-and-base swap (:func:`round_orders`)."""
+    started = clock()
+    while len(runs["base"]) + 2 <= rounds and clock() - started < budget_s:
+        more = collect_rounds(
+            runner, base_cwd, head_cwd, rounds=2, warmup=0, rng=rng, first=len(runs["base"])
+        )
+        for side in ROUND_SIDES:
+            runs[side] = runs[side] + more[side]
+    return runs
+
+
+def straddles(result: Comparison) -> bool:
+    """A paired ``noise`` that looks like a change: the estimate sits past the
+    band but the interval does not clear it. More rounds may decide it. A noise
+    whose estimate sits inside the band is a clean noise and is left alone."""
+    if not result.paired or result.verdict != "noise":
+        return False
+    estimate, band = result.interval.estimate, result.threshold
+    return estimate > 1.0 + band or estimate < 1.0 - band
 
 
 def spawn_cost(runner: Runner, cwd: Path, *, runs: int = SPAWN_PROBE_RUNS) -> float | None:
@@ -313,6 +359,9 @@ class Comparison:
     control_median: float | None = None
     #: The median start-up cost of an empty shell in this session, in seconds.
     spawn_s: float | None = None
+    #: Rounds asked for (``--runs``); fewer than were run when a straddling
+    #: result was extended (paired only).
+    planned_rounds: int | None = None
 
     @property
     def paired(self) -> bool:
@@ -367,6 +416,16 @@ class Comparison:
                 if self.control_spread
                 else None
             ),
+            "rounds": (
+                {
+                    "used": len(self.base.samples),
+                    "planned": self.planned_rounds,
+                    "extended": self.planned_rounds is not None
+                    and len(self.base.samples) > self.planned_rounds,
+                }
+                if self.paired
+                else None
+            ),
             "threshold": self.threshold,
             "threshold_rule": "aa_band" if self.paired else "split_noise",
             "too_cheap": self.verdict == "too_cheap",
@@ -396,10 +455,22 @@ def compare(base: Side, head: Side, *, spawn_s: float | None = None) -> Comparis
 
 
 def compare_paired(
-    base: Side, control: Side, head: Side, *, spawn_s: float | None = None
+    base: Side,
+    control: Side,
+    head: Side,
+    *,
+    spawn_s: float | None = None,
+    planned_rounds: int | None = None,
 ) -> Comparison:
-    """Paired: run *i* of each side is round *i* of :func:`collect_rounds`."""
-    interval = bootstrap_paired_median_ratio(head.samples, base.samples, confidence=CONFIDENCE)
+    """Paired: run *i* of each side is round *i* of :func:`collect_rounds`.
+
+    Rounds past *planned_rounds* mean the result was extended
+    (:func:`extend_rounds`): the interval is then held to
+    :data:`EXTENDED_CONFIDENCE`.
+    """
+    extended = planned_rounds is not None and len(base.samples) > planned_rounds
+    confidence = EXTENDED_CONFIDENCE if extended else CONFIDENCE
+    interval = bootstrap_paired_median_ratio(head.samples, base.samples, confidence=confidence)
     ratios = [h / b for h, b in zip(head.samples, base.samples, strict=True)]
     control_ratios = [
         c / (b if control_repeats(r) == "base" else h)
@@ -418,6 +489,7 @@ def compare_paired(
         control_spread=quartiles(control_ratios),
         control_median=statistics.median(control_ratios),
         spawn_s=spawn_s,
+        planned_rounds=planned_rounds,
     )
 
 
