@@ -726,10 +726,7 @@ async def store_evidence(
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
     warnings: list[dict[str, Any]] = []
-    if doc.kind == "profile" and code.checked is not None:
-        summary["commit_checked"] = code.checked
-        if not code.checked:
-            warnings.append(_COMMIT_UNCHECKED)
+    warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
         warning = _unprofiled_children(summary["conversion"], prepared.profiles)
@@ -751,11 +748,7 @@ async def store_evidence(
             session,
             repo.id,
             rows,
-            # Checked against another commit, every row joined a body that
-            # reads the same at both, so the indexed digest is the measured one.
-            index_at_measured_commit=(
-                index_commit is not None and index_commit == prepared.commit
-            ) or bool(code.checked),
+            index_at_measured_commit=_bodies_measured(index_commit, prepared.commit, code),
         )
     fields = run_fields(
         doc,
@@ -935,6 +928,22 @@ _DEPLOYED_COMMIT_UNKNOWN = {
         "deployed) and base_commit_sha (the oldest) in the file."
     ),
 }
+
+
+def _commit_check(summary: dict[str, Any], kind: str, code: _CodeState) -> list[dict[str, Any]]:
+    """Put whether a profile of another commit was checked in *summary*; the
+    warning to add when it could not be."""
+    if kind != "profile" or code.checked is None:
+        return []
+    summary["commit_checked"] = code.checked
+    return [] if code.checked else [_COMMIT_UNCHECKED]
+
+
+def _bodies_measured(index_commit: str | None, commit: str | None, code: _CodeState) -> bool:
+    """Whether each joined row's indexed body is the one measured: the index is
+    at the commit measured, or the run was checked against it, so every row
+    joined a body that reads the same at both."""
+    return (index_commit is not None and index_commit == commit) or bool(code.checked)
 
 
 #: The warning a profile gets when its commit could not be checked against the index.
@@ -1429,15 +1438,10 @@ def _code_state(
     unchecked as before (``checked`` False); an index with no commit has
     nothing to check against.
     """
-    from repowise.core.analysis.health.coverage import live_head_commit
-
-    from .ingest import uncommitted_paths
-
     if root is None:
         unchecked = index_commit is not None and commit != index_commit
         return _CodeState(None, checked=False if unchecked else None), dirty
-    at_head = commit is not None and live_head_commit(root, None) == commit
-    uncommitted = uncommitted_paths(root) if at_head else None
+    at_head, uncommitted = _head_state(root, commit)
     if dirty is None and uncommitted is not None:
         dirty = bool(uncommitted)
     if index_commit is None or commit == index_commit:
@@ -1445,21 +1449,36 @@ def _code_state(
         # indexed commit behind HEAD, its lines are read from git, not disk.
         behind = index_commit is not None and not at_head
         return _CodeState(uncommitted, ran_at=commit if behind else None), dirty
-    changed = (
-        _paths_between(root, index_commit, None if at_head else commit)
-        if commit is not None
-        else None
-    )
+    return _other_commit(root, commit, index_commit, at_head, uncommitted), dirty
+
+
+def _head_state(root: Path, commit: str | None) -> tuple[bool, frozenset[str] | None]:
+    """Whether *commit* is the checkout's HEAD, and its uncommitted files when it is."""
+    from repowise.core.analysis.health.coverage import live_head_commit
+
+    from .ingest import uncommitted_paths
+
+    at_head = commit is not None and live_head_commit(root, None) == commit
+    return at_head, uncommitted_paths(root) if at_head else None
+
+
+def _other_commit(
+    root: Path,
+    commit: str | None,
+    index_commit: str,
+    at_head: bool,
+    uncommitted: frozenset[str] | None,
+) -> _CodeState:
+    """The check of a run at *commit* (HEAD when *at_head*) against an index
+    at another commit; unchecked when the run has no commit or git cannot
+    compare the two here."""
+    ran_at = None if at_head else commit
+    changed = _paths_between(root, index_commit, ran_at) if commit is not None else None
     if changed is None:
-        return _CodeState(uncommitted, checked=False), dirty
-    state = _CodeState(
-        changed,
-        base=index_commit,
-        ran_at=None if at_head else commit,
-        reason="changed_since_profile",
-        checked=True,
+        return _CodeState(uncommitted, checked=False)
+    return _CodeState(
+        changed, base=index_commit, ran_at=ran_at, reason="changed_since_profile", checked=True
     )
-    return state, dirty
 
 
 def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] | None:
