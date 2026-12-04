@@ -942,6 +942,13 @@ async def test_masks_a_reader_builds_are_stored_for_the_next_process(tmp_path):
         async with factory() as session:
             assert await cached_test_masks(session, repo.id) == {}
         assert await stored() is None
+        # An empty directory where the checkout was (a drive not mounted): the same.
+        root.mkdir()
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == {}
+        assert await stored() is None
+        root.rmdir()
         # A writer inside a savepoint stores its own views: nothing stored here either.
         moved.rename(root)
         clear_test_map_cache()
@@ -1021,6 +1028,11 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
         root.rename(moved)
         assert await reached()
         assert await stored() is None
+        # An empty directory in its place (a drive not mounted): the same.
+        root.mkdir()
+        assert await reached()
+        assert await stored() is None
+        root.rmdir()
         moved.rename(root)
         # A writer inside a savepoint stores its own views: nothing stored.
         clear_test_map_cache()
