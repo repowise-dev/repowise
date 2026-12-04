@@ -329,7 +329,7 @@ def _postgrest_clauses(verb: str, inner: str, outer: str, *, complete: bool) -> 
 def _star(inner: str) -> bool | None:
     """Whether the select's own list reads every column (``"t".*``); None when
     the text is cut short before its ``FROM``."""
-    source = next((m for m in _FROM_RE.finditer(inner) if _depth(inner, m.start()) == 0), None)
+    source = _top_level(_FROM_RE, inner)
     head = re.match(r"\s*SELECT\s+", inner, re.I)
     if source is None or head is None:
         return None
@@ -339,22 +339,24 @@ def _star(inner: str) -> bool | None:
 def _order(inner: str, *, complete: bool) -> tuple[str, ...] | None:
     """The column names of the select's own ``ORDER BY``, () when it has none,
     None when the text does not say (cut short, or an expression)."""
-    found = next((m for m in _ORDER_RE.finditer(inner) if _depth(inner, m.start()) == 0), None)
+    found = _top_level(_ORDER_RE, inner)
     if found is None:
         return () if complete else None
-    end = next(
-        (m for m in _ORDER_END_RE.finditer(inner, found.end()) if _depth(inner, m.start()) == 0),
-        None,
-    )
+    end = _top_level(_ORDER_END_RE, inner, found.end())
     if end is None and not complete:
         return None  # the list may go on
-    out = []
-    for item in _split_top(inner[found.end() : end.start() if end else len(inner)]):
-        match = _ORDER_ITEM_RE.match(item.strip())
-        if match is None:
-            return None  # an expression (``data->>$1``): not a column the code names
-        out.append(_split_qualified(match.group(1))[1])
-    return tuple(out) or None
+    items = [
+        _ORDER_ITEM_RE.match(item.strip())
+        for item in _split_top(inner[found.end() : end.start() if end else len(inner)])
+    ]
+    if not all(items):
+        return None  # an expression (``data->>$1``): not a column the code names
+    return tuple(_split_qualified(m.group(1))[1] for m in items if m) or None
+
+
+def _top_level(pattern: re.Pattern[str], text: str, start: int = 0) -> re.Match[str] | None:
+    """The first match of *pattern* in *text* from *start* outside any parenthesis."""
+    return next((m for m in pattern.finditer(text, start) if _depth(text, m.start()) == 0), None)
 
 
 def _call_arguments(inner: str) -> frozenset[str] | None:
