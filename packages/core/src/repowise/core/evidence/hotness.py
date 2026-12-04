@@ -27,7 +27,8 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
 - ``lead_candidate``: ranked, and either the function's self share of the
   run's time is at least ``lead_min_share`` with the interval's lower bound
   at least ``lead_min_lower_bound``, or, in a workload class that may lead,
-  it is ranked in ``lead_min_runs`` or more such runs. A ``unit_test`` run
+  it is ranked in ``lead_min_runs`` or more such runs, each the run of its
+  workload that still decides (:func:`_newest_per_workload`). A ``unit_test`` run
   clears the share rule like any other, and its readers keep it apart as
   measured in tests. No surface words the tier as a claim, which is why it is
   not named for one; the performance queue reads it as a measured cost
@@ -251,11 +252,13 @@ def derive_hotness(
     symbols: list[dict[str, Any]] = []
     for symbol_id in sorted(rows_by_symbol):
         rows = rows_by_symbol[symbol_id]
-        leading = [r for r in rows if r.tier != "measured" and _may_lead(r)]
+        kept, dropped = _newest_per_workload(rows, ranking)
+        # Only runs that still decide count toward the runs rule: an older run
+        # of a workload whose newer run ranks the function differently is history.
+        leading = [r for r in kept if r.tier != "measured" and _may_lead(r)]
         if len({r.run.id for r in leading}) >= rules.lead_min_runs:
             for r in leading:
                 r.tier = "lead_candidate"
-        kept, dropped = _newest_per_workload(rows, ranking)
         basis = min(kept or dropped, key=_basis_order)
         stored = _stored(basis, run_count=len({r.run.id for r in rows}))
         if not kept and basis.freshness != "stale":

@@ -102,7 +102,8 @@ SETTINGS = (
         "int",
         2,
         "Independent runs, in workload classes that may lead, in which a function must be "
-        "ranked to become a lead candidate without the share rule.",
+        "ranked to become a lead candidate without the share rule. Only each workload's "
+        "deciding run counts (its newest run that ranks any function).",
         minimum=2,
     ),
 )
