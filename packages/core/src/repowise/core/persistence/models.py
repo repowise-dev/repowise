@@ -3395,6 +3395,12 @@ class EvidenceStatementStats(Base):
     total_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     mean_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     row_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The line of the one site in ``symbol_id`` that sends it; None when the
+    #: function holds several matching sites, or the join named no function.
+    site_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Whether one call can carry many items (``statement_join.batched_statement``),
+    #: read from the whole text at ingest; None without text.
+    batched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 

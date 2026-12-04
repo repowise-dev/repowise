@@ -1280,8 +1280,9 @@ async def measured_costs(
       Only a statement the join put on exactly one function counts toward
       it; each run counts the rest by label in ``unattributed``. A run whose
       statements joined no function is listed with no rows (not with
-      *symbol_ids*), so its ``unattributed`` still shows. No rule reads a
-      statement's cost into a next step yet, so these rows never lead or mint a hotspot; their
+      *symbol_ids*), so its ``unattributed`` still shows. A row whose costliest
+      statement a loop sends once per item carries that next step
+      (``evidence.statement_step``); these rows never lead or mint a hotspot; their
       ``verify`` is the next production window, never a benchmark (a local
       benchmark does not measure a production statement).
     - ``routes``: the same for each production route workload's newest run
@@ -1319,6 +1320,7 @@ async def measured_costs(
         ranked_by_workload,
         route_costs,
         statement_costs,
+        statement_steps,
         step_findings,
     )
 
@@ -1405,11 +1407,23 @@ async def measured_costs(
             }
     if statements:
         by_run = {found.run.id: found.run for found in statements}
+        steps = await statement_steps(
+            session,
+            repository_id,
+            statement_rows,
+            {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+        )
         view["statements"] = {
             "runs": [_statement_run(found, at) for found in statements],
             "rows": [
                 _window_row(
-                    r, by_run[r.run_id], spans, context, covered, statements=statement_facts(r)
+                    r,
+                    by_run[r.run_id],
+                    spans,
+                    context,
+                    covered,
+                    statements=statement_facts(r),
+                    step=steps.get((r.run_id, r.symbol_id)),
                 )
                 for r in statement_rows
             ],
@@ -2058,11 +2072,13 @@ def _window_row(
     *,
     statements: dict[str, Any] | None = None,
     routes: dict[str, Any] | None = None,
+    step: Any = None,
 ) -> dict[str, Any]:
     """One function's production statements (``evidence.measured_fold.StatementCost``,
     with *statements*) or requests (``RouteCost``, with *routes*) as
-    ``evidence.action_row`` builds it: no next step (no rule reads a
-    window's cost yet), the next window as its verify, never a benchmark,
+    ``evidence.action_row`` builds it: *step* is a statement row's next step
+    (``evidence.statement_step``: a per-item statement a loop sends), a route
+    row has none; the next window as its verify, never a benchmark,
     and no ``slower`` (comparisons measure profiles, not windows).
 
     Ceiling: the function is the one the join named when the run was stored;
@@ -2087,6 +2103,7 @@ def _window_row(
         static_causes=covered.get(symbol_id, ()),
         statements=statements,
         routes=routes,
+        next_step=step,
     ).as_dict()
 
 
