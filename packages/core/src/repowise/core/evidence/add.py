@@ -1180,7 +1180,6 @@ async def _convert(
     refusal), and *changed* less the files the resolver checked against their
     on-disk parse (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
-        anchor_relative_frames,
         checkout_reader,
         frame_paths,
         load_clr_symbols,
@@ -1190,22 +1189,13 @@ async def _convert(
         place_clr_frames,
         place_cpp_frames,
         place_jvm_frames,
-        relative_frame_paths,
     )
 
     from .profile_convert import convert_profile
     from .source_maps import remap_profile
 
     reader = checkout_reader(root)
-    fold = sys.platform == "win32"
-    if relative := relative_frame_paths(run.frames):
-        # py-spy without --full-filenames names files relative to sys.path: only the
-        # ones the index holds are read from the checkout root, so a library stays one.
-        found, _ = await load_frame_symbols(session, repo_id, relative, fold_case=fold)
-        if found:
-            run = replace(
-                run, frames=anchor_relative_frames(run.frames, root=str(root), indexed=found)
-            )
+    run = await _anchor_relative(session, repo_id, run, root)
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
@@ -1227,7 +1217,7 @@ async def _convert(
         session,
         repo_id,
         frame_paths(run.frames, root=str(root)),
-        fold_case=fold,
+        fold_case=sys.platform == "win32",
     )
     try:
         mapped = remap_profile(run, root=str(root), read_lines=reader,
@@ -1236,7 +1226,7 @@ async def _convert(
         extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
         if extra:
             original_symbols, original_origins = await load_frame_symbols(
-                session, repo_id, extra, fold_case=fold,
+                session, repo_id, extra, fold_case=sys.platform == "win32",
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
@@ -1255,6 +1245,32 @@ async def _convert(
         return conversion, (changed - working_tree.keys() if changed is not None else None)
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+
+
+async def _anchor_relative(session: Any, repo_id: str, run: Any, root: Path) -> Any:
+    """*run* with each relative frame path the index holds read from *root*.
+
+    py-spy without ``--full-filenames`` names files relative to the
+    ``sys.path`` entry they came from, the checkout's and the standard
+    library's alike: only indexed ones are anchored, so a library stays one
+    (:func:`~repowise.core.frame_resolver.anchor_relative_frames`). One
+    lookup, only for a profile that names a relative path.
+    """
+    from repowise.core.frame_resolver import (
+        anchor_relative_frames,
+        load_frame_symbols,
+        relative_frame_paths,
+    )
+
+    relative = relative_frame_paths(run.frames)
+    if not relative:
+        return run
+    found, _ = await load_frame_symbols(
+        session, repo_id, relative, fold_case=sys.platform == "win32"
+    )
+    if not found:
+        return run
+    return replace(run, frames=anchor_relative_frames(run.frames, root=str(root), indexed=found))
 
 
 def _working_tree_files(
