@@ -127,6 +127,9 @@ def fresh_test_map_cache():
     """In-memory stores reuse one URL and seed graph rows without moving the
     index stamp, so the process-wide index-state caches start empty per test."""
     from repowise.core.analysis.test_reachability import clear_test_map_cache
+    from repowise.server.routers.code_health.refactoring_routes import (
+        clear_queue_target_cache,
+    )
     from repowise.server.services.areas import clear_area_cache
     from repowise.server.services.coupling import clear_coupling_cache
     from repowise.server.services.graph_views import clear_code_graph_cache
@@ -135,11 +138,13 @@ def fresh_test_map_cache():
     clear_area_cache()
     clear_coupling_cache()
     clear_code_graph_cache()
+    clear_queue_target_cache()
     yield
     clear_test_map_cache()
     clear_area_cache()
     clear_coupling_cache()
     clear_code_graph_cache()
+    clear_queue_target_cache()
 
 
 @pytest.fixture
