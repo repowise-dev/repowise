@@ -595,3 +595,40 @@ def test_a_stale_branch_listing_is_served_while_one_read_replaces_it(tmp_path, m
     assert cc._cached_branches(repo, "main", "main", 12) == first
     cc._REFRESHING.get(repo, running).join(10)
     cc.clear_branch_cache()
+
+
+async def test_a_page_reads_the_blast_radius_and_the_review_apart(client, tmp_path, monkeypatch):
+    """The blast radius answers without the review; the review's own request gives
+    the block a first page carries, and both share one kept review."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    reviews: list[str] = []
+    real = route._review
+
+    async def counted(factory, repo_id, checkout, change_id):
+        reviews.append(change_id)
+        return await real(factory, repo_id, checkout, change_id)
+
+    monkeypatch.setattr(route, "_review", counted)
+    url = f"/api/repos/{repo['id']}/blast-radius/change"
+    branch = {"change_id": "branch:feat/x"}
+
+    alone = (await client.post(url, json={**branch, "review": False})).json()
+    assert alone["changed_files"] == ["core.py"]
+    assert alone["review"] is None and alone["review_unavailable"] is None
+    assert reviews == []
+
+    own = await client.post(f"{url}/review", json=branch)
+    assert own.status_code == 200, own.text
+    together = (await client.post(url, json=branch)).json()
+    assert own.json() == {
+        "change_id": "branch:feat/x",
+        "review": together["review"],
+        "review_unavailable": together["review_unavailable"],
+    }
+    assert together["review"] is not None
+    assert reviews == ["branch:feat/x"]
+
+    assert (await client.post(f"{url}/review", json={"change_id": "branch:nope"})).status_code == 404

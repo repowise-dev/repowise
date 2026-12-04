@@ -40,6 +40,8 @@ from repowise.server.schemas.blast_radius import (
     ChangeHealthCheckRequest,
     ChangeHealthCheckResponse,
     ChangeReview,
+    ChangeReviewRequest,
+    ChangeReviewResponse,
 )
 
 if TYPE_CHECKING:
@@ -341,6 +343,27 @@ def _change_request(checkout: str, change_id: str) -> ChangeCandidate:
     return resolve_change_request(checkout, change_id)
 
 
+async def _resolve_change(
+    session: AsyncSession, repo_id: str, change_id: str
+) -> tuple[str | None, ChangeCandidate | None, str, list[str]]:
+    """``(checkout, merge or pull request, pinned id, changed paths)`` for *change_id*; 404 when unknown.
+
+    A merge or pull request is pinned to its two commits here, once.
+    """
+    checkout = await _checkout(session, repo_id)
+    change = None
+    try:
+        if is_change_request(change_id):
+            if checkout is None:
+                raise UnknownChangeError("this server has no checkout to read the change from")
+            change = await asyncio.to_thread(_change_request, checkout, change_id)
+            change_id = change.id
+        files = await resolve_change_files(session, repo_id, checkout, change_id)
+    except UnknownChangeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return checkout, change, change_id, files
+
+
 async def _change_analysis(
     session: AsyncSession,
     request: Request,
@@ -355,18 +378,7 @@ async def _change_analysis(
 
     A merge or pull request (``mr:<n>``, ``pr:<n>``) is read once and pinned,
     so its files and its review describe the same two commits."""
-    checkout = await _checkout(session, repo_id)
-    change = None
-    change_id = body.change_id
-    try:
-        if is_change_request(change_id):
-            if checkout is None:
-                raise UnknownChangeError("this server has no checkout to read the change from")
-            change = await asyncio.to_thread(_change_request, checkout, change_id)
-            change_id = change.id
-        files = await resolve_change_files(session, repo_id, checkout, change_id)
-    except UnknownChangeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    checkout, change, change_id, files = await _resolve_change(session, repo_id, body.change_id)
     analyzed = files[:MAX_CHANGED_FILES]
     scored: ChangeReview | None = None
     unavailable: str | None = None
@@ -423,10 +435,36 @@ async def analyze_change_blast_radius(
     (``via`` on each with ``with_graph``), the per-file signals for the changed
     files and that page, and on a first page read without ``with_graph`` its
     score and tests (``review``)."""
-    # The review rides on the first page; a later page or the map's edges reuse the one shown.
+    # The review rides on the first page unless the page reads it on its own;
+    # a later page or the map's edges reuse the one shown.
     return await _change_analysis(
-        session, request, repo_id, body, review=body.offset == 0 and not body.with_graph
+        session,
+        request,
+        repo_id,
+        body,
+        review=body.review and body.offset == 0 and not body.with_graph,
     )
+
+
+@router.post("/{repo_id}/blast-radius/change/review", response_model=ChangeReviewResponse)
+@read_route
+async def review_change(
+    repo_id: str,
+    body: ChangeReviewRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> ChangeReviewResponse:
+    """One listed change's score and tests (``review``), the block a first change
+    page carries, read on its own so the page can show the blast radius first.
+
+    Kept and shared with that page and the listing's warm-up, so the same change
+    is reviewed once per index state and commits."""
+    checkout, _, change_id, _ = await _resolve_change(session, repo_id, body.change_id)
+    key = await _review_key(session, repo_id, checkout, change_id)
+    review, unavailable = await _review_cached(
+        key, resolve_request_session_factory(request), repo_id, checkout, change_id
+    )
+    return ChangeReviewResponse(change_id=change_id, review=review, review_unavailable=unavailable)
 
 
 def _module_of(path: str, module: str | None) -> str:

@@ -75,6 +75,8 @@ interface Analysis {
   /** A change's score and tests; undefined for picked files, null when the server had none. */
   review?: ChangeReview | null;
   reviewUnavailable?: string | null;
+  /** The score and tests are read by their own request and have not answered yet. */
+  reviewPending?: boolean;
 }
 
 const DEPTHS: { value: number; label: string }[] = [
@@ -607,7 +609,7 @@ function ReviewBody({
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
 }) {
-  const { changedFiles, changedTotal, review, reviewUnavailable } = analysis;
+  const { changedFiles, changedTotal, review, reviewUnavailable, reviewPending } = analysis;
   const pages = useReachPages(analysis.result, loadPage);
   const result = pages.result;
   const reach = useMemo(() => readReach(result, changedFiles), [result, changedFiles]);
@@ -680,6 +682,7 @@ function ReviewBody({
         markdownHref={markdownHref}
         review={review}
         reviewUnavailable={reviewUnavailable}
+        reviewPending={reviewPending}
         health={health}
         fileHref={fileHref}
         reachPanel={reachPanel}
@@ -744,17 +747,105 @@ function selectionKeyOf(selection: Selection | null): string {
   return selection.kind === "change" ? `change:${selection.id}` : `files:${selection.files.join("\n")}`;
 }
 
-async function analyzeSelection(adapter: ImpactAdapter, sel: Selection, depth: number): Promise<Analysis> {
+type Kept = Map<string, { at: number; analysis: Analysis }>;
+
+/** Keep *answer* under *key*, newest last, dropping the oldest past the limit. */
+function keepAnswer(seen: Kept, key: string, answer: Analysis): void {
+  seen.delete(key);
+  seen.set(key, { at: Date.now(), analysis: answer });
+  // Oldest first in a Map, so the first key is the one to drop.
+  if (seen.size > KEPT_ANALYSES) seen.delete(seen.keys().next().value!);
+}
+
+/**
+ * *next* with its review filled in, and whether to keep it; null for a pick
+ * already replaced, which asks for nothing more (its review would only slow
+ * the next one). The review does not depend on the depth, so one read at
+ * another depth is reused; one that could not be fetched is not kept, so going
+ * back to the change asks again.
+ */
+async function withReview(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  next: Analysis,
+  seen: Kept,
+  current: () => boolean,
+): Promise<{ analysis: Analysis; keep: boolean } | null> {
+  const changeId = (next.result as { change_id?: string }).change_id;
+  const known = reviewAtAnotherDepth(seen, selectionKeyOf(sel), changeId);
+  if (known) return { analysis: { ...next, ...known, reviewPending: false }, keep: true };
+  if (!current()) return null;
+  const asked = sel.kind === "change" ? sel.id : "";
+  const reviewed = await readReview(adapter, changeId ?? asked);
+  return {
+    analysis: { ...next, ...reviewed.answer, reviewPending: false },
+    keep: !reviewed.failed && keepsReview(reviewed.answer),
+  };
+}
+
+type ReviewPart = Pick<Analysis, "review" | "reviewUnavailable">;
+
+/** A change's score and tests from their own request; a failed read shows as a review the server could not build. */
+async function readReview(
+  adapter: ImpactAdapter,
+  changeId: string,
+): Promise<{ answer: ReviewPart; failed: boolean }> {
+  try {
+    const r = await adapter.reviewChange!(changeId);
+    return { answer: { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }, failed: false };
+  } catch (err) {
+    return {
+      answer: { review: null, reviewUnavailable: toFriendlyMessage(err, "The review could not be read.") },
+      failed: true,
+    };
+  }
+}
+
+/** The review a kept answer for the same pick at another depth already holds, if any. */
+/**
+ * Whether a review answer is worth keeping, as the server keeps one: not when
+ * it has none, nor when its tests waited on another change's selection.
+ */
+function keepsReview(part: ReviewPart): boolean {
+  return part.review != null && part.review.tests.status !== "busy";
+}
+
+function reviewAtAnotherDepth(
+  seen: Kept,
+  selectionKey: string,
+  changeId: string | undefined,
+): ReviewPart | undefined {
+  for (const [key, { at, analysis }] of seen) {
+    if (!key.startsWith(`${selectionKey}@`) || analysis.reviewPending || !keepsReview(analysis)) continue;
+    // A merge request asked for by number may have moved: reuse only a review of the same commits.
+    if ((analysis.result as { change_id?: string }).change_id !== changeId) continue;
+    if (!keptIsFresh(analysis.selection, at)) continue;
+    return { review: analysis.review ?? null, reviewUnavailable: analysis.reviewUnavailable ?? null };
+  }
+  return undefined;
+}
+
+async function analyzeSelection(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  depth: number,
+  separateReview = false,
+): Promise<Analysis> {
   if (sel.kind === "change") {
-    const r = await adapter.analyzeChange!({ changeId: sel.id, maxDepth: depth });
+    const r = await adapter.analyzeChange!({
+      changeId: sel.id,
+      maxDepth: depth,
+      ...(separateReview ? { review: false } : {}),
+    });
     return {
       selection: sel,
       result: r,
       changedFiles: r.changed_files,
       changedTotal: r.changed_files_total,
       ...(r.change ? { change: r.change } : {}),
-      review: r.review ?? null,
-      reviewUnavailable: r.review_unavailable ?? null,
+      ...(separateReview
+        ? { review: null, reviewUnavailable: null, reviewPending: true }
+        : { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }),
       depth,
     };
   }
@@ -797,21 +888,38 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
       return;
     }
     setLoading(true);
+    const adapter = adapterRef.current;
+    // With its own request the review no longer holds the blast radius back.
+    // It is asked for once the blast radius lands: run beside it, its test
+    // selection's CPU work slowed the blast radius several times over. It reads
+    // the id the analysis returns, so a merge or pull request is reviewed at
+    // the commits it was pinned to. Ceiling: a branch or uncommitted work that
+    // moves between the two requests is reviewed as it stands then; sending the
+    // commits the analysis read with the review request is the upgrade.
+    const separate = sel.kind === "change" && Boolean(adapter.reviewChange);
+    let next: Analysis;
     try {
-      const next = await analyzeSelection(adapterRef.current, sel, depth);
-      seen.current.delete(cacheKey);
-      seen.current.set(cacheKey, { at: Date.now(), analysis: next });
-      // Oldest first in a Map, so the first key is the one to drop.
-      if (seen.current.size > KEPT_ANALYSES) seen.current.delete(seen.current.keys().next().value!);
-      if (current()) setAnalysis(next);
+      next = await analyzeSelection(adapter, sel, depth, separate);
     } catch (err) {
       if (current()) {
         setAnalysis(null);
         setError(analysisError(err));
+        setLoading(false);
       }
-    } finally {
-      if (current()) setLoading(false);
+      return;
     }
+    if (current()) {
+      setAnalysis(next);
+      setLoading(false);
+    }
+    if (!separate) {
+      keepAnswer(seen.current, cacheKey, next);
+      return;
+    }
+    const filled = await withReview(adapter, sel, next, seen.current, current);
+    if (!filled) return;
+    if (filled.keep) keepAnswer(seen.current, cacheKey, filled.analysis);
+    if (current()) setAnalysis(filled.analysis);
   }, []);
 
   const key = selectionKeyOf(selection);

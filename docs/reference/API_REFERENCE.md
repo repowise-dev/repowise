@@ -119,7 +119,10 @@ disable the model calls themselves.
   commits; `core/analysis/change_candidates.py`). A server without a checkout
   offers the commits only. Listing starts reviewing the default change so the
   page's next request finds it ready; `?warm=false` skips that, for a page
-  that opens another change.
+  that opens another change. A first change page carries the change's score
+  and tests (`review`); with `"review": false` it answers without them, and
+  `POST /api/repos/{repo_id}/blast-radius/change/review` returns them on their
+  own (the same kept review), so the Review page shows the blast radius first.
   Both replies page the reached files (`transitive_affected` from `offset`,
   `limit` rows, with `transitive_total` and `next_offset`) and carry
   `reach_summary`, counted over every reached file, not the page: `files`

@@ -125,6 +125,8 @@ export interface LaneFacts {
   /** The `review` block; undefined for a hand-picked file set, null when the server could not build one. */
   review: ChangeReview | null | undefined;
   reviewUnavailable?: string | null | undefined;
+  /** The review is still being read: it is not a lane that went unmeasured. */
+  reviewPending?: boolean | undefined;
   health: HealthLane;
   /** Changed files new since the last index run. */
   notIndexed: number;
@@ -176,7 +178,9 @@ const HEALTH_LANE: Partial<Record<HealthLane, Lane>> = {
  */
 export function notMeasured(f: LaneFacts): Lane[] {
   const out: Lane[] = [];
-  if (f.review === undefined)
+  if (f.reviewPending) {
+    // Listed once it answers, if any of it went unmeasured.
+  } else if (f.review === undefined)
     out.push({
       key: "review",
       name: "Change size and test selection",
