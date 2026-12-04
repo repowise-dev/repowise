@@ -238,6 +238,52 @@ def frame_paths(frames: Iterable[ProfileFrame], *, root: str) -> set[str]:
     return {rel for frame in frames if (rel := paths.relative(frame.path)) is not None}
 
 
+def relative_frame_paths(frames: Iterable[ProfileFrame]) -> set[str]:
+    """The relative paths *frames* name, ``/``-separated and normalised.
+
+    py-spy without ``--full-filenames`` writes each file relative to the
+    ``sys.path`` entry it was imported from (``app\\work.py`` on Windows), so
+    the checkout's own files and the standard library's read alike. A caller
+    looks these up in the index and anchors only the indexed ones
+    (:func:`anchor_relative_frames`). A path that climbs out (``..``) is none.
+    """
+    return {rel for frame in frames if (rel := _relative_path(frame.path)) is not None}
+
+
+def anchor_relative_frames(
+    frames: Iterable[ProfileFrame], *, root: str, indexed: Collection[str]
+) -> list[ProfileFrame]:
+    """*frames* with each relative path that is an *indexed* file put under *root*.
+
+    The path is read from the checkout root and spelled as the index spells
+    it (without case on a Windows root, like :func:`resolve_frames`). Any
+    other relative path (a library's, or a repo file named from a
+    subdirectory, such as ``work.py`` for ``app/work.py``) is left as it is
+    and stays outside every root.
+
+    Ceiling: the profile does not record its working directory, so a frame is
+    read as relative to the checkout root; a flat-layout package profiled
+    from an installed copy reads as this checkout's code. Recording with
+    ``--full-filenames`` avoids the guess.
+    """
+    paths = _PathMap(root, dict.fromkeys(indexed, ()), ())
+    base = posixpath.normpath(root.replace("\\", "/"))
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        rel = _relative_path(frame.path)
+        hit = paths.indexed(rel) if rel is not None else None
+        out.append(frame if hit is None else replace(frame, path=posixpath.join(base, hit)))
+    return out
+
+
+def _relative_path(raw: str) -> str | None:
+    path = raw.replace("\\", "/")
+    if not path or path.startswith("/") or re.match(r"[A-Za-z]:|file://", path, re.IGNORECASE):
+        return None
+    path = posixpath.normpath(path)
+    return None if path in (".", "..") or path.startswith("../") else path
+
+
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
     base = Path(root)
@@ -2034,6 +2080,7 @@ __all__ = [
     "ResolvedFrame",
     "SkipReason",
     "WorkingTreeFile",
+    "anchor_relative_frames",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",
@@ -2046,5 +2093,6 @@ __all__ = [
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "relative_frame_paths",
     "resolve_frames",
 ]

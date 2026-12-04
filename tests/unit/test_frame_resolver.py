@@ -8,6 +8,8 @@ from repowise.core.frame_resolver import (
     FrameLanguage,
     ProfileFrame,
     WorkingTreeFile,
+    anchor_relative_frames,
+    relative_frame_paths,
     resolve_frames,
 )
 from repowise.core.workspace.repo_index import IndexedSymbol
@@ -100,6 +102,56 @@ def test_sibling_directory_sharing_the_root_prefix_is_outside() -> None:
 def test_relative_frame_path_is_outside() -> None:
     rel = ProfileFrame("pkg/app.py", 5, "python", function="App.__init__")
     assert _resolve(rel).skipped == {"outside_root": 1}
+
+
+def _rel(path: str) -> ProfileFrame:
+    return ProfileFrame(path, 5, "python", function="App.__init__")
+
+
+def test_relative_frame_paths_are_normalised_and_never_climb_out() -> None:
+    frames = [
+        _rel(r"pkg\app.py"), _rel("./pkg/sub/../app.py"), _rel(r"pkg/sub\x.py"),
+        _rel(r"json\__init__.py"), _rel("<frozen runpy>"),
+        _rel("../other/pkg/app.py"), _rel(r"..\x.py"), _rel(".."), _rel("."), _rel(""),
+        _rel(f"{ROOT}/pkg/app.py"), _rel(r"C:\work\repo\pkg\app.py"), _rel("c:pkg/app.py"),
+        _rel("/home/repo/pkg/app.py"), _rel("file:///C:/work/repo/pkg/app.py"),
+    ]
+    assert relative_frame_paths(frames) == {
+        "pkg/app.py", "pkg/sub/x.py", "json/__init__.py", "<frozen runpy>",
+    }
+
+
+def test_a_relative_path_the_index_holds_resolves_from_the_root() -> None:
+    # py-spy on Windows without --full-filenames: backslashes, mixed separators, any case.
+    for path in (r"pkg\app.py", "./pkg/app.py", r"PKG\App.py", r"pkg/sub\..\app.py"):
+        (frame,) = anchor_relative_frames([_rel(path)], root=r"C:\work\repo", indexed=["pkg/app.py"])
+        assert frame.path == "C:/work/repo/pkg/app.py"
+        assert _one(_resolve(frame)) is PY_INIT
+
+
+def test_a_relative_path_the_index_does_not_hold_stays_outside() -> None:
+    # The standard library, a repo file named from a subdirectory, a climb out.
+    frames = [_rel(r"json\__init__.py"), _rel("app.py"), _rel("../repo/pkg/app.py"), _rel("")]
+    anchored = anchor_relative_frames(frames, root=ROOT, indexed=["pkg/app.py"])
+    assert anchored == frames
+    assert _resolve(*anchored).skipped == {"outside_root": 4}
+
+
+def test_an_absolute_path_is_never_re_anchored() -> None:
+    frames = [_rel("C:/bench/repo/pkg/app.py"), _rel("/pkg/app.py")]
+    assert anchor_relative_frames(frames, root=ROOT, indexed=["pkg/app.py"]) == frames
+
+
+def test_a_posix_root_anchors_with_case() -> None:
+    frames = [_rel("Pkg/app.py"), _rel("pkg/app.py")]
+    anchored = anchor_relative_frames(frames, root="/home/repo", indexed=["pkg/app.py"])
+    assert [f.path for f in anchored] == ["Pkg/app.py", "/home/repo/pkg/app.py"]
+
+
+def test_a_relative_path_two_indexed_files_differ_only_in_case_from_stays_outside() -> None:
+    frame = _rel("pkg/APP.py")
+    anchored = anchor_relative_frames([frame], root=ROOT, indexed=["pkg/app.py", "pkg/App.py"])
+    assert anchored == [frame]
 
 
 def test_dot_dot_escape_from_the_root_is_outside() -> None:
