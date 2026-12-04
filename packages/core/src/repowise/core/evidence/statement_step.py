@@ -82,17 +82,26 @@ def statement_step(
 def _per_item(statements: Sequence[StatementFacts]) -> tuple[StatementFacts, float] | None:
     """The costliest statement and its share of the function's statement time,
     when it dominates, repeats and names one item from one known site."""
-    whole = sum(s.total_ms or 0.0 for s in statements)
-    if whole <= 0:
+    led = _dominant(statements)
+    if led is None:
         return None
-    top = max(statements, key=lambda s: s.total_ms or 0.0)
-    share = (top.total_ms or 0.0) / whole
-    tied = sum(1 for s in statements if (s.total_ms or 0.0) == top.total_ms) > 1
-    if share < DOMINANT or tied or top.calls < MIN_CALLS:
-        return None
-    if top.batched is not False or top.site_line is None:
+    top, share = led
+    if top.calls < MIN_CALLS or top.batched is not False or top.site_line is None:
         return None
     return top, share
+
+
+def _dominant(statements: Sequence[StatementFacts]) -> tuple[StatementFacts, float] | None:
+    """The one costliest statement with its share, when it holds
+    :data:`DOMINANT` of the time; a tie for costliest names none."""
+    costs = [s.total_ms or 0.0 for s in statements]
+    whole = sum(costs)
+    if whole <= 0:
+        return None
+    top = max(costs)
+    if costs.count(top) > 1 or top / whole < DOMINANT:
+        return None
+    return statements[costs.index(top)], top / whole
 
 
 def _loop_at(loops: Iterable[Mapping[str, Any]], line: int | None) -> Mapping[str, Any] | None:
