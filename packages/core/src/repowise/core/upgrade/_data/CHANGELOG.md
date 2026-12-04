@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
+
 ### Fixed
 
 - A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
