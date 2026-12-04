@@ -65,20 +65,30 @@ def _entries(conv) -> dict[tuple[str, str], dict]:
     return {(e["path"], e["function"]): e for e in conv.document["symbols"]}
 
 
-def test_an_import_and_the_repo_modules_it_imports_are_one_row_of_self_time() -> None:
+def test_each_module_is_a_row_of_its_own_import_cost() -> None:
     conv = _convert()
     entries = _entries(conv)
     app = entries[("pkg/app.py", "<module>")]
-    # db.py is imported by app.py with only import machinery between: one import.
-    assert ("pkg/db.py", "<module>") not in entries
+    db = entries[("pkg/db.py", "<module>")]
     assert "line" not in app
-    assert app["self"] == 10 and app["total"] == 20
-    # Libraries by top-level package (the standard library too), never by frame.
+    # app.py's self time is only its own import: the machinery finding db.py
+    # and the json it loads. The whole import, db.py included, is inclusive.
+    assert app["self"] == 2 and app["total"] == 20
+    # The repo module it imports is named by path; db.py ranks by its own cost.
     assert app["inside"] == [
         {"name": "pkg.app.App.run", "kind": "repo", "share": 0.5},
-        {"name": "sqlalchemy", "kind": "library", "share": 0.3},
-        {"name": "(own code)", "kind": "own", "share": 0.1},
+        {"name": "pkg/db.py", "kind": "import", "share": 0.4},
+        {"name": "_find_and_load", "kind": "import", "share": 0.05},
     ]
+    assert db["self"] == 8 and db["total"] == 8
+    # Libraries by top-level package (the standard library too), never by frame.
+    # db.py was imported (not the entry script), so a library it loads that the
+    # run never ran says so.
+    assert db["inside"] == [
+        {"name": "sqlalchemy", "kind": "library", "share": 0.75, "called": False},
+        {"name": "(own code)", "kind": "own", "share": 0.25},
+    ]
+    assert db["drivers"] == [{"function": "<module>", "path": "pkg/app.py", "share": 1.0}]
     # A module a function imports starts its own row, driven by that function.
     other = entries[("pkg/other.py", "<module>")]
     assert other["self"] == 3
@@ -101,14 +111,15 @@ def test_an_import_and_the_repo_modules_it_imports_are_one_row_of_self_time() ->
 def test_import_rows_rank_with_functions_by_self_time() -> None:
     order = [(e["path"], e["function"]) for e in _convert().document["symbols"]]
     assert order == [
-        ("pkg/app.py", "<module>"),
+        ("pkg/db.py", "<module>"),
         ("pkg/app.py", "pkg.app.App.run"),
         ("pkg/other.py", "<module>"),
+        ("pkg/app.py", "<module>"),
     ]
 
 
 def test_the_rest_of_an_import_is_the_machinery_and_own_code() -> None:
-    conv = _convert(samples=[([0, 1, 2, 3], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
+    conv = _convert(samples=[([0, 1], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
     inside = _entries(conv)[("pkg/app.py", "<module>")]["inside"]
     assert inside == [
         {"name": "_find_and_load", "kind": "import", "share": 0.6},
@@ -359,3 +370,68 @@ def test_an_import_row_with_a_step_is_an_item_that_may_lead() -> None:
     by_name = {i.evidence[0]["function_name"]: i for i in items}
     assert set(by_name) == {"<module>", "load"}
     assert by_name["<module>"].may_lead and not by_name["load"].may_lead
+
+
+def test_a_module_that_only_imports_others_keeps_their_cost_inclusive() -> None:
+    # app imports db, which imports other: each module's own cost is its self time.
+    frames = [*FRAMES[:4], FRAMES[9]]
+    conv = _convert(frames, [([0, 1, 2, 3, 2, 4], 6), ([0, 1, 2, 3], 3), ([0, 1, 2], 1)])
+    entries = _entries(conv)
+    app, db, other = (entries[(p, "<module>")] for p in ("pkg/app.py", "pkg/db.py", "pkg/other.py"))
+    assert (app["self"], app["total"]) == (1, 10)
+    assert (db["self"], db["total"]) == (3, 9)
+    assert (other["self"], other["total"]) == (6, 6)
+    assert app["inside"][0] == {"name": "pkg/db.py", "kind": "import", "share": 0.9}
+    assert db["inside"][0] == {"name": "pkg/other.py", "kind": "import", "share": 0.6667}
+
+
+def test_the_module_that_loads_a_never_run_library_takes_the_step() -> None:
+    from repowise.core.evidence.next_step import package_calls
+
+    entries = _entries(_convert())
+    facts = [package_calls("sqlalchemy", [("pkg/store.py::save", "function")])]
+
+    def row(path: str) -> dict:
+        return {
+            "symbol_id": f"{path}::<module>",
+            "inside": entries[(path, "<module>")]["inside"],
+            "drivers": [],
+            "workload_name": "app status",
+            "workload_class": "entry_point",
+        }
+
+    step = next_step(row("pkg/db.py"), "python", facts)
+    assert step is not None and (step.rule, step.callee) == ("unused_import", "sqlalchemy")
+    # The importer above it leads with db.py's import, which is no library.
+    assert next_step(row("pkg/app.py"), "python", facts) is None
+
+
+def test_a_library_the_module_loads_itself_leads_past_a_heavier_child_import() -> None:
+    from repowise.core.evidence.next_step import package_calls
+
+    # app imports db (4 of its 6) and loads sqlalchemy itself (2), which never runs.
+    frames = [FRAMES[0], FRAMES[2], FRAMES[1], FRAMES[3], FRAMES[4]]
+    entries = _entries(_convert(frames, [([0, 1, 2, 1, 3], 4), ([0, 1, 2, 1, 4], 2)]))
+    inside = entries[("pkg/app.py", "<module>")]["inside"]
+    assert [i["name"] for i in inside] == ["pkg/db.py", "sqlalchemy"]
+    row = {
+        "symbol_id": "pkg/app.py::<module>",
+        "inside": inside,
+        "drivers": [],
+        "workload_name": "app status",
+        "workload_class": "entry_point",
+    }
+    facts = [package_calls("sqlalchemy", [("pkg/store.py::save", "function")])]
+    step = next_step(row, "python", facts)
+    assert step is not None and (step.callee, step.share) == ("sqlalchemy", 0.3333)
+
+
+def test_a_module_run_as_a_script_is_not_an_import_and_never_lists_itself() -> None:
+    runpy = {"name": "_run_code", "file": r"C:\Python\Lib\runpy.py", "line": 1}
+    frames = [FRAMES[2], FRAMES[1], runpy, FRAMES[3], FRAMES[2], FRAMES[4], FRAMES[2], FRAMES[1]]
+    # app (imported) runs db as a script; db loads sqlalchemy; app imports itself again.
+    entries = _entries(_convert(frames, [([0, 1, 2, 3, 4, 5], 3), ([0, 1, 6, 7], 1)]))
+    db = entries[("pkg/db.py", "<module>")]
+    assert db["inside"] == [{"name": "sqlalchemy", "kind": "library", "share": 1.0}]
+    app = entries[("pkg/app.py", "<module>")]
+    assert "pkg/app.py" not in [i["name"] for i in app["inside"]]
