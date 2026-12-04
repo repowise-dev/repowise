@@ -123,7 +123,7 @@ def test_overwrite_guard_names_no_prose(repo):
 
 
 def test_a_clean_no_prose_run_exits_0(repo):
-    """Every keyless page renders from its stub template: nothing to report."""
+    """A keyless run on a small repo finishes with nothing to report."""
     result = _init(repo, "--no-prose", "--yes", "--embedder", "mock", "--no-editor-setup")
 
     assert result.exit_code == 0, result.output

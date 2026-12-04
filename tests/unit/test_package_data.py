@@ -24,12 +24,15 @@ def test_package_data_globs_reach_every_file_in_their_folders() -> None:
     setuptools = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
         "setuptools"
     ]
+    # The guard below checks the entries listed; dropping this one would pass it.
+    assert "templates/**/*.j2" in setuptools["package-data"]["repowise.core.generation"]
     missed = []
     for package, patterns in setuptools["package-data"].items():
         base = _package_dir(package, setuptools["package-dir"])
         shipped = {path for pattern in patterns for path in base.glob(pattern)}
         for pattern in patterns:
             folder, suffix = pattern.split("/", 1)[0], Path(pattern).suffix
+            assert (base / folder).is_dir(), f"{package}: {pattern} names no folder to check"
             present = {p for p in (base / folder).rglob(f"*{suffix}") if p.is_file()}
             missed += [p.relative_to(ROOT).as_posix() for p in sorted(present - shipped)]
     assert not missed, f"files a wheel built without MANIFEST.in would leave out: {missed}"
