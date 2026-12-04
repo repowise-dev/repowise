@@ -735,12 +735,7 @@ async def store_evidence(
         summary["warnings"] = warnings
     refused = _not_stored(partial and not allow_partial, bool(joined.rows) or outside)
     if refused is not None:
-        payload = {**summary, "stored": False, "reason": refused}
-        if prepared.run is not None and await _names_repo_files(
-            session, repo.id, prepared.run, short_python=True
-        ):
-            payload["remedy"] = _FULL_FILENAMES
-        return StoredEvidence(payload)
+        return await _refused(session, repo.id, prepared, summary, refused)
 
     rows, truncated = cap_rows(doc.kind, joined.rows, caps)
     if doc.kind == "profile":
@@ -842,6 +837,23 @@ _FULL_FILENAMES = (
     "imported from, which cannot be placed in the checkout. Re-record with "
     "py-spy --full-filenames."
 )
+
+
+async def _refused(
+    session: Any,
+    repository_id: str,
+    prepared: PreparedEvidence,
+    summary: dict[str, Any],
+    reason: str,
+) -> StoredEvidence:
+    """A run not stored, with a ``remedy`` when its frames name repo files by
+    a short py-spy path (:data:`_FULL_FILENAMES`)."""
+    payload = {**summary, "stored": False, "reason": reason}
+    if prepared.run is not None and await _names_repo_files(
+        session, repository_id, prepared.run, short_python=True
+    ):
+        payload["remedy"] = _FULL_FILENAMES
+    return StoredEvidence(payload)
 
 
 async def _names_repo_files(

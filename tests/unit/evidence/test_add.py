@@ -607,5 +607,6 @@ def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path)
     )
 
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
-    # A path the index holds in full, or no path: not a short py-spy path.
-    assert "remedy" not in payload
+    # Only a shorter tail of an indexed path reads as py-spy's short path; one
+    # the index holds in full, one that climbs out, or none never does.
+    assert ("remedy" in payload) == (path == "app.py")
