@@ -464,6 +464,33 @@ def test_a_file_over_the_size_cap_is_refused_before_it_is_read(indexed) -> None:
     assert "repowise config set evidence.max_file_mb 1" in refusal["remedy"]
 
 
+def test_jfr_print_text_is_read_up_to_four_times_the_size_cap(indexed) -> None:
+    root, head = indexed
+    event = "jdk.ExecutionSample {\n  stackTrace = [\n    app.Main.run() line: 3\n  ]\n}\n"
+    path = root / "run.txt"
+    path.write_bytes(event.encode() * 2000)
+    mb = path.stat().st_size / 1048576
+    config = root / ".repowise" / "config.yaml"
+    args = (str(path), "--workload", "w", "--class", "entry_point", "--commit", head, "--format", "json")
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    # Read as a profile, not refused for its size.
+    assert _json(_add(*args))["kind"] == "profile"
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 5}\n")
+    refused = _add(*args)
+    assert refused.exit_code == 1
+    assert _json(refused)["error"] == "file_too_large"
+    assert "4 times evidence.max_file_mb" in _json(refused)["message"]
+
+    # Naming the format does not lift the cap on a file whose content is not jfr text.
+    other = root / "other.txt"
+    other.write_bytes(b"x" * path.stat().st_size)
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    named = _add(str(other), *args[1:], "--input-format", "jfr")
+    assert _json(named)["error"] == "file_too_large"
+
+
 def _status(*args: str):
     return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["status", *args])
 
