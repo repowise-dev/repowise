@@ -923,7 +923,7 @@ async def statement_steps(
     # must never land in an unrelated loop.
     current = await _current_sites(session, repository_id, {s for _, s in held})
     held = {
-        key: [f if (key[1], f.site_line) in current else f._replace(site_line=None) for f in facts]
+        key: [f if _still_sent(key[1], f, current) else f._replace(site_line=None) for f in facts]
         for key, facts in held.items()
     }
     loops = await _database_loops(session, repository_id, {file_of_symbol(s) for _, s in held})
@@ -967,23 +967,44 @@ async def _statement_facts(
     return held
 
 
+def _still_sent(symbol_id: str, facts: Any, current: Mapping[tuple[str, int], set]) -> bool:
+    """Whether the index still holds, on the stored line, a site of the
+    function with the statement's verb and table or function."""
+    from ....evidence.statement_join import statement_shape
+
+    shape = statement_shape(facts.query_text)
+    sites = current.get((symbol_id, facts.site_line)) or set()
+    return shape is not None and (shape.verb, shape.name) in sites
+
+
 async def _current_sites(
     session: AsyncSession, repository_id: str, symbol_ids: set[str]
-) -> set[tuple[str, int]]:
-    """``(symbol_id, line)`` of every statement site the index holds now in *symbol_ids*."""
+) -> dict[tuple[str, int], set[tuple[str | None, str | None]]]:
+    """``(verb, name)`` of each statement site the index holds now, by
+    ``(symbol_id, line)``, for *symbol_ids*."""
     from ...models import StatementSiteRow
 
     ordered = sorted(symbol_ids)
-    out: set[tuple[str, int]] = set()
+    out: dict[tuple[str, int], set[tuple[str | None, str | None]]] = {}
     for i in range(0, len(ordered), _BATCH_SIZE):
         result = await session.execute(
-            select(StatementSiteRow.symbol_id, StatementSiteRow.line).where(
+            select(
+                StatementSiteRow.symbol_id,
+                StatementSiteRow.line,
+                StatementSiteRow.verb,
+                StatementSiteRow.name,
+            ).where(
                 StatementSiteRow.repository_id == repository_id,
                 StatementSiteRow.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
             )
         )
-        out.update((sid, line) for sid, line in result)
+        for sid, line, verb, name in result:
+            out.setdefault((sid, line), set()).add((verb, name))
     return out
+
+
+#: Loop finding details that say the loop is no per-item one.
+_NOT_PER_ITEM = ("chunked_iteration", "loop_not_batchable")
 
 
 async def _database_loops(
@@ -1014,10 +1035,14 @@ async def _database_loops(
             )
         )
         for path, kind, start, end, details in found:
-            if json.loads(details or "{}").get("boundary_kind") == "db":
-                loops.setdefault(path, []).append(
-                    {"kind": kind, "line_start": start, "line_end": end or start}
-                )
+            facts = json.loads(details or "{}")
+            # A loop the finding itself calls already chunked, or one with no
+            # set of keys to send at once, is no N+1 (as its fix refuses).
+            if facts.get("boundary_kind") != "db" or any(facts.get(k) for k in _NOT_PER_ITEM):
+                continue
+            loops.setdefault(path, []).append(
+                {"kind": kind, "line_start": start, "line_end": end or start}
+            )
     return loops
 
 

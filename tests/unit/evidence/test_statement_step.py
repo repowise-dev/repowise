@@ -46,7 +46,8 @@ def test_a_per_item_update_in_a_loop_names_one_statement_for_all_items() -> None
         "its update on secret_findings at line 40 runs once per item of a loop: "
         "500 calls in the window, 0.5 ms each"
     )
-    assert step.next.startswith("it runs once per item of the loop (N+1): send one update")
+    assert step.next.startswith("N+1: send one update for all items")
+    assert "update-only" in step.next and "upsert" not in step.next
     assert (step.callee, step.share, step.static) == ("update secret_findings", 1.0, "io_in_loop")
     assert step.verify == "compare this row in the next prod db window"
 
@@ -100,3 +101,8 @@ def test_the_costliest_statement_must_hold_half_the_functions_time() -> None:
     assert _step([_facts(ms=250.0), other]) is None
     step = _step([_facts(ms=250.0), _facts(_SELECT, ms=240.0, line=None, batched=True)])
     assert step is not None and step.share == pytest.approx(250 / 490)
+
+
+def test_two_statements_tied_for_costliest_say_nothing() -> None:
+    tie = _facts(_SELECT, ms=250.0, line=None, batched=True)
+    assert _step([_facts(ms=250.0), tie]) is None

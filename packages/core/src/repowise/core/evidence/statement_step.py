@@ -71,7 +71,7 @@ def statement_step(
             f"its {shape.verb} on {shape.name} at line {top.site_line} runs once per item of a loop: "
             f"{top.calls:,} calls in the window, {mean:.3g} ms each"
         ),
-        next=f"it runs once per item of the loop (N+1): {_NEXT[shape.verb]}",
+        next=f"N+1: {_NEXT[shape.verb]}",
         verify=verify_command(workload_name, workload_class),
         callee=f"{shape.verb} {shape.name}",
         share=share,
@@ -87,7 +87,8 @@ def _per_item(statements: Sequence[StatementFacts]) -> tuple[StatementFacts, flo
         return None
     top = max(statements, key=lambda s: s.total_ms or 0.0)
     share = (top.total_ms or 0.0) / whole
-    if share < DOMINANT or top.calls < MIN_CALLS:
+    tied = sum(1 for s in statements if (s.total_ms or 0.0) == top.total_ms) > 1
+    if share < DOMINANT or tied or top.calls < MIN_CALLS:
         return None
     if top.batched is not False or top.site_line is None:
         return None
@@ -114,7 +115,8 @@ _NEXT = {
     "insert": "collect the rows and send one insert with the list",
     "update": (
         "send one update for all items (an in_ filter on their ids) when they get the same "
-        "values, else one upsert of the changed rows"
+        "values; when the values differ, one UPDATE ... FROM a list of (id, values) keeps it "
+        "update-only"
     ),
     "delete": "send one delete for all items (an in_ filter on their ids)",
 }

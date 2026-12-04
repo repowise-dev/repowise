@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A production statement row names its N+1. When the function's costliest statement is sent once per item from a line inside a database loop finding, one item per call, 100 or more calls in the window, the row's next step says so and names the batch for its verb. Rows that do not meet every condition are unchanged. Add a statement run again to get the step for it.
+- A production statement row names its N+1. When the function's costliest statement is sent once per item from a line inside a database loop finding, one item per call, 100 or more calls in the window, the row's next step says so and names the batch for its verb. Rows that do not meet every condition are unchanged. Runs stored before this get no step; the next window you add does.
 
 ---
 

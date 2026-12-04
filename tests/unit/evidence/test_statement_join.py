@@ -281,6 +281,11 @@ def test_columns_round_trip_through_json() -> None:
         ("INSERT INTO t (a) SELECT x->>? FROM jsonb_array_elements($1) x", True),
         ("INSERT INTO t (a) SELECT a FROM jsonb_to_recordset($1) AS _(a text)", True),
         ("INSERT INTO t (a, b) VALUES ($1, now())", False),
+        # A keyset page or an inequality reads many rows per call.
+        ("SELECT id FROM orders WHERE id > $1 ORDER BY id LIMIT $2", True),
+        ('SELECT "a" FROM "t" WHERE "t"."repo_id" = $1 AND "t"."n" <> $2', True),
+        # A JSON path operator is no comparison.
+        ('SELECT "t"."p"->$1 AS "x" FROM "t" WHERE "t"."id" = $2', False),
         ("SELECT a FROM t WHERE id = $1", False),
         (None, None),
         ("", None),

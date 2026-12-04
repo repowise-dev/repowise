@@ -602,10 +602,16 @@ an open `io_in_loop` or `nested_loop_with_io` finding with a database boundary,
 and one call names one item: no PostgREST row list (`json_to_recordset`), no
 `IN (...)` or `= ANY (...)` filter, no multi-row `VALUES`. The step names the
 statement, its line, its calls and mean, and the batch for its verb: one query
-with an `in_` filter for a read, one insert of the list, one update or upsert,
-one delete. Both facts (the site's line, and whether a call can carry many
-items) are read from the whole statement text when the run is stored; a run
-stored before 0.64 has neither and gets no step until it is added again.
+with an `in_` filter for a read, one insert of the list, one update (kept
+update-only when the values differ), one delete. Both facts (the site's line,
+and whether a call can carry many items) are read from the whole statement text when the run is stored; a run
+stored before them has neither, so its rows get no step, and the next window
+you add does. The line counts only while the index still holds a site of the
+function on it with the statement's verb and table, so code edited since the
+window never moves the step onto another statement. A loop finding that reads
+its loop as already chunked, or as one with no set of keys to send at once,
+is no N+1 either, and a statement with a range or inequality on a parameter
+(`id > $1`, a keyset page) reads as carrying many items.
 
 Everywhere else the row stays silent. A slow statement alone does not say what
 to do: on a labelled production snapshot, statements averaging 20 ms or more

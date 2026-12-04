@@ -1175,13 +1175,25 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
     # window): the stored line never lands in a loop it did not come from.
     moved = await measured_costs(async_session, repo.id, now=NOW)
     assert moved["statements"]["rows"][0]["next_step"] is None
-    async_session.add(
-        StatementSiteRow(
-            repository_id=repo.id, ordinal=0, file_path=APP, line=10, channel="postgrest",
-            target="table", name="orders", verb="update", via="literal",
-            symbol_id=f"{APP}::serve",
-        )
+    # Line 10 now sends another statement: the stored update is not what runs there.
+    site = StatementSiteRow(
+        repository_id=repo.id, ordinal=0, file_path=APP, line=10, channel="postgrest",
+        target="table", name="sessions", verb="delete", via="literal",
+        symbol_id=f"{APP}::serve",
     )
+    async_session.add(site)
+    await async_session.flush()
+    replaced = await measured_costs(async_session, repo.id, now=NOW)
+    assert replaced["statements"]["rows"][0]["next_step"] is None
+    site.name, site.verb = "orders", "update"
+    await async_session.flush()
+
+    # A loop the finding reads as chunked already is no N+1.
+    loop.details_json = json.dumps({"boundary_kind": "db", "chunked_iteration": True})
+    await async_session.flush()
+    chunked = await measured_costs(async_session, repo.id, now=NOW)
+    assert chunked["statements"]["rows"][0]["next_step"] is None
+    loop.details_json = json.dumps({"boundary_kind": "db"})
     await async_session.flush()
 
     after = await measured_costs(async_session, repo.id, now=NOW)
