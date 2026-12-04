@@ -96,19 +96,21 @@ _live_stats: dict[tuple[Callable[[Path], dict], Path], tuple[str, dict[str, Any]
 
 def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
     """*read* of *repo*'s ``wiki.db``, kept until the index or its state file
-    moves: the same stamps that make the store's row current."""
+    moves (the same stamps that make the store's row current), or the
+    checkout appears or goes."""
     db = repo_db_path(repo)
 
     def stamp() -> str:
-        return f"{repo_stamp(repo)}|{db_stamp(db)}"
+        return f"{int(repo.is_dir())}|{repo_stamp(repo)}|{db_stamp(db)}"
 
     before = stamp()
     hit = _live_stats.get((read, db))
     if hit is not None and hit[0] == before:
         return dict(hit[1])
     stats = read(db)
-    # A write that landed mid-read leaves nothing kept; the next call reads again.
-    if stamp() == before:
+    # A write that landed mid-read leaves nothing kept, and so does a read that
+    # failed (an indexed repo with no repo row read): the next call reads again.
+    if stamp() == before and (stats.get("status") != "indexed" or stats.get("repo_id")):
         _live_stats[(read, db)] = (before, stats)
     return dict(stats)
 

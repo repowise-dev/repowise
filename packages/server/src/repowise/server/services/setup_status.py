@@ -14,10 +14,10 @@ its extra rows join the checks once it lands. Every write drops both.
 
 The setup steps' checkout reads (git, the settings suggestions, the ledger,
 the sources) are cached the same way, keyed by the index facts that pick them
-and by the files a person edits to change them (the repo's config, keys and
-state, and HEAD), so such an edit is read on the next request. The two
-discovery walks (coverage reports, profiles) hold the GIL for seconds on a
-large checkout, beside every request the page makes: they run at most every
+and by the files a person edits to change them (the repo's config, keys,
+state and decisions, and HEAD), so such an edit is read on the next request.
+The two discovery walks (coverage reports, profiles) hold the GIL for seconds
+on a large checkout, beside every request the page makes: they run at most every
 :data:`DISCOVERY_SECONDS`, shared by the probe and the steps, and again after
 a write.
 """
@@ -86,11 +86,12 @@ class _Entry:
 _probes: dict[str, _Probe] = {}
 #: The setup steps' checkout reads, by repo (see :func:`_checkout_facts`).
 _checkouts: dict[str, _Entry] = {}
-#: Discovery walk answers by ``(repo, kind, globs)``; ``key`` is the write
-#: generation they were read in.
+#: Discovery walk answers by ``(repo, kind, globs)``; ``key`` is the
+#: :func:`_walk_epoch` they were read in.
 _discovered: dict[tuple[str, str, Any], _Entry] = {}
-#: One walk at a time: a second reader waits and takes the first one's answer.
-_discovery_lock = threading.Lock()
+#: One walk per repo at a time: a second reader waits and takes the first one's
+#: answer. Per repo, so one large checkout's walk never holds up another's.
+_discovery_locks: dict[str, threading.Lock] = {}
 #: Rows from the last full doctor, by repo: ``(monotonic time, rows)``. A
 #: failed run keeps the old rows with a new time, so it is not retried on
 #: every rebuild.
@@ -101,6 +102,10 @@ _inflight: dict[tuple[str, str], asyncio.Task] = {}
 _running: set[asyncio.Task] = set()
 #: Bumped by every write, so a build that started before it is not cached.
 _generation = 0
+#: Writes per repo, so a write to one repo never re-walks another's checkout.
+_repo_writes: dict[str, int] = {}
+#: Writes that drop every repo's answers (``invalidate()``).
+_all_writes = 0
 
 
 def invalidate(repo_id: str | None = None) -> None:
@@ -111,8 +116,12 @@ def invalidate(repo_id: str | None = None) -> None:
     the next full run replaces them, so a failing row does not blink out for
     the tens of seconds that run takes; they are only marked due.
     """
-    global _generation
+    global _generation, _all_writes
     _generation += 1
+    if repo_id is None:
+        _all_writes += 1
+    else:
+        _repo_writes[repo_id] = _repo_writes.get(repo_id, 0) + 1
     if repo_id is None:
         _probes.clear()
         _checkouts.clear()
@@ -120,8 +129,9 @@ def invalidate(repo_id: str | None = None) -> None:
     else:
         _probes.pop(repo_id, None)
         _checkouts.pop(repo_id, None)
-        for key in [k for k in _discovered if k[0] == repo_id]:
-            del _discovered[key]
+        # list() copies without letting a walk's worker thread insert midway.
+        for key in [k for k in list(_discovered) if k[0] == repo_id]:
+            _discovered.pop(key, None)
     for key, (_at, rows) in list(_full_checks.items()):
         if repo_id is None or key == repo_id:
             _full_checks[key] = (float("-inf"), rows)
@@ -278,8 +288,8 @@ async def _checkout_facts(
 
     Keyed by what a person changes on purpose, so such a change is read on the
     next request: the index facts that pick which reads run, the repo's
-    config, keys and state files, and HEAD. The rest (the ledger, the hooks,
-    the sources) is as fresh as the probe.
+    config, keys, state and tracked decisions files, and HEAD. The rest (the
+    ledger, the hooks, the sources) is as fresh as the probe.
     """
     from repowise.core.persistence.crud.analysis.setup_facts import checkout_facts
 
@@ -309,7 +319,7 @@ def _checkout_key(root: Path, known: dict[str, Any]) -> tuple[Any, ...]:
     from repowise.core.git_head import read_head_commit
 
     files: list[tuple[int, int] | None] = []
-    for name in ("config.yaml", ".env", "state.json"):
+    for name in ("config.yaml", ".env", "state.json", "decisions.yaml"):
         try:
             st = (root / ".repowise" / name).stat()
         except OSError:
@@ -323,6 +333,11 @@ def _checkout_key(root: Path, known: dict[str, Any]) -> tuple[Any, ...]:
         tuple(files),
         read_head_commit(str(root)),
     )
+
+
+def _walk_epoch(repo_id: str) -> tuple[int, int]:
+    """Moves with every write to *repo_id* and with every write to all repos."""
+    return _all_writes, _repo_writes.get(repo_id, 0)
 
 
 def _find_reports(repo_id: str, root: Path, globs: tuple[str, ...] | None) -> list[Path]:
@@ -342,17 +357,17 @@ def _find_evidence(repo_id: str, root: Path) -> list[tuple[Path, str]]:
 def _discovery(repo_id: str, kind: str, globs: Any, walk: Callable[[], Any]) -> Any:
     """The kept walk answer, or a new walk. Blocking: worker threads only.
     A walk that raises keeps nothing."""
-    with _discovery_lock:
+    with _discovery_locks.setdefault(repo_id, threading.Lock()):
         hit = _discovered.get((repo_id, kind, globs))
         if (
             hit is not None
-            and hit.key == _generation
+            and hit.key == _walk_epoch(repo_id)
             and time.monotonic() - hit.built_at < DISCOVERY_SECONDS
         ):
             return hit.value
-        started = _generation
+        started = _walk_epoch(repo_id)
         value = walk()
-        if started == _generation:
+        if started == _walk_epoch(repo_id):
             _discovered[(repo_id, kind, globs)] = _Entry(time.monotonic(), started, value)
         return value
 

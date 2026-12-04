@@ -882,6 +882,7 @@ async def test_the_steps_checkout_reads_are_kept_until_their_files_change(
 
     reads: list[Path] = []
     real = setup_facts.checkout_facts
+
     def counted(root: Path, known: dict, **kw: object) -> tuple:
         reads.append(root)
         return real(root, known, **kw)
@@ -897,6 +898,30 @@ async def test_the_steps_checkout_reads_are_kept_until_their_files_change(
     await local.get(f"/api/repos/{repo['id']}/setup")
     assert len(reads) == 2
 
+    # The synced commit lives in state.json: an update run moves it.
+    (config.parent / "state.json").write_text('{"last_sync_commit": "abc"}', encoding="utf-8")
+    await local.get(f"/api/repos/{repo['id']}/setup")
+    assert len(reads) == 3
+
+
+@pytest.mark.anyio
+async def test_a_write_during_a_checkout_read_keeps_it_out_of_the_cache(
+    local: AsyncClient, repo: dict, cli: FakeCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import setup_facts
+
+    real = setup_facts.checkout_facts
+
+    def read_then_write(root: Path, known: dict, **kw: object) -> tuple:
+        out = real(root, known, **kw)
+        setup_status.invalidate(repo["id"])  # a write lands while this read runs
+        return out
+
+    monkeypatch.setattr(setup_facts, "checkout_facts", read_then_write)
+    resp = await local.get(f"/api/repos/{repo['id']}/setup")
+    assert resp.status_code == 200
+    assert repo["id"] not in setup_status._checkouts
+
 
 @pytest.mark.anyio
 async def test_the_discovery_walk_is_shared_and_not_rerun_on_each_probe(
@@ -905,12 +930,16 @@ async def test_the_discovery_walk_is_shared_and_not_rerun_on_each_probe(
     """The probe rebuilds every minute; the walk runs at most every DISCOVERY_SECONDS,
     once for the probe and the steps together, and again after a write."""
     from repowise.core.analysis.health import coverage
+    from repowise.core.evidence.found import EVIDENCE_GLOBS
 
-    walks: list[Path] = []
+    walks: list[object] = []
     real = coverage.discover_artifacts
-    monkeypatch.setattr(
-        coverage, "discover_artifacts", lambda root, **kw: (walks.append(root), real(root, **kw))[1]
-    )
+
+    def counted(root: Path, **kw: object) -> list[Path]:
+        walks.append(kw.get("globs"))
+        return real(root, **kw)
+
+    monkeypatch.setattr(coverage, "discover_artifacts", counted)
     report = Path(repo["local_path"]) / "coverage" / "lcov.info"
     report.parent.mkdir()
     report.write_text("TN:\n", encoding="utf-8")
@@ -921,10 +950,29 @@ async def test_the_discovery_walk_is_shared_and_not_rerun_on_each_probe(
         await _settle()
     assert [r["path"] for r in body["coverage"]["discovered"]] == ["coverage/lcov.info"]
     assert "coverage_found" in {a["rule"] for a in body["setup"]["actions"]}
-    # One reports walk and one evidence walk (it goes through discover_artifacts too).
+    # One reports walk for the probe and the steps together, and one evidence walk.
     report_walks = len(walks)
-    assert report_walks == 2
+    assert sorted(walks, key=str) == sorted([None, EVIDENCE_GLOBS], key=str)
 
     setup_status.invalidate(repo["id"])
     await local.get(f"/api/repos/{repo['id']}/setup")
     assert len(walks) > report_walks
+
+
+def test_a_write_to_one_repo_keeps_the_other_repos_walks() -> None:
+    setup_status.invalidate()
+    walks: list[str] = []
+
+    def walk() -> list[Path]:
+        walks.append("a")
+        return []
+
+    setup_status._discovery("repo-a", "reports", None, walk)
+    setup_status._discovery("repo-a", "reports", None, walk)
+    setup_status.invalidate("repo-b")
+    setup_status._discovery("repo-a", "reports", None, walk)
+    assert len(walks) == 1
+    setup_status.invalidate("repo-a")
+    setup_status._discovery("repo-a", "reports", None, walk)
+    assert len(walks) == 2
+    setup_status.invalidate()
