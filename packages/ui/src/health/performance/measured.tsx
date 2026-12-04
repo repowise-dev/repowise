@@ -112,6 +112,21 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
   );
 }
 
+/** The function that holds the run's time through a shared helper: where to start. */
+function CoveringLine({ run }: { run: MeasuredRun }) {
+  if (!run.covering?.length) return null;
+  return (
+    <>
+      {run.covering.map((c) => (
+        <p key={c.symbol_id} className="mt-2 text-[var(--color-text-secondary)]">
+          Start at <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code>: it{" "}
+          {c.reason}.
+        </p>
+      ))}
+    </>
+  );
+}
+
 /** The functions a run measured whose code changed since: no longer ranked. */
 function ChangedSince({ run }: { run: MeasuredRun }) {
   if (!run.changed_since?.length) return null;
@@ -1015,6 +1030,7 @@ function LeadRun({
         </div>
         <StatRibbon stats={stripStats(run, runs)} />
         <WindowClaim claim={run.window?.claim} className="mt-2" />
+        <CoveringLine run={run} />
         {summary && runs ? (
           <div className="mt-4">
             <RunOverview

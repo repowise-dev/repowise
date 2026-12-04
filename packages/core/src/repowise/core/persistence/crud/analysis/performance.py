@@ -737,11 +737,7 @@ def _predicates(
 
     return [
         PerformanceOpportunity.repository_id == repository_id,
-        *(
-            ()
-            if include_measured_hotspots
-            else (not_(agent_hidden()),)
-        ),
+        *(() if include_measured_hotspots else (not_(agent_hidden()),)),
         ungated(
             "performance",
             PerformanceOpportunity.file_path,
@@ -1380,7 +1376,8 @@ async def measured_costs(
         pair: _explain(pair[1], by_run[pair[0]], costs.get(pair, (None, None)), findings)
         for pair in pairs
     }
-    verdicts = _run_verdicts(whole, found, costs)
+    coverings = await _coverings(session, repository_id, whole)
+    verdicts = _run_verdicts(whole, found, costs, coverings)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1397,6 +1394,7 @@ async def measured_costs(
                         newer.get(run.id),
                         changed.get(run.id),
                         windows=_names_calls(run, windows) if key == "measured" else None,
+                        covering=coverings.get(run.id),
                     )
                     for run, rows in groups[key]
                 ],
@@ -1930,6 +1928,7 @@ def _measured_run(
     changed: list[dict[str, Any]] | None = None,
     *,
     windows: bool | None = None,
+    covering: list[Any] | None = None,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
@@ -1939,8 +1938,10 @@ def _measured_run(
     A run that may lead (*windows* not ``None``: whether production statement
     or route rows are listed) under ``evidence.status.REPO_BOUND`` repo code
     itself says why in ``note``; *changed* (:func:`_changed_since`) names the
-    functions it measured whose code changed since, as ``changed_since``. Both
-    keys only when they hold something, so other runs do not grow.
+    functions it measured whose code changed since, as ``changed_since``;
+    *covering* (:func:`_coverings`) the functions that hold its time through
+    one path while ranking for none of it, as ``covering``. Each key only when
+    it holds something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
     from ....evidence.status import production_window, run_note, time_split, unattributed_share
@@ -1972,6 +1973,8 @@ def _measured_run(
         out["note"] = note
     if changed:
         out["changed_since"] = changed
+    if covering:
+        out["covering"] = [c.as_dict() for c in covering]
     return out
 
 
@@ -2090,12 +2093,14 @@ def _run_verdicts(
     whole: list[tuple[Any, list[Any]]],
     found: dict[tuple[str, str], Any],
     costs: dict[tuple[str, str], tuple[str | None, str | None]],
+    coverings: dict[str, list[Any]],
 ) -> dict[tuple[str, str], Any]:
     """``{(run id, symbol id): Verdict}`` over each leading run's whole ranked
     list (``evidence.verdict.run_verdicts``), so a row's verdict does not move
-    with the limit that shows it."""
+    with the limit that shows it; a row a covering function drives reads
+    covered by it (``evidence.verdict.covered_by``)."""
     from ....evidence.payloads import json_list
-    from ....evidence.verdict import RunRow, run_verdicts
+    from ....evidence.verdict import RunRow, covered_by, run_verdicts
 
     out: dict[tuple[str, str], Any] = {}
     for run, rows in whole:
@@ -2107,9 +2112,125 @@ def _run_verdicts(
             )
             for r in rows
         ]
-        for symbol_id, verdict in run_verdicts(facts, run.workload_class).items():
+        verdicts = run_verdicts(facts, run.workload_class)
+        for symbol_id, verdict in covered_by(verdicts, coverings.get(run.id, ())).items():
             out[(run.id, symbol_id)] = verdict
     return out
+
+
+async def _coverings(
+    session: AsyncSession, repository_id: str, whole: list[tuple[Any, list[Any]]]
+) -> dict[str, list[Any]]:
+    """``{run id: [evidence.covering.Covering]}``: per leading run, the functions
+    that hold its time through one shared helper while ranking for none of it.
+
+    Named only when current production code with evidence (``symbol_hotness``)
+    whose body is the one the run measured (the digest the run stored equals
+    the indexed one) and more than a wrapper (``function_facts`` body tokens),
+    read for the few functions over ``MIN_SHARE`` only."""
+    from ....evidence.covering import MIN_SHARE, covering_callers
+
+    out: dict[str, list[Any]] = {}
+    for run, rows in whole:
+        if not run.total_value:
+            continue
+        costs, digests = await _run_cost_rows(session, run, rows)
+        ranked = {r.symbol_id for r in rows}
+        named = sorted(
+            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id not in ranked
+        )
+        if not named:
+            continue
+        eligible, bodies = await _namable(session, repository_id, named, digests)
+        held = covering_callers(costs, eligible=eligible, ranked=ranked, bodies=bodies)
+        if held:
+            out[run.id] = held
+    return out
+
+
+async def _run_cost_rows(
+    session: AsyncSession, run: Any, rows: list[Any]
+) -> tuple[list[Any], dict[str, str | None]]:
+    """The run's functions that could take part in a covering fold, as
+    ``evidence.covering.CostRow`` shares of the run, and the body digest the
+    run stored for each.
+
+    A covering function's child holds at least ``MIN_SHARE * ONE_PATH`` of the
+    run, and every function on the walk up from a ranked row holds at least
+    ``COVERS`` of that row's self share, never under :data:`_WALK_FLOOR` of the
+    run (a ranked row cheaper than that is not walked: the ceiling that bounds
+    the read)."""
+    from ....evidence.covering import COVERS, MIN_SHARE, ONE_PATH, CostRow
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    least = min((r.self_share for r in rows if r.self_share), default=0.0)
+    floor = max(min(MIN_SHARE * ONE_PATH, COVERS * least), _WALK_FLOOR) * run.total_value
+    found = await session.execute(
+        select(
+            EvidenceSymbolCost.symbol_id,
+            EvidenceSymbolCost.self_value,
+            EvidenceSymbolCost.total_value,
+            EvidenceSymbolCost.inside_json,
+            EvidenceSymbolCost.drivers_json,
+            EvidenceSymbolCost.body_digest,
+        ).where(EvidenceSymbolCost.run_id == run.id, EvidenceSymbolCost.total_value >= floor)
+    )
+    costs, digests = [], {}
+    for sid, own, total, inside, drivers, digest in found:
+        costs.append(
+            CostRow(
+                sid,
+                (total or 0.0) / run.total_value,
+                (own or 0.0) / run.total_value,
+                json_list(inside) or (),
+                json_list(drivers) or (),
+            )
+        )
+        digests[sid] = digest
+    return costs, digests
+
+
+async def _namable(
+    session: AsyncSession,
+    repository_id: str,
+    named: list[str],
+    digests: dict[str, str | None],
+) -> tuple[set[str], dict[str, int | None]]:
+    """Of *named*, the functions a run may name (current production code with
+    evidence that is not stale, whose indexed body digest is the one the run
+    stored), and each one's body tokens."""
+    from ...models import FunctionFact, SymbolHotness
+
+    hot: set[str] = set()
+    facts: dict[str, tuple[int | None, str | None]] = {}
+    for batch in chunked(named):
+        hot.update(
+            (
+                await session.execute(
+                    select(SymbolHotness.symbol_id).where(
+                        SymbolHotness.repository_id == repository_id,
+                        SymbolHotness.symbol_id.in_(batch),
+                        or_(SymbolHotness.freshness.is_(None), SymbolHotness.freshness != "stale"),
+                    )
+                )
+            ).scalars()
+        )
+        found = await session.execute(
+            select(
+                FunctionFact.symbol_id, FunctionFact.body_tokens, FunctionFact.body_digest
+            ).where(FunctionFact.repository_id == repository_id, FunctionFact.symbol_id.in_(batch))
+        )
+        facts.update({sid: (tokens, digest) for sid, tokens, digest in found})
+    eligible = {
+        sid for sid in hot if digests.get(sid) and facts.get(sid, (None, None))[1] == digests[sid]
+    }
+    return eligible, {sid: tokens for sid, (tokens, _) in facts.items()}
+
+
+#: Least share of the run a function on the walk from a ranked row up to its
+#: covering function holds when read: bounds the read on a run with a long tail.
+_WALK_FLOOR = 0.01
 
 
 def _statement_run(found: Any, at: datetime) -> dict[str, Any]:

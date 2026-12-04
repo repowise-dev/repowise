@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 from itertools import permutations
 from pathlib import Path
@@ -29,6 +30,7 @@ from repowise.core.perf_measure import (
     extend_rounds,
     load_baseline,
     machine_mismatch,
+    machine_probe,
     machine_scope,
     round_orders,
     save_baseline,
@@ -38,6 +40,7 @@ from repowise.core.perf_measure import (
     threshold,
     timings,
     too_cheap,
+    unpaired_band,
 )
 
 # Ten runs with about 1% spread around 1.0 s, no drift between halves.
@@ -85,6 +88,87 @@ def test_a_noisy_machine_widens_the_unpaired_threshold_into_noise() -> None:
     result = compare(Side(drifting), Side([v * 0.75 for v in drifting]))
     assert result.threshold == pytest.approx(0.4)
     assert result.verdict == "noise"
+
+
+def test_the_unpaired_band_adds_the_machine_drift_to_the_split_half_lean() -> None:
+    assert unpaired_band(1.0, [0.0, 0.01]) == BEFORE_AFTER_FLOOR
+    assert unpaired_band(1.12, [0.03, 0.01]) == pytest.approx(0.15)
+    assert unpaired_band(0.9, [0.02]) == pytest.approx(0.12)
+    # A steady probe never narrows the band below twice the split-half noise.
+    assert unpaired_band(1.0, [0.04]) == pytest.approx(0.08)
+
+
+def test_a_steady_probe_keeps_the_protection_against_drift_it_cannot_see() -> None:
+    # Head slowed 10% from something the probe does not share (a busy disk):
+    # twice the split-half reads noise here, and so must the probe's band.
+    base = _probed([1.0] * 5 + [1.04] * 5, 0.02)
+    result = compare(base, _probed([1.10] * 10, 0.02))
+    assert result.threshold == pytest.approx(0.08) and result.verdict == "noise"
+
+
+def _probed(samples: list[float], probe: float) -> Side:
+    return Side(samples, probe_samples=[probe] * len(samples))
+
+
+def test_a_machine_that_slowed_between_sessions_reads_noise_not_slower() -> None:
+    # Head ran 25% slower, and so did the probe: the machine moved, not the code.
+    result = compare(_probed(_STEADY, 0.020), _probed(_scaled(1.25), 0.025))
+    assert result.machine_drift == pytest.approx(1.25)
+    assert result.threshold == pytest.approx(0.25 + split_noise(_STEADY))
+    assert result.verdict == "noise"
+    doc = result.to_json()
+    assert doc["threshold_rule"] == "machine_drift"
+    assert doc["machine_drift"] == {
+        "base_probe_s": 0.020,
+        "head_probe_s": 0.025,
+        "ratio": pytest.approx(1.25),
+    }
+    # The same 25% with the probe steady is the code.
+    steady = compare(_probed(_STEADY, 0.020), _probed(_scaled(1.25), 0.020))
+    assert steady.threshold == BEFORE_AFTER_FLOOR and steady.verdict == "slower"
+
+
+def test_without_probe_samples_the_unpaired_band_falls_back_to_twice_the_split_half() -> None:
+    drifting = [1.0] * 5 + [1.04] * 5
+    for base in (Side(drifting), _probed(drifting, 0.02)):
+        result = compare(base, Side(_scaled(1.3, drifting)))
+        assert result.machine_drift is None
+        assert result.threshold == pytest.approx(2 * split_noise(drifting))
+        doc = result.to_json()
+        assert doc["threshold_rule"] == "split_noise" and doc["machine_drift"] is None
+
+
+def _unpaired_session(
+    rng: random.Random, factor: float, drift_sd: float, noise: float = 0.06
+) -> Side:
+    """One session: a machine state both the command and the probe see, then run noise."""
+    machine = rng.gauss(0, drift_sd)
+    samples = [factor * math.exp(machine + rng.gauss(0, noise)) for _ in range(10)]
+    probes = [0.02 * math.exp(machine + rng.gauss(0, 0.045)) for _ in range(10)]
+    return Side(samples, probe_samples=probes)
+
+
+def _unpaired_verdicts(factor: float, drift_sd: float) -> list[str]:
+    out = []
+    for seed in range(200):
+        rng = random.Random(90_000 + seed)
+        base = _unpaired_session(rng, 1.0, drift_sd)
+        out.append(compare(base, _unpaired_session(rng, factor, drift_sd)).verdict)
+    return out
+
+
+def test_unpaired_sessions_on_a_drifting_machine_give_almost_no_false_verdicts() -> None:
+    # 200 simulated --save/--against pairs, the machine moving 11% (sd) between
+    # sessions and 6% run noise: main's twice-the-split-half read about 1 in 4
+    # of these faster or slower.
+    unchanged = _unpaired_verdicts(1.0, 0.11)
+    assert unchanged.count("faster") + unchanged.count("slower") <= 2
+    # A 30% slowdown on a machine that drifts 3% between sessions.
+    assert _unpaired_verdicts(1.3, 0.03).count("slower") >= 180
+
+
+def test_machine_probe_times_a_fixed_loop() -> None:
+    assert 0 < machine_probe(1_000) < machine_probe(200_000)
 
 
 # --- paired rounds -----------------------------------------------------------
@@ -470,6 +554,21 @@ def test_a_baseline_saved_before_cpu_and_spawn_were_recorded_still_loads(tmp_pat
     path.write_text(json.dumps(raw), encoding="utf-8")
     loaded = load_baseline(tmp_path, "base")
     assert loaded.side.cpu_samples is None and loaded.spawn_s is None
+
+
+def test_a_baseline_keeps_its_probe_samples_and_drops_unusable_ones(tmp_path: Path) -> None:
+    probed = Baseline(**{**_baseline().__dict__, "side": _probed(_STEADY, 0.02)})
+    path = save_baseline(tmp_path, probed)
+    assert load_baseline(tmp_path, "base").side.probe_samples == [0.02] * 10
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    # A baseline from before the probe, or one whose probes are not times, has no drift band.
+    for value in (None, [0.02] * 3, [0.0] * 10, [None] * 10, [True] * 10, "0.02"):
+        if value is None:
+            raw.pop("probe_samples", None)
+        else:
+            raw["probe_samples"] = value
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        assert load_baseline(tmp_path, "base").side.probe_samples is None
 
 
 @pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "x" * 65, "base\n"])

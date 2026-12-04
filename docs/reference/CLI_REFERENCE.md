@@ -1554,7 +1554,9 @@ writes nothing.
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
-  coverage. What is already stored for the checkout's commit (coverage, a workload's run) is not
+  coverage. Until a run that may lead a speed answer is stored (an entry point, a load test or
+  production), an entry point waiting for `<args>` leads instead, with `fallback` holding what to
+  run when the program cannot run here. What is already stored for the checkout's commit (coverage, a workload's run) is not
   asked for again; once nothing is left, `next_call` is `null` and `reason` says so, so an agent
   that reruns `setup` after each step stops. Before the repository is indexed, the steps are `repowise init --yes --no-prose` and
   `setup` again; no store is created. `coverage setup` prints the coverage part only. Takes
@@ -1600,8 +1602,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
-| `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired. A different command, or a baseline from other hardware, is refused. | |
+| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, a CPU probe time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
+| `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired: runs from two different sessions. A different command, or a baseline from other hardware, is refused. | |
 | `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. | |
 | `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
@@ -1636,11 +1638,24 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   round. That second look uses a 97.5% interval, so it adds about one false verdict in 200 sessions
   of unchanged code. A noise whose estimate sits inside the band, and any clear verdict, stop at
   `--runs`. The output says how many rounds ran.
-- `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
-  of the two medians, each side resampled on its own, and the band is twice the larger split-half
-  noise (each side's later half of runs against its earlier half), at least 5%. A baseline whose OS,
-  architecture, logical CPU count or CPU model differs from this machine is refused; another host
-  with the same hardware, or a baseline that does not record its machine, prints a warning.
+- `--save` then `--against` (unpaired): the two sides run in different sessions, and the output says
+  so. The speed is the ratio of the two medians, each side resampled on its own. Before every timed
+  run each session times a fixed pure-Python loop (about 20 ms), the same code in both sessions: how
+  far its median moved between the sessions is the machine drift. The band is that drift plus the
+  larger split-half lean (each side's later half of runs against its earlier half), never narrower
+  than twice that split-half noise, at least 5%, so a steady probe never narrows it.
+  On simulated sessions where the machine moves 11% between them, unchanged code read `faster` or
+  `slower` in 2 of 200 (twice the split-half alone: about 1 in 4). The probe sees CPU speed and
+  load; a command slowed by something it does not share (disk, network) can still drift past the
+  band, which `--base-dir` avoids.
+- An unpaired `noise` with a band of 10% or more prints a hint saying the two sessions cannot call a
+  smaller change and pointing to `--base-dir`; `--save` warns when its own runs moved 10% or more
+  between their first and second half. A baseline saved before the probe existed, or under another
+  Python version (the probe is Python bytecode), falls back to twice the larger split-half noise, at
+  least 5%, and the hint says why.
+- A baseline whose OS, architecture, logical CPU count or CPU model differs from this machine is
+  refused; another host with the same hardware, or a baseline that does not record its machine,
+  prints a warning.
 - Too cheap to time: each session times an empty shell (`exit 0`) 5 times. When a base run takes
   under twice that, the run is mostly process start-up and its noise, so there is no speed verdict:
   the verdict is `too_cheap` and the output asks for a larger workload. This is checked before
@@ -1659,9 +1674,11 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
   `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
   `planned`, `extended`; paired only), `threshold`, `threshold_rule`
-  (`aa_band` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
+  (`aa_band`, `machine_drift` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
-  `baseline_machine` and `baseline_measured_at`; an error is `{"error", "message"}`.
+  `baseline_machine` and `baseline_measured_at`; unpaired only, `machine_drift` (`base_probe_s`,
+  `head_probe_s`, `ratio`, or `null` without a probe on both sides) and `hint` (a string or `null`);
+  an error is `{"error", "message"}`.
 - Wall time is noisy evidence. The exit code is informational, for an agent to branch on; do not
   gate CI on it.
 - `--base-dir` must name another checkout. An editable install can load one checkout's code for

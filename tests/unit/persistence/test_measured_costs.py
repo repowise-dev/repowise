@@ -1477,3 +1477,85 @@ async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
     await replace_symbol_hotness(async_session, repo.id, [_hot("serve", self_share=0.1)])
     view = await measured_costs(async_session, repo.id, now=NOW)
     assert "changed_since" not in view["measured"]["runs"][0]
+
+
+async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_run(
+    async_session,
+) -> None:
+    """``load`` ranks for nothing (90% of its time is in ``inner``, which ``thin``
+    calls too), so the run names it and the ranked row under it reads covered
+    by it. Another ranked row is the one it was; a body changed since the run
+    is never named."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+
+    def sym(name: str) -> str:
+        return f"{APP}::{name}"
+
+    def by(*pairs):
+        return [{"symbol": sym(n), "name": n, "share": share} for n, share in pairs]
+
+    own = [{"name": "(own code)", "kind": "own", "share": 1.0}]
+    costs = {
+        # name: (self, total, drivers, digest); load = 457.5 in inner + 40 in helper + 2.5 own
+        "load": (2.5, 500.0, by(("serve", 1.0)), "d-load"),
+        "inner": (0.0, 610.0, by(("load", 0.75), ("thin", 0.25)), None),
+        "helper": (40.0, 40.0, by(("load", 1.0)), None),
+        "serve": (90.0, 95.0, None, None),
+    }
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+    async_session.add_all(
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id=sym(name), repository_id=repo.id, self_value=own_v,
+            total_value=total, drivers_json=json.dumps(drivers) if drivers else None,
+            inside_json=json.dumps(own), body_digest=digest,
+        )
+        for name, (own_v, total, drivers, digest) in costs.items()
+    )
+    await async_session.execute(
+        insert(FunctionFact.__table__),
+        [{"repository_id": repo.id, "symbol_id": sym("load"), "body_tokens": 150,
+          "body_digest": "d-load"}],
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session, repo.id,
+        [_hot("serve", self_share=0.09), _hot("helper", rank=2, self_share=0.04)],
+    )
+    before = await measured_costs(async_session, repo.id, now=NOW)
+    assert "covering" not in before["measured"]["runs"][0]  # no symbol_hotness: not named
+
+    await replace_symbol_hotness(
+        async_session, repo.id,
+        [_hot("serve"), _hot("helper"), _hot("load", rank=None, self_share=0.005)],
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    (run,) = view["measured"]["runs"]
+    assert run["covering"] == [
+        {
+            "symbol_id": sym("load"),
+            "share": 0.5,
+            "through": sym("inner"),
+            "reason": "holds 50% of the run, 0% in its own code and 92% through inner, a helper "
+            "other callers share: act here before the rows under it, then measure the run again",
+        }
+    ]
+    rows = {r["symbol_id"]: r for r in view["measured"]["rows"]}
+    old = {r["symbol_id"]: r for r in before["measured"]["rows"]}
+    assert rows[sym("helper")]["verdict"]["kind"] == "covered"
+    assert rows[sym("helper")]["verdict"]["symbol"] == sym("load")
+    assert rows[sym("serve")] == old[sym("serve")]
+    assert {k: v for k, v in rows[sym("helper")].items() if k != "verdict"} == {
+        k: v for k, v in old[sym("helper")].items() if k != "verdict"
+    }
+
+    # Its body changed since the run: the run's costs no longer describe it.
+    from sqlalchemy import update
+
+    await async_session.execute(
+        update(FunctionFact).where(FunctionFact.symbol_id == sym("load")).values(body_digest="d-new")
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    assert "covering" not in view["measured"]["runs"][0]
+    assert view["measured"]["rows"] == before["measured"]["rows"]

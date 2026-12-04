@@ -280,6 +280,35 @@ describe("PerformanceView runtime evidence", () => {
     expect(screen.getByText("render_page")).toBeTruthy();
   });
 
+  it("names the function that holds the run through a shared helper, even with no repo split", async () => {
+    const reason =
+      "holds 77% of the run, 0% in its own code and 98% through run_async, a helper other callers share: act here before the rows under it, then measure the run again";
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const runs = res.measured?.runs.map((run) =>
+        run.run_id === "run-cli"
+          ? {
+              ...run,
+              repo_self_share: null,
+              covering: [
+                {
+                  symbol_id: "src/cli/persist.py::load_queue",
+                  share: 0.77,
+                  through: "src/cli/console.py::run_async",
+                  reason,
+                },
+              ],
+            }
+          : run,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, runs: runs! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    await table();
+    expect(screen.getByText("load_queue")).toBeTruthy();
+    expect(screen.getByText(/a helper other callers share: act here before the rows under it/)).toBeTruthy();
+  });
+
   it("says on each row whether to act, and why not when not", async () => {
     const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
       const res = await measured(opts);
@@ -614,6 +643,23 @@ describe("buildMeasuredFunctionsPrompt", () => {
     });
     expect(prompt).toContain("Note: faster code of its own moves this run little.");
     expect(prompt).toContain("Changed since this run, so no longer ranked: `src/x.py::gone` (9.0%)");
+  });
+
+  it("tells the agent where to start when a function holds the run through a shared helper", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun({
+        covering: [
+          {
+            symbol_id: "src/x.py::load",
+            share: 0.5,
+            through: "src/x.py::helper",
+            reason: "holds 50% of the run",
+          },
+        ],
+      }),
+      rows: [measuredRow()],
+    });
+    expect(prompt).toContain("Start at `src/x.py::load`: it holds 50% of the run.");
   });
 
   it("gives a rank and no share for an ordering-only run", () => {

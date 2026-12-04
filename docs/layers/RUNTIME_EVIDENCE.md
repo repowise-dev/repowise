@@ -81,6 +81,11 @@ round, and calls a change only when the 95% interval of the per-round head/base
 ratio clears the band the control measured on this machine in the same session.
 A result that looks like a change but does not clear the band runs up to twice
 the rounds and is decided once more, held to a 97.5% interval.
+`--save` then `--against` compares runs from two different sessions, unpaired: a short
+CPU probe timed before every run is the same code in both, and the band a change
+must clear is how far that probe moved between the sessions plus the runs' own
+lean, never narrower than twice that lean and at least 5%. The probe sees CPU speed and load, not a slower disk or network,
+so `--base-dir` is the stronger check when a base checkout is at hand.
 CPU time, child processes included, sits next to wall time, and every saved run
 records the machine it ran on. `--check "<tests>"` runs a behaviour check on each
 side first: when the head fails it, the verdict is `behaviour_changed` and
@@ -123,7 +128,7 @@ collect, and reports what is stored. The commands always come from `setup`, so
 the prompt is the same for every stack.
 
 ```text
-Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A runtime target whose `command` ends in `<args>` (`next_call.optional` names them) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
+Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -158,7 +163,12 @@ the stack, the coverage command and its ingest line, then the runtime targets
 profiler command that needs no elevated privileges, its prerequisites, where the
 profile lands (under `.repowise/`) and the exact `evidence add` line. `next_call`
 is the sequence to run next: a coverage report already on disk, then the best
-profile, then the tests with coverage. The test step also writes the unit's test
+profile, then the tests with coverage. Only a run of the program (an entry
+point, a load test or production) leads a speed answer, so until one is stored
+an entry point waiting for its arguments comes first: its steps hold `<args>`
+for the agent to fill, and `fallback` holds what to run instead when the
+program cannot run here. With no entry point to profile, the purpose of a test
+or benchmark profile says answers will not lead with it. The test step also writes the unit's test
 timings (JUnit XML, or `go test -json` for Go) and ingests them, so one run gives
 coverage and timings, and `evidence tests` has something to rank. A step that
 needs environment variables carries them under `env` (name to value), never in
@@ -224,8 +234,11 @@ read, a program with no profiler flag).
 On a package whose `pyproject.toml` declares a console script `app =
 "app.cli:main"` and a `test` extra with `pytest-benchmark`, `setup` lists three
 targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
-(`unit_test`). An entry point waits for its arguments, so `next_call` profiles
-the benchmark and names the entry point under `optional`:
+(`unit_test`). An entry point waits for its arguments. Until a run of the
+program is stored, `next_call` leads with `app`, its command and ingest line
+holding `<args>`, and carries the benchmark profile below under `fallback`.
+Once one is stored, `next_call` profiles the benchmark and names the entry
+point under `optional`:
 
 ```json
 "next_call": {
@@ -1167,6 +1180,27 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     the workload again to measure them`. A function another run measured fresh
     is ranked there instead and not named here. A production run whose waits
     note fires points at the production statements and routes when they are stored.
+  - **Covering function**: rows rank by self time, so a caller whose time is all
+    in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
+    `share`: its inclusive share, `through`, `reason`), the production function
+    that holds at least 20% of it (under 90%: more is the workload's entry)
+    with at most a quarter of that in its own code, 90% or more of it in one
+    child, and that child a helper other repo functions call too (it drives
+    under 90% of the child's time). It must have a repo caller for at least half
+    its time (a function the runtime, a CLI framework or a console script calls
+    is an entry), a body of at least 60 tokens (not a one-line wrapper), and no
+    ranked row; only the outermost one on a path is named. `repowise health`
+    prints `start at <function>: holds 77% of the run, 0% in its own code and
+    98% through run_async, a helper other callers share: act here before the
+    rows under it, then measure the run again`. A ranked row with no step of its
+    own (`investigate` or `waits`) that it drives at least 90% of, caller by
+    caller, reads `covered` by it. Read from the costs the run already stores, so
+    older runs show it too. On 30 real profiles and 4 repowise runs, 7 functions
+    were named and a blind review judged all 7 a better first move than their
+    leaves; on Repowise's own `repowise health` it names the function that
+    rebuilt the Fix first queue on every run (77% of the run). Ceiling: a caller
+    reached only through a nested function the index does not hold (a `_do`
+    coroutine) is not walked to, so the row keeps its own verdict.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).

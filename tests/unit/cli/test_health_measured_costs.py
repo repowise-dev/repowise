@@ -119,6 +119,18 @@ def test_a_run_prints_its_note_and_the_functions_that_changed_since() -> None:
     assert "note:" not in _rendered(VIEW) and "changed since" not in _rendered(VIEW)
 
 
+def test_a_run_names_the_function_that_holds_it_through_a_shared_helper() -> None:
+    reason = (
+        "holds 77% of the run, 0% in its own code and 98% through run_async, a helper other "
+        "callers share: act here before the rows under it, then measure the run again"
+    )
+    run = {**RUN, "covering": [{"symbol_id": "src/app.py::load", "share": 0.77,
+                                "through": "src/console.py::run_async", "reason": reason}]}
+    out = _rendered({"measured": {"runs": [run], "rows": [ROW]}})
+    assert f"start at src/app.py::load: {reason}" in " ".join(out.split())
+    assert "start at" not in _rendered(VIEW)
+
+
 def test_no_view_prints_nothing() -> None:
     assert _rendered(None) == ""
 
