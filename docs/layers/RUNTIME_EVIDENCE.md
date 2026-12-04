@@ -355,7 +355,7 @@ function" line: most time outside repo code, with the split and where the time
 is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
 when no function reached `evidence.rank_min_samples`; `repowise health` prints
 the same reason, and its `--format json` carries it as `measured_costs`
-(`{status, note}`). A frame whose file is a relative path (py-spy without
+(`{status, note}`). A Python frame whose file is a relative path (py-spy without
 `--full-filenames` writes each file relative to the `sys.path` entry it was
 imported from, `app\work.py` on Windows) is read from the checkout root, with
 `/` for `\` and without case on Windows, only when that path is an indexed
