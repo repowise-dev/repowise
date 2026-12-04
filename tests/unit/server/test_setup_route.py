@@ -845,3 +845,24 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     assert steps["first_call_at"] == "2026-10-01T10:00:00Z"
     assert steps["unlocks"]["always_load"] is True
     assert "always_load_suggested" in {a["rule"] for a in steps["actions"]}
+
+
+@pytest.mark.anyio
+async def test_setup_steps_are_the_actions_views_week_setup_rows(
+    app, local: AsyncClient, repo: dict, cli: FakeCli
+) -> None:
+    """The repo Overview reads its optional docs step off ``/actions`` rather
+    than waiting on this payload's CLI probe; that holds while the two lists match."""
+    report = Path(repo["local_path"]) / "coverage" / "lcov.info"
+    report.parent.mkdir()
+    report.write_text("TN:\n", encoding="utf-8")
+
+    steps = (await local.get(f"/api/repos/{repo['id']}/setup")).json()["setup"]["actions"]
+    from repowise.server.routers import actions
+
+    app.include_router(actions.router)
+    week = (await local.get(f"/api/repos/{repo['id']}/actions")).json()["horizons"]["week"]
+    assert steps
+    assert [a["id"] for a in steps] == [
+        a["id"] for a in week["actions"] if a["tier"] == "improve_signal"
+    ]
