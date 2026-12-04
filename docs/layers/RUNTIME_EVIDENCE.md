@@ -361,7 +361,8 @@ imported from, `app\work.py` on Windows) is read from the checkout root, with
 `/` for `\` and without case on Windows, only when that path is an indexed
 file; any other relative path (the standard library's `json\__init__.py`, a
 repo file named from a subdirectory, a path that climbs out with `..`) stays
-outside the checkout. The profile does not record its working directory, so
+outside the checkout, and a short standard-library wait (`multiprocessing\pool.py`,
+`threading.py`) reads as a wait as its full path does. The profile does not record its working directory, so
 `--full-filenames` remains the exact way. A file refused before it is read
 (`file_too_large`, `invalid_evidence`) prints an `error`, `message` and
 `remedy` instead; for `file_too_large` the remedy is the `repowise config set
