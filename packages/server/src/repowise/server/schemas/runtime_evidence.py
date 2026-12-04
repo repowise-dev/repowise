@@ -208,6 +208,20 @@ class MeasuredLastChange(_Strict):
     pr: int | None
 
 
+class MeasuredVerdict(_Strict):
+    """Whether to act on a measured row, and why not when not (``evidence.verdict``)."""
+
+    #: ``act``: its ``next_step`` says what; ``covered``: a caller's step
+    #: removes the call into it; ``waits``: its time is blocked or writes the
+    #: response; ``expected``: its time is the work itself; ``investigate``: no
+    #: rule names what its time is.
+    kind: Literal["act", "covered", "waits", "expected", "investigate"]
+    #: Why, in words; absent when it acts.
+    reason: str | None = None
+    #: The caller that covers it, or the helper whose wait it inherits.
+    symbol: str | None = None
+
+
 class MeasuredRow(_Strict):
     """One ranked production function of one run."""
 
@@ -264,12 +278,16 @@ class MeasuredRow(_Strict):
     #: ``import time`` on a module body's row (the time to import its file);
     #: absent on a function's row.
     label: str | None = None
+    #: Whether to act on it (``evidence.verdict``), on a row of a run that
+    #: leads whose run recorded what is inside it; absent otherwise.
+    verdict: MeasuredVerdict | None = None
     #: Where each field that holds a value came from: ``workload_hotness``
     #: (``statement_stats`` on a production statement row, ``route_latency``
     #: on a production route row),
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
-    #: ``verify_basis``, ``performance_findings``, ``compare``.
+    #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
+    #: for ``verdict``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 

@@ -122,6 +122,31 @@ def test_overwrite_guard_names_no_prose(repo):
     assert "--index-only" not in out
 
 
+def test_a_clean_no_prose_run_exits_0(repo):
+    """A keyless run on a small repo finishes with nothing to report."""
+    result = _init(repo, "--no-prose", "--yes", "--embedder", "mock", "--no-editor-setup")
+
+    assert result.exit_code == 0, result.output
+    assert "Finished with gaps" not in result.output
+
+
+def test_a_page_that_fails_to_render_on_a_no_prose_run_exits_degraded(repo, monkeypatch):
+    """A keyless page that cannot render is a real failure, never a skip."""
+    from jinja2 import TemplateNotFound
+
+    from repowise.core.generation.page_generator import PageGenerator
+
+    def _missing(*_a, **_k):
+        raise TemplateNotFound("stub/repo_overview.j2")
+
+    monkeypatch.setattr(PageGenerator, "_stub_repo_overview", _missing)
+
+    result = _init(repo, "--no-prose", "--yes", "--embedder", "mock", "--no-editor-setup")
+
+    assert result.exit_code == EXIT_DEGRADED, result.output
+    assert "Finished with gaps: 1 page failed to generate" in " ".join(result.output.split())
+
+
 def test_help_names_the_exit_codes():
     result = CliRunner().invoke(cli, ["init", "--help"])
     assert "Exit codes: 0 ready, 2 finished with gaps" in " ".join(result.output.split())
