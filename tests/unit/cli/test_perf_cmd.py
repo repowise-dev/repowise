@@ -295,15 +295,8 @@ def _ingest(root: Path, head: str, text: str, name: str) -> None:
     path = root / name
     path.write_text(text)
     result = _evidence_add(
-        str(path),
-        "--workload",
-        "go bench results ./strs",
-        "--class",
-        "benchmark",
-        "--commit",
-        head,
-        "--format",
-        "json",
+        str(path), "--workload", "go bench results ./strs", "--class", "benchmark",
+        "--commit", head, "--format", "json",
     )
     assert result.exit_code == 0, result.output
 
@@ -330,19 +323,13 @@ def test_check_gates_on_allocations_per_op_never_on_time(indexed) -> None:
     assert slower.exit_code == 0, slower.output
     assert slower.stdout.startswith("Passed: 0 of 3 benchmarks")
 
-    _ingest(
-        root,
-        head,
-        text.replace("40 B/op\t       4 allocs/op", "48 B/op\t       6 allocs/op"),
-        "more.txt",
-    )
+    _ingest(root, head, text.replace("40 B/op\t       4 allocs/op", "48 B/op\t       6 allocs/op"),
+            "more.txt")
     more = _check(root, "--against", "base", "--format", "json")
     assert more.exit_code == 1, more.output
     payload = json.loads(more.stdout)
     assert (payload["verdict"], payload["baseline"], payload["metrics"]) == (
-        "regressed",
-        "base",
-        ["allocs_per_op"],
+        "regressed", "base", ["allocs_per_op"],
     )
     assert [(c["benchmark"], c["base"], c["head"]) for c in payload["regressed"]] == [
         ("example.com/gobench/strs.BenchmarkConcat/n=5", 4, 6),
@@ -390,13 +377,7 @@ def test_a_workload_filtered_save_keeps_the_baselines_other_workloads(indexed) -
     path = root / "other.txt"
     path.write_text(text.replace("BenchmarkJoin", "BenchmarkSplit"))
     result = _evidence_add(
-        str(path),
-        "--workload",
-        "other",
-        "--class",
-        "benchmark",
-        "--commit",
-        head,
+        str(path), "--workload", "other", "--class", "benchmark", "--commit", head,
     )
     assert result.exit_code == 0, result.output
     assert _check(root, "--save", "base").exit_code == 0

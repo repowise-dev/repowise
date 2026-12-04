@@ -404,14 +404,8 @@ def test_a_damaged_baseline_is_refused(tmp_path: Path, mutate) -> None:
 
 @pytest.mark.parametrize(
     ("label", "expected"),
-    [
-        ("load_rows", "before-load_rows"),
-        ("Report.render", "before-Report.render"),
-        ("<lambda>", "before-lambda"),
-        ("", "before"),
-        (None, "before"),
-        ("x" * 100, "before-" + "x" * 57),
-    ],
+    [("load_rows", "before-load_rows"), ("Report.render", "before-Report.render"),
+     ("<lambda>", "before-lambda"), ("", "before"), (None, "before"), ("x" * 100, "before-" + "x" * 57)],
 )
 def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
     tmp_path: Path, label: str | None, expected: str

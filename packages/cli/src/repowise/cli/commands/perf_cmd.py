@@ -525,9 +525,7 @@ def _band_line(result: Comparison) -> str:
     default=None,
     help="Only this workload's runs. With --save, the baseline's other workloads are kept.",
 )
-@click.option(
-    "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
-)
+@click.option("--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary).")
 @format_option()
 def perf_check_command(
     save_name: str | None,
@@ -565,9 +563,7 @@ def perf_check_command(
     repo_path = resolve_command_target(path=repo).narrow(notices, command="perf", repo_option=False)
     try:
         if save_name is not None:
-            perf_check.snapshot_path(
-                get_repowise_dir(repo_path), save_name
-            )  # refuse a bad name first
+            perf_check.snapshot_path(get_repowise_dir(repo_path), save_name)  # refuse a bad name first
             current = _current_snapshot(repo_path, workload, fmt)
             if not current["workloads"]:
                 cannot_evaluate(fmt, "no_exact_evidence", _no_exact(repo_path))
@@ -755,9 +751,7 @@ def _regression_causes(
 
 def _emit_check(result: dict, name: str, fmt: str) -> None:
     if result["verdict"] == "cannot_judge":
-        cannot_evaluate(
-            fmt, "cannot_judge", f"nothing to judge against {name!r}: {result['reason']}"
-        )
+        cannot_evaluate(fmt, "cannot_judge", f"nothing to judge against {name!r}: {result['reason']}")
     if fmt == "json":
         emit_json({**result, "baseline": name})
     else:
