@@ -67,6 +67,11 @@ _CONDITION_RE = re.compile(
 _SET_RE = re.compile(r"\bSET\b(.*?)(?:\bWHERE\b|\bRETURNING\b|\bFROM\b|$)", re.I | re.S)
 _SET_COLUMN_RE = re.compile(rf"(?:^|,)\s*({_NAME})\s*=")
 _SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
+# Schemas owned by the platform (Supabase services, Postgres itself): app code does not
+# issue these statements, so a site whose table is unknown must not claim them.
+_PLATFORM_SCHEMAS = _SYSTEM_SCHEMAS | frozenset(
+    {"storage", "auth", "realtime", "supabase_functions", "vault"}
+)
 _KEYWORDS = frozenset(
     {"and", "or", "not", "select", "case", "when", "then", "else", "end", "null", "true", "false"}
 )
@@ -412,7 +417,11 @@ def _agrees(site: StatementSite, shape: StatementShape) -> bool:
         return False
     if site.verb is not None and site.verb != shape.verb:
         return False
-    if site.name is not None and not _same_relation(site, shape):
+    if site.name is None:
+        # A table only known at run time can't be the platform's own relation.
+        if shape.schema in _PLATFORM_SCHEMAS:
+            return False
+    elif not _same_relation(site, shape):
         return False
     return _fits(site.columns, shape.columns) and _fits(site.filters, shape.filters)
 

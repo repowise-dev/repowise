@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from repowise.core.evidence.statement_join import (
@@ -205,6 +207,39 @@ def test_a_site_whose_table_is_only_known_at_run_time_keeps_the_join_open() -> N
     match = match_statement(shape, [_site("a.py::write"), runtime])
     assert match.issuer == "ambiguous"
     # Alone too: it may be the issuer, never a guess.
+    assert match_statement(shape, [runtime]).issuer == "ambiguous"
+
+
+_PLATFORM_STATEMENTS = [
+    ("SELECT objects.name FROM storage.objects WHERE bucket_id = $1 AND name = $2", "objects"),
+    ('select "id", "public" from "storage"."buckets" where "id" = $1', "buckets"),
+]
+
+
+@pytest.mark.parametrize(("text", "table"), _PLATFORM_STATEMENTS)
+def test_a_platform_schema_statement_is_never_ambiguous_for_a_runtime_site(text, table) -> None:
+    shape = statement_shape(text)
+    runtime = _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql")
+    match = match_statement(shape, [runtime])
+    assert match.issuer is None
+    assert match.sites == ()
+
+
+@pytest.mark.parametrize(("text", "table"), _PLATFORM_STATEMENTS)
+def test_a_named_site_still_joins_a_platform_schema_statement(text, table) -> None:
+    shape = statement_shape(text)
+    named = replace(
+        _site("app/db.py::read_storage", name=table, verb="select", channel="sql", via="sql"),
+        schema="storage",
+    )
+    match = match_statement(shape, [named])
+    assert match.issuer == "function"
+    assert match.symbol_id == "app/db.py::read_storage"
+
+
+def test_a_statement_with_no_schema_still_meets_a_runtime_site() -> None:
+    shape = statement_shape("SELECT id FROM events WHERE id = $1")
+    runtime = _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql")
     assert match_statement(shape, [runtime]).issuer == "ambiguous"
 
 
