@@ -1,8 +1,9 @@
-"""The before/after timing rule: noise, threshold, verdict, run order, baselines."""
+"""The timing rule: paired rounds with an A/A control, the unpaired fallback, baselines."""
 
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -15,27 +16,34 @@ from repowise.core.perf_measure import (
     BaselineError,
     CommandFailedError,
     Side,
+    aa_band,
     baseline_path,
     collect,
-    collect_interleaved,
+    collect_rounds,
     compare,
-    interleave_order,
+    compare_paired,
     load_baseline,
+    machine_mismatch,
+    machine_scope,
+    round_order,
     save_baseline,
+    spawn_cost,
     split_noise,
     threshold,
+    timings,
+    too_cheap,
 )
 
 # Ten runs with about 1% spread around 1.0 s, no drift between halves.
 _STEADY = [1.00, 1.01, 0.99, 1.02, 0.98, 1.00, 1.01, 0.99, 1.02, 0.98]
 
 
-def _scaled(factor: float) -> list[float]:
-    return [v * factor for v in _STEADY]
+def _scaled(factor: float, values: list[float] = _STEADY) -> list[float]:
+    return [v * factor for v in values]
 
 
-def _ok(seconds: float) -> CommandRun:
-    return CommandRun(0, seconds, False, "")
+def _ok(seconds: float, cpu: float | None = None) -> CommandRun:
+    return CommandRun(0, seconds, False, "", cpu)
 
 
 def test_split_noise_compares_the_later_half_with_the_earlier_one() -> None:
@@ -49,40 +57,46 @@ def test_threshold_is_twice_the_noise_with_a_floor_per_mode() -> None:
     assert threshold("before_after", [0.0, 0.01]) == BEFORE_AFTER_FLOOR
     assert threshold("interleaved", [0.0, 0.005]) == INTERLEAVED_FLOOR
     assert threshold("before_after", [0.04, 0.01]) == pytest.approx(0.08)
-    assert threshold("interleaved", [0.04, 0.01]) == pytest.approx(0.08)
 
 
 @pytest.mark.parametrize(
     ("factor", "expected"),
-    [(0.7, "improved"), (1.4, "regressed"), (1.01, "inconclusive"), (0.97, "inconclusive")],
+    [(0.7, "faster"), (1.4, "slower"), (1.01, "noise"), (0.97, "noise")],
 )
-def test_verdict_needs_the_whole_interval_past_the_threshold(factor: float, expected: str) -> None:
-    result = compare(Side(_STEADY), Side(_scaled(factor)), "before_after")
-    assert result.verdict == expected
+def test_unpaired_verdict_needs_the_whole_interval_past_the_threshold(
+    factor: float, expected: str
+) -> None:
+    result = compare(Side(_STEADY), Side(_scaled(factor)))
+    assert result.verdict == expected and not result.paired
     assert result.interval.low <= result.interval.estimate <= result.interval.high
     assert result.interval.estimate == pytest.approx(factor)
 
 
-def test_interleaved_mode_calls_a_change_the_before_after_floor_would_not() -> None:
-    base, head = Side(_STEADY), Side(_scaled(0.96))
-    assert compare(base, head, "before_after").verdict == "inconclusive"
-    assert compare(base, head, "interleaved").verdict == "improved"
-
-
-def test_a_noisy_machine_widens_the_threshold_into_inconclusive() -> None:
+def test_a_noisy_machine_widens_the_unpaired_threshold_into_noise() -> None:
     # The later half of base runs is 20% slower than the earlier half: the
     # machine moved by itself, so a 30% change is not trusted.
     drifting = [1.0] * 5 + [1.2] * 5
-    result = compare(Side(drifting), Side([v * 0.75 for v in drifting]), "before_after")
+    result = compare(Side(drifting), Side([v * 0.75 for v in drifting]))
     assert result.threshold == pytest.approx(0.4)
-    assert result.verdict == "inconclusive"
+    assert result.verdict == "noise"
 
 
-def test_interleave_order_alternates_which_side_leads() -> None:
-    assert interleave_order(3) == ["base", "head", "head", "base", "base", "head"]
+# --- paired rounds -----------------------------------------------------------
 
 
-def test_collect_interleaved_warms_both_sides_then_follows_the_order(tmp_path: Path) -> None:
+def test_round_order_rotates_so_each_run_takes_each_slot() -> None:
+    orders = [round_order(r) for r in range(3)]
+    assert orders == [
+        ("base", "control", "head"),
+        ("control", "head", "base"),
+        ("head", "base", "control"),
+    ]
+    for slot in range(3):
+        assert {order[slot] for order in orders} == {"base", "control", "head"}
+    assert round_order(3) == round_order(0)
+
+
+def test_collect_rounds_warms_both_sides_then_runs_the_control_in_base(tmp_path: Path) -> None:
     base_dir, head_dir = tmp_path / "base", tmp_path / "head"
     calls: list[str] = []
 
@@ -90,15 +104,132 @@ def test_collect_interleaved_warms_both_sides_then_follows_the_order(tmp_path: P
         calls.append(cwd.name)
         return _ok(2.0 if cwd == base_dir else 1.0)
 
-    base, head = collect_interleaved(runner, base_dir, head_dir, runs=2, warmup=1)
-    assert calls == ["base", "head", "base", "head", "head", "base"]
-    assert base == [2.0, 2.0] and head == [1.0, 1.0]
+    runs = collect_rounds(runner, base_dir, head_dir, rounds=2, warmup=1)
+    assert calls == ["base", "head", "base", "base", "head", "base", "head", "base"]
+    assert [r.seconds for r in runs["base"]] == [2.0, 2.0]
+    assert [r.seconds for r in runs["control"]] == [2.0, 2.0]
+    assert [r.seconds for r in runs["head"]] == [1.0, 1.0]
+
+
+def test_a_failing_control_run_names_its_round(tmp_path: Path) -> None:
+    results = iter([_ok(1.0), CommandRun(3, 0.1, False, "")])
+    with pytest.raises(CommandFailedError, match="control run 1 exited 3"):
+        collect_rounds(lambda _cwd: next(results), tmp_path, tmp_path / "h", rounds=1, warmup=0)
+
+
+def _paired(base: list[float], control: list[float], head: list[float], **kw):
+    return compare_paired(Side(base), Side(control), Side(head), **kw)
+
+
+def test_paired_rounds_cancel_drift_that_swamps_unpaired_medians() -> None:
+    # The machine slows 4% every round; head is 8% faster within every round.
+    drift = [1.04**r for r in range(10)]
+    base = [d * j for d, j in zip(drift, _STEADY, strict=True)]
+    control = [d * j for d, j in zip(drift, reversed(_STEADY), strict=True)]
+    head = [d * j * 0.92 for d, j in zip(drift, _STEADY, strict=True)]
+    paired = _paired(base, control, head)
+    assert paired.verdict == "faster"
+    assert paired.interval.estimate == pytest.approx(0.92)
+    # The same runs unpaired: drift inflates each side's split-half noise and
+    # the threshold swallows the change.
+    assert compare(Side(base), Side(head)).verdict == "noise"
+
+
+def test_the_aa_band_is_the_control_quartile_farthest_from_one() -> None:
+    assert aa_band([1.0] * 8) == INTERLEAVED_FLOOR
+    ratios = [0.90, 0.95, 0.97, 1.0, 1.0, 1.01, 1.03, 1.12]
+    # Nearest-rank Q1 is the 2nd value (0.95), Q3 the 6th (1.01).
+    assert aa_band(ratios) == pytest.approx(0.05)
+
+
+def test_a_change_inside_the_aa_band_is_noise() -> None:
+    # The control swings 6% either way, so a steady 5% speedup is not called.
+    control = [v * f for v, f in zip(_STEADY, [0.94, 1.06] * 5, strict=True)]
+    result = _paired(_STEADY, control, _scaled(0.95))
+    assert result.threshold >= 0.06
+    assert result.verdict == "noise"
+
+
+def test_a_quiet_control_lets_a_small_steady_change_through() -> None:
+    result = _paired(_STEADY, list(_STEADY), _scaled(0.96))
+    assert result.threshold == INTERLEAVED_FLOOR
+    assert result.verdict == "faster"
+    assert result.spread == pytest.approx((0.96, 0.96))
+
+
+def _simulate(factor: float, seed: int, noise: float = 0.05) -> str:
+    rng = random.Random(seed)
+
+    def run() -> float:
+        return rng.lognormvariate(0, noise)
+
+    base = [run() for _ in range(10)]
+    control = [run() for _ in range(10)]
+    head = [run() * factor for _ in range(10)]
+    return _paired(base, control, head).verdict
+
+
+def test_unchanged_code_reads_noise_and_a_thirty_percent_slowdown_reads_slower() -> None:
+    # 5% lognormal run-to-run noise, 10 rounds, 200 simulated sessions each.
+    unchanged = [_simulate(1.0, seed) for seed in range(200)]
+    slowed = [_simulate(1.3, seed) for seed in range(200)]
+    assert unchanged.count("noise") >= 190
+    assert slowed.count("slower") >= 190
+
+
+def test_too_cheap_is_checked_before_slower() -> None:
+    assert too_cheap(0.03, 0.02) and not too_cheap(0.05, 0.02) and not too_cheap(0.001, None)
+    result = _paired(_scaled(0.03), _scaled(0.03), _scaled(0.06), spawn_s=0.02)
+    assert result.verdict == "too_cheap"
+    doc = result.to_json()
+    assert doc["too_cheap"] is True and doc["spawn_s"] == 0.02
+    assert compare(Side(_scaled(0.03)), Side(_scaled(0.06)), spawn_s=0.02).verdict == "too_cheap"
+
+
+def test_spawn_cost_is_the_median_no_op_and_unknown_when_it_fails(tmp_path: Path) -> None:
+    times = iter([0.03, 0.01, 0.02, 0.05, 0.02])
+    assert spawn_cost(lambda _cwd: _ok(next(times)), tmp_path) == 0.02
+    assert spawn_cost(lambda _cwd: CommandRun(1, 0.01, False, ""), tmp_path) is None
+
+
+def test_cpu_time_sits_next_to_wall_and_flags_parallel_runs() -> None:
+    walls, cpu = timings([_ok(1.0, 3.5), _ok(1.0, 3.6), _ok(1.0, 3.4), _ok(1.0, 3.5)])
+    assert walls == [1.0] * 4 and cpu == [3.5, 3.6, 3.4, 3.5]
+    assert timings([_ok(1.0, 1.0), _ok(1.0)])[1] is None
+    base = Side([1.0] * 4, cpu_samples=[3.5] * 4)
+    head = Side([1.0] * 4, cpu_samples=[1.75] * 4)
+    doc = compare_paired(base, base, head).to_json()
+    assert doc["cpu"]["ratio"] == pytest.approx(0.5)
+    assert doc["cpu"]["parallel"] is True
+    assert doc["cpu"]["cpu_per_wall"] == pytest.approx(3.5)
+    plain = Side([1.0] * 4)
+    assert compare_paired(plain, plain, plain).to_json()["cpu"] is None
+
+
+def test_paired_json_carries_every_field() -> None:
+    doc = _paired(_STEADY, list(_STEADY), _scaled(1.5)).to_json()
+    assert doc["mode"] == "interleaved" and doc["paired"] is True and doc["verdict"] == "slower"
+    assert set(doc) == {
+        "mode", "verdict", "paired", "base", "control", "head", "ratio", "control_ratio",
+        "threshold", "threshold_rule", "too_cheap", "spawn_s", "cpu",
+    }  # fmt: skip
+    assert set(doc["ratio"]) == {"estimate", "low", "high", "q1", "q3", "confidence", "method"}
+    assert doc["threshold_rule"] == "aa_band" and doc["control_ratio"] == {"q1": 1.0, "q3": 1.0}
+    assert doc["ratio"]["method"].startswith("bootstrap_paired_median_ratio")
+
+
+def test_machine_scope_names_the_hardware_and_mismatch_ignores_the_unknown() -> None:
+    scope = machine_scope()
+    assert {"os", "arch", "logical_cpus", "cpu_model", "python", "host"} <= set(scope)
+    assert machine_mismatch(scope, scope) == []
+    assert machine_mismatch({**scope, "logical_cpus": "2"}, scope) == ["logical_cpus"]
+    assert machine_mismatch({"os": scope["os"], "host": "elsewhere"}, scope) == []
 
 
 def test_collect_discards_warmup_runs(tmp_path: Path) -> None:
     times = iter([9.0, 1.0, 1.1, 1.2, 1.3])
     runs = collect(lambda _cwd: _ok(next(times)), tmp_path, runs=4, warmup=1)
-    assert runs == [1.0, 1.1, 1.2, 1.3]
+    assert [r.seconds for r in runs] == [1.0, 1.1, 1.2, 1.3]
 
 
 def test_a_failing_run_is_an_error_not_a_timing(tmp_path: Path) -> None:
@@ -122,8 +253,9 @@ def _baseline(name: str = "base") -> Baseline:
         command="pytest -x",
         warmup=1,
         measured_at="2026-11-18T10:00:00+00:00",
-        side=Side(_STEADY, "a" * 40, True, "/repo"),
-        environment={"os": "Linux", "host": "box"},
+        side=Side(_STEADY, "a" * 40, True, "/repo", _scaled(0.9)),
+        environment={"os": "Linux", "host": "box", "logical_cpus": "8"},
+        spawn_s=0.012,
     )
 
 
@@ -132,6 +264,16 @@ def test_baseline_round_trips(tmp_path: Path) -> None:
     assert path == tmp_path / "perf" / "base.json"
     loaded = load_baseline(tmp_path, "base")
     assert loaded == _baseline()
+
+
+def test_a_baseline_saved_before_cpu_and_spawn_were_recorded_still_loads(tmp_path: Path) -> None:
+    path = save_baseline(tmp_path, _baseline())
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("cpu_samples", "spawn_s"):
+        raw.pop(key)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    loaded = load_baseline(tmp_path, "base")
+    assert loaded.side.cpu_samples is None and loaded.spawn_s is None
 
 
 @pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "x" * 65, "base\n"])
@@ -153,6 +295,7 @@ def test_a_missing_baseline_says_how_to_save_one(tmp_path: Path) -> None:
         lambda raw: raw.update(samples=[1.0]),
         lambda raw: raw.pop("command"),
         lambda raw: raw.update(samples="fast"),
+        lambda raw: raw.update(spawn_s="quick"),
     ],
 )
 def test_a_damaged_baseline_is_refused(tmp_path: Path, mutate) -> None:
@@ -166,8 +309,14 @@ def test_a_damaged_baseline_is_refused(tmp_path: Path, mutate) -> None:
 
 @pytest.mark.parametrize(
     ("label", "expected"),
-    [("load_rows", "before-load_rows"), ("Report.render", "before-Report.render"),
-     ("<lambda>", "before-lambda"), ("", "before"), (None, "before"), ("x" * 100, "before-" + "x" * 57)],
+    [
+        ("load_rows", "before-load_rows"),
+        ("Report.render", "before-Report.render"),
+        ("<lambda>", "before-lambda"),
+        ("", "before"),
+        (None, "before"),
+        ("x" * 100, "before-" + "x" * 57),
+    ],
 )
 def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
     tmp_path: Path, label: str | None, expected: str

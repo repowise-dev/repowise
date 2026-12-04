@@ -1600,29 +1600,49 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, the OS and the host. | |
-| `--against NAME` | Run the same command again and compare with baseline `NAME`. A different command is refused. | |
-| `--base-dir DIR` | Alternate runs between `DIR` (base) and the current directory (head) in one session, in pairs whose order alternates. | |
-| `--runs` | Timed runs per side, at least 4. | `10` |
+| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
+| `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired. A different command, or a baseline from other hardware, is refused. | |
+| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. | |
+| `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds. | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
 | `--format` | `table` or `json`. | `table` |
 
 - Pass exactly one of `--save`, `--against` and `--base-dir`.
-- The verdict compares median wall times, head over base, with a 95% bootstrap interval, always
-  printed with the ratio. It says `improved` or `regressed` only when the whole interval clears 1 by
-  more than the threshold; anything else is `inconclusive`.
-- The threshold is twice the base-versus-base noise, with a floor. Noise is how far each side's later
-  half of runs sits from its earlier half (median against median); the larger side counts. The floor
-  is 5% before and after (`--save`, then `--against`) and 2% interleaved (`--base-dir`), where machine
-  drift lands on both sides alike.
+- The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
+  base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
+  `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
+- `--base-dir` (paired): each round runs the base, the base again (the A/A control) and the head, in
+  an order that rotates every round, so each takes the first, second and third slot equally. The
+  speed is the median of the per-round head/base ratios, shown with their Q1 and Q3; the interval
+  resamples whole rounds. The band is the A/A band: how far the control/base ratios' Q1 or Q3 sits
+  from 1, at least 2%. Machine drift during the session lands on all three runs of a round, so the
+  per-round ratios cancel it.
+- `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
+  of the two medians, each side resampled on its own, and the band is twice the larger split-half
+  noise (each side's later half of runs against its earlier half), at least 5%. A baseline whose OS,
+  architecture, logical CPU count or CPU model differs from this machine is refused; another host
+  with the same hardware, or a baseline that does not record its machine, prints a warning.
+- Too cheap to time: each session times an empty shell (`exit 0`) 5 times. When a base run takes
+  under twice that, the run is mostly process start-up and its noise, so there is no speed verdict:
+  the verdict is `too_cheap` and the output asks for a larger workload. This is checked before
+  `slower` or `faster`. `--save` says so too.
+- CPU time (user plus system, every child process included) is shown next to wall time per side,
+  with the head/base CPU ratio. When runs use 1.5 CPU seconds or more per wall second the output
+  says they run in parallel, where CPU time can drop while wall time holds. The verdict is on wall
+  time. POSIX counts children once they are waited for; Windows counts the whole process tree
+  through a Job Object.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
-- Exits `0` when saved, improved or inconclusive, `1` when regressed, `2` when nothing could be
-  measured (a run failed, a missing or unreadable baseline, a usage error). With `--format json`,
-  stdout is one document either way: `mode`, `verdict`, `base` and `head` (runs, `median_s`,
-  `samples_s`, `noise`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
-  `confidence`), `threshold`, `command` and `baseline`; an error is `{"error", "message"}`.
+- Exits `0` when saved, faster, noise or too cheap, `1` when slower, `2` when nothing could be
+  measured (a run failed, a missing or unreadable baseline, a baseline from other hardware, a usage
+  error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
+  `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
+  `cpu_median_s`, `cpu_samples_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
+  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`q1`, `q3`), `threshold`, `threshold_rule`
+  (`aa_band` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
+  `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
+  `baseline_machine` and `baseline_measured_at`; an error is `{"error", "message"}`.
 - Wall time is noisy evidence. The exit code is informational, for an agent to branch on; do not
   gate CI on it.
 - `--base-dir` must name another checkout. An editable install can load one checkout's code for

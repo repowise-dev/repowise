@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO, Any
 
 # cmd.exe consumes these before the child ever sees them. ``^`` escapes each
 # one for exactly one round of parsing, which is all ``cmd /c`` does.
@@ -120,6 +121,9 @@ class CommandRun:
     timed_out: bool
     #: The last lines of combined stdout and stderr, for a failure message.
     output_tail: str
+    #: CPU seconds (user + system) the command and the processes it started
+    #: used; ``None`` unless asked for, or when the platform cannot say.
+    cpu_seconds: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -134,6 +138,7 @@ def run_command(
     timeout: float | None = None,
     tail_lines: int = 20,
     clock: Callable[[], float] = time.perf_counter,
+    measure_cpu: bool = False,
 ) -> CommandRun:
     """Run *command* through the shell once and time it.
 
@@ -150,24 +155,20 @@ def run_command(
     Only the last :data:`_TAIL_BYTES` are read back, decoded as UTF-8. The
     file itself is not capped: a command that prints gigabytes writes them to
     the temp directory. Cap it here if that ever bites.
+
+    *measure_cpu* adds the CPU time of the whole process tree; see
+    :class:`_TreeCpu` for how each platform counts it.
     """
     full_env = None if env is None else {**os.environ, **env}
+    meter = _TreeCpu.start() if measure_cpu else None
     with tempfile.TemporaryFile() as out:
         start = clock()
-        # shell=True by design: the caller typed this exact command line and
-        # it runs as typed (builtins, .cmd shims). Nothing here builds one.
-        proc = subprocess.Popen(  # repowise-security-ignore: subprocess_shell_true
-            command,
-            shell=True,
-            cwd=str(cwd) if cwd is not None else None,
-            env=full_env,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            # Its own process group on POSIX, so a timeout kills the shell's
-            # children too.
-            start_new_session=os.name != "nt",
-        )
+        try:
+            proc = _spawn(command, cwd, full_env, out, meter)
+        except BaseException:
+            if meter is not None:
+                meter.close()
+            raise
         timed_out = False
         try:
             exit_code: int | None = proc.wait(timeout=timeout)
@@ -179,13 +180,43 @@ def run_command(
             # Ctrl-C or any other interruption must not leave the run behind.
             _kill_tree(proc)
             proc.wait()
+            if meter is not None:
+                meter.close()
             raise
         seconds = clock() - start
+        cpu = meter.finish() if meter is not None else None
         out.seek(0, os.SEEK_END)
         out.seek(max(0, out.tell() - _TAIL_BYTES))
         text = out.read().decode("utf-8", errors="replace")
     tail = "\n".join(text.splitlines()[-tail_lines:]) if tail_lines > 0 else ""
-    return CommandRun(exit_code, seconds, timed_out, tail)
+    return CommandRun(exit_code, seconds, timed_out, tail, cpu)
+
+
+def _spawn(
+    command: str,
+    cwd: str | Path | None,
+    env: dict[str, str] | None,
+    out: IO[bytes],
+    meter: _TreeCpu | None,
+) -> subprocess.Popen[bytes]:
+    # shell=True by design: the caller typed this exact command line and
+    # it runs as typed (builtins, .cmd shims). Nothing here builds one.
+    proc = subprocess.Popen(  # repowise-security-ignore: subprocess_shell_true
+        command,
+        shell=True,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        # Its own process group on POSIX, so a timeout kills the shell's
+        # children too.
+        start_new_session=os.name != "nt",
+        creationflags=meter.creationflags if meter is not None else 0,
+    )
+    if meter is not None:
+        meter.adopt(proc)
+    return proc
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -206,6 +237,136 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         proc.kill()
+
+
+class _TreeCpu:
+    """CPU seconds (user + system) used by one command and everything it started.
+
+    POSIX: the growth of ``getrusage(RUSAGE_CHILDREN)`` across the run, which
+    counts every descendant once it has been waited for. A daemon that detaches
+    and outlives the command is not counted. Windows: the process starts
+    suspended, joins a Job Object, then resumes, so every process it starts is
+    in the job and the job's accounting covers the whole tree. A step that
+    fails leaves the CPU time unknown (``None``) and the run itself untouched.
+    """
+
+    def __init__(self) -> None:
+        self.creationflags = 0
+        self._before: float | None = None
+        self._job: _WinJob | None = None
+
+    @classmethod
+    def start(cls) -> _TreeCpu:
+        meter = cls()
+        if os.name == "nt":
+            meter._job = _WinJob.create()
+            if meter._job is not None:
+                meter.creationflags = _CREATE_SUSPENDED
+        else:
+            meter._before = _children_cpu()
+        return meter
+
+    def adopt(self, proc: subprocess.Popen[bytes]) -> None:
+        """Put the suspended *proc* in the job, then let it run, whatever happens."""
+        if self._job is None:
+            return
+        handle = int(proc._handle)  # type: ignore[attr-defined]
+        if not self._job.assign(handle):
+            self.close()
+        if not _WinJob.resume(handle):
+            # A process left suspended would hang the run until its timeout.
+            proc.kill()
+            self.close()
+            raise OSError("could not resume the command after starting it")
+
+    def finish(self) -> float | None:
+        if self._before is not None:
+            return max(0.0, _children_cpu() - self._before)
+        if self._job is None:
+            return None
+        try:
+            return self._job.cpu_seconds()
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if self._job is not None:
+            self._job.close()
+            self._job = None
+
+
+#: ``CREATE_SUSPENDED``: the child does not run until it is in the job.
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _children_cpu() -> float:
+    import resource
+
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+class _WinJob:
+    """A Windows Job Object through ctypes: the stdlib has no wrapper."""
+
+    #: ``JobObjectBasicAccountingInformation``.
+    _ACCOUNTING = 1
+
+    def __init__(self, k32: Any, handle: int) -> None:
+        self._k32 = k32
+        self._handle = handle
+
+    @classmethod
+    def create(cls) -> _WinJob | None:
+        import ctypes
+
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        except (AttributeError, OSError):
+            return None
+        ptr = ctypes.c_void_p
+        k32.CreateJobObjectW.restype = ptr
+        k32.CreateJobObjectW.argtypes = [ptr, ptr]
+        k32.AssignProcessToJobObject.argtypes = [ptr, ptr]
+        k32.QueryInformationJobObject.argtypes = [ptr, ctypes.c_int, ptr, ctypes.c_uint32, ptr]
+        k32.CloseHandle.argtypes = [ptr]
+        handle = k32.CreateJobObjectW(None, None)
+        return cls(k32, handle) if handle else None
+
+    def assign(self, process: int) -> bool:
+        return bool(self._k32.AssignProcessToJobObject(self._handle, process))
+
+    @staticmethod
+    def resume(process: int) -> bool:
+        import ctypes
+
+        ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+        ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+        return ntdll.NtResumeProcess(process) == 0
+
+    def cpu_seconds(self) -> float | None:
+        import ctypes
+
+        # The leading fields of JOBOBJECT_BASIC_ACCOUNTING_INFORMATION; the
+        # trailing counters are read into the padding and ignored.
+        class _Accounting(ctypes.Structure):
+            _fields_ = [
+                ("total_user", ctypes.c_int64),
+                ("total_kernel", ctypes.c_int64),
+                ("rest", ctypes.c_byte * 32),
+            ]
+
+        info = _Accounting()
+        size = ctypes.sizeof(info)
+        if not self._k32.QueryInformationJobObject(
+            self._handle, self._ACCOUNTING, ctypes.byref(info), size, None
+        ):
+            return None
+        # Both totals are in 100-nanosecond units.
+        return (info.total_user + info.total_kernel) / 1e7
+
+    def close(self) -> None:
+        self._k32.CloseHandle(self._handle)
 
 
 __all__ = [

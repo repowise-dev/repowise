@@ -65,6 +65,18 @@ This change edits 1 measured function: run each verify before and after it and c
 It names functions, never a file that merely holds one, and it never moves the
 risk score.
 
+### Checking that a fix made it faster
+
+`repowise perf measure` times the workload before and after the fix and gives a
+verdict: `faster`, `slower`, `noise`, or `too_cheap` when a run is under twice what
+an empty shell takes to start. With `--base-dir <base checkout>` it runs paired
+rounds of base, base again (an A/A control) and head, rotating the order each
+round, and calls a change only when the 95% interval of the per-round head/base
+ratio clears the band the control measured on this machine in the same session.
+CPU time, child processes included, sits next to wall time, and every saved run
+records the machine it ran on. The rules are under
+[`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command).
+
 ### What got slower, and which commit did it
 
 `repowise evidence status --compare` sets each workload's newest run against a
