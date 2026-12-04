@@ -182,14 +182,14 @@ def unranked_note(
 
 
 #: The ``note`` of a leading run that recorded no calls inside or into any
-#: function it ranks: one stored before calls were recorded, or a
+#: function it measured: one stored before calls were recorded, or a
 #: ``repowise-evidence-v1`` file without ``inside`` and ``drivers``. Its rows
 #: take no next step and no verdict (``evidence.verdict``), which this says,
 #: with how to get them, rather than leaving a top row silent.
 NO_CALLS_NOTE = (
-    "it recorded no calls inside or into the functions it ranks, so no row gets a next "
-    "step or verdict; a profile taken with the recipe `repowise evidence setup` prints "
-    "records them"
+    "it recorded no calls inside or into the functions it measured, so no row gets a "
+    "next step or verdict; a profile taken with the recipe that repowise evidence setup "
+    "prints records them"
 )
 
 

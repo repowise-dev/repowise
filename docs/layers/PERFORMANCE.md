@@ -315,7 +315,8 @@ verdict and why (covered by a caller, waits, expected, investigate), beside its 
 workload class, age, sample size, the workload rerun that verifies a fix, and
 where the run's time went (repo code itself, waits, libraries), with a `note`
 when repo code itself holds under 10% of it or when the run recorded no calls
-inside or into the functions it ranks (so no row gets a step or verdict), the functions it measured whose
+inside or into its functions (so no row gets a step or verdict), the functions
+it measured whose
 code changed since (`changed_since`) and the function that holds the run's time
 through one shared helper while ranking for none of it (`covering`)
 ([fields](../reference/MCP_RESPONSE_FIELDS.md#performance)). Benchmarks are listed

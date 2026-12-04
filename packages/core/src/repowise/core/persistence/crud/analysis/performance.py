@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from bisect import bisect_left
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -1378,7 +1378,7 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
-    no_calls = _runs_without_calls(whole, costs)
+    no_calls = await _runs_without_calls(session, whole)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1944,7 +1944,7 @@ def _measured_run(
     functions it measured whose code changed since, as ``changed_since``;
     *covering* (:func:`_coverings`) the functions that hold its time through
     one path while ranking for none of it, as ``covering``. A leading run
-    that recorded no calls (*calls_recorded* false, :func:`_runs_without_calls`)
+    that stored no calls (*calls_recorded* false, :func:`_runs_without_calls`)
     says so in ``note`` too (``evidence.status.NO_CALLS_NOTE``). Each key only
     when it holds something, so other runs do not grow.
     """
@@ -1992,21 +1992,34 @@ def _measured_run(
     return out
 
 
-def _runs_without_calls(
-    whole: list[tuple[Any, list[Any]]],
-    costs: Mapping[tuple[str, str], tuple[str | None, str | None]],
+async def _runs_without_calls(
+    session: AsyncSession, whole: list[tuple[Any, list[Any]]]
 ) -> set[str]:
-    """The leading runs none of whose ranked rows recorded a call inside or
-    into the function (no ``inside_json`` and no ``drivers_json``: *costs*
-    holds only rows with either): a run stored before calls were recorded,
-    or a format file without them. Read on the whole run, so it never moves
-    with a limit or a *symbol_ids* filter. Ceiling: one row with calls clears
-    the run; a run that recorded calls for some rows only is not told apart."""
-    return {
-        run.id
-        for run, rows in whole
-        if rows and not any((run.id, r.symbol_id) in costs for r in rows)
-    }
+    """The leading runs that ranked a function and stored no call inside or
+    into any function they measured (no ``inside_json`` and no
+    ``drivers_json`` on any of their cost rows): a run stored before calls were
+    recorded, or a format file without them. Read per run, not per ranked row,
+    so a function renamed since (its hotness row under the new id, its cost
+    row under the old) never reads as silent, and a limit or a *symbol_ids*
+    filter never moves it. One statement over the leading runs' primary key."""
+    from ...models import EvidenceSymbolCost
+
+    ids = sorted(run.id for run, rows in whole if rows)
+    if not ids:
+        return set()
+    cost = EvidenceSymbolCost
+    recorded: set[str] = set()
+    for batch in chunked(ids):
+        result = await session.execute(
+            select(cost.run_id)
+            .where(
+                cost.run_id.in_(batch),
+                or_(cost.inside_json.is_not(None), cost.drivers_json.is_not(None)),
+            )
+            .distinct()
+        )
+        recorded.update(result.scalars())
+    return set(ids) - recorded
 
 
 def _names_calls(run: Any, windows: bool) -> bool:

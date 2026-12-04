@@ -1184,11 +1184,11 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     (start-up, imports, frames outside indexed code). On fourteen
     real profiles, runs bound by a database, a framework or imports sat at
     0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
-  - **No calls recorded**: a run none of whose ranked rows recorded a call
-    inside or into the function (one stored before calls were recorded, or a
+  - **No calls recorded**: a run that stored no call inside or into any
+    function it measured (one stored before calls were recorded, or a
     `repowise-evidence-v1` file without `inside` and `drivers`) says so in
     `note`: its rows get no next step and no verdict, and a profile taken with
-    the `repowise evidence setup` recipe records them. One row with calls
+    the `repowise evidence setup` recipe records them. One function with calls
     clears it. A run that both notes fit reads them in one `note`, joined by
     `; `.
   - **Changed since**: a function a run measured at a cost its ranked rows
