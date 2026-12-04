@@ -186,20 +186,28 @@ async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
     assert speed_before["measured"] == {"status": "not_ranked"}
     # The newest program run (``r2``, a load test) held its time in libraries; the
     # newer unit-test run (``r3``) ranks nothing either but does not speak for it.
+    missing_before = await _ask(SPEED, scope="src/no_such_dir")
     run = await session.get(EvidenceRun, "r2")
-    run.repo_self_value, run.library_value = 0.0, 900.0
+    run.repo_self_value, run.wait_value, run.library_value = 0.0, 0.0, 900.0
     await session.commit()
 
     reply = await _ask(SPEED)
     note = (
-        "w-r2: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
+        "w-r2: most time is outside repo code (repo code itself 0%, waits 0%, libraries 90%), "
         "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
         "queries) moves it"
     )
     assert reply["measured"] == {"status": "not_ranked", "note": note}
     assert list(reply)[list(reply).index("answer") + 1] == "measured"
-    lead = f"Stored runtime evidence for {note}."
+    # The answer opens with the note's first sentence; ``measured`` keeps the rest.
+    lead = (
+        "Stored runtime evidence for w-r2: most time is outside repo code (repo code itself 0%, "
+        "waits 0%, libraries 90%), so no function ranks."
+    )
     assert reply["answer"] == f"{lead} {speed_before['answer']}"
+    # A scope the index does not hold answers nothing, so nothing leads it.
+    missing = await _ask(SPEED, scope="src/no_such_dir")
+    assert missing["answer"] == missing_before["answer"]
     # Only the lead and the note are added (``_meta`` says the second read was cached).
     kept = ("answer", "measured", "_meta")
     assert {k: v for k, v in reply.items() if k not in kept} == {
@@ -209,6 +217,20 @@ async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
     assert {k: v for k, v in other.items() if k != "_meta"} == {
         k: v for k, v in other_before.items() if k != "_meta"
     }
+
+    # A program run too short to rank says so the same way.
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    run.repo_self_value, run.library_value = 470.0, 120.0
+    session.add(EvidenceSymbolCost(
+        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+    ))
+    await session.commit()
+    short = await _ask(SPEED)
+    assert short["answer"].startswith(
+        "Stored runtime evidence for w-r2: 1,000 samples, too few to rank any function (the "
+        "costliest holds 29, ranking needs >= 30): profile a longer run or repeat the workload. "
+    )
 
 
 async def _seed_tests_only(session, repo_id: str) -> None:

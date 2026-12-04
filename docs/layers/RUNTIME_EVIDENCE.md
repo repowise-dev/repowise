@@ -1263,8 +1263,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   its time). `answer` opens with the rows by name and share. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
-  `{status: not_ranked, note}` and `answer` opens with `Stored runtime evidence
-  for <workload>: <why>`, so an I/O- or library-bound program reads "the time
+  `{status: not_ranked, note}` and `answer` opens with the note's first sentence,
+  `Stored runtime evidence for <workload>: <why it ranks nothing>.`, so an I/O- or library-bound program reads "the time
   is in libraries: calling them less moves it" instead of best-guess files. A `scope` keeps
   the rows under it. Words that also name other things stay out: `hotspot`
   (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a

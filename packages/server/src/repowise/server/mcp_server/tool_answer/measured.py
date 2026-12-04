@@ -95,7 +95,7 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes, hint = await _measured_view(repo, scope)
+        view, prefixes, hint, in_scope = await _measured_view(repo, scope)
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
@@ -103,7 +103,7 @@ async def attach_measured(
     if block is not None:
         _lead_with(payload, block)
     elif hint is not None:
-        _place_hint(payload, hint)
+        _place_hint(payload, hint, lead=in_scope)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
@@ -112,13 +112,16 @@ def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     _place_after_answer(payload, block)
 
 
-def _place_hint(payload: dict[str, Any], hint: dict[str, Any]) -> None:
-    """Put *hint* under ``measured``; with a ``note``, open ``answer`` with it:
-    a stored run that ranks nothing still answers the question (its time is
-    outside repo code, or it was too short)."""
+def _place_hint(payload: dict[str, Any], hint: dict[str, Any], *, lead: bool) -> None:
+    """Put *hint* under ``measured``; with a ``note``, open ``answer`` with its
+    first sentence: a stored run that ranks nothing still answers the question
+    (its time is outside repo code, or it was too short). ``note`` keeps the
+    rest (where the time is and what moves it). Without *lead* (a scope the
+    index does not hold, which answers nothing) ``answer`` is left as it was."""
     note = hint.get("note")
-    if note:
-        _lead_answer(payload, f"Stored runtime evidence for {note.rstrip('.')}.")
+    if note and lead:
+        first = note.split(". ", 1)[0].rstrip(".")
+        _lead_answer(payload, f"Stored runtime evidence for {first}.")
     _place_after_answer(payload, hint)
 
 
@@ -180,10 +183,11 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
 
 async def _measured_view(
     repo: str | None, scope: str | None
-) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None]:
+) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None, bool]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
-    it, and, when the repository has no row a speed answer may lead with
-    (whatever the scope), why (:func:`_no_lead_hint`)."""
+    it, when the repository has no row a speed answer may lead with
+    (whatever the scope) why (:func:`_no_lead_hint`), and whether the index
+    holds the scope (one it does not hold answers nothing)."""
     from repowise.core.evidence.payloads import view_leads
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
@@ -197,14 +201,15 @@ async def _measured_view(
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
-        if view is None or not scope:
-            return view, (), hint
+        # A hint's note leads the answer too, so its scope is read as for rows.
+        if not scope or (view is None and not (hint or {}).get("note")):
+            return view, (), hint, True
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), (), hint
+    return (None if scoped.missing else view), (), hint, not scoped.missing
 
 
 def measured_block(
