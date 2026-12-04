@@ -88,20 +88,22 @@ export interface GraphFlowCopy {
   /** Appended to {@link insideCommunity} when files open on double-click. */
   openFileHint: string;
   communityFallback: (id: number) => string;
-  /** Shown over the canvas while the graph is fetched and built. */
-  loading: string;
+  /** Shown over the canvas while the graph is fetched and built. Optional so a
+   *  host that builds the whole copy object keeps compiling; English default. */
+  loading?: string | undefined;
   /** Under {@link loading}. Names no duration: the wait grows with the repository. */
-  loadingHint: string;
+  loadingHint?: string | undefined;
 }
+
+const LOADING = "Drawing the dependency map…";
+const LOADING_HINT =
+  "Reading every file and the links between them. The larger the repository, the longer this takes.";
 
 export const GRAPH_FLOW_COPY: GraphFlowCopy = {
   allCommunities: "All communities",
   insideCommunity: "How the files in this group depend on each other.",
   openFileHint: "Double-click a file to open it.",
   communityFallback: (id) => `Community ${id}`,
-  loading: "Drawing the dependency map…",
-  loadingHint:
-    "Reading every file and the links between them. The larger the repository, the longer this takes.",
 };
 
 export interface GraphFlowProps {
@@ -1339,7 +1341,10 @@ export function GraphFlow(props: GraphFlowProps) {
   )
     return (
       <GraphCanvasShell description={description} titleActions={headerActions}>
-        <CanvasSkeleton title={copy.loading} hint={copy.loadingHint} />
+        <CanvasSkeleton
+          title={copy.loading ?? LOADING}
+          hint={copy.loadingHint ?? LOADING_HINT}
+        />
       </GraphCanvasShell>
     );
 
