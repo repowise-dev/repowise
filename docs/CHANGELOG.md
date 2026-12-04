@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A function's `measured` line on `get_context`, the Performance drawer and the functions route reads each workload's newest run: after a fix, a function that run no longer measures reads `dropped: the newest run ... does not measure it; an earlier one did (13% self), 9d old` instead of keeping the older run's rank. A run with uncommitted changes decides only for the functions it holds.
-- A function becomes a lead candidate by the runs rule (`evidence.lead_min_runs`) only on runs that still decide: each workload's newest run that ranks any function. Ranked in two older runs of one workload and fifth in its newest, it reads `ranked`, not `lead_candidate`.
+- A function becomes a lead candidate by the runs rule (`evidence.lead_min_runs`) only on runs that still decide: each workload's newest run that ranks any function (the run before when that one had uncommitted changes or was capped and does not hold the function). Ranked in two older runs of one workload and fifth in its newest, it reads `ranked`, not `lead_candidate`.
 
 ## [0.63.0] - 2026-12-01
 

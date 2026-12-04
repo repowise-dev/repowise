@@ -519,3 +519,16 @@ def test_the_deciding_runs_of_two_workloads_still_make_a_lead_candidate() -> Non
     assert (f["run_id"], f["tier"]) == ("t", "lead_candidate")
     one = _derive(runs[:2], {"a": costs["a"], "b": costs["b"]})["src/m.py::f"]
     assert (one["run_id"], one["tier"]) == ("b", "ranked")
+
+
+def test_a_workload_that_dropped_the_function_lends_it_no_run() -> None:
+    # The newest status run ranks g and not f; only init still ranks f.
+    runs = [_run("old", day=1, workload="status", total=4000),
+            _run("init", day=2, workload="init", total=4000),
+            _run("new", day=8, workload="status", total=4000)]
+    costs = {"old": [_cost("f", 40)], "init": [_cost("f", 40)], "new": [_cost("g", 40)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["tier"], f["run_count"]) == ("init", "ranked", 2)
+    # A dirty newest run that does not hold f says nothing: the run before still decides.
+    dirty = [*runs[:2], _run("new", day=8, workload="status", total=4000, dirty=True)]
+    assert _derive(dirty, costs)["src/m.py::f"]["tier"] == "lead_candidate"

@@ -103,7 +103,8 @@ SETTINGS = (
         2,
         "Independent runs, in workload classes that may lead, in which a function must be "
         "ranked to become a lead candidate without the share rule. Only each workload's "
-        "deciding run counts (its newest run that ranks any function).",
+        "deciding run counts: its newest run that ranks any function, or the run before "
+        "when that one had uncommitted changes or was capped and does not hold the function.",
         minimum=2,
     ),
 )
