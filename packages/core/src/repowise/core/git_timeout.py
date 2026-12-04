@@ -14,7 +14,10 @@ Git removes its lock files when it is asked to stop (SIGTERM), so a timeout
 here terminates first and kills only a git that has not exited after
 :data:`STOP_GRACE_S`. Measured on Linux, killing ``git status`` at times
 across its run: SIGKILL left a stale lock in 6 of 38 runs, SIGTERM in 0 of 40.
-On Windows terminating and killing are the same call.
+On Windows terminating and killing are the same call, which is why the
+``git status`` callers also pass ``--no-optional-locks``: that status never
+takes the lock at all. ``git diff`` refreshes the index under its lock with no
+such switch, so for it the stop before the kill is the guard.
 """
 
 from __future__ import annotations
@@ -43,9 +46,14 @@ def run_git_bounded(
         except subprocess.TimeoutExpired:
             proc.terminate()
             try:
-                proc.communicate(timeout=STOP_GRACE_S)
+                proc.wait(timeout=STOP_GRACE_S)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                # wait, not communicate: a grandchild holding the pipes open
+                # must not hold the caller too (as subprocess.run does on POSIX).
+                proc.wait()
+            raise
+        except BaseException:
+            proc.kill()
             raise
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)

@@ -40,7 +40,8 @@ def test_a_timeout_stops_the_process_before_it_kills_it(tmp_path):
         "time.sleep(60)\n"
     )
     with pytest.raises(subprocess.TimeoutExpired):
-        run_git_bounded([sys.executable, "-c", child], timeout=2)
+        # Room for interpreter start-up before the handler is in place.
+        run_git_bounded([sys.executable, "-c", child], timeout=5)
     assert marker.exists()
 
 
@@ -58,3 +59,38 @@ def test_the_mcp_dirty_paths_probe_runs_through_it(tmp_path, monkeypatch):
     monkeypatch.setattr(_meta, "_dirty_paths_cache", {})
     assert _meta._working_tree_dirty_paths(str(tmp_path)) is None
     assert calls and "status" in calls[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to ignore")
+def test_a_process_that_ignores_the_stop_is_killed(tmp_path):
+    child = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_git_bounded([sys.executable, "-c", child], timeout=5)
+
+
+def test_a_status_with_no_optional_locks_never_writes_the_index(tmp_path):
+    import os
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+
+    git("init", "-q")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    # Same content, older mtime: a status refreshes the stat cache, and writes
+    # it back under the index lock unless told not to.
+    os.utime(repo / "a.py", (1_600_000_000, 1_600_000_000))
+    index = repo / ".git" / "index"
+    before = index.read_bytes()
+    git("--no-optional-locks", "status", "--porcelain")
+    assert index.read_bytes() == before
+    git("status", "--porcelain")
+    assert index.read_bytes() != before

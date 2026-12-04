@@ -185,7 +185,7 @@ def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     try:
         # A status past the timeout is stopped, never killed holding the index lock.
         out = run_git_bounded(
-            ["git", *args],
+            ["git", "--no-optional-locks", *args],
             cwd=str(repo_path),
             text=True,
             timeout=5,

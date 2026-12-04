@@ -328,6 +328,8 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
                     "-C",
                     local_path,
                     "--no-pager",
+                    # Never write the refreshed stat cache, so never take the index lock.
+                    "--no-optional-locks",
                     "status",
                     "--porcelain",
                     "-z",
