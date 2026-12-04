@@ -177,7 +177,7 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
 
-A question about speed (what is slow, what to make faster, where the time goes) on a repository with stored runtime evidence leads with the top 3 measured functions in `measured`, from the same rows `get_health(include=["performance"])` lists, with or without a provider. Any other question, or the same one without evidence, gets the usual reply.
+A question about speed (what is slow, what to make faster, where the time goes) on a repository with stored runtime evidence leads with the top 3 measured functions in `measured`, from the same rows `get_health(include=["performance"])` lists, with or without a provider. With nothing to lead with, the same question gets a small `measured` block instead: `status` says why (`no_runtime_data`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`, or `no_program_run` when only test or benchmark runs are stored) and `command` what changes it, such as `repowise evidence setup --format json`. The answer text does not change. Any other question gets the usual reply.
 
 A why-question also reads the decisions in force that answer it (ranked as `get_why` ranks a question) and the ones over the top hits, so a recorded reason is cited whichever files retrieval surfaced. Background records reach the answer labelled as not binding. With `decisions.mode: off`, no decision is read.
 

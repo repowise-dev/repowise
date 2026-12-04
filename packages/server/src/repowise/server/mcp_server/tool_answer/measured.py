@@ -8,8 +8,11 @@ doing speed work read best-guess files and never saw the measured function.
 
 Read at request time from ``crud.measured_costs``, the reader every measured
 surface shares, so a cached reply still carries the newest run. Nothing is
-added when the question is not about speed or no function is ranked: every
-other reply stays byte-identical.
+added when the question is not about speed: every other reply stays
+byte-identical. A speed question with nothing a speed answer may lead with
+gets a small ``measured`` block instead, ``status`` saying why and
+``command`` what fixes it (``get_health``'s empty-state tokens), so the
+agent learns it can profile a run.
 """
 
 from __future__ import annotations
@@ -90,36 +93,74 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes = await _measured_view(repo, scope)
+        view, prefixes, hint = await _measured_view(repo, scope)
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
     block = measured_block(view, prefixes, question)
-    if block is None:
-        return
-    _lead_with(payload, block)
+    if block is not None:
+        _lead_with(payload, block)
+    elif hint is not None:
+        _place_after_answer(payload, hint)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     """Open ``answer`` with the rows and place the block right after it."""
     lead = _lead_sentence(block)
+    answer = payload.get("answer")
+    if isinstance(answer, str):
+        payload["answer"] = f"{lead} {answer}" if answer else lead
+    _place_after_answer(payload, block)
+
+
+def _place_after_answer(payload: dict[str, Any], block: dict[str, Any]) -> None:
+    """Put *block* under ``measured``, right after ``answer`` (last without one)."""
     rebuilt: dict[str, Any] = {}
     for key, value in payload.items():
         rebuilt[key] = value
-        if key != "answer":
-            continue
-        if isinstance(value, str):
-            rebuilt[key] = f"{lead} {value}" if value else lead
-        rebuilt["measured"] = block
+        if key == "answer":
+            rebuilt["measured"] = block
     rebuilt.setdefault("measured", block)
     payload.clear()
     payload.update(rebuilt)
 
 
+async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
+    """Why a speed answer has no measured rows to lead with, and the command that
+    changes it; None when no token says so.
+
+    With no run of a leading class stored (an entry point, a load test or
+    production), ``no_runtime_data`` when nothing is stored and
+    ``no_program_run`` when only test or benchmark runs are, both pointing at
+    evidence setup. Otherwise ``unranked_reason``'s token (``stale``,
+    ``needs_update``, ``not_ranked``, ...), as ``get_health(include=["performance"])``
+    reports it; ``command`` only when one changes it.
+    """
+    from repowise.core.evidence.setup import SETUP_COMMAND
+    from repowise.core.persistence.crud import (
+        newest_evidence_run,
+        stores_lead_run,
+        unranked_command,
+        unranked_reason,
+    )
+
+    if not await stores_lead_run(session, repo_id):
+        runs, _newest = await newest_evidence_run(session, repo_id)
+        return {"status": "no_program_run" if runs else "no_runtime_data", "command": SETUP_COMMAND}
+    status = await unranked_reason(session, repo_id)
+    if status == "measured":
+        return None
+    command = unranked_command(status)
+    return {"status": status, **({"command": command} if command else {})}
+
+
 async def _measured_view(
     repo: str | None, scope: str | None
-) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
-    """The ranked rows, and the path prefixes *scope* names as ``get_answer`` reads it."""
+) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None]:
+    """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
+    it, and, when the repository has no row a speed answer may lead with
+    (whatever the scope), why (:func:`_no_lead_hint`)."""
+    from repowise.core.evidence.payloads import view_leads
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
@@ -131,14 +172,15 @@ async def _measured_view(
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
+        hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
         if view is None or not scope:
-            return view, ()
+            return view, (), hint
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR))
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), ()
+    return (None if scoped.missing else view), (), hint
 
 
 def measured_block(
