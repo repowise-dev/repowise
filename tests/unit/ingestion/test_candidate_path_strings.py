@@ -33,6 +33,12 @@ _PATHS = [
     "force-app/main/default/flows/My_Flow-1.flow",
     "src/types.js.flow",
     "a b/c d.ts ",
+    "C:Makefile",
+    "C:x",
+    "a:b",
+    "//h/s",
+    "//h/s/x.py",
+    "a/C:x.py",
 ]
 
 

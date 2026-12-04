@@ -2125,11 +2125,12 @@ def is_repowise_output(
 def _last_part(posix: str) -> str:
     """``Path(posix).parts[-1]``, or ``""`` when there are no parts, from the string.
 
-    A last segment that is neither empty nor ``.`` is what pathlib would name;
-    only a trailing slash or dot, or a bare root, needs it to parse the path.
+    A last segment that is neither empty nor ``.`` is what pathlib would name.
+    A trailing slash or dot, a bare root, and the shapes Windows reads as a
+    drive or a share (a colon, a leading ``//``) are left to pathlib.
     """
     name = posix.rpartition("/")[2]
-    if name and name != ".":
+    if name and name != "." and ":" not in posix and not posix.startswith("//"):
         return name
     parts = Path(posix).parts
     return parts[-1] if parts else ""
