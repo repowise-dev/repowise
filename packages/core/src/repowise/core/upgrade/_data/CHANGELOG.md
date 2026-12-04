@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A profile of uncommitted edits (`evidence add` at HEAD with a dirty tree) joins every function whose body is unchanged in an edited file, checked against the file as it is on disk. Before, every frame in the file was skipped. Frames in an edited function are counted as `edited`, and the command says to commit, run `repowise update` and add the profile again to rank them.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

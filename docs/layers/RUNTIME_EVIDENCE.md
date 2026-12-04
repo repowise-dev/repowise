@@ -715,8 +715,14 @@ is counted there as `unplaced`.
   signal from the frame must agree: the qualified name for Python, the start
   line for Go, the start line and column for JavaScript, the name in any case
   for Object Pascal, the demangled name and class for C and C++.
+- **Uncommitted edits.** When `--commit` is HEAD and a file differs from it,
+  the file is parsed as it is on disk and a frame joins only a function whose
+  body is still the indexed one (the body digest the index stores), wherever
+  its lines moved. A frame in an edited or new function counts as `edited`,
+  the file's module body and a file that cannot be parsed as `dirty`; the
+  command says to commit, run `repowise update` and add the profile again.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
-  `unsupported_language`, `bad_line`, `dirty`, `generated`, `vendored`,
+  `unsupported_language`, `bad_line`, `dirty`, `edited`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
   `second_signal_mismatch`.
 - **Nested code.** Lambdas, generator expressions and nested functions with no
