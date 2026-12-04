@@ -673,6 +673,10 @@ _KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION)
 #: The key a reader stores the queue under: never the writer's, so an index
 #: run rebuilds over it and writes the judgements a reader does not.
 _READ_KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION, "read")
+#: The whole-repository queue (test files kept), stored by the reader that
+#: builds it: no index run writes it, so it never carries judgements.
+ALL_SNAPSHOT_KIND = "fix_first_all"
+_ALL_READ_KEY = snapshot_key(ALL_SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION, "read")
 #: Its count vocabulary, stored beside it.
 COUNTS_KIND = "fix_first_counts"
 _COUNTS_KEY = snapshot_key(COUNTS_KIND, FIX_FIRST_MODEL_VERSION)
@@ -832,7 +836,10 @@ async def _judged_findings(session: AsyncSession, repo_id: str) -> list[Any]:
 
 
 async def _stored(session: AsyncSession, repo_id: str, scope: str) -> FixFirstQueue | None:
-    """The stored production queue, when one is current and fits the model."""
+    """The stored queue for *scope*, when one is current and fits the model."""
+    if scope == "all":
+        payload = await read_snapshot(session, repo_id, ALL_SNAPSHOT_KIND, _ALL_READ_KEY)
+        return decode_or_none(FixFirstQueue, payload) if payload is not None else None
     if scope != "production":
         return None
     payload = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
@@ -899,9 +906,9 @@ async def load_fix_first(
 async def _build_unstored(
     session: AsyncSession, repository_id: str, *, scope: str, verify: bool
 ) -> FixFirstQueue:
-    """The queue no stored row answered, built here; the verified production
-    queue is also stored for the next process, as the actions view is
-    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`).
+    """The queue no stored row answered, built here; a verified production or
+    whole-repository queue is also stored for the next process, as the actions
+    view is (:func:`~repowise.core.persistence.read_snapshots.build_and_store`).
 
     A write to a store the queue reads drops the row (``evidence add``, a
     coverage ingest), and only an index run wrote it back, so until the next
@@ -909,9 +916,11 @@ async def _build_unstored(
     whole queue again. The row carries a key of its own (``_READ_KEY``), so
     the next index run rebuilds it and writes the judgements a reader never
     does. Ceiling: the counts row stays unwritten here, so a count reads this
-    stored queue instead; the next index run stores both.
+    stored queue instead; the next index run stores both. The whole-repository
+    queue (``scope="all"``, the Code Health default) has a kind of its own that
+    only readers write, so an input write drops it like the production row.
     """
-    if scope != "production" or not verify:
+    if scope not in ("production", "all") or not verify:
         return await _build(
             session, repository_id, limit=None, scope=scope, item_id=None, verify=verify
         )
@@ -923,7 +932,10 @@ async def _build_unstored(
         )
         return asdict(built[-1])
 
-    await build_and_store(session, repository_id, SNAPSHOT_KIND, _READ_KEY, build)
+    kind, key = (
+        (SNAPSHOT_KIND, _READ_KEY) if scope == "production" else (ALL_SNAPSHOT_KIND, _ALL_READ_KEY)
+    )
+    await build_and_store(session, repository_id, kind, key, build)
     return built[-1]
 
 
@@ -1027,6 +1039,7 @@ async def _build(
 
 
 __all__ = [
+    "ALL_SNAPSHOT_KIND",
     "CACHE_SIZE",
     "COUNTS_KIND",
     "FINDING_FILES",

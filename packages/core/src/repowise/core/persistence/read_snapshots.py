@@ -118,11 +118,12 @@ _DECISION_AND_COMMIT_HEALTH = frozenset(
 #: plans' decision notes are written to ``refactoring_suggestions`` at index
 #: time. ``actions`` stays unlisted: it reads decisions and commit-health
 #: findings, and quotes the stored ``fix_first`` row, so any write that drops
-#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND``
-#: of ``persistence.crud.analysis.fix_first``.
+#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND`` /
+#: ``ALL_SNAPSHOT_KIND`` of ``persistence.crud.analysis.fix_first``.
 NOT_READ_BY: dict[str, frozenset[str]] = {
     "fix_first": _DECISION_AND_COMMIT_HEALTH,
     "fix_first_counts": _DECISION_AND_COMMIT_HEALTH,
+    "fix_first_all": _DECISION_AND_COMMIT_HEALTH,
 }
 
 #: ``session.info`` entry: the input tables this transaction wrote, ``""`` for
@@ -207,9 +208,26 @@ def stale(session: Session, kind: str | None = None) -> bool:
     return bool(written - NOT_READ_BY.get(kind or "", frozenset()))
 
 
-async def mark_current(session: AsyncSession) -> None:
-    """The views just written reflect every write this transaction made."""
+async def mark_current(session: AsyncSession, kinds: frozenset[str] = frozenset()) -> None:
+    """The views of *kinds*, just written, reflect every write this transaction
+    made. Any other view those writes are an input to goes now, as the commit
+    would have dropped it: a view only readers store (``fix_first_all``) is not
+    rebuilt here and must not survive the writes it never saw."""
     await session.flush()
+    written = _inputs_written(session.sync_session)
+    if written:
+        kept = (
+            SELF_KEYED_KINDS
+            | kinds
+            | {kind for kind, skip in NOT_READ_BY.items() if written <= skip}
+        )
+        try:
+            async with session.begin_nested():
+                await session.execute(delete(ReadSnapshot).where(ReadSnapshot.kind.not_in(kept)))
+        except Exception as exc:
+            # Left marked: the commit then drops every view, these included.
+            logger.debug("read snapshots not cleared: %s", exc)
+            return
     session.info.pop(_WRITTEN, None)
 
 

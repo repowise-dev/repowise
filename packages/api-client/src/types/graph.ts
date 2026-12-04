@@ -49,7 +49,12 @@ export interface GraphExportResponse extends GraphLike<GraphNodeResponse> {
   /** Server set this true when the response was capped (PageRank fill +
    *  reserved dead/hot/flow slots). */
   truncated?: boolean;
+  /** Every node the cap ranks, third-party packages and import targets included. */
   total_node_count?: number;
+  /** Files the index read, repo-wide and in this response: the figures a
+   *  "files" label reads. Older servers omit them. */
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   /** Repo-wide signal totals vs how many nodes are in this response. */
   dead_total?: number | null;
   dead_in_view?: number | null;

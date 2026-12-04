@@ -44,7 +44,9 @@ export default async function CoveragePage({
     // Every page, auto-paginated, as summary rows cut to the columns this page
     // shows. Nothing here reads a body: a full listing of a large wiki is tens
     // of megabytes, fetched and then serialized again into the client props.
-    pages = (await listAllPages(id, { fields: "summary" })).map(toFreshnessRow);
+    // The pages the wiki holds, as the Docs tree and Overview count them: a
+    // tombstone kept for a deleted file is not a page and is no share of one.
+    pages = (await listAllPages(id, { fields: "summary" })).filter((p) => p.freshness_status !== "tombstone").map(toFreshnessRow);
   } catch {
     failed = true;
   }

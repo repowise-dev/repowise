@@ -117,7 +117,9 @@ disable the model calls themselves.
   change picked from `GET /api/repos/{repo_id}/blast-radius/changes`
   (uncommitted work, branches ahead of the default branch, recent indexed
   commits; `core/analysis/change_candidates.py`). A server without a checkout
-  offers the commits only.
+  offers the commits only. Listing starts reviewing the default change so the
+  page's next request finds it ready; `?warm=false` skips that, for a page
+  that opens another change.
   Both replies page the reached files (`transitive_affected` from `offset`,
   `limit` rows, with `transitive_total` and `next_offset`) and carry
   `reach_summary`, counted over every reached file, not the page: `files`

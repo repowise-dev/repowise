@@ -23,7 +23,12 @@ from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.index_cache import IndexStampCache, index_stamp
 from repowise.core.persistence.models import GraphNode, HealthFileMetric, Repository
-from repowise.core.persistence.read_snapshots import read_snapshot, refresh_snapshot, snapshot_key
+from repowise.core.persistence.read_snapshots import (
+    build_and_store,
+    read_snapshot,
+    refresh_snapshot,
+    snapshot_key,
+)
 from repowise.core.test_paths import is_test_support_module
 
 from .forward import CallGraphView, files_reached_by_tests
@@ -207,52 +212,96 @@ def _masks_snapshot_key(stamp: tuple[Any, ...]) -> str:
     return snapshot_key(MASKS_SNAPSHOT_KIND, stamp)
 
 
-async def cached_test_masks(session: AsyncSession, repo_id: str) -> dict[str, frozenset[str]]:
+async def cached_test_masks(
+    session: AsyncSession, repo_id: str, *, store: bool = True
+) -> dict[str, frozenset[str]]:
     """:func:`~.mocks.replaced_files` for the stored test files, read from the checkout.
 
     Read once per index state, like the graph it pairs with: from this
-    process's cache, else the copy the last index run stored
-    (:func:`write_test_masks_snapshot`), else built here. Building reads and
-    parses every test file, which is most of a first call's cost on a large
-    repository. A test edited since the index is read as indexed, like the
-    import edges the masks are applied to; the next update reads the edit.
-    No checkout on disk means no masks, so every test keeps its reach.
+    process's cache, else the stored copy (:func:`write_test_masks_snapshot`
+    at index time), else built here and stored for the next process
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`), so a
+    store whose copy predates this version pays the build once, not on every
+    server start. Building reads and parses every test file, which is most of
+    a first call's cost on a large repository. A test edited since the index
+    is read as indexed, like the import edges the masks are applied to; the
+    next update reads the edit. No checkout on disk means no masks, so every
+    test keeps its reach.
+
+    Not stored: a build with no checkout to read (a later reader may have
+    one), and a build
+    for a writer: ``store=False``, or a session inside a savepoint, which is
+    an index run writing its own views (a second connection committing under
+    its open read would fail its later flush).
     """
     key = await _cache.key(session, repo_id, "masks")
     if key in _cache:
         return _cache.get(key)
-    stored = await read_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, _masks_snapshot_key(key[2]))
+    snap_key = _masks_snapshot_key(key[2])
+    stored = await read_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, snap_key)
     if isinstance(stored, dict):
-        return _cache.remember(key, {test: frozenset(hits) for test, hits in stored.items()})
-    return _cache.remember(key, await _build_test_masks(session, repo_id))
+        return _cache.remember(key, _masks_from_json(stored))
+    if not store or session.in_nested_transaction():
+        masks, _complete = await _build_test_masks(session, repo_id)
+        return _cache.remember(key, masks)
+
+    built: list[dict[str, frozenset[str]]] = []
+
+    async def build(on: AsyncSession) -> dict[str, list[str]] | None:
+        masks, complete = await _build_test_masks(on, repo_id)
+        built.append(masks)
+        # A null payload reads as a miss, so the next reader builds again.
+        return _masks_to_json(masks) if complete else None
+
+    await build_and_store(session, repo_id, MASKS_SNAPSHOT_KIND, snap_key, build)
+    return _cache.remember(key, built[-1])
+
+
+def _masks_to_json(masks: Mapping[str, frozenset[str]]) -> dict[str, list[str]]:
+    return {test: sorted(hits) for test, hits in sorted(masks.items())}
+
+
+def _masks_from_json(stored: Mapping[str, list[str]]) -> dict[str, frozenset[str]]:
+    return {test: frozenset(hits) for test, hits in stored.items()}
 
 
 async def write_test_masks_snapshot(session: AsyncSession, repo_id: str) -> bool:
     """Store :func:`cached_test_masks` under the index state it was built from."""
 
     async def build() -> dict[str, list[str]]:
-        masks = await cached_test_masks(session, repo_id)
-        return {test: sorted(hits) for test, hits in sorted(masks.items())}
+        return _masks_to_json(await cached_test_masks(session, repo_id, store=False))
 
     key = _masks_snapshot_key(await index_stamp(session, repo_id))
     return await refresh_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, key, build)
 
 
-async def _build_test_masks(session: AsyncSession, repo_id: str) -> dict[str, frozenset[str]]:
+async def _build_test_masks(
+    session: AsyncSession, repo_id: str
+) -> tuple[dict[str, frozenset[str]], bool]:
+    """The masks, and whether the checkout they are read from was there.
+
+    A test file missing from a checkout that is there was deleted since the
+    index, so a build without it is final. A checkout that is not there (a
+    drive not mounted, a moved clone) may be back for the next reader.
+    """
     root = (
         await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
     ).scalar_one_or_none()
     tests = [t for t in await cached_test_files(session, repo_id) if t.endswith(MASKABLE_SUFFIXES)]
-    texts = await asyncio.to_thread(_read_texts, root, tests) if root else {}
-    files = await _file_paths(session, repo_id) if texts else set()
-    return replaced_files(texts, files)
+    texts = await asyncio.to_thread(_read_texts, root, tests) if root else None
+    if not texts:
+        return {}, texts is not None
+    files = await _file_paths(session, repo_id)
+    # Parsing every test file is seconds of CPU on a large repository: off the
+    # event loop, so a server keeps answering other requests meanwhile.
+    return await asyncio.to_thread(replaced_files, texts, files), True
 
 
-def _read_texts(root: str, paths: list[str]) -> dict[str, str]:
-    """``{path: text}`` for the files under *root* that read; none when *root* is gone."""
+def _read_texts(root: str, paths: list[str]) -> dict[str, str] | None:
+    """``{path: text}`` for the files under *root* that read; ``None`` when *root* is gone."""
     base = Path(root)
     if not base.is_dir():
-        return {}
+        return None
     out: dict[str, str] = {}
     for path in paths:
         try:

@@ -898,6 +898,77 @@ async def test_stored_test_masks_spare_a_new_process_the_test_file_reads(
     assert reads == [1]
 
 
+async def test_masks_a_reader_builds_are_stored_for_the_next_process(tmp_path):
+    """A store whose copy predates this version (or has none) pays the build once."""
+    import json
+    import shutil
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from repowise.core.analysis.test_reachability import cached_test_masks, clear_test_map_cache
+    from repowise.core.persistence.crud.graph import batch_upsert_graph_edges
+    from repowise.core.persistence.database import create_engine, init_db
+    from repowise.core.persistence.models import ReadSnapshot
+    from repowise.core.pipeline.persist import _edge_row, persist_graph_nodes
+    from tests.unit.analysis.test_public_api_flag import build_fixture
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    root = tmp_path / "repo"
+    root.mkdir()
+    builder = build_fixture(root, _SWAPPED)
+
+    async def stored() -> object:
+        async with factory() as session:
+            row = await session.get(ReadSnapshot, (repo.id, "test_masks"))
+            return None if row is None else json.loads(row.payload_json)
+
+    try:
+        async with factory() as session:
+            repo = await insert_repo(session, local_path=str(root))
+            await persist_graph_nodes(session, repo.id, builder, ep_scores={})
+            edges = [_edge_row(u, v, d) for u, v, d in builder.graph().edges(data=True)]
+            await batch_upsert_graph_edges(session, repo.id, edges)
+            await session.commit()
+        expected = {
+            "tests/test_core.py": frozenset({"app/util.py"}),
+            "web/a.test.ts": frozenset({"web/a.ts"}),
+        }
+        # No checkout yet (a drive not mounted): no masks, and nothing stored.
+        moved = tmp_path / "moved"
+        root.rename(moved)
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == {}
+        assert await stored() is None
+        # A writer inside a savepoint stores its own views: nothing stored here either.
+        moved.rename(root)
+        clear_test_map_cache()
+        async with factory() as session:
+            async with session.begin_nested():
+                assert await cached_test_masks(session, repo.id) == expected
+            await session.rollback()
+        assert await stored() is None
+
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == expected
+        assert await stored() == {
+            "tests/test_core.py": ["app/util.py"],
+            "web/a.test.ts": ["web/a.ts"],
+        }
+
+        # A new process with the checkout gone: only the stored build can answer.
+        clear_test_map_cache()
+        shutil.rmtree(root)
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == expected
+    finally:
+        clear_test_map_cache()
+        await engine.dispose()
+
+
 async def test_reached_files_are_walked_once_per_index_state(async_session, monkeypatch):
     import repowise.core.analysis.test_reach.db as tr
 

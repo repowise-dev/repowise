@@ -811,3 +811,28 @@ async def scored_change_tests(
         repo=repo,
     )
     return block
+
+
+async def committed_change_tests(
+    repo_path: Any, session_factory: Any, revspec: str, repo: str | None = None
+) -> dict[str, Any]:
+    """:func:`scored_change_tests` for a committed *revspec*, without waiting for its score.
+
+    A committed change's score never reads the working tree and excludes only
+    repowise's own paths (:func:`~repowise.core.analysis.change_risk.service.owned_patterns`),
+    so its tests can be selected while it is scored.
+    """
+    from repowise.core.analysis.change_risk.service import owned_patterns, riskignore_patterns
+
+    owned = await asyncio.to_thread(lambda: owned_patterns(riskignore_patterns(str(repo_path))))
+    block, _ = await change_tests_block(
+        repo_path,
+        session_factory,
+        revspec,
+        OmissionCollector("get_change_risk", repo_root=repo_path),
+        limit=REVIEW_TESTS_LIMIT,
+        label="impacted_tests",
+        owned_excludes=owned,
+        repo=repo,
+    )
+    return block

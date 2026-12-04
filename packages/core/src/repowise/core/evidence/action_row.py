@@ -32,6 +32,7 @@ dominant callee, no owner or last change without the function's own blame row
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,7 +58,10 @@ _UNMAPPED = RowTests(None, None)
 
 
 def row_verify(
-    benchmark: str | None, workload_name: str | None, workload_class: str | None
+    benchmark: str | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    tests: Sequence[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """The row's one verify command and its basis (:data:`VERIFY_BENCHMARK` or
     :data:`VERIFY_WORKLOAD`); ``(None, None)`` when neither has one.
@@ -65,11 +69,44 @@ def row_verify(
     *benchmark* is the command that reruns the benchmarks measuring the
     function (:func:`.function_tests.benchmark_command`). It wins: it times the
     function alone, where a workload rerun times everything else that ran.
+    *tests* are the row's tests (:func:`.function_tests.row_tests`): a
+    workload rerun runs them as its behaviour check (:func:`row_check`).
     """
     if benchmark:
         return benchmark, VERIFY_BENCHMARK
-    command = verify_command(workload_name, workload_class)
+    command = verify_command(workload_name, workload_class, row_check(tests))
     return (command, VERIFY_WORKLOAD) if command else (None, None)
+
+
+def row_check(tests: Sequence[str] | None) -> str | None:
+    """The one command that runs *tests*, for ``perf measure --check``.
+
+    ``None`` without tests, when one of them is not a Python test (the check
+    would leave it out), when a test id holds a space (the shell would split
+    it in two), or when the command holds anything but letters, digits,
+    spaces and ``_ . / : - [ ] = + ,``: a quote, ``$``, ``&``, ``%`` and the
+    like change the command in the quoted flag or in the shell that runs it. The verify text then stays as it was, never a check that runs
+    something else. Ceiling: only pytest tests get a check; other runners need
+    the stored run table :func:`commands_for_tests` takes.
+    """
+    if not tests:
+        return None
+    from repowise.core.analysis.health.refactoring.commands import commands_for_tests
+    from repowise.core.test_runners import PYTHON_SUFFIXES
+    from repowise.core.test_runners.packages import file_of_test
+
+    if not all(
+        file_of_test(t).endswith(PYTHON_SUFFIXES) and not any(c.isspace() for c in t) for t in tests
+    ):
+        return None
+    commands = commands_for_tests(list(tests))
+    if len(commands) != 1 or not _PLAIN_COMMAND.fullmatch(commands[0]):
+        return None
+    return commands[0]
+
+
+#: A check command every shell reads as typed, inside a double-quoted flag and when run.
+_PLAIN_COMMAND = re.compile(r"[\w ./:\-\[\]=+,]+")
 
 
 def row_step(
@@ -301,7 +338,7 @@ def action_row(
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
-    verify, basis = row_verify(benchmark, workload_name, workload_class)
+    verify, basis = row_verify(benchmark, workload_name, workload_class, tests.tests)
     history = history or {}
     return ActionRow(
         symbol_id=symbol_id,
@@ -603,6 +640,7 @@ __all__ = [
     "ActionRow",
     "action_row",
     "route_facts",
+    "row_check",
     "row_compact",
     "row_explain",
     "row_slower",
