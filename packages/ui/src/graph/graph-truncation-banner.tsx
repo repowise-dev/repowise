@@ -106,7 +106,8 @@ export function GraphTruncationBanner({
 }: GraphTruncationBannerProps) {
   const c = { ...GRAPH_TRUNCATION_BANNER_COPY, ...copy };
   const nextLimit = Math.min(limit + LOAD_MORE_STEP, LOAD_MORE_CEILING, nodeTotal ?? total);
-  const canLoadMore = nextLimit > limit;
+  // Every file already in view: more nodes would only be third-party ones.
+  const canLoadMore = nextLimit > limit && shown < total;
   const slowHint = nextLimit > SLOW_HINT_THRESHOLD;
 
   return (

@@ -33,7 +33,7 @@ import { formatNumber, truncatePath } from "../lib/format";
 import { EmptyState } from "../shared/empty-state";
 import { Skeleton } from "../ui/skeleton";
 import { NodeBadges } from "./node-badges";
-import { isExternal } from "@repowise-dev/types";
+import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphExport, GraphLink, GraphNode } from "@repowise-dev/types/graph";
 
 /**
@@ -203,7 +203,9 @@ export function buildCodeGraphTree(
   }
 
   for (const node of nodes) {
-    if (isExternal(node.node_id)) continue;
+    // Third-party and unread import targets are nodes, not files: the tree
+    // counts what the truncation banner counts.
+    if (isExternal(node.node_id) || !isIndexedFile(node)) continue;
     const parts = node.node_id.split("/");
     const file: CodeGraphTreeItem = {
       id: node.node_id,

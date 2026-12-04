@@ -30,9 +30,9 @@ from repowise.core.analysis.areas import in_area
 from repowise.core.analysis.finding_registry import HELD_ORIGINS, stored_origin
 from repowise.core.analysis.health.counts import DEFAULT_COUNTS
 from repowise.core.analysis.health.counts import project as project_counts
-from repowise.core.analysis.health.rows import scored_rows
 from repowise.core.analysis.health.perf.coverage import supported_perf_languages
 from repowise.core.analysis.health.perf.opportunity_rank import ACTIONABILITY_ORDER
+from repowise.core.analysis.health.rows import scored_rows
 from repowise.core.analysis.health.scope import DEFAULT_SCOPE, parse_scope, rows_in_scope
 from repowise.core.persistence import crud
 
@@ -169,7 +169,9 @@ class HealthMapService:
             # scored files only, so a file health has no dialect for leaves the
             # field too, or the map would load more files than its areas hold.
             metrics = [
-                m for m in scored_rows(metrics) if stored_origin(m.code_origin, m.is_test) not in held
+                m
+                for m in scored_rows(metrics)
+                if stored_origin(m.code_origin, m.is_test) not in held
             ]
             include_held = True
         languages = await crud.get_file_language_map(session, repo_id)

@@ -556,9 +556,7 @@ async def build_community_slice(
             )
         )
         by_id = {n.node_id: n for n in stub_result.scalars()}
-        kept, _ = split_population(
-            [by_id[n] for n in candidate_ids if n in by_id], population
-        )
+        kept, _ = split_population([by_id[n] for n in candidate_ids if n in by_id], population)
         boundary_nodes = kept[:SLICE_BOUNDARY_CAP]
     resolved_boundary = {n.node_id for n in boundary_nodes}
 
@@ -567,9 +565,7 @@ async def build_community_slice(
     # Sorted, so the payload does not depend on the order the rows were read in.
     links = [
         edge_response(e)
-        for e in sorted(
-            kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type)
-        )
+        for e in sorted(kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type))
         if e.source_node_id in visible_ids and e.target_node_id in visible_ids
     ]
 

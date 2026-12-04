@@ -144,6 +144,16 @@ describe("CodeGraphTreeView", () => {
     expect(mocks.useGraph).toHaveBeenLastCalledWith("r1", 1200);
   });
 
+  it("offers no load once every file is in view", () => {
+    mocks.useGraph.mockReturnValue(
+      hookResult({
+        graph: { ...payload, truncated: true, total_node_count: 1200, total_file_count: 1, files_in_view: 1 },
+      }),
+    );
+    render(<CodeGraphTreeView repoId="r1" scope="tree" onScopeChange={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /Load .* more/ })).toBeNull();
+  });
+
   it("drops the banner once the payload is whole", () => {
     mocks.useGraph.mockReturnValue(
       hookResult({ graph: { ...payload, truncated: false, total_node_count: 2 } }),

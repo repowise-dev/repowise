@@ -244,7 +244,13 @@ async def test_every_files_count_reads_the_overview_population(client: AsyncClie
             session,
             repo["id"],
             [
-                {"node_id": n, "node_type": "file", "language": lang, "pagerank": pr, "community_id": 0}
+                {
+                    "node_id": n,
+                    "node_type": "file",
+                    "language": lang,
+                    "pagerank": pr,
+                    "community_id": 0,
+                }
                 for n, lang, pr in rows
             ],
         )
