@@ -40,7 +40,11 @@ FILE_EDGE_COLUMNS = (
 
 # One entry per repository at its current index state (a workspace serves a
 # few repositories from one process); an older state is dropped on rebuild.
-_file_edges = IndexStampCache(8)
+# Bounded by rows too: ~80k on a 7,900-file repository, a few tens of MB. Past
+# the budget the least recently used repository goes; the newest always stays.
+# A fixed ceiling; make it a setting if a deployment needs more resident.
+_ROW_BUDGET = 400_000
+_file_edges = IndexStampCache(8, weigh=len, budget=_ROW_BUDGET)
 # One read per repository at a time, so a cold burst of page loads reads once.
 _locks: dict[str, asyncio.Lock] = {}
 

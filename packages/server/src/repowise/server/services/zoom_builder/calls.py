@@ -21,6 +21,8 @@ the ones projection itself creates.
 
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,11 +35,16 @@ from repowise.core.persistence.models import GraphEdge
 # Projected pairs per (repository, index state, file set). Reading and
 # projecting every execution edge (~155k on a 7,900-file repository) was a
 # third of a zoom map request, and the answer only moves with the graph.
-_projected = IndexStampCache(8)
+# Bounded by pairs as well as entries; the newest answer always stays.
+_projected = IndexStampCache(8, weigh=len, budget=400_000)
+# One projection per repository at a time, so a cold burst reads once.
+_locks: dict[str, asyncio.Lock] = {}
 
 
 def clear_projected_calls_cache() -> None:
     _projected.clear()
+    # A lock is bound to the loop that first waited on it.
+    _locks.clear()
 
 
 def _ext(path: str) -> str:
@@ -123,7 +130,10 @@ async def cached_projected_calls(
     key = await _projected.key(session, repo_id, frozenset(known_files))
     if key in _projected:
         return _projected.get(key)
-    projected = await load_projected_calls(session, repo_id, known_files)
-    # One state per repository: an older index state is never asked for again.
-    _projected.drop_repo(repo_id)
-    return _projected.remember(key, projected)
+    async with _locks.setdefault(repo_id, asyncio.Lock()):
+        if key in _projected:
+            return _projected.get(key)
+        projected = await load_projected_calls(session, repo_id, known_files)
+        # One state per repository: an older index state is never asked for again.
+        _projected.drop_repo(repo_id)
+        return _projected.remember(key, projected)

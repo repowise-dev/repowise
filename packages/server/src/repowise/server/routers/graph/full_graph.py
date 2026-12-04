@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
-from repowise.core.exclusion import build_exclude_spec, node_is_excluded
+from repowise.core.exclusion import build_exclude_spec, node_is_excluded, spec_key
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence import crud
+from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session
@@ -46,6 +47,9 @@ _RESERVED_CLASS_CAP = 150
 # reserved flow members match the traces the flows panel highlights.
 _FLOW_ENTRY_POINTS = 10
 _FLOW_MAX_DEPTH = 6
+
+# Flow members per (database, repository, index state, exclude rules).
+_flow_cache = IndexStampCache(16)
 
 router = APIRouter()
 
@@ -110,6 +114,35 @@ async def _execution_edges(session: AsyncSession, repo_id: str, exclude_spec: An
         )
     )
     return filter_edge_rows(rows.all(), exclude_spec)
+
+
+async def _flow_ids(session: AsyncSession, repo_id: str, exclude_spec: Any) -> set[str]:
+    """The files the top entry points' flows run through, per index state.
+
+    Entry points and execution edges are both graph rows, so the answer only
+    moves with an index run (or other exclude rules); the walk reads ~155k
+    edges on a 7,900-file repository. Callers must not mutate the result.
+    """
+    key = await _flow_cache.key(session, repo_id, spec_key(exclude_spec))
+    if key in _flow_cache:
+        return _flow_cache.get(key)
+    entry_nodes = await crud.get_top_entry_points(
+        session,
+        repo_id,
+        min_score=0.0,
+        limit=_FLOW_ENTRY_POINTS,
+        exclude_spec=exclude_spec,
+    )
+    flow_ids = _flow_member_ids(
+        await _execution_edges(session, repo_id, exclude_spec),
+        [n.node_id for n in entry_nodes],
+    )
+    _flow_cache.drop_repo_except(repo_id, key[:3])
+    return _flow_cache.remember(key, flow_ids)
+
+
+def clear_flow_cache() -> None:
+    _flow_cache.clear()
 
 
 @router.get("/{repo_id}/nodes/search", response_model=list[NodeSearchResult])
@@ -231,17 +264,7 @@ async def export_graph(
     hot_total = sum(1 for n in all_nodes if _sig(n).shown_hotspot)
 
     if truncated:
-        entry_nodes = await crud.get_top_entry_points(
-            session,
-            repo_id,
-            min_score=0.0,
-            limit=_FLOW_ENTRY_POINTS,
-            exclude_spec=exclude_spec,
-        )
-        flow_ids = _flow_member_ids(
-            await _execution_edges(session, repo_id, exclude_spec),
-            [n.node_id for n in entry_nodes],
-        )
+        flow_ids = await _flow_ids(session, repo_id, exclude_spec)
 
         kept_ids: set[str] = set()
         flagged_classes = (
