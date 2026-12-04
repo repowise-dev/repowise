@@ -123,7 +123,7 @@ collect, and reports what is stored. The commands always come from `setup`, so
 the prompt is the same for every stack.
 
 ```text
-Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A runtime target whose `command` ends in `<args>` (`next_call.optional` names them) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
+Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -158,7 +158,12 @@ the stack, the coverage command and its ingest line, then the runtime targets
 profiler command that needs no elevated privileges, its prerequisites, where the
 profile lands (under `.repowise/`) and the exact `evidence add` line. `next_call`
 is the sequence to run next: a coverage report already on disk, then the best
-profile, then the tests with coverage. The test step also writes the unit's test
+profile, then the tests with coverage. Only a run of the program (an entry
+point, a load test or production) leads a speed answer, so until one is stored
+an entry point waiting for its arguments comes first: its steps hold `<args>`
+for the agent to fill, and `fallback` holds what to run instead when the
+program cannot run here. With no entry point to profile, the purpose of a test
+or benchmark profile says answers will not lead with it. The test step also writes the unit's test
 timings (JUnit XML, or `go test -json` for Go) and ingests them, so one run gives
 coverage and timings, and `evidence tests` has something to rank. A step that
 needs environment variables carries them under `env` (name to value), never in
@@ -224,8 +229,11 @@ read, a program with no profiler flag).
 On a package whose `pyproject.toml` declares a console script `app =
 "app.cli:main"` and a `test` extra with `pytest-benchmark`, `setup` lists three
 targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
-(`unit_test`). An entry point waits for its arguments, so `next_call` profiles
-the benchmark and names the entry point under `optional`:
+(`unit_test`). An entry point waits for its arguments. Until a run of the
+program is stored, `next_call` leads with `app`, its command and ingest line
+holding `<args>`, and carries the benchmark profile below under `fallback`.
+Once one is stored, `next_call` profiles the benchmark and names the entry
+point under `optional`:
 
 ```json
 "next_call": {

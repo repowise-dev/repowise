@@ -3513,10 +3513,10 @@
         "title": "Performance evidence",
         "statusFound": "Found",
         "statusOn": "On",
-        "statusOff": "None found",
+        "statusOff": "Not connected",
         "detailFound": "Profiles or benchmark results are on disk. Connecting them lets Repowise rank slow paths by measured time, not only by code shape.",
         "detailOn": "Runtime evidence is stored, so slow paths are ranked by measured time.",
-        "detailNone": "No profiles or benchmark results found. With them, slow paths are ranked by measured time."
+        "detailNone": "No profile of a real run is stored. With one, slow paths are ranked by measured time and speed answers lead with it."
       },
       "depth": {
         "statusSuggested": "Suggested"

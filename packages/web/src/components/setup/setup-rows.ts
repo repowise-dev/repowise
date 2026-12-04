@@ -552,7 +552,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const step = setupStep(s, "evidence_found");
   const base = {
     id: "evidence",
-    anchors: ["evidence_found"] as ActionRule[],
+    anchors: ["evidence_found", "runtime_missing"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
     buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),

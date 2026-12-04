@@ -311,7 +311,7 @@ describe("setup steps on the rows", () => {
     expect(row(view, "sync").anchors).toEqual(["sync_hook_missing"]);
     expect(row(view, "coverage").anchors).toEqual(["coverage_found"]);
     expect(row(view, "model").anchors).toEqual(["docs_model_ready"]);
-    expect(row(view, "evidence").anchors).toEqual(["evidence_found"]);
+    expect(row(view, "evidence").anchors).toEqual(["evidence_found", "runtime_missing"]);
     expect(row(view, "rewrite").anchors).toEqual(["distill_suggested"]);
   });
 

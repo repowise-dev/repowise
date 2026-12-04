@@ -137,14 +137,20 @@ def test_an_indexed_repository_lists_runtime_targets_and_profiles_first(repo: Pa
 
     (unit,) = payload["units"]
     assert [t["class"] for t in unit["runtime"]] == ["entry_point", "unit_test"]
-    # The entry point waits for the arguments of a real run, so the tests are profiled first.
-    assert payload["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
+    # No run of the program is stored, so it comes first, waiting for the arguments of a real
+    # run; the tests are what to run when it cannot run here.
+    assert payload["next_call"]["purpose"].startswith("Profile a real run of app first")
     assert payload["next_call"]["steps"][-1]["run"] == "repowise evidence status"
+    assert payload["next_call"]["fallback"]["purpose"].startswith(
+        "Profile python tests (unit_test)"
+    )
     table = _setup()
+    words = " ".join(table.stdout.split())
     assert "entry_point app: python -c" in table.stdout
-    assert "Replace <args> with the arguments" in " ".join(table.stdout.split())
+    assert "Replace <args> with the arguments" in words
+    assert "If the program cannot run here: Profile python tests (unit_test)" in words
     assert payload["next_call"]["optional"]["workloads"] == ["app"]
-    assert "Optional: app. Fill <args>" in " ".join(table.stdout.split())
+    assert "Optional: app. Fill <args>" in words
 
 
 def test_an_index_that_cannot_be_read_is_not_mistaken_for_none(repo: Path) -> None:
