@@ -40,8 +40,9 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from .format_v1 import IMPORT_TIME, is_import_row
 from .function_tests import PER_TEST_MAP, RowTests
-from .next_step import NextStep, next_step, verify_command
+from .next_step import NextStep, Silence, explain, verify_command
 from .payloads import file_language, weighted_callers
+from .verdict import ACT, Verdict
 
 #: ``verify`` reruns the benchmarks that measure the function.
 VERIFY_BENCHMARK = "benchmark"
@@ -81,6 +82,20 @@ def row_step(
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
+    found = row_explain(symbol_id, inside, drivers, workload_name, workload_class, findings)
+    return found if isinstance(found, NextStep) else None
+
+
+def row_explain(
+    symbol_id: str,
+    inside: Sequence[Mapping[str, Any]] | None,
+    drivers: Sequence[Mapping[str, Any]] | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    findings: Iterable[Mapping[str, Any]] = (),
+) -> NextStep | Silence | None:
+    """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
+    a run's verdicts read (:func:`.verdict.run_verdicts`)."""
     row = {
         "symbol_id": symbol_id,
         "inside": inside,
@@ -88,7 +103,7 @@ def row_step(
         "workload_name": workload_name,
         "workload_class": workload_class,
     }
-    return next_step(row, file_language(file_of_symbol(symbol_id)), findings)
+    return explain(row, file_language(file_of_symbol(symbol_id)), findings)
 
 
 def row_slower(
@@ -167,6 +182,9 @@ class ActionRow:
     #: requests its routes served did in the run's window. ``share`` is then
     #: of the window's request time. ``None`` on any other row.
     routes: dict[str, Any] | None = None
+    #: Whether to act on it and why not when not (:mod:`.verdict`), for a row
+    #: of a run that leads; ``None`` on every other row.
+    verdict: Verdict | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -208,6 +226,8 @@ class ActionRow:
             out["statements"] = self.statements
         if self.routes is not None:
             out["routes"] = self.routes
+        if self.verdict is not None:
+            out["verdict"] = self.verdict.as_dict()
         out["sources"] = self._sources()
         return out
 
@@ -227,6 +247,7 @@ class ActionRow:
             "verify": (self.verify_basis or "", self.verify is not None),
             "on_static_findings": ("performance_findings", bool(self.on_static_findings)),
             "slower": ("compare", self.slower is not None),
+            "verdict": ("run_inside", self.verdict is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -253,6 +274,7 @@ def action_row(
     static_causes: Collection[str] = (),
     statements: Mapping[str, Any] | None = None,
     routes: Mapping[str, Any] | None = None,
+    verdict: Verdict | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -274,7 +296,8 @@ def action_row(
     statement row (:func:`statement_facts`); *measured* is then the
     function's ``evidence.measured_fold.StatementCost``. *routes* makes it
     a production route row (:func:`route_facts`); *measured* is then the
-    handler's ``evidence.measured_fold.RouteCost``.
+    handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
+    from :func:`.verdict.run_verdicts` over its run.
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
@@ -306,6 +329,7 @@ def action_row(
         label=IMPORT_TIME if is_import_row(symbol_id) else None,
         statements=dict(statements) if statements is not None else None,
         routes=dict(routes) if routes is not None else None,
+        verdict=verdict,
     )
 
 
@@ -458,6 +482,9 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
     if step:
         lines.append(f"next: {step['next']}")
         lines.append(f"why: {step['why']}")
+    verdict = _verdict_words(row)
+    if verdict:
+        lines.append(verdict)
     driven = _driven_by(row, _short)
     if driven:
         lines.append(driven)
@@ -476,6 +503,15 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
     if not shares:
         return None
     return "driven by: " + ", ".join(f"{name(c)} {_pct(s)}" for c, s in shares.items())
+
+
+def _verdict_words(row: Mapping[str, Any]) -> str | None:
+    """``waits: 72% of its time ...``: a row's verdict when it does not act;
+    ``None`` on a row that acts (its step says what) or has no verdict."""
+    verdict = row.get("verdict")
+    if not verdict or verdict["kind"] == ACT:
+        return None
+    return f"{verdict['kind']}: {verdict['reason']}"
 
 
 def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
@@ -513,6 +549,12 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
     step = row.get("next_step")
     if step:
         out["next"] = step["next"]
+    verdict = _verdict_words(row)
+    if verdict:
+        # Only where it does not act: a row with a step says so by ``next``.
+        out["verdict"] = verdict
+        if row["verdict"].get("symbol"):
+            out["via"] = row["verdict"]["symbol"]
     if row.get("verify") and row.get("verify_basis") == VERIFY_BENCHMARK:
         out["verify"] = row["verify"]
     if row.get("slower"):
@@ -562,6 +604,7 @@ __all__ = [
     "action_row",
     "route_facts",
     "row_compact",
+    "row_explain",
     "row_slower",
     "row_step",
     "row_text",

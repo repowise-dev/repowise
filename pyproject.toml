@@ -93,8 +93,13 @@ dependencies = [
     "pyyaml>=6.0,<7",
     # Version ordering (PEP 440) for advisory ranges
     "packaging>=23",
-    # Vector search: exact cosine over .repowise/vectors
-    "numpy>=1.26,<3",
+    # Vector search: exact cosine over .repowise/vectors. numpy has wheels
+    # for CPython 3.14 from 2.3.3 on; graph-extra's graspologic (3.12 and
+    # older only) holds 3.11/3.12 below 2. Without the split, uv.lock keeps one
+    # numpy for every Python and 3.13+ builds 1.26 from source (it crashes on
+    # Windows when MinGW is the compiler on PATH).
+    "numpy>=1.26,<3; python_version < '3.13'",
+    "numpy>=2.3.3,<3; python_version >= '3.13'",
     # Read only to convert a LanceDB vector store from an earlier version into
     # .repowise/vectors (numpy); it pulls in pyarrow. Leaves in 0.64.
     "lancedb>=0.12,<1",
@@ -126,13 +131,14 @@ postgres = [
     "pgvector>=0.3,<1",
     "asyncpg>=0.29,<1",
 ]
+# graspologic declares Python <3.13; on 3.13+ communities use Louvain.
 graph-extra = [
-    "graspologic>=3.4,<4",
+    "graspologic>=3.4,<4; python_version < '3.13'",
 ]
 # In-process local embeddings (`repowise reindex --embedder fastembed`): ONNX
 # runtime + a ~65 MB model, no server, no key. Never a default dependency.
-# Python 3.12 and older only: on 3.13+ fastembed needs numpy 2, which
-# graspologic (graph-extra) refuses, and the lock must keep holding both.
+# Python 3.12 and older only: the extra dates from when graph-extra held
+# numpy below 2 on every Python. On 3.13+ fastembed installs on its own.
 local-embed = [
     "fastembed>=0.7,<1; python_version < '3.13'",
 ]
@@ -178,7 +184,10 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "repowise.core.ingestion" = ["queries/*.scm"]
-"repowise.core.generation" = ["templates/*.j2"]
+# Recursive: the keyless stubs and onboarding templates live in subfolders, and
+# a build that skips MANIFEST.in (a plain source copy) would otherwise ship
+# without them, failing every keyless module, flow and overview page.
+"repowise.core.generation" = ["templates/**/*.j2"]
 # Bundled copy of docs/CHANGELOG.md so the CLI `whats-new` / post-upgrade panel
 # and the web what's-new view work offline from the installed wheel. Lives in
 # core (the neutral home shared by cli + server). Kept in sync with the

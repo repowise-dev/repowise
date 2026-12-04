@@ -150,6 +150,7 @@ ones; a new reason also needs the list in
 | `no_second_signal` | your join | the frame lacks the field the join checks |
 | `no_source` | `_javascript`, `_pascal` | the source could not be read |
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
+| `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
 
 ### Generated and vendored code
 
