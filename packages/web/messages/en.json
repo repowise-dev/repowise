@@ -1747,16 +1747,16 @@
       "showFreshnessDots": "Show freshness dots on every row",
       "pageCount": "{count, plural, one {# page} other {# pages}}",
       "summary": {
-        "stale": "{count} stale",
-        "outdated": "{count} outdated",
-        "unwritten": "{count} not written"
+        "stale": "{count, number} stale",
+        "outdated": "{count, number} outdated",
+        "unwritten": "{count, number} not written"
       },
       "noMatches": "No matching pages",
-      "showMore": "Show {next} more ({remaining} left)",
+      "showMore": "Show {next, number} more ({remaining, number} left)",
       "stubTitle": "Built from the index. A model has not written this page yet.",
       "onboarding": "Onboarding",
-      "walkthroughs": "Walkthroughs ({count})",
-      "supportingPackages": "Supporting packages ({count})",
+      "walkthroughs": "Walkthroughs ({count, number})",
+      "supportingPackages": "Supporting packages ({count, number})",
       "codeReference": "Reference",
       "codeReferenceMeta": "{files, plural, one {# file} other {# files}} · {symbols, plural, one {# symbol} other {# symbols}}{other, plural, =0 {} other { · # other}}",
       "referenceApi": "API",

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { NextIntlClientProvider } from "next-intl";
+import { createTranslator, NextIntlClientProvider } from "next-intl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
@@ -142,5 +142,23 @@ describe("docs copy", () => {
       <NoProseNotice pages={[...PAGES, written]} count={1} running={false} onClick={vi.fn()} />,
     );
     expect(container.textContent).toBe("");
+  });
+
+  it("formats large docs tree header counts with thousands separators", () => {
+    const tEn = createTranslator({ locale: "en", messages: enMessages, namespace: "docs.tree" });
+    expect(tEn("summary.stale", { count: 1068 })).toBe("1,068 stale");
+    expect(tEn("summary.outdated", { count: 1234 })).toBe("1,234 outdated");
+    expect(tEn("summary.unwritten", { count: 2500 })).toBe("2,500 not written");
+    expect(tEn("showMore", { next: 1000, remaining: 5421 })).toBe("Show 1,000 more (5,421 left)");
+    expect(tEn("walkthroughs", { count: 1200 })).toBe("Walkthroughs (1,200)");
+    expect(tEn("supportingPackages", { count: 1050 })).toBe("Supporting packages (1,050)");
+
+    const tZh = createTranslator({ locale: "zh-CN", messages: zhMessages, namespace: "docs.tree" });
+    expect(tZh("summary.stale", { count: 1068 })).toBe("1,068 个可能过时");
+    expect(tZh("summary.outdated", { count: 1234 })).toBe("1,234 个已过时");
+    expect(tZh("summary.unwritten", { count: 2500 })).toBe("2,500 个未撰写");
+    expect(tZh("showMore", { next: 1000, remaining: 5421 })).toBe("再显示 1,000 个（还剩 5,421 个）");
+    expect(tZh("walkthroughs", { count: 1200 })).toBe("流程讲解（1,200）");
+    expect(tZh("supportingPackages", { count: 1050 })).toBe("辅助包（1,050）");
   });
 });
