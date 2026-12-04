@@ -49,7 +49,8 @@ SkipReason = Literal[
     "outside_root",  # not under the checkout root: runtime, dependency, other checkout
     "unsupported_language",
     "bad_line",  # no 1-based line
-    "dirty",  # the file differs from the indexed commit
+    "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
+    "edited",  # the function's body differs from the indexed one (an uncommitted edit)
     "generated",
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
@@ -58,6 +59,7 @@ SkipReason = Literal[
     "no_second_signal",  # the frame lacks the field its language is checked on
     "no_source",  # JavaScript and Pascal: the source needed to check the frame could not be read
     "second_signal_mismatch",
+    "inlined_line",  # Kotlin: a line past the file's end (inlined code) whose method no name singles out
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
@@ -123,6 +125,23 @@ class FrameResolution:
 _Hit = tuple["IndexedSymbol | None", bool]
 
 
+@dataclass(frozen=True)
+class WorkingTreeFile:
+    """A file that differs from the indexed commit, parsed as it is on disk.
+
+    A profile of uncommitted code carries the lines on disk, so its frames are
+    checked against *symbols* (the on-disk parse) and join only to a function
+    whose source reads as it does at the commit measured: *unchanged* maps
+    such a function's id to its indexed symbol. An edited function, one the
+    index lacks, and the file's module body never join; nor does a JavaScript
+    frame, which joins by position alone, so a function moved onto the
+    profiled position would pass.
+    """
+
+    symbols: Sequence[IndexedSymbol]
+    unchanged: Mapping[str, IndexedSymbol]
+
+
 def resolve_frames(
     frames: Iterable[ProfileFrame],
     *,
@@ -131,6 +150,7 @@ def resolve_frames(
     dirty_paths: Collection[str] = (),
     origins: Mapping[str, str] | None = None,
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
+    working_tree: Mapping[str, WorkingTreeFile] | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -142,7 +162,10 @@ def resolve_frames(
     file; a file without one falls back to :func:`path_origin`. *read_lines*
     returns a repo-relative file's lines from the checkout, for the JavaScript
     checks, Python decorator lines and Pascal nested routines; without it those
-    frames are skipped.
+    frames are skipped. A dirty file in *working_tree* (keyed as the index
+    spells it) is resolved against its on-disk parse instead and joins only
+    its unchanged functions (:class:`WorkingTreeFile`); any other dirty file
+    is skipped whole.
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -195,7 +218,7 @@ def resolve_frames(
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
     for i, frame in enumerate(frames):
-        outcome = _resolve(frame, paths, symbols_by_file, origins, reader)
+        outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
         if isinstance(outcome, tuple):
             path, (symbol, folded) = outcome
             resolved.append(ResolvedFrame(i, path, symbol, folded))
@@ -307,6 +330,7 @@ def _resolve(
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
+    working_tree: Mapping[str, WorkingTreeFile],
 ) -> tuple[str, _Hit] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
@@ -334,7 +358,8 @@ def _resolve(
     indexed = paths.indexed(rel)
     if indexed is not None:
         rel = indexed
-    if paths.is_dirty(rel):
+    on_disk = _on_disk(frame, rel, paths, working_tree)
+    if on_disk == "dirty":
         return "dirty"
     origin = (origins or {}).get(rel) or path_origin(rel)
     if origin == "generated":
@@ -343,7 +368,7 @@ def _resolve(
         return "vendored"
     if indexed is None:
         return "not_indexed"
-    symbols = symbols_by_file[rel]
+    symbols = symbols_by_file[rel] if on_disk is None else on_disk.symbols
     source = rel
 
     def lines() -> list[str] | None:
@@ -354,7 +379,7 @@ def _resolve(
     elif frame.language == "go":
         outcome = _go(frame, symbols)
     elif frame.language in _JVM:
-        outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"))
+        outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
         outcome = _csharp(frame, symbols)
     elif frame.language == "rust":
@@ -365,7 +390,31 @@ def _resolve(
         outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
-    return (rel, outcome) if isinstance(outcome, tuple) else outcome
+    if not isinstance(outcome, tuple):
+        return outcome
+    return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _on_disk(
+    frame: ProfileFrame, rel: str, paths: _PathMap, working_tree: Mapping[str, WorkingTreeFile]
+) -> WorkingTreeFile | Literal["dirty"] | None:
+    """The on-disk parse a frame in a changed file resolves against, ``"dirty"``
+    when it has none, None for a clean file. JavaScript joins by position
+    alone, so its frames in a changed file never use one."""
+    if not paths.is_dirty(rel):
+        return None
+    on_disk = working_tree.get(rel) if frame.language != "javascript" else None
+    return "dirty" if on_disk is None else on_disk
+
+
+def _unchanged_hit(rel: str, hit: _Hit, on_disk: WorkingTreeFile) -> tuple[str, _Hit] | SkipReason:
+    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is unchanged."""
+    symbol, folded = hit
+    if symbol is None:
+        # The module body of a changed file: nothing says it is the indexed one.
+        return "dirty"
+    indexed = on_disk.unchanged.get(symbol.symbol_id)
+    return "edited" if indexed is None else (rel, (indexed, folded))
 
 
 # -- Go ------------------------------------------------------------------------
@@ -676,6 +725,11 @@ _JVM_PRIMITIVES = {
 _JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;]+;)")
 # javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``).
 _JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda[$-]\d+")
+# In a Kotlin file also a lambda nested in a lambda, ``name$lambda$2$0``.
+_KOTLIN_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda(?:[$-]\d+)+")
+# Kotlin compiles an ``internal`` member as ``name$module_name``, the module's
+# name with every non-identifier character turned into ``_``.
+_KOTLIN_INTERNAL_RE = re.compile(r"(?P<name>[A-Za-z_]\w*?)\$[a-z_][a-z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -832,7 +886,13 @@ class _JvmCall:
         return self.name.method == "<init>"
 
 
-def _jvm(frame: ProfileFrame, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _Hit | SkipReason:
+def _jvm(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    *,
+    kotlin: bool,
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
     name = parse_jvm_frame(frame.function)
     if name is None:
         return "no_second_signal"
@@ -849,10 +909,35 @@ def _jvm(frame: ProfileFrame, symbols: Sequence[IndexedSymbol], *, kotlin: bool)
         return _name_join(callables, owner=call.owner, name=call.wanted, params=name.params, by_count=call.by_count)
     symbol = symbol_at(callables, frame.line)
     if symbol is None:
+        if kotlin and _past_end(frame.line, lines):
+            return _kotlin_inlined(call, callables)
         return _jvm_off_method(call, frame.line, symbols, callables)
     if call.enclosing is None and not call.anonymous:
         return _jvm_method(call, symbol, callables)
     return _jvm_nested(call, symbol)
+
+
+def _past_end(line: int, lines: Callable[[], list[str] | None]) -> bool:
+    """Whether *line* lies past the end of the frame's file (False when it cannot be read)."""
+    source = lines()
+    return source is not None and line > len(source)
+
+
+def _kotlin_inlined(call: _JvmCall, callables: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A Kotlin frame whose line lies past its file's end: code an inline function put there.
+
+    kotlinc gives the body of an inlined call (``forEach``, ``let``, a repo
+    ``inline fun``) line numbers after the caller file's last line, mapped back
+    only through the class file's SMAP, which no profile carries. The frame's
+    method still ran that code, so a named method joins by name, as a frame
+    with no line does. A lambda or anonymous class, which only a real line
+    tells apart, and a name that fits no single method are ``inlined_line``.
+    """
+    if call.enclosing is None and not call.anonymous:
+        hit = _name_join(callables, owner=call.owner, name=call.wanted, params=call.name.params, by_count=call.by_count)
+        if isinstance(hit, tuple):
+            return hit
+    return "inlined_line"
 
 
 def _jvm_method(call: _JvmCall, symbol: IndexedSymbol, callables: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
@@ -879,16 +964,48 @@ def _jvm_synthetic(name: JvmFrameName) -> bool:
     )
 
 
-def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _JvmCall:
-    # A local class is ``Outer$1Local``: the index names it ``Local``.
-    segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in name.cls.split("$"))
-    named = tuple(s for s in segments if not s.isdigit())
-    lam = _JVM_LAMBDA_RE.fullmatch(name.method)
+def _jvm_segments(cls: str, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> tuple[str, ...]:
+    """The class chain of *cls* as the index names it.
+
+    A local class is ``Outer$1Local``: the index names it ``Local``. kotlinc
+    compiles an unnamed ``companion object`` to ``Outer$Companion``, and the
+    index holds its members under ``Outer``, unless ``Outer`` itself declares
+    a class named ``Companion``.
+    """
+    segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in cls.split("$"))
+    if kotlin and len(segments) > 1 and segments[-1] == "Companion" and not any(
+        s.name == "Companion" and s.kind not in _CALLABLE_KINDS and _id_parent(s) == segments[-2]
+        for s in symbols
+    ):
+        return segments[:-1]
+    return segments
+
+
+def _jvm_owner(segments: tuple[str, ...], *, kotlin: bool) -> str:
+    """The id parent a method must sit under: ``""`` for a Kotlin file class's top-level function."""
     owner = segments[-1]
-    if kotlin and len(segments) == 1 and owner.endswith("Kt"):
-        owner = ""  # a top-level function: the index nests it in no class
+    return "" if kotlin and len(segments) == 1 and owner.endswith("Kt") else owner
+
+
+def _jvm_wanted(name: JvmFrameName, named: tuple[str, ...], symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> str:
+    """The method name to find: the class for a constructor, and for Kotlin an
+    ``internal`` member's ``name$module`` read as ``name``, unless the file
+    declares the ``$`` name itself (a backticked name)."""
+    if name.method == "<init>" and named:
+        return named[-1]
+    internal = _KOTLIN_INTERNAL_RE.fullmatch(name.method) if kotlin else None
+    if internal is None or any(s.name.strip("`") == name.method for s in symbols):
+        return name.method
+    return internal["name"]
+
+
+def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _JvmCall:
+    segments = _jvm_segments(name.cls, symbols, kotlin=kotlin)
+    named = tuple(s for s in segments if not s.isdigit())
+    lam = (_KOTLIN_LAMBDA_RE if kotlin else _JVM_LAMBDA_RE).fullmatch(name.method)
+    owner = _jvm_owner(segments, kotlin=kotlin)
     init = name.method == "<init>"
-    wanted = named[-1] if init and named else name.method
+    wanted = name.method if lam else _jvm_wanted(name, named, symbols, kotlin=kotlin)
     # A compiled parameter count is the source's for a Java method, and for a
     # top-level class's constructor; not for a nested class's (its outer
     # instance), an enum's (name and ordinal) or Kotlin's (an extension's receiver).
@@ -1916,6 +2033,7 @@ __all__ = [
     "ProfileFrame",
     "ResolvedFrame",
     "SkipReason",
+    "WorkingTreeFile",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",

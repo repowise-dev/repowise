@@ -12,12 +12,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
+
 ### Changed
 
 - **A JVM Matcher built per call gets its own next step** · A measured JVM function whose regex time is mostly `Pattern.matcher` is told to keep one Matcher with its input and move it with `region`, even in a lexer. The regex lexicon also reads `Pattern.split`, Kotlin `Regex.replaceFirst`, `matchAt` and `matchesAt`, Go regexp internals that show when the exported call is inlined, and Python `Pattern.findall` and `split`.
 
 ### Fixed
 
+- A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
+- A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
+- `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.
+- A Kotlin `catch` whose parameter ends in a trailing comma (`catch (e: E,)`, ktlint's own style) no longer ends its class early, so the methods after it keep their class in the index.
+- Kotlin profile frames join through inlined calls, nested lambdas (`run$lambda$2$0`), `internal` names (`check$module`) and companion objects. A frame whose line lies past its file's end (code an inline function put there) joins its method by name, or is counted as `inlined_line`. On a ktlint profile the repo frame time skipped drops from 77% to 4%.
+- A profile of uncommitted edits (`evidence add` at HEAD with a dirty tree) joins every function of an edited file whose source on disk still reads as it does at HEAD, wherever its lines moved. Before, every frame in the file was skipped. Frames in an edited function are counted as `edited`, and the command says to commit, run `repowise update` and add the profile again to rank them.
+- `repowise evidence add` reads `jfr print` text up to four times `evidence.max_file_mb` (80 MB by default). The text repeats every frame of every sample, so a 12-second JVM run printed with the documented command reached 25 MB and was refused at the 20 MB cap. A refusal names the `repowise config set evidence.max_file_mb` value that admits the file.
 - **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
 
 ## [0.63.0] - 2026-12-01

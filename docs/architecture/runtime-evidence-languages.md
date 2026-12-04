@@ -141,7 +141,8 @@ ones; a new reason also needs the list in
 | `outside_root` | `_resolve` | not under the checkout root: runtime, dependency, another checkout |
 | `unsupported_language` | `_resolve` | the tag is not in the language check |
 | `bad_line` | `_resolve` | no 1-based line |
-| `dirty` | `_resolve` | the file differs from the indexed commit |
+| `dirty` | `_resolve`, `_unchanged_hit` | the file differs from the indexed commit and has no on-disk parse, the frame is JavaScript, or it is the file's module body |
+| `edited` | `_unchanged_hit` | in a file parsed on disk (`WorkingTreeFile`), the function's source differs from HEAD's, is declared twice, or the index lacks it |
 | `generated`, `vendored` | `_resolve`, `_jvm` | the file's code origin; a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
 | `not_indexed` | `_resolve` | under the root, but the index has no such file |
 | `no_span` | your join | no indexed function holds the line |
@@ -149,6 +150,7 @@ ones; a new reason also needs the list in
 | `no_second_signal` | your join | the frame lacks the field the join checks |
 | `no_source` | `_javascript`, `_pascal` | the source could not be read |
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
+| `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
 
 ### Generated and vendored code
 
