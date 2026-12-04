@@ -51,6 +51,7 @@ def test_speed_questions_route(question):
         "Where is the user profile page rendered?",
         "How does the optimizer pass fold constants?",
         "Where is the hot_path_sync_io finding produced, and how do hot-path proxies rank?",
+        "How does faster-whisper get loaded, and where is slow-start configured?",
         "",
     ],
 )
@@ -128,3 +129,24 @@ async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):
 
     elsewhere = await _ask(SPEED, scope="src/auth/missing_dir")
     assert "measured" not in elsewhere
+
+    # "." is unscoped, as get_answer reads it.
+    whole = await _ask(SPEED, scope=".")
+    assert [r["symbol_id"] for r in whole["measured"]["rows"]] == [SHARED, LOGIN]
+
+
+@pytest.mark.asyncio
+async def test_an_origin_reply_keeps_its_own_answer():
+    from repowise.server.mcp_server.tool_answer.measured import attach_measured
+
+    payload = {"answer": "abc123 added it.", "grounding": "git_history"}
+    await attach_measured(payload, None, "Which commit made login slower?", None)
+    assert payload == {"answer": "abc123 added it.", "grounding": "git_history"}
+
+
+def test_a_speed_answer_leads_only_with_rows_it_can_show():
+    from repowise.core.evidence.payloads import view_leads
+
+    assert not view_leads(None)
+    assert not view_leads({"measured_in_tests": {"rows": [{}]}, "benchmarks": {"rows": [{}]}})
+    assert view_leads({"routes": {"rows": [{}]}})

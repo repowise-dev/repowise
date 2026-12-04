@@ -205,6 +205,14 @@ async def test_a_ranked_run_earns_the_speed_line(session, repo, tmp_path, monkey
     assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
 
 
+async def test_unit_test_runs_alone_earn_no_speed_line(session, repo, tmp_path, monkeypatch):
+    async def in_tests(_session, _repo_id, *, limit):
+        return {"measured_in_tests": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", in_tests)
+    assert not (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+
 async def test_fetch_reads_the_mcp_tool_setting(session, repo, tmp_path):
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / "config.yaml").write_text(
@@ -367,7 +375,9 @@ async def test_fetch_hotspots_admits_bug_magnets_that_are_not_churn_hotspots(
     assert paths == ["src/broken.py", "src/busy.py"]  # fix evidence leads
     assert data.hotspots[0].fix_count == 4
     assert data.hotspots[0].bug_magnet is True
-    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime("%Y-%m-%d")
+    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime(
+        "%Y-%m-%d"
+    )
 
 
 async def test_fetch_hotspots_falls_back_to_churn_order_without_fix_data(session, repo, tmp_path):
@@ -412,9 +422,7 @@ def pin_everything(monkeypatch):
     monkeypatch.setattr(fetcher_mod, "_pinned", lambda records, _ids: records)
 
 
-async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(
-    session, repo, tmp_path
-):
+async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(session, repo, tmp_path):
     """The block is a pointer plus pinned decisions, and nothing is pinned today."""
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await session.commit()
@@ -701,7 +709,12 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
                 "function_name": "f",
                 "line_start": 1,
                 "line_end": 130,
-                "details": {"ccn": 30, "nloc": 120, "max_nesting": 4, "deepest_block": {"start": 40, "end": 52}},
+                "details": {
+                    "ccn": 30,
+                    "nloc": 120,
+                    "max_nesting": 4,
+                    "deepest_block": {"start": 40, "end": 52},
+                },
                 "health_impact": 2.0,
                 "reason": "complex method",
             }
@@ -787,8 +800,13 @@ async def test_structure_only_module_purpose_has_no_metadata_and_no_newline(
         "billing covers 6 python files, exposing 5 public symbols.\n"
     )
     await _add_page(
-        session, repo.id, "module_page:billing", "module_page", "billing",
-        content, provider_name="template",
+        session,
+        repo.id,
+        "module_page:billing",
+        "module_page",
+        "billing",
+        content,
+        provider_name="template",
     )
     await session.commit()
 

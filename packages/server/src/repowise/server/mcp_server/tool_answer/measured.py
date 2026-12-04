@@ -20,6 +20,8 @@ from collections.abc import Iterator
 from itertools import islice
 from typing import Any
 
+from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
+
 _log = logging.getLogger(__name__)
 
 #: Rows an answer leads with. ``get_health`` pages the rest.
@@ -28,9 +30,11 @@ MEASURED_ANSWER_ROWS = 3
 #: Rows per run read for a scoped question, before the scope cut: the reader's ceiling.
 _SCOPED_READ = 10
 
-#: Groups of ``measured_costs`` that name functions, in the order they lead.
+#: ``grounding`` of replies that answer a different kind of question.
+_OWN_ANSWER = frozenset({"git_history", "data_shape"})
+
 #: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``.
-_GROUPS = ("measured", "routes", "statements")
+_GROUPS = LEAD_ROW_GROUPS
 
 #: Clear speed intent only. Words that also name code or unrelated settings
 #: stay out: ``hotspot`` (churn), ``profile`` (user profiles), ``fast``
@@ -38,11 +42,12 @@ _GROUPS = ("measured", "routes", "statements")
 #: ``optimizer`` (compiler passes). ``\b`` keeps identifiers such as
 #: ``slow_query_log`` out, since ``_`` is a word character. A hyphenated
 #: ``hot-path`` or ``measured-hot function`` names a concept, not where this
-#: code spends its time, so ``hot`` counts only as a separate word.
+#: code spends its time, so ``hot`` counts only as a separate word; a
+#: hyphenated name (``faster-whisper``, ``slow-start``) is not a speed word.
 _SPEED_INTENT = re.compile(
     r"""\b(?:
-        slow(?:er|est|ness|ly|s|ing|down|downs)?
-      | faster | fastest | quicker
+        (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-)
+      | (?<![-\w])(?:faster|fastest|quicker)(?!-)
       | speed(?:s|ing)?[\s-]+(?:\w+\s+){0,2}?up | speed-?ups?
       | (?<![-\w])hot\s+(?:path|loop|function|code)s? | hottest
       | bottlenecks?
@@ -73,6 +78,9 @@ async def attach_measured(
     """
     if repo == "all" or payload.get("error") or not wants_measured(question):
         return
+    # An origin or data-shape reply answers what was asked from git or source.
+    if payload.get("grounding") in _OWN_ANSWER:
+        return
     try:
         view, prefixes = await _measured_view(repo, scope)
     except Exception:
@@ -90,7 +98,10 @@ def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     rebuilt: dict[str, Any] = {}
     for key, value in payload.items():
         if key == "answer":
-            rebuilt[key] = f"{lead} {value}" if isinstance(value, str) and value else lead
+            if isinstance(value, str):
+                rebuilt[key] = f"{lead} {value}" if value else lead
+            else:
+                rebuilt[key] = value
             rebuilt["measured"] = block
         else:
             rebuilt[key] = value
@@ -119,11 +130,12 @@ async def _measured_view(
         view = await measured_costs(session, repo_id, limit=limit)
         if view is None or not scope:
             return view, ()
-        canonical = (await resolve_scope(session, repo_id, scope, _repo_root(ctx))).scope
-    # A scope the index does not hold leads with nothing, as it searches nothing.
-    if not canonical:
-        return None, ()
-    return view, tuple(canonical.split(SCOPE_SEPARATOR))
+        scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
+    if scoped.scope:
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR))
+    # "." or "," is unscoped, as get_answer reads it; a scope the index does
+    # not hold leads with nothing, as it searches nothing.
+    return (None if scoped.missing else view), ()
 
 
 def measured_block(

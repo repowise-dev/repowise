@@ -169,13 +169,17 @@ class EditorFileDataFetcher:
         Only the pointer to the rows is written, never the rows: they change
         with every run, and the file is read on every turn.
         """
+        from repowise.core.evidence.payloads import view_leads
+
         if not self._sections & {"how_to_work", "how_to_work_full"}:
             return False  # no moment line renders it
         try:
             async with self._session.begin_nested():
-                return await crud.measured_costs(self._session, self._repo_id, limit=1) is not None
+                view = await crud.measured_costs(self._session, self._repo_id, limit=1)
         except Exception:  # an index from before the evidence tables
             return False
+        # The rows get_answer leads with, not benchmarks or unit-test runs alone.
+        return view_leads(view)
 
     def _get_index_scope(self) -> dict:
         return load_index_scope(self._repo_path) or resolve_index_scope({})
