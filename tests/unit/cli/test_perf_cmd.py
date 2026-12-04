@@ -147,16 +147,10 @@ def test_base_dir_runs_mirrored_rounds_with_an_aa_control(
     assert doc["control"]["commit"] is None
     assert doc["ratio"]["q1"] == pytest.approx(0.96)
     sides = ["base" if cwd == base_dir else "head" for _cmd, cwd in calls]
-    # Warmups, then rounds in mirrored pairs of orders: (base, control, head),
-    # (head, control, base), (base, head, control), (control, head, base); the
-    # control runs in the base checkout for two rounds, then in the head's.
-    assert sides == [
-        "base", "head",
-        "base", "base", "head",
-        "head", "base", "base",
-        "base", "head", "head",
-        "head", "head", "base",
-    ]  # fmt: skip
+    # One warmup per side, then 4 rounds of 3 runs; the control alternates
+    # checkouts, so both run equally often.
+    assert sides[:2] == ["base", "head"] and len(sides) == 14
+    assert sides.count("base") == sides.count("head") == 7
 
 
 def test_paired_text_names_the_control_and_the_aa_band(

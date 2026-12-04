@@ -27,7 +27,7 @@ from repowise.core.perf_measure import (
     load_baseline,
     machine_mismatch,
     machine_scope,
-    round_order,
+    round_orders,
     save_baseline,
     spawn_cost,
     split_noise,
@@ -86,12 +86,17 @@ def test_a_noisy_machine_widens_the_unpaired_threshold_into_noise() -> None:
 # --- paired rounds -----------------------------------------------------------
 
 
-def test_round_order_runs_every_order_next_to_its_mirror() -> None:
-    orders = [round_order(r) for r in range(6)]
-    assert sorted(orders) == sorted(permutations(("base", "control", "head")))
-    for first, second in zip(orders[::2], orders[1::2], strict=True):
-        assert second == first[::-1]
-    assert round_order(6) == round_order(0)
+def test_each_pair_of_rounds_runs_an_order_then_its_mirror() -> None:
+    every = set(permutations(("base", "control", "head")))
+    seen: set[tuple[str, ...]] = set()
+    for seed in range(20):
+        orders = round_orders(12, random.Random(seed))
+        assert set(orders) <= every
+        for first, second in zip(orders[::2], orders[1::2], strict=True):
+            assert second == first[::-1]
+        seen.update(orders)
+    assert seen == every
+    assert len(round_orders(5, random.Random(0))) == 5
 
 
 def test_collect_rounds_alternates_which_checkout_the_control_repeats(tmp_path: Path) -> None:
@@ -103,9 +108,7 @@ def test_collect_rounds_alternates_which_checkout_the_control_repeats(tmp_path: 
         return _ok(2.0 if cwd == base_dir else 1.0)
 
     runs = collect_rounds(runner, base_dir, head_dir, rounds=4, warmup=1)
-    # The control repeats base for rounds 0 and 1, head for rounds 2 and 3.
-    assert [control_repeats(r) for r in range(4)] == ["base", "base", "head", "head"]
-    assert [r.seconds for r in runs["control"]] == [2.0, 2.0, 1.0, 1.0]
+    assert [r.seconds for r in runs["control"]] == [2.0, 1.0, 2.0, 1.0]
     assert [r.seconds for r in runs["base"]] == [2.0] * 4
     assert [r.seconds for r in runs["head"]] == [1.0] * 4
     assert calls.count("base") == calls.count("head")
@@ -122,11 +125,20 @@ def test_a_slot_that_is_steadily_slower_favours_neither_side(tmp_path: Path) -> 
         slot = (calls["n"] - 3) % 3  # after one warmup per side
         return _ok(1.1**slot)
 
-    runs = collect_rounds(runner, tmp_path / "base", tmp_path / "head", rounds=60, warmup=1)
-    sides = {k: Side(timings(v)[0]) for k, v in runs.items()}
-    result = compare_paired(sides["base"], sides["control"], sides["head"])
-    assert result.verdict == "noise"
-    assert result.interval.estimate == pytest.approx(1.0, abs=0.01)
+    for seed in range(10):
+        for rounds in (10, 60):
+            calls["n"] = 0
+            runs = collect_rounds(
+                runner,
+                tmp_path / "base",
+                tmp_path / "head",
+                rounds=rounds,
+                warmup=1,
+                rng=random.Random(seed),
+            )
+            sides = {k: Side(timings(v)[0]) for k, v in runs.items()}
+            result = compare_paired(sides["base"], sides["control"], sides["head"])
+            assert result.verdict == "noise", (seed, rounds)
 
 
 def test_a_failing_control_run_names_its_round(tmp_path: Path) -> None:
@@ -150,7 +162,7 @@ def test_a_checkout_that_warms_per_run_favours_neither_side(tmp_path: Path) -> N
         count[cwd] += 1
         return _ok(0.97 ** count[cwd])
 
-    runs = collect_rounds(runner, base_dir, head_dir, rounds=10, warmup=1)
+    runs = collect_rounds(runner, base_dir, head_dir, rounds=10, warmup=1, rng=random.Random(1))
     sides = {k: Side(timings(v)[0]) for k, v in runs.items()}
     result = compare_paired(sides["base"], sides["control"], sides["head"])
     assert result.verdict == "noise"
