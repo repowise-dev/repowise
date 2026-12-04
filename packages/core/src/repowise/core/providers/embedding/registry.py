@@ -110,9 +110,8 @@ _MISSING_PACKAGE = {
     "ollama": "httpx",
     "openrouter": "openai",  # openrouter uses the openai package
     "edenai": "openai",  # edenai uses the openai package
-    # The extra stops at Python 3.12: graph-extra pins numpy below 2, which
-    # fastembed cannot use on 3.13+, and one lock holds both extras. There
-    # fastembed installs on its own.
+    # The extra stops at Python 3.12 (see local-embed in pyproject.toml).
+    # There fastembed installs on its own.
     "fastembed": "repowise[local-embed]" if sys.version_info < (3, 13) else "fastembed",
 }
 
