@@ -357,10 +357,8 @@ def _resolve(
     indexed = paths.indexed(rel)
     if indexed is not None:
         rel = indexed
-    on_disk = (
-        working_tree.get(rel) if paths.is_dirty(rel) and frame.language != "javascript" else None
-    )
-    if on_disk is None and paths.is_dirty(rel):
+    on_disk = _on_disk(frame, rel, paths, working_tree)
+    if on_disk == "dirty":
         return "dirty"
     origin = (origins or {}).get(rel) or path_origin(rel)
     if origin == "generated":
@@ -394,6 +392,18 @@ def _resolve(
     if not isinstance(outcome, tuple):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _on_disk(
+    frame: ProfileFrame, rel: str, paths: _PathMap, working_tree: Mapping[str, WorkingTreeFile]
+) -> WorkingTreeFile | Literal["dirty"] | None:
+    """The on-disk parse a frame in a changed file resolves against, ``"dirty"``
+    when it has none, None for a clean file. JavaScript joins by position
+    alone, so its frames in a changed file never use one."""
+    if not paths.is_dirty(rel):
+        return None
+    on_disk = working_tree.get(rel) if frame.language != "javascript" else None
+    return "dirty" if on_disk is None else on_disk
 
 
 def _unchanged_hit(rel: str, hit: _Hit, on_disk: WorkingTreeFile) -> tuple[str, _Hit] | SkipReason:

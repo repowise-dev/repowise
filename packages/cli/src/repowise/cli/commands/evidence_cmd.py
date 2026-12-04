@@ -312,12 +312,7 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
-    if any(payload["skipped"].get(r) for r in _UNCOMMITTED_REASONS):
-        notices.print(
-            "[yellow]Some frames ran in uncommitted edits and were left out. To measure those "
-            "functions, commit, run `repowise update`, then add this profile again with "
-            "--commit at the new HEAD.[/yellow]"
-        )
+    _report_uncommitted(notices, payload["skipped"])
     if payload["stored"]:
         _report_stored(
             notices,
@@ -480,6 +475,16 @@ def _report_stored(
 
 #: Skip reasons that mean the profiled code had uncommitted edits.
 _UNCOMMITTED_REASONS = ("edited", "dirty", "dirty_file")
+
+
+def _report_uncommitted(notices: Any, skipped: dict[str, int]) -> None:
+    """What to do when frames ran in uncommitted edits, stored or not."""
+    if any(skipped.get(r) for r in _UNCOMMITTED_REASONS):
+        notices.print(
+            "[yellow]Some frames ran in uncommitted edits and were left out. To measure those "
+            "functions, commit, run `repowise update`, then add this profile again with "
+            "--commit at the new HEAD.[/yellow]"
+        )
 
 
 def _production_window(summary: dict[str, Any]) -> str:
