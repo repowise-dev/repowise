@@ -1280,8 +1280,9 @@ async def measured_costs(
       Only a statement the join put on exactly one function counts toward
       it; each run counts the rest by label in ``unattributed``. A run whose
       statements joined no function is listed with no rows (not with
-      *symbol_ids*), so its ``unattributed`` still shows. No rule reads a
-      statement's cost into a next step yet, so these rows never lead or mint a hotspot; their
+      *symbol_ids*), so its ``unattributed`` still shows. A row whose costliest
+      statement a loop sends once per item carries that next step
+      (``evidence.statement_step``); these rows never lead or mint a hotspot; their
       ``verify`` is the next production window, never a benchmark (a local
       benchmark does not measure a production statement).
     - ``routes``: the same for each production route workload's newest run
@@ -1319,20 +1320,27 @@ async def measured_costs(
         ranked_by_workload,
         route_costs,
         statement_costs,
+        statement_steps,
         step_findings,
     )
 
     ranked = await ranked_by_workload(session, repository_id)
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
+    # A verdict reads its whole run (a caller or helper may sit past the cut).
+    whole = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    changed = await _changed_since(session, repository_id, whole)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
     # where its time went (``unattributed``) shows; a hotspot's rows do not.
-    statements = _window_runs(
-        await statement_costs(session, repository_id), run_id, symbol_ids, keep_unjoined=True
-    )
-    routes = _window_runs(await route_costs(session, repository_id), run_id, symbol_ids)
+    all_statements = await statement_costs(session, repository_id)
+    all_routes = await route_costs(session, repository_id)
+    # Whether production windows name the calls, read before any filter so a
+    # run's note does not move with one.
+    windows = bool(all_statements or all_routes)
+    statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
+    routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
     groups: dict[str, list[tuple[Any, list[Any]]]] = {"measured": [], "measured_in_tests": []}
     for run, rows in ranked:
@@ -1357,6 +1365,9 @@ async def measured_costs(
     covered = await _static_causes_on(session, repository_id, set(ids), spans)
     context = await _function_context(session, repository_id, ids, spans)
     pairs = {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows}
+    # Every ranked row of a leading run, so a verdict never moves with the limit.
+    # Bounded: a run ranks at most ``evidence.rank_top_n`` functions (10 by default).
+    pairs |= {(r.run_id, r.symbol_id) for _, rows in whole for r in rows}
     costs = await _run_costs(session, repository_id, pairs)
     # The static findings a next step reads, for the rows whose run measured inside them.
     findings = await step_findings(
@@ -1364,6 +1375,12 @@ async def measured_costs(
         repository_id,
         [_Costed(sid, drivers, inside) for (_, sid), (inside, drivers) in costs.items() if inside],
     )
+    by_run = {run.id: run for run, _ in ranked}
+    found = {
+        pair: _explain(pair[1], by_run[pair[0]], costs.get(pair, (None, None)), findings)
+        for pair in pairs
+    }
+    verdicts = _run_verdicts(whole, found, costs)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1373,7 +1390,15 @@ async def measured_costs(
         if runs:
             view[key] = {
                 "runs": [
-                    _measured_run(run, rows, at, newer.get(run.id)) for run, rows in groups[key]
+                    _measured_run(
+                        run,
+                        rows,
+                        at,
+                        newer.get(run.id),
+                        changed.get(run.id),
+                        windows=_names_calls(run, windows) if key == "measured" else None,
+                    )
+                    for run, rows in groups[key]
                 ],
                 "rows": [
                     _measured_row(
@@ -1383,7 +1408,8 @@ async def measured_costs(
                         context,
                         covered,
                         costs.get((r.run_id, r.symbol_id), (None, None)),
-                        findings,
+                        found[(r.run_id, r.symbol_id)],
+                        verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
                     )
                     for run, rows in runs
@@ -1393,11 +1419,23 @@ async def measured_costs(
             }
     if statements:
         by_run = {found.run.id: found.run for found in statements}
+        steps = await statement_steps(
+            session,
+            repository_id,
+            statement_rows,
+            {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+        )
         view["statements"] = {
             "runs": [_statement_run(found, at) for found in statements],
             "rows": [
                 _window_row(
-                    r, by_run[r.run_id], spans, context, covered, statements=statement_facts(r)
+                    r,
+                    by_run[r.run_id],
+                    spans,
+                    context,
+                    covered,
+                    statements=statement_facts(r),
+                    step=steps.get((r.run_id, r.symbol_id)),
                 )
                 for r in statement_rows
             ],
@@ -1853,16 +1891,27 @@ async def _run_costs(
 
 
 def _measured_run(
-    run: Any, rows: list[Any], at: datetime, newer: dict[str, Any] | None
+    run: Any,
+    rows: list[Any],
+    at: datetime,
+    newer: dict[str, Any] | None,
+    changed: list[dict[str, Any]] | None = None,
+    *,
+    windows: bool | None = None,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
     *rows* are all the run's ranked functions, not the ones a limit kept;
     *newer* is the workload's newer run this one is listed in place of. A
     production run also names its ``window`` (``evidence.status.production_window``).
+    A run that may lead (*windows* not ``None``: whether production statement
+    or route rows are listed) under ``evidence.status.REPO_BOUND`` repo code
+    itself says why in ``note``; *changed* (:func:`_changed_since`) names the
+    functions it measured whose code changed since, as ``changed_since``. Both
+    keys only when they hold something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, time_split, unattributed_share
+    from ....evidence.status import production_window, run_note, time_split, unattributed_share
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1886,7 +1935,63 @@ def _measured_run(
     window = production_window(run)
     if window is not None:
         out["window"] = window
+    note = run_note(out, window_evidence=windows) if windows is not None else None
+    if note:
+        out["note"] = note
+    if changed:
+        out["changed_since"] = changed
     return out
+
+
+def _names_calls(run: Any, windows: bool) -> bool:
+    """Whether production statement or route windows name the calls a production
+    run waits on; another class's run is not the production traffic they saw."""
+    return windows and run.workload_class == "production"
+
+
+#: Functions ``changed_since`` names per run, costliest first.
+_CHANGED_CAP = 3
+
+
+async def _changed_since(
+    session: AsyncSession, repository_id: str, ranked: list[tuple[Any, list[Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """``{run id: [{symbol_id, share}]}``: functions each run measured at a cost
+    its ranked rows reach (its smallest ranked self share or more) whose body
+    changed since, so the run no longer ranks them (``evidence.hotness``
+    freshness ``stale``). Costliest first, :data:`_CHANGED_CAP` per run.
+    Ceilings: read from ``symbol_hotness``, one row per function from its
+    basis run, so a function another run measured fresh is not named here; and
+    a run none of whose functions still rank is not listed at all (the block's
+    ``stale`` status or ``newer_run`` says so instead). ``stale`` also covers a
+    function moved or deleted with no lineage, so surfaces say "changed"."""
+    from ...models import SymbolHotness
+
+    floor = {
+        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        for run, rows in ranked
+    }
+    if not floor:
+        return {}
+    found = (
+        await session.execute(
+            select(SymbolHotness.run_id, SymbolHotness.symbol_id, SymbolHotness.self_share)
+            .where(
+                SymbolHotness.repository_id == repository_id,
+                SymbolHotness.run_id.in_(sorted(floor)),
+                SymbolHotness.freshness == "stale",
+                SymbolHotness.self_share.is_not(None),
+            )
+            .order_by(SymbolHotness.self_share.desc(), SymbolHotness.symbol_id)
+        )
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for run_id, symbol_id, share in found:
+        least = floor.get(run_id)
+        kept = out.setdefault(run_id, [])
+        if least is not None and share >= least and len(kept) < _CHANGED_CAP:
+            kept.append({"symbol_id": symbol_id, "share": round(share, 4)})
+    return {k: v for k, v in out.items() if v}
 
 
 def _measured_row(
@@ -1896,27 +2001,23 @@ def _measured_row(
     context: _FunctionContext,
     covered: dict[str, set[str]],
     costs: tuple[str | None, str | None],
-    findings: list[dict[str, Any]],
+    found: Any,
+    verdict: Any,
     comparisons: list[Any],
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
-    are what its run measured inside the function and calling it."""
-    from ....evidence.action_row import action_row, row_step
-    from ....evidence.payloads import json_list
+    are what its run measured inside the function and calling it, *found*
+    its next step or why it has none (:func:`_explain`) and *verdict* its
+    run's verdict on it (:func:`_run_verdicts`)."""
+    from ....evidence.action_row import action_row
+    from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
 
     symbol_id = row.symbol_id
     held = spans.get(file_of_symbol(symbol_id), ())
     span = next((s for s in held if s.symbol_id == symbol_id), None)
-    inside_json, drivers_json = costs
-    step = row_step(
-        symbol_id,
-        json_list(inside_json),
-        json_list(drivers_json),
-        run.workload_name,
-        run.workload_class,
-        findings,
-    )
+    _, drivers_json = costs
+    step = found if isinstance(found, NextStep) else None
     return action_row(
         row,
         lines=(span.start_line, span.end_line) if span is not None else None,
@@ -1931,7 +2032,52 @@ def _measured_row(
         benchmark=context.benchmark.get(symbol_id),
         compare=comparisons,
         static_causes=covered.get(symbol_id, ()),
+        verdict=verdict,
     ).as_dict()
+
+
+def _explain(
+    symbol_id: str, run: Any, costs: tuple[str | None, str | None], findings: list[dict[str, Any]]
+) -> Any:
+    """A ranked row's next step, or why it has none (``evidence.action_row.row_explain``)."""
+    from ....evidence.action_row import row_explain
+    from ....evidence.payloads import json_list
+
+    inside_json, drivers_json = costs
+    return row_explain(
+        symbol_id,
+        json_list(inside_json),
+        json_list(drivers_json),
+        run.workload_name,
+        run.workload_class,
+        findings,
+    )
+
+
+def _run_verdicts(
+    whole: list[tuple[Any, list[Any]]],
+    found: dict[tuple[str, str], Any],
+    costs: dict[tuple[str, str], tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """``{(run id, symbol id): Verdict}`` over each leading run's whole ranked
+    list (``evidence.verdict.run_verdicts``), so a row's verdict does not move
+    with the limit that shows it."""
+    from ....evidence.payloads import json_list
+    from ....evidence.verdict import RunRow, run_verdicts
+
+    out: dict[tuple[str, str], Any] = {}
+    for run, rows in whole:
+        facts = [
+            RunRow(
+                r.symbol_id,
+                found[(run.id, r.symbol_id)],
+                json_list(costs.get((run.id, r.symbol_id), (None, None))[1]) or (),
+            )
+            for r in rows
+        ]
+        for symbol_id, verdict in run_verdicts(facts, run.workload_class).items():
+            out[(run.id, symbol_id)] = verdict
+    return out
 
 
 def _statement_run(found: Any, at: datetime) -> dict[str, Any]:
@@ -2005,11 +2151,13 @@ def _window_row(
     *,
     statements: dict[str, Any] | None = None,
     routes: dict[str, Any] | None = None,
+    step: Any = None,
 ) -> dict[str, Any]:
     """One function's production statements (``evidence.measured_fold.StatementCost``,
     with *statements*) or requests (``RouteCost``, with *routes*) as
-    ``evidence.action_row`` builds it: no next step (no rule reads a
-    window's cost yet), the next window as its verify, never a benchmark,
+    ``evidence.action_row`` builds it: *step* is a statement row's next step
+    (``evidence.statement_step``: a per-item statement a loop sends), a route
+    row has none; the next window as its verify, never a benchmark,
     and no ``slower`` (comparisons measure profiles, not windows).
 
     Ceiling: the function is the one the join named when the run was stored;
@@ -2034,6 +2182,7 @@ def _window_row(
         static_causes=covered.get(symbol_id, ()),
         statements=statements,
         routes=routes,
+        next_step=step,
     ).as_dict()
 
 

@@ -8,6 +8,7 @@ from repowise.core.evidence.statement_join import (
     Columns,
     StatementShape,
     StatementSite,
+    batched_statement,
     match_statement,
     statement_shape,
 )
@@ -259,3 +260,36 @@ def test_columns_round_trip_through_json() -> None:
     columns = Columns(frozenset({"a"}), frozenset({"b"}), closed=False)
     assert Columns.from_json(columns.as_json()) == columns
     assert Columns.from_json(None) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "batched"),
+    [
+        # PostgREST: one object per call, or a row list.
+        ('WITH pgrst_source AS (INSERT INTO "public"."t"("a") SELECT "pgrst_body"."a" FROM '
+         "(SELECT $1 AS json_data) pgrst_payload, LATERAL (SELECT \"a\" FROM "
+         'json_to_record(pgrst_payload.json_data) AS _("a" text)) pgrst_body', False),
+        ('WITH pgrst_source AS (INSERT INTO "public"."t"("a") SELECT "pgrst_body"."a" FROM '
+         "(SELECT $1 AS json_data) pgrst_payload, LATERAL (SELECT \"a\" FROM "
+         'json_to_recordset(pgrst_payload.json_data) AS _("a" text)) pgrst_body', True),
+        ('SELECT "a" FROM "public"."t" WHERE "public"."t"."id" = ANY ($1)', True),
+        ("UPDATE t SET a = $1 WHERE id IN ($2, $3)", True),
+        ("INSERT INTO t (a, b) VALUES ($1, $2), ($3, $4)", True),
+        ("INSERT INTO t (a, b) VALUES ($1, $2)", False),
+        ("INSERT INTO t (a, b) VALUES ($1, now()), ($2, now())", True),
+        ("INSERT INTO t (a) SELECT * FROM unnest($1::text[])", True),
+        ("INSERT INTO t (a) SELECT x->>? FROM jsonb_array_elements($1) x", True),
+        ("INSERT INTO t (a) SELECT a FROM jsonb_to_recordset($1) AS _(a text)", True),
+        ("INSERT INTO t (a, b) VALUES ($1, now())", False),
+        # A keyset page or an inequality reads many rows per call.
+        ("SELECT id FROM orders WHERE id > $1 ORDER BY id LIMIT $2", True),
+        ('SELECT "a" FROM "t" WHERE "t"."repo_id" = $1 AND "t"."n" <> $2', True),
+        # A JSON path operator is no comparison.
+        ('SELECT "t"."p"->$1 AS "x" FROM "t" WHERE "t"."id" = $2', False),
+        ("SELECT a FROM t WHERE id = $1", False),
+        (None, None),
+        ("", None),
+    ],
+)  # fmt: skip
+def test_a_statement_that_can_carry_many_items_reads_as_batched(text, batched) -> None:
+    assert batched_statement(text) is batched

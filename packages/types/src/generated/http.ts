@@ -3279,6 +3279,12 @@ export interface MeasuredCallee {
   called?: boolean | null;
 }
 
+/** A function a run measured whose body changed since the run. */
+export interface MeasuredChanged {
+  symbol_id: string;
+  share: number;
+}
+
 export interface MeasuredChangedIn {
   sha: string;
   pr: number | null;
@@ -3404,6 +3410,7 @@ export interface MeasuredRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
 }
 
@@ -3437,6 +3444,15 @@ export interface MeasuredRun {
   ordering_only: boolean;
   newer_run?: NewerRun | null;
   window?: ProductionWindow | null;
+  note?: string | null;
+  changed_since?: MeasuredChanged[] | null;
+}
+
+/** Whether to act on a measured row, and why not when not (``evidence.verdict``). */
+export interface MeasuredVerdict {
+  kind: "act" | "covered" | "waits" | "expected" | "investigate";
+  reason?: string | null;
+  symbol?: string | null;
 }
 
 export interface ModuleEdgeResponse {
@@ -4780,6 +4796,7 @@ export interface RouteRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   routes: RouteFacts;
 }
@@ -5346,8 +5363,9 @@ export interface StatementGroup {
  * ``rank`` is by statement time and ``share`` is of the window's stored
  * statement time; there is no interval, inclusive share or samples, and no
  * freshness: the statement was joined to the function when it was stored.
- * No ``next_step``: no rule reads a statement's cost yet. ``verify`` is the
- * next production window.
+ * ``next_step`` only when its costliest statement is one item per call sent
+ * from inside a database loop (``evidence.statement_step``). ``verify`` is
+ * the next production window.
  */
 export interface StatementRow {
   symbol_id: string;
@@ -5374,6 +5392,7 @@ export interface StatementRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
 }

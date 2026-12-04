@@ -4,7 +4,9 @@
 to, each with its heaviest ``leaf``; ``profile_convert``) and ``drivers`` and
 names what the time is and what to do, from a small per-language lexicon keyed
 on the callee and its leaf. :func:`verify_command` says how to check a change
-for the row's workload. Nothing here reads a store: the host passes the row,
+for the row's workload. :func:`explain` returns the step or, when there is
+none, the :class:`Silence` that says why (the verdict fold in :mod:`.verdict`
+reads it). Nothing here reads a store: the host passes the row,
 the language and the static performance findings it holds
 (:func:`static_finding` turns a stored ``health_findings`` row into one).
 
@@ -112,6 +114,8 @@ PACKAGE_CALLS = "package_calls"
 #: Caller kinds that run only when called; any other caller (a module-level
 #: assignment, a class body, the module itself) runs at import time.
 CALLED_KINDS = frozenset({"function", "method"})
+#: The :func:`next_step` *findings* kind of a :func:`grouped_read_fact`.
+GROUPED_READ = "grouped_read"
 #: Functions a step names before it counts them instead.
 _NAMED_CALLERS = 3
 
@@ -262,12 +266,33 @@ _JVM_REGEX_RUNS = {
     "java.util.regex.Matcher": frozenset(
         {"matches", "find", "lookingAt", "replaceAll", "replaceFirst"}
     ),
+    "java.util.regex.Pattern": frozenset({"split"}),
     "kotlin.text.Regex": frozenset(
-        {"matches", "matchEntire", "containsMatchIn", "find", "replace", "split"}
+        {
+            "matches",
+            "matchEntire",
+            "matchAt",
+            "matchesAt",
+            "containsMatchIn",
+            "find",
+            "replace",
+            "replaceFirst",
+            "split",
+        }
     ),
 }
-_GO_REGEX_RUNS = re.compile(r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split)")
-_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "sub", "subn"})
+# Building a JVM matcher: set-up the engine runs before any match, on every
+# ``pattern.matcher(input)``. ``reset`` and ``region`` on a kept matcher are no
+# build (the code already reuses it), so they stay outside the lexicon.
+_JVM_MATCHER_SETUP = {
+    "java.util.regex.Pattern": frozenset({"matcher"}),
+}
+# The exported calls, and the unexported ones they inline into (a profile names
+# ``(*Regexp).doMatch`` when ``MatchString`` was inlined into its caller).
+_GO_REGEX_RUNS = re.compile(
+    r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split|doMatch|replaceAll|allMatches)"
+)
+_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "findall", "sub", "subn", "split"})
 _PY_CPROFILE_PATTERN = re.compile(r"<method '(\w+)' of 're\.Pattern' objects>")
 # Calls that compile their pattern each time they run them.
 _JVM_REGEX_PER_CALL = {
@@ -376,6 +401,27 @@ _PY_GROUPED = frozenset(
 )
 _GO_MAP = re.compile(r"^(?:runtime\.(?:mapassign|makemap|mapiter|mapIter)|internal/runtime/maps\.)")
 _GO_CGO = "runtime.cgocall"
+
+# A Go function's source that builds one grouped or ``IN`` read: a SQL literal
+# holding ``GROUP BY <column>`` or ``<column> IN ?`` / ``IN (`` (SQL keywords as
+# SQL writes them) passed straight to a query or builder call, in a function
+# with exactly one query, so the grouping is that query's. Comments and rune
+# literals are read as such; a ``.Group(`` call alone does not count (gin and
+# echo route groups share it), nor does SQL text in a log or error string.
+_GO_TOKEN = re.compile(
+    r'"(?:[^"\\\n]|\\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\\n]|\\.)*\'', re.DOTALL
+)
+_GO_SQL_ARG = re.compile(
+    r"\.\s*(?:Where|Or|Not|Having|Joins|Raw|Query|QueryRow|QueryContext|QueryRowContext)"
+    r'\(\s*(?:\w+\s*,\s*)?("(?:[^"\\\n]|\\.)*"|`[^`]*`)'
+)
+_SQL_GROUPED = re.compile(r"(?i:\bgroup\s+by\s+\w)|\w\s+IN\s*(?:\?|\()")
+# One query each: gorm's finishers and ``Raw``, database/sql's ``Query*`` (a
+# ``Scan`` or ``Rows`` reads that query's result, so it is no second query).
+_GO_QUERY_CALL = re.compile(
+    r"\.\s*(?:Find|First|Take|Last|Pluck|Count|Raw|Query|QueryRow|QueryContext"
+    r"|QueryRowContext)\("
+)
 
 # Database calls: reads repeat per item, writes and commits are per request.
 _DB_WRITE_VERBS = frozenset(
@@ -547,16 +593,107 @@ class NextStep:
         return {k: v for k, v in asdict(self).items() if v is not None}
 
 
+#: Programs whose name opens a runnable command line: interpreters, package
+#: runners and build tools, and ``repowise`` itself (the verify runs it anyway).
+_LAUNCHERS = frozenset(
+    [
+        "repowise",
+        "python",
+        "python3",
+        "py",
+        "pypy",
+        "pypy3",
+        "uv",
+        "uvx",
+        "poetry",
+        "pipenv",
+        "pdm",
+        "hatch",
+        "tox",
+        "nox",
+        "pytest",
+        "node",
+        "npx",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "deno",
+        "tsx",
+        "go",
+        "cargo",
+        "java",
+        "mvn",
+        "gradle",
+        "kotlin",
+        "dotnet",
+        "ruby",
+        "bundle",
+        "rake",
+        "php",
+        "make",
+        "sh",
+        "bash",
+    ]
+)
+_PYTHON_VERSIONED = re.compile(r"python3\.\d+")
+#: A program path: explicit (``./``, ``../``, ``/``, ``~/``, a drive) or one
+#: naming a script or executable (``tools/run.py``). ``wiki/compile`` is a name.
+_PROGRAM_PATH = re.compile(
+    r"(?:\.{1,2}[/\\]|[/\\~]|[A-Za-z]:[/\\]).*|.+\.(?:sh|py|js|mjs|cjs|ts|rb|pl|php|exe|bat|cmd|ps1)",
+    re.IGNORECASE,
+)
+#: Launchers whose first argument is a script or an option, never a word:
+#: ``python startup baseline`` is a label, ``python -m pkg`` a command.
+_INTERPRETERS = frozenset(
+    ["python", "python3", "py", "pypy", "pypy3", "node", "ruby", "php", "java", "sh", "bash"]
+)
+#: An option: ``-v``, ``--fast``, ``--out=x`` (never ``-5%`` or ``---``).
+_FLAG = re.compile(r"--?[A-Za-z][\w.=:/-]*")
+
+
+def workload_command(workload_name: str) -> str:
+    """*workload_name* as the command ``perf measure`` runs: the name itself when
+    it reads as a command line (it opens with a program in :data:`_LAUNCHERS`,
+    an interpreter given a script or option, or a path to a program,
+    :data:`_PROGRAM_PATH`, or passes a flag, ``mytool load --fast``), else a
+    placeholder naming it. Program names match as typed: ``Python startup`` is
+    a label.
+
+    ``evidence add --workload`` takes any text ("wiki compile") and the run
+    stores no command, so a name that does not read as a command line is never
+    printed as one. A unit's recipe name (``packages/cli: repowise status``)
+    reads as a name too. Ceiling: a repository's own console script by bare
+    name (``black src``) gets the placeholder. Upgrade path: store the command
+    with the run.
+    """
+    placeholder = f"<command that runs {workload_name}>"
+    first, *rest = workload_name.split() or [""]
+    if first.endswith(":"):
+        return placeholder
+    if _PROGRAM_PATH.fullmatch(first) or any(_FLAG.fullmatch(arg) for arg in rest):
+        return workload_name
+    return workload_name if _launches(re.sub(r"(?i)\.exe$", "", first), rest) else placeholder
+
+
+def _launches(program: str, args: Sequence[str]) -> bool:
+    """Whether *program* with *args* reads as a command line: a launcher, and an
+    interpreter only with a script or option first (:data:`_INTERPRETERS`)."""
+    if program in _INTERPRETERS or _PYTHON_VERSIONED.fullmatch(program):
+        return not args or bool(_FLAG.fullmatch(args[0]) or re.search(r"[./\\]", args[0]))
+    return program in _LAUNCHERS
+
+
 def verify_command(workload_name: str | None, workload_class: str | None) -> str | None:
     """How to check a change against *workload_name*: ``perf measure`` for an
-    entry point (its name is the command), the load run again for a load test,
+    entry point (:func:`workload_command`), the load run again for a load test,
     the next window for production."""
     if not workload_name:
         return None
     if workload_class == "entry_point":
         return (
-            f"repowise perf measure --save before -- {workload_name} before the change, "
-            "then --against before after it"
+            f"repowise perf measure --save before -- {workload_command(workload_name)} "
+            "before the change, then --against before after it"
         )
     if workload_class == "load_test":
         return (
@@ -590,6 +727,24 @@ def static_finding(
         "eager_load": details.get("eager_load"),
         "orm": details.get("orm"),
     }
+
+
+def grouped_read_fact(symbol_id: str, source: str) -> dict[str, Any] | None:
+    """The fact that the Go function *symbol_id*, whose body is *source*, builds a
+    grouped or ``IN`` read (:data:`_SQL_GROUPED`); ``None`` for any other
+    function or language. The host reads the body from the checkout; a run that
+    never sampled the builder (``(*DB).Group`` costs little) still reads as one
+    grouped read."""
+    if not file_of_symbol(symbol_id).endswith(".go"):
+        return None
+    # Comments out, strings kept: the SQL must sit in a call's own argument.
+    keep = _GO_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "\"`'" else " ", source)
+    code = _GO_TOKEN.sub(" ", source)
+    if len(_GO_QUERY_CALL.findall(code)) != 1 or not any(
+        _SQL_GROUPED.search(m.group(1)) for m in _GO_SQL_ARG.finditer(keep)
+    ):
+        return None
+    return {"kind": GROUPED_READ, "symbol": symbol_id}
 
 
 def eager_default_fact(symbol_id: str, eager_defaults_json: str | None) -> dict[str, Any] | None:
@@ -748,6 +903,35 @@ def package_calls(
     }
 
 
+@dataclass(frozen=True)
+class Silence:
+    """Why a leading row has no next step (:func:`explain`).
+
+    *reason* is the silent lexicon family that holds the time (``wait``,
+    ``spine``, ``response_write``, ``db_write`` ...), or why no family does:
+    :data:`NO_INSIDE`, :data:`IMPORT_TIME`, :data:`NO_LEXICON`, :data:`OWN`,
+    :data:`SPREAD`, :data:`WRAPPER`, or :data:`UNNAMED` (a callee no rule
+    reads). *callee* is the heaviest callee behind it, *share* that callee's
+    family's share of the function's time and *kind* the callee's ``inside``
+    kind (``repo``, ``library`` ...).
+    """
+
+    reason: str
+    callee: str = ""
+    share: float | None = None
+    kind: str | None = None
+
+
+#: :class:`Silence` reasons when no lexicon family names the time.
+NO_INSIDE = "no_inside"
+IMPORT_TIME = "import_time"
+NO_LEXICON = "no_lexicon"
+OWN = "own"
+SPREAD = "spread"
+WRAPPER = "wrapper"
+UNNAMED = "unnamed"
+
+
 def next_step(
     row: Mapping[str, Any],
     language: str,
@@ -762,34 +946,68 @@ def next_step(
     function or naming it or its drivers in a loop are read, the rest ignored;
     and :func:`package_calls` facts, which an import row reads.
     """
+    found = explain(row, language, findings)
+    return found if isinstance(found, NextStep) else None
+
+
+def explain(
+    row: Mapping[str, Any],
+    language: str,
+    findings: Iterable[Mapping[str, Any]] = (),
+) -> NextStep | Silence | None:
+    """:func:`next_step`, or the :class:`Silence` that says why there is none.
+
+    ``None`` only when the row's workload does not lead (a unit-test or a
+    benchmark run): those rows speak elsewhere and take no verdict.
+    """
     inside = _items(row.get("inside"))
     symbol = row.get("symbol_id") or ""
-    if row.get("workload_class") not in STEP_CLASSES or not inside:
+    if row.get("workload_class") not in STEP_CLASSES:
         return None
+    if not inside:
+        return Silence(NO_INSIDE)
     if is_import_row(symbol):
-        return _unused_import(row, inside, findings)
+        lead = _lead(inside)
+        silent = Silence(IMPORT_TIME, str(lead.get("name") or ""), lead.get("share"))
+        return _unused_import(row, inside, findings) or silent
     lang = _family(language)
     if lang in _NO_LEXICON:
-        return None
-    findings = list(findings)
+        return Silence(NO_LEXICON)
+    return _read_time(row, symbol, inside, lang, list(findings))
+
+
+def _read_time(
+    row: Mapping[str, Any],
+    symbol: str,
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    findings: Sequence[Mapping[str, Any]],
+) -> NextStep | Silence:
+    """:func:`explain` for a leading function row in a language with a lexicon."""
     eager = _eager_default(row, symbol, inside, lang, findings)
     if eager is not None:
         return eager
     own_static = [f for f in findings if _on(f, symbol)]
     picked = _dominant(inside, lang, own_static, symbol)
-    if picked is None:
-        return None
+    if isinstance(picked, Silence):
+        return picked
     family, share, group = picked
     drivers = _items(row.get("drivers"))
     family, loop = _refine(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
-    if family in _SILENT:
-        return None
-    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     lead = _lead(group)
-    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
-    static = _agreeing(own_static, family)
+    if family in _SILENT:
+        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
+    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
+    ctx = _Ctx(lang, family, group, share, lead, drivers, loop, lazy)
+    return _step(row, ctx, _agreeing(own_static, family))
+
+
+def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -> NextStep:
+    """The step a rule names for *ctx*, with the static cause that agrees with it."""
+    family, share, lead = ctx.family, ctx.share, ctx.lead
+    why, step = _WORDS[family](ctx)
     leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else None
     return NextStep(
         rule=family,
@@ -837,8 +1055,12 @@ def _unused_import(
     findings: Iterable[Mapping[str, Any]],
 ) -> NextStep | None:
     """An import row's step: its heaviest item is a library the run never ran,
-    which the repo calls only from inside functions (module docstring)."""
-    lead = _lead(inside)
+    which the repo calls only from inside functions (module docstring). A repo
+    module the import loads is that module's own row, so it never leads here."""
+    own = [c for c in inside if not _is_module_import(c)]
+    if not own:
+        return None
+    lead = _lead(own)
     share = float(lead.get("share") or 0.0)
     package = str(lead.get("name") or "")
     if share < IMPORT_LEADS or package not in never_called([lead]):
@@ -849,16 +1071,7 @@ def _unused_import(
     )
     if fact is None or fact.get("at_import") or not fact.get("callers"):
         return None
-    callers = [str(c) for c in fact["callers"]]
-    total = int(fact.get("callers_total") or len(callers))
-    files = {file_of_symbol(c) for c in callers}
-    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
-    if total == 1:
-        where = f"{named}, the one function that calls it"
-    elif total <= len(callers):
-        where = f"{named}, the functions that call it"
-    else:
-        where = f"the {total} functions that call it"
+    where = _callers_words(fact)
     return NextStep(
         rule="unused_import",
         why=f"{_pct(share)} of this import loads {package}, and no sample of the run ran {package}",
@@ -871,6 +1084,25 @@ def _unused_import(
         callee=package,
         share=round(share, 4),
     )
+
+
+def _callers_words(fact: Mapping[str, Any]) -> str:
+    """The functions a :func:`package_calls` fact proves call its package, in words."""
+    callers = [str(c) for c in fact["callers"]]
+    total = int(fact.get("callers_total") or len(callers))
+    files = {file_of_symbol(c) for c in callers}
+    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
+    if total == 1:
+        return f"{named}, the one function that calls it"
+    if total <= len(callers):
+        return f"{named}, the functions that call it"
+    return f"the {total} functions that call it"
+
+
+def _is_module_import(item: Mapping[str, Any]) -> bool:
+    """An import row's item naming a repo module it imports (``profile_convert``
+    names those by path, kind ``import``), not the machinery or a library."""
+    return item.get("kind") == "import" and str(item.get("name") or "").endswith(".py")
 
 
 def _eager_facts(findings: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
@@ -984,9 +1216,10 @@ def _dominant(
     lang: str,
     own_static: Sequence[Mapping[str, Any]],
     symbol: str,
-) -> tuple[str, float, list[Mapping[str, Any]]] | None:
+) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
     """The callee family holding :data:`DOMINANT` of the time, its share and callees;
-    ``None`` for own code, an unknown callee, or a thin wrapper named like its callee."""
+    a :class:`Silence` for own code, an unknown callee, no family that large, or a
+    thin wrapper named like its callee."""
     families: dict[str, float] = {}
     members: dict[str, list[Mapping[str, Any]]] = {}
     for callee in inside:
@@ -994,13 +1227,26 @@ def _dominant(
         families[family] = families.get(family, 0.0) + float(callee.get("share") or 0.0)
         members.setdefault(family, []).append(callee)
     family, share = max(families.items(), key=lambda kv: (kv[1], kv[0]))
-    if share < DOMINANT or family == "own" or family.startswith("other:"):
-        return None
-    lead = str(_lead(members[family]).get("name"))
+    top = _lead(members[family])
+    lead = str(top.get("name"))
+    reason = _unnamed_reason(family, share)
+    if reason is not None:
+        return Silence(reason, "" if reason == OWN else lead, round(share, 4), top.get("kind"))
     # A V8 pattern's source is no call name (``RegExp: ^\/api\/end`` under ``end``).
     if not lead.startswith("RegExp: ") and _last(symbol.rsplit("::", 1)[-1]) == _last(lead):
-        return None  # a thin wrapper: the cost belongs to whoever calls it
+        # A thin wrapper: the cost belongs to whoever calls it.
+        return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
+
+
+def _unnamed_reason(family: str, share: float) -> str | None:
+    """Why no rule reads the largest family: :data:`SPREAD`, :data:`OWN` or
+    :data:`UNNAMED`; ``None`` when a rule does."""
+    if share < DOMINANT:
+        return SPREAD
+    if family == "own":
+        return OWN
+    return UNNAMED if family.startswith("other:") else None
 
 
 def _refine(
@@ -1019,7 +1265,9 @@ def _refine(
     itself) is ``db_grouped``; a regex run by a function whose job is matching
     its input (a lexer, a parser, a router) is the work (``regex_work``)."""
     if family == "regex_match":
-        return ("regex_work" if _matching_is_the_job(symbol) else family), None
+        # Building a matcher per call is no matching, even in a lexer.
+        work = _matching_is_the_job(symbol) and not _matcher_built_per_call(group, lang)
+        return ("regex_work" if work else family), None
     if family != "database":
         return family, None
     family = _database_family(group, symbol)
@@ -1170,6 +1418,8 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
             return None
         if owner[1] in _JVM_REGEX_PER_CALL.get(owner[0], ()):
             return "per_call"
+        if owner[1] in _JVM_MATCHER_SETUP.get(owner[0], ()):
+            return "setup"
         return "match" if owner[1] in _JVM_REGEX_RUNS.get(owner[0], ()) else None
     if lang == "python":
         found = _PY_CPROFILE_PATTERN.fullmatch(name)
@@ -1179,6 +1429,22 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
         verb = found.group(1) if found else (_last(name) if short else "")
         return "match" if verb in _PY_PATTERN_VERBS else None
     return None
+
+
+def _matcher_built_per_call(group: Sequence[Mapping[str, Any]], lang: str) -> bool:
+    """Whether ``Pattern.matcher`` holds more than half of a JVM regex family's
+    time: the one regex lever a frame names well enough to state. Replace, search
+    and split frames do not say whether the pattern needs a fixed character, so
+    they keep the matching step."""
+    if lang != "jvm":
+        return False
+    total = sum(float(c.get("share") or 0.0) for c in group)
+    built = sum(
+        float(c.get("share") or 0.0)
+        for c in group
+        if _regex_run(str(c.get("name")), c.get("kind"), lang) == "setup"
+    )
+    return built * 2 > total
 
 
 def _regex_machinery(leaf: str, lang: str) -> bool:
@@ -1343,11 +1609,15 @@ def _one_grouped_read(
 ) -> bool:
     """One database call (the family's only one, whatever its share) whose query
     the run saw built with a GROUP BY or an ``IN`` (:data:`_GO_GROUPED`,
-    :data:`_PY_GROUPED`), and no database loop in the function repeats it: it
-    already loads every item's rows at once."""
-    if len(group) != 1 or not any(_grouping_builder(c, lang) for c in inside):
+    :data:`_PY_GROUPED`) or the function's Go source builds so
+    (:func:`grouped_read_fact`), and no database loop in the function repeats
+    it: it already loads every item's rows at once."""
+    if len(group) != 1:
         return False
-    return not _own_loop(group, symbol, findings)
+    seen = any(_grouping_builder(c, lang) for c in inside) or any(
+        f.get("kind") == GROUPED_READ and f.get("symbol") == symbol for f in findings
+    )
+    return seen and not _own_loop(group, symbol, findings)
 
 
 def _grouping_builder(callee: Mapping[str, Any], lang: str) -> bool:
@@ -1671,6 +1941,16 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
             f"{_regex_label(str(per_call[0].get('name')), ctx.lang)} compiles the pattern each time: "
             f"when the pattern is a constant, compile it once ({build}) and reuse it",
         )
+    if _matcher_built_per_call(ctx.callees, ctx.lang):
+        return (
+            f"{ctx.pct} of it is regular expression work, most of it building a Matcher ({split})",
+            "Pattern.matcher builds a new Matcher on every call: when the calls run patterns "
+            "over one input (a lexer or scanner walking a string), keep one Matcher per pattern "
+            "for that input and reposition it on each call (region(start, end), keeping the "
+            "anchoring and bounds the code relies on now) instead of calling pattern.matcher "
+            "each time; a Matcher is not thread-safe, so keep it with the input, never in a "
+            "shared static",
+        )
     methods = {
         "javascript": "startsWith or includes",
         "jvm": "startsWith or indexOf",
@@ -1748,15 +2028,27 @@ __all__ = [
     "CALLED_KINDS",
     "DOMINANT",
     "EAGER_DEFAULT",
+    "GROUPED_READ",
     "IMPORT_LEADS",
+    "IMPORT_TIME",
+    "NO_INSIDE",
+    "NO_LEXICON",
+    "OWN",
     "PACKAGE_CALLS",
+    "SPREAD",
     "STEP_CLASSES",
+    "UNNAMED",
+    "WRAPPER",
     "NextStep",
+    "Silence",
     "eager_default_fact",
+    "explain",
+    "grouped_read_fact",
     "never_called",
     "next_step",
     "package_calls",
     "reads_at_import",
     "static_finding",
     "verify_command",
+    "workload_command",
 ]

@@ -31,6 +31,7 @@ from repowise.core.persistence.models import (
     GraphNode,
     HealthFinding,
     PerformanceOpportunity,
+    StatementSiteRow,
     TestCoverageSource,
     TestCoverageTest,
 )
@@ -40,13 +41,15 @@ APP = "src/app.py"
 NOW = datetime(2026, 11, 18, tzinfo=UTC)
 
 
-def _run(repo_id: str, run_id: str, *, cls: str = "entry_point", day: int = 15) -> EvidenceRun:
+def _run(
+    repo_id: str, run_id: str, *, cls: str = "entry_point", day: int = 15, repo_self: float = 470.0
+) -> EvidenceRun:
     return EvidenceRun(
         id=run_id, repository_id=repo_id, run_key=run_id, kind="profile",
         format="repowise-evidence-v1", source="cli", workload_name=f"w-{run_id}",
         workload_class=cls, value_kind="wall", unit="samples", commit_sha="c" * 40,
         measured_at=datetime(2026, 11, day, tzinfo=UTC), total_value=1000.0,
-        explained_value=950.0, repo_self_value=470.0, wait_value=300.0, library_value=120.0,
+        explained_value=950.0, repo_self_value=repo_self, wait_value=300.0, library_value=120.0,
         unlisted_symbols=4,
     )
 
@@ -217,7 +220,7 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # No benchmark measures it: the one verify command reruns its workload.
     assert (serve["tests_basis"], serve["verify_basis"]) == ("call_graph", "workload")
     assert serve["verify"] == (
-        "repowise perf measure --save before -- w-r1 before the change, "
+        "repowise perf measure --save before -- <command that runs w-r1> before the change, "
         "then --against before after it"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
@@ -977,6 +980,70 @@ async def test_a_row_carries_the_step_its_run_measured_inside_it(async_session) 
     assert serve["verify_basis"] == load["verify_basis"] == "workload"
 
 
+async def test_each_row_says_whether_to_act_from_its_whole_run(async_session) -> None:
+    """``serve`` acts on its step; ``helper`` writes the response, so it waits;
+    ``load``, whose time is mostly in ``helper``, inherits that wait. A limit
+    that cuts ``helper`` away leaves ``load``'s verdict as it was."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    inside = {
+        "serve": [{"name": "is_file", "kind": "library", "share": 0.6,
+                   "leaf": {"name": "stat", "kind": "native", "share": 0.6}},
+                  {"name": "rglob", "kind": "library", "share": 0.3}],
+        "load": [{"name": "app.helper", "kind": "repo", "share": 0.8}],
+        "helper": [{"name": "sendall", "kind": "library", "share": 0.9}],
+    }
+    drivers = {"helper": [{"symbol": f"{APP}::load", "name": "load", "share": 1.0}]}
+    async_session.add(_run(repo.id, "r1", cls="load_test"))
+    await async_session.flush()
+    async_session.add_all(
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            inside_json=json.dumps(found), drivers_json=json.dumps(drivers.get(name)) if name in drivers else None,
+        )
+        for name, found in inside.items()
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session, repo.id, [_hot("serve"), _hot("load", rank=2), _hot("helper", rank=3)]
+    )
+
+    rows = {
+        r["symbol_id"]: r
+        for r in (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    }
+    cut = (await measured_costs(async_session, repo.id, now=NOW, limit=2))["measured"]["rows"]
+
+    assert rows[f"{APP}::serve"]["verdict"] == {"kind": "act"}
+    assert rows[f"{APP}::helper"]["verdict"]["kind"] == "waits"
+    assert rows[f"{APP}::load"]["verdict"]["symbol"] == f"{APP}::helper"
+    assert rows[f"{APP}::load"]["sources"]["verdict"] == "run_inside"
+    assert [r["verdict"] for r in cut] == [rows[f"{APP}::serve"]["verdict"], rows[f"{APP}::load"]["verdict"]]
+    # Asked for one function, its verdict still reads its whole run.
+    (one,) = (
+        await measured_costs(async_session, repo.id, now=NOW, symbol_ids=[f"{APP}::load"])
+    )["measured"]["rows"]
+    assert one["verdict"] == rows[f"{APP}::load"]["verdict"]
+
+
+async def test_a_unit_test_row_takes_no_verdict(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add(_run(repo.id, "t1", cls="unit_test"))
+    await async_session.flush()
+    async_session.add(
+        EvidenceSymbolCost(
+            run_id="t1", symbol_id=f"{APP}::serve", repository_id=repo.id,
+            inside_json=json.dumps([{"name": "busy", "kind": "own", "share": 0.9}]),
+        )
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("serve", run="t1")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured_in_tests"]["rows"]
+    assert "verdict" not in row and "verdict" not in row["sources"]
+
+
 async def _measured_items(session, cls: str = "entry_point") -> tuple[str, list]:
     """``serve`` and ``load`` measured above the bar by one *cls* run, a step
     firing on ``serve`` only (its run measured stat calls per entry inside it)."""
@@ -1034,7 +1101,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
     assert lead.title == "Speed up serve"
     assert "os.scandir" in lead.action.steps[0].text
     assert lead.gain.text == 'up to 10% of the "w-r1" run'
-    assert lead.verify.command.startswith("repowise perf measure --save before -- w-r1")
+    assert lead.verify.command.startswith("repowise perf measure --save before -- <command that runs w-r1>")
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
     assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
@@ -1149,6 +1216,65 @@ async def test_production_statements_list_as_action_rows_that_never_lead(async_s
     # ``limit=0`` keeps the run and the total with no rows.
     empty = (await measured_costs(async_session, repo.id, now=NOW, limit=0))["statements"]
     assert (empty["rows"], empty["total"], len(empty["runs"])) == ([], 2, 1)
+
+
+async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_session) -> None:
+    """The costliest statement of ``serve`` is one update per item, sent from
+    line 10 inside an open database ``io_in_loop``: its row names the batch.
+    Every other row stays as it was (no step)."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    await _seed_statements(async_session, repo.id)
+    stored = await async_session.get(EvidenceStatementStats, ("s1", "c" * 16))
+    stored.query_text = 'WITH pgrst_source AS (UPDATE "public"."orders" SET "state" = $1'
+    stored.calls, stored.site_line, stored.batched = 400, 10, False
+    await async_session.flush()
+    # No loop finding yet: no step.
+    before = await measured_costs(async_session, repo.id, now=NOW)
+    (per_item,) = [r for r in before["statements"]["rows"] if r["symbol_id"] == f"{APP}::serve"]
+    assert per_item["next_step"] is None
+    loop = _finding(repo.id, 10, None)
+    loop.details_json = json.dumps({"boundary_kind": "db"})
+    async_session.add(loop)
+    await async_session.flush()
+    # The index has no site of serve on line 10 now (the code moved since the
+    # window): the stored line never lands in a loop it did not come from.
+    moved = await measured_costs(async_session, repo.id, now=NOW)
+    assert moved["statements"]["rows"][0]["next_step"] is None
+    # Line 10 now sends another statement: the stored update is not what runs there.
+    site = StatementSiteRow(
+        repository_id=repo.id, ordinal=0, file_path=APP, line=10, channel="postgrest",
+        target="table", name="sessions", verb="delete", via="literal",
+        symbol_id=f"{APP}::serve",
+    )
+    async_session.add(site)
+    await async_session.flush()
+    replaced = await measured_costs(async_session, repo.id, now=NOW)
+    assert replaced["statements"]["rows"][0]["next_step"] is None
+    site.name, site.verb = "orders", "update"
+    await async_session.flush()
+
+    # A loop the finding reads as chunked already is no N+1.
+    loop.details_json = json.dumps({"boundary_kind": "db", "chunked_iteration": True})
+    await async_session.flush()
+    chunked = await measured_costs(async_session, repo.id, now=NOW)
+    assert chunked["statements"]["rows"][0]["next_step"] is None
+    loop.details_json = json.dumps({"boundary_kind": "db"})
+    await async_session.flush()
+
+    after = await measured_costs(async_session, repo.id, now=NOW)
+    serve, load = after["statements"]["rows"]
+    step = serve["next_step"]
+    assert step["rule"] == "statement_per_item" and step["static"] == "io_in_loop"
+    assert step["why"] == (
+        "its update on orders at line 10 runs once per item of a loop: 400 calls in the window, "
+        "1 ms each"
+    )
+    assert serve["sources"]["next_step"] == "static_finding"
+    assert {k: v for k, v in serve.items() if k not in ("next_step", "sources")} == {
+        k: v for k, v in per_item.items() if k not in ("next_step", "sources")
+    }
+    assert load == before["statements"]["rows"][1]
 
 
 async def test_a_profile_comparison_never_marks_a_statement_row_slower(async_session) -> None:
@@ -1276,3 +1402,72 @@ async def test_a_view_without_route_runs_has_no_routes_key(async_session) -> Non
     assert "routes" not in view
     assert "routes" not in measured_payload(view, "measured")
     assert "routes" not in measured_payload(None, "no_runtime_data")
+
+
+async def test_a_run_repo_code_barely_explains_carries_a_note(async_session) -> None:
+    """Only a run that may lead and that repo code barely explains grows ``note``."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add_all(
+        [
+            _run(repo.id, "r1", cls="load_test", repo_self=40.0),
+            _run(repo.id, "r2", cls="unit_test", repo_self=40.0),
+            _run(repo.id, "r3"),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session,
+        repo.id,
+        [_hot("serve"), _hot("load", run="r2"), _hot("helper", run="r3")],
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    runs = {r["run_id"]: r for r in view["measured"]["runs"]}
+    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
+    assert "waits hold 30%" in runs["r1"]["note"]
+    # A run repo code explains, and a unit-test run, carry no key at all.
+    assert "note" not in runs["r3"]
+    assert "note" not in view["measured_in_tests"]["runs"][0]
+
+
+async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
+    async_session,
+) -> None:
+    """A stale function leaves the ranked rows; the run names it instead of
+    dropping it without a word. One cheaper than every ranked row is not named."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add_all([_run(repo.id, "r1"), _run(repo.id, "r3", cls="unit_test")])
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session,
+        repo.id,
+        [
+            _hot("serve", self_share=0.1),
+            _hot("load", rank=2, self_share=0.05),
+            _hot("inner", run="r3", self_share=0.01),
+        ],
+    )
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {**_hot("serve", self_share=0.1)},
+            {**_hot("load", rank=2, self_share=0.05)},
+            {**_hot("helper", rank=None, self_share=0.2, freshness="stale")},
+            {**_hot("thin", rank=None, self_share=0.01, freshness="stale")},
+            {**_hot("gone", run="r3", rank=None, self_share=0.3, freshness="stale")},
+        ],
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    (run,) = view["measured"]["runs"]
+    # A unit-test run never leads, and its run does not grow.
+    assert "changed_since" not in view["measured_in_tests"]["runs"][0]
+    assert run["changed_since"] == [{"symbol_id": f"{APP}::helper", "share": 0.2}]
+    # Asked for one function, the run still names what changed in it.
+    one = await measured_costs(async_session, repo.id, now=NOW, symbol_ids={f"{APP}::serve"})
+    assert one["measured"]["runs"][0]["changed_since"] == run["changed_since"]
+
+    await replace_symbol_hotness(async_session, repo.id, [_hot("serve", self_share=0.1)])
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    assert "changed_since" not in view["measured"]["runs"][0]

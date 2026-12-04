@@ -32,6 +32,7 @@ import {
   rowLocation,
   shareText,
   testsText,
+  verdictText,
   workloadClassLabel,
 } from "./measured-format";
 import { humanizeToken, symbolSubject } from "./presentation";
@@ -93,7 +94,8 @@ export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
 
 /** The lede's sentence for the run: how much of it repo code can move. */
 export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
-  if (run?.repo_self_share == null) return null;
+  if (!run) return null;
+  if (run.repo_self_share == null) return <ChangedSince run={run} />;
   return (
     <p className="mt-2.5">
       Repo code explains{" "}
@@ -104,8 +106,34 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
       in <code className="font-mono text-[0.9em]">{run.workload_name}</code>. The rest is libraries,
       waits and time outside indexed code; a fix in repo code moves that share and the library calls
       it makes.
+      {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
+      <ChangedSince run={run} />
     </p>
   );
+}
+
+/** The functions a run measured whose code changed since: no longer ranked. */
+function ChangedSince({ run }: { run: MeasuredRun }) {
+  if (!run.changed_since?.length) return null;
+  return (
+    <span className="mt-1.5 block">
+      Changed since this run, so not ranked:{" "}
+      {run.changed_since.map((c, i) => (
+        <span key={c.symbol_id}>
+          {i > 0 ? ", " : ""}
+          <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code> (
+          {shareText(c.share)})
+        </span>
+      ))}
+      . Run the workload again to measure them.
+    </span>
+  );
+}
+
+/** A run note as a sentence: capitalized, with a full stop. */
+function sentence(text: string): string {
+  const body = text.charAt(0).toUpperCase() + text.slice(1);
+  return body.endsWith(".") ? body : `${body}.`;
 }
 
 function commitSub(run: MeasuredRun, summary: EvidenceRunSummary | undefined): string | undefined {
@@ -229,6 +257,7 @@ function MeasuredRowItem({
   const name = symbolSubject(row.symbol_id);
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
+  const verdict = verdictText(row);
   return (
     <li className="group/row grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 gap-y-2 px-1 py-3.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_210px_auto] lg:items-start">
       <span className="pt-0.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
@@ -241,6 +270,9 @@ function MeasuredRowItem({
         <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+        {verdict ? (
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+        ) : null}
         <RowMeta row={row} run={run} />
         <p className="mt-1.5">
           {findings.length > 0 ? (
