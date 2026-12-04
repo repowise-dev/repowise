@@ -26,6 +26,7 @@ from repowise.server.schemas import (
     SetActiveProviderRequest,
     SetApiKeyRequest,
 )
+from repowise.server.services import setup_status
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ async def set_active(body: SetActiveProviderRequest, request: Request):
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    setup_status.invalidate(body.repo_id)
     return list_provider_status(repo_id=body.repo_id, repo_path=repo_path)
 
 
@@ -156,6 +158,8 @@ async def add_provider_key(provider_id: str, body: SetApiKeyRequest, request: Re
         set_api_key(provider_id, body.api_key, repo_path=repo_path)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # A key stored on this server serves every repo, so every Setup answer goes.
+    setup_status.invalidate()
 
 
 @router.delete("/{provider_id}/key", status_code=204)
@@ -174,6 +178,7 @@ async def remove_provider_key(
         set_api_key(provider_id, None, repo_path=repo_path)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    setup_status.invalidate()
 
 
 @router.post("/{provider_id}/validate", response_model=ProviderValidationResponse)
