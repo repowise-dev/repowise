@@ -613,3 +613,16 @@ async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
     assert runs["r1"]["changed_since"] == [{"symbol_id": "src/app.py::gone", "share": 0.2}]
     # A run repo code explains, with nothing changed, carries neither key.
     assert "note" not in runs["r2"] and "changed_since" not in runs["r2"]
+
+
+def test_a_run_passes_its_covering_function_through_unchanged() -> None:
+    """The run's ``covering`` reaches the agent as stored; a run without one has no key."""
+    from repowise.server.mcp_server.tool_health.pillars import _MEASURED_RUN_FIELDS, _measured_run
+
+    run = {f: None for f in _MEASURED_RUN_FIELDS} | {
+        "workload_name": "w", "workload_class": "entry_point", "ordering_only": False,
+    }
+    held = [{"symbol_id": "src/app.py::load", "share": 0.5, "through": "src/app.py::inner",
+             "reason": "holds 50% of the run"}]
+    assert _measured_run({**run, "covering": held})["covering"] == held
+    assert "covering" not in _measured_run(run)

@@ -1167,6 +1167,27 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     the workload again to measure them`. A function another run measured fresh
     is ranked there instead and not named here. A production run whose waits
     note fires points at the production statements and routes when they are stored.
+  - **Covering function**: rows rank by self time, so a caller whose time is all
+    in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
+    `share`: its inclusive share, `through`, `reason`), the production function
+    that holds at least 20% of it (under 90%: more is the workload's entry)
+    with at most a quarter of that in its own code, 90% or more of it in one
+    child, and that child a helper other repo functions call too (it drives
+    under 90% of the child's time). It must have a repo caller for at least half
+    its time (a function the runtime, a CLI framework or a console script calls
+    is an entry), a body of at least 60 tokens (not a one-line wrapper), and no
+    ranked row; only the outermost one on a path is named. `repowise health`
+    prints `start at <function>: holds 77% of the run, 0% in its own code and
+    98% through run_async, a helper other callers share: act here before the
+    rows under it, then measure the run again`. A ranked row with no step of its
+    own (`investigate` or `waits`) that it drives at least 90% of, caller by
+    caller, reads `covered` by it. Read from the costs the run already stores, so
+    older runs show it too. On 30 real profiles and 4 repowise runs, 7 functions
+    were named and a blind review judged all 7 a better first move than their
+    leaves; on Repowise's own `repowise health` it names the function that
+    rebuilt the Fix first queue on every run (77% of the run). Ceiling: a caller
+    reached only through a nested function the index does not hold (a `_do`
+    coroutine) is not walked to, so the row keeps its own verdict.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).

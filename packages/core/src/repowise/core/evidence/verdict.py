@@ -13,6 +13,10 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
   it is, so it covers nothing. Ceiling: a rule whose step removes a call to a
   helper (cache its result per key) would cover that helper too; none names
   one yet.
+  A function that holds the run's time through one path while ranking for
+  none of it (:mod:`.covering`) covers the rows it drives at least
+  ``covering.COVERS`` of, when they would read ``investigate`` or ``waits``
+  (:func:`covered_by`): its own call decides more than they do.
 - ``waits``: most of its time is blocked (a wait the converter saw: a lock,
   a queue, an event loop, a child process) or, in a run that serves requests,
   writes the response to the connection, so faster code of its own moves
@@ -43,6 +47,7 @@ from typing import Any
 
 from repowise.core.ingestion.symbol_identity import base_symbol_id
 
+from .covering import Covering
 from .format_v1 import is_import_row
 from .next_step import (
     DOMINANT,
@@ -125,6 +130,31 @@ def run_verdicts(rows: Iterable[RunRow], workload_class: str | None = None) -> d
     return verdicts
 
 
+def covered_by(
+    verdicts: Mapping[str, Verdict], coverings: Sequence[Covering]
+) -> dict[str, Verdict]:
+    """*verdicts* with each row a covering function drives (``Covering.covers``)
+    read ``covered`` by it, when the row would read ``investigate`` or
+    ``waits``: a row with a step keeps it, and a row the run's time already
+    explains (``expected``) or another row covers stays as it was. The largest
+    covering function names a row first."""
+    out = dict(verdicts)
+    for held in coverings:
+        for symbol_id, share in held.covers.items():
+            if symbol_id in out and out[symbol_id].kind in _HELD_KINDS:
+                out[symbol_id] = Verdict(
+                    COVERED,
+                    f"{_fn(held.symbol_id)} drives {_pct(share)} of it and holds "
+                    f"{_pct(held.inclusive)} of the run: act there first, then measure this again",
+                    held.symbol_id,
+                )
+    return out
+
+
+#: Verdicts a covering function's row replaces: the row says no step of its own.
+_HELD_KINDS = frozenset({INVESTIGATE, WAITS})
+
+
 def _inherit_waits(rows: Sequence[RunRow], verdicts: dict[str, Verdict]) -> bool:
     """One pass: each row whose helper waits takes that wait. Whether any did."""
     changed = False
@@ -165,7 +195,10 @@ def _own(found: NextStep | Silence, serves: bool) -> Verdict:
 
 _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     "wait": (WAITS, "{pct} of its time is blocked waiting ({callee})"),
-    "response_write": (WAITS, "{pct} of its time is in {callee}, which finishes and sends the response"),
+    "response_write": (
+        WAITS,
+        "{pct} of its time is in {callee}, which finishes and sends the response",
+    ),
     "spine": (
         EXPECTED,
         "{pct} of its time is the framework's request chain ({callee}), not work of its own",
@@ -297,5 +330,6 @@ __all__ = [
     "WAITS",
     "RunRow",
     "Verdict",
+    "covered_by",
     "run_verdicts",
 ]

@@ -122,6 +122,9 @@ export function buildMeasuredFunctionsPrompt({
         ? "A deterministic tracer ran, so the rank orders the functions and no share is given."
         : null,
       run.note ? `Note: ${run.note}.` : null,
+      ...(run.covering ?? []).map(
+        (c) => `Start at \`${c.symbol_id}\`: it ${c.reason}.`,
+      ),
       run.changed_since?.length
         ? `Changed since this run, so no longer ranked: ${run.changed_since
             .map((c) => `\`${c.symbol_id}\` (${shareText(c.share)})`)
