@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useTheme } from "next-themes";
 import { HelpCircle } from "lucide-react";
-import { Skeleton } from "../ui/skeleton";
+import { CanvasSkeleton } from "../shared/loading-skeletons";
 import { EmptyState } from "../shared/empty-state";
 import { type Signal } from "./context";
 import { type FileNodeData, type ModuleNodeData } from "./elk-layout";
@@ -88,6 +88,10 @@ export interface GraphFlowCopy {
   /** Appended to {@link insideCommunity} when files open on double-click. */
   openFileHint: string;
   communityFallback: (id: number) => string;
+  /** Shown over the canvas while the graph is fetched and built. */
+  loading: string;
+  /** Under {@link loading}. Names no duration: the wait grows with the repository. */
+  loadingHint: string;
 }
 
 export const GRAPH_FLOW_COPY: GraphFlowCopy = {
@@ -95,6 +99,9 @@ export const GRAPH_FLOW_COPY: GraphFlowCopy = {
   insideCommunity: "How the files in this group depend on each other.",
   openFileHint: "Double-click a file to open it.",
   communityFallback: (id) => `Community ${id}`,
+  loading: "Drawing the dependency map…",
+  loadingHint:
+    "Reading every file and the links between them. The larger the repository, the longer this takes.",
 };
 
 export interface GraphFlowProps {
@@ -1321,11 +1328,20 @@ export function GraphFlow(props: GraphFlowProps) {
   }, [communitySlice]);
 
   // No hooks below this line.
+  //
+  // The header stays up while the graph loads, so the scope switcher works and
+  // the page reads as this page. The wait itself says what it is waiting for:
+  // a bare full-bleed placeholder here looked like an empty page for as long
+  // as a large repository took to fetch and lay out.
   if (
     (isLoading || isAwaitingAsyncBuild || isBuildingGraph) &&
     !displayGraph
   )
-    return <Skeleton className="h-full w-full rounded-lg" />;
+    return (
+      <GraphCanvasShell description={description} titleActions={headerActions}>
+        <CanvasSkeleton title={copy.loading} hint={copy.loadingHint} />
+      </GraphCanvasShell>
+    );
 
   const showOverlayCounts =
     !!displayGraph && displayGraph.order > 0 && (isDeadView || isHotView);

@@ -84,7 +84,7 @@ describe("CodeGraphTreeView", () => {
   it("shows a skeleton while the first payload is in flight", () => {
     mocks.useGraph.mockReturnValue(hookResult({ isLoading: true }));
     render(<CodeGraphTreeView repoId="r1" scope="tree" onScopeChange={vi.fn()} />);
-    expect(screen.getByLabelText("Loading the code graph tree")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/Reading every file/);
     expect(screen.queryByText("No files to outline")).toBeNull();
   });
 

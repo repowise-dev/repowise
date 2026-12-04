@@ -65,6 +65,25 @@ describe("GraphFlow shell", () => {
     expect(screen.getByText("No graph data")).toBeTruthy();
   });
 
+  it("says what it is drawing while the graph loads, under the header it keeps", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        viewMode="full"
+        isLoadingFullGraph
+        description="Every file, grouped."
+        headerActions={<button type="button">Files</button>}
+        copy={{ loading: "Drawing the map", loadingHint: "Bigger repos take longer." }}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Drawing the map");
+    expect(screen.getByText("Bigger repos take longer.")).toBeTruthy();
+    // The scope switcher stays usable while the wait runs.
+    expect(screen.getByRole("button", { name: "Files" })).toBeTruthy();
+    expect(screen.getByText("Every file, grouped.")).toBeTruthy();
+    expect(screen.queryByText("No graph data")).toBeNull();
+  });
+
   // Uses "language" as the controlled value because it is the one that is not
   // the default. There is no colour control in the header any more, but the
   // mode still arrives from the URL and the 1/2 keys, and the key row reports

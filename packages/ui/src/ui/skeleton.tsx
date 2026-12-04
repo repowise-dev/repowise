@@ -29,6 +29,12 @@ export interface SkeletonRegionProps
    * loading — "Loading performance opportunities" beats "Loading".
    */
   label?: string;
+  /**
+   * Also print `label` as a line above the silhouette. For a wait that can run
+   * long enough that shapes alone read as a stalled page: the reader sees what
+   * is being fetched, not only that something is.
+   */
+  showLabel?: boolean;
 }
 
 /**
@@ -43,10 +49,17 @@ function SkeletonRegion({
   className,
   children,
   label = "Loading…",
+  showLabel = false,
   ...props
 }: SkeletonRegionProps) {
   return (
     <div aria-busy="true" className={cn("skeleton-region", className)} {...props}>
+      {showLabel && (
+        // The status line below already announces it; this copy is for the eye.
+        <p aria-hidden className="text-xs text-[var(--color-text-secondary)]">
+          {label}
+        </p>
+      )}
       {children}
       <span className="sr-only" role="status">
         {label}

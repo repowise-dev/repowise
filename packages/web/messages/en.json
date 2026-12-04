@@ -656,7 +656,7 @@
       "loading": "Building the knowledge graph…",
       "error": "Could not load the knowledge graph for this repository.",
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
-      "loadingHint": "Laying out every layer, folder and file. Large repositories take a few seconds.",
+      "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
     },
     "refactoring": {
@@ -713,6 +713,7 @@
       "offboardingSuggestion": "the truck factor ({names})",
       "openInOffboarding": "Open in off-boarding",
       "matrixLoadFailed": "The per-file author shares could not be loaded. Check that the API is reachable and try again.",
+      "loading": "Reading who wrote which code, from the full git history…",
       "ui": {
         "agentPrompt": "Copy prompt",
         "promptForGroup": "{count, plural, one {Copy prompt for this one} other {Copy prompt for these #}}",
@@ -1173,7 +1174,8 @@
       "batchPromptAction": "Copy prompt for these {count}",
       "unreachedTitle": "No test reaches these through the graph",
       "unavailableTitle": "Couldn't work out which files tests reach",
-      "unavailableBody": "The dependency graph walk failed on the server, so this page cannot say either way. The server log has the error."
+      "unavailableBody": "The dependency graph walk failed on the server, so this page cannot say either way. The server log has the error.",
+      "loading": "Reading which code your tests reach…"
     },
     "docDrift": {
       "cleanTitle": "No documentation drift found",
@@ -1303,7 +1305,8 @@
         "showingOf": "Showing {shown} of {total}",
         "generatedOn": "generated {date}"
       },
-      "markFailed": "Couldn't save the mark"
+      "markFailed": "Couldn't save the mark",
+      "loading": "Reading the repo report…"
     }
   },
   "settings": {
@@ -1950,6 +1953,8 @@
       "allCommunities": "All communities",
       "insideCommunity": "How the files in this group depend on each other.",
       "openFileHint": "Double-click a file to open it.",
+      "loading": "Drawing the dependency map…",
+      "loadingHint": "Reading every file and the links between them. The larger the repository, the longer this takes.",
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",
