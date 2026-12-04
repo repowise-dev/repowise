@@ -211,13 +211,17 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
 JFR_TEXT_SIZE_FACTOR = 4
 
 
-def check_file_size(size: int, max_file_mb: float, name: str, fmt: str = "") -> None:
+def check_file_size(size: int, max_file_mb: float, name: str, head: bytes = b"") -> None:
     """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
 
-    *fmt* is the file's format (:func:`input_format`): ``jfr`` print text may
-    be :data:`JFR_TEXT_SIZE_FACTOR` times the setting.
+    *head* is the file's first bytes: a file whose content reads as ``jfr
+    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting. The
+    content decides, not ``--input-format``, so naming the format never lifts
+    the cap on another file.
     """
-    factor = JFR_TEXT_SIZE_FACTOR if fmt == "jfr" else 1
+    from .profile_formats import jfr
+
+    factor = JFR_TEXT_SIZE_FACTOR if jfr.sniff(head) else 1
     if size > max_file_mb * factor * 1024 * 1024:
         mb = size / 1048576
         cap = f"evidence.max_file_mb ({max_file_mb:g})"
@@ -373,11 +377,11 @@ def prepare_evidence(
     Raises :class:`EvidenceRefusedError`.
     """
     from .profile_convert import refuse_compiled_positions
-    from .profile_formats import profile_formats
+    from .profile_formats import SNIFF_BYTES, profile_formats
 
-    fmt = input_format(input_format_name, data)
     if max_file_mb is not None:
-        check_file_size(len(data), max_file_mb, str(name), fmt)
+        check_file_size(len(data), max_file_mb, str(name), data[:SNIFF_BYTES])
+    fmt = input_format(input_format_name, data)
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None

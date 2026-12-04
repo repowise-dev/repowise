@@ -109,26 +109,30 @@ def test_a_refused_upload_raises_and_stores_nothing(indexed, data, options, code
     assert _stored(root) == ([], [])
 
 
+_JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
+_MB = 1024 * 1024
+
+
 @pytest.mark.parametrize(
-    ("fmt", "mb", "refused_with"),
+    ("head", "size", "refused_with"),
     [
-        ("speedscope", 1.5, "evidence.max_file_mb 2`"),
-        ("jfr", 3.9, None),
-        ("jfr", 5.0, "evidence.max_file_mb 2`"),
+        (b'{"$schema": "https://www.speedscope.app/', int(1.5 * _MB), "evidence.max_file_mb 2`"),
+        (_JFR_HEAD, 4 * _MB, None),
+        ("﻿".encode("utf-16-le") + _JFR_HEAD.decode().encode("utf-16-le"), 4 * _MB, None),
+        (_JFR_HEAD, 4 * _MB + 1, "evidence.max_file_mb 2`"),
     ],
-    ids=["other_format_over", "jfr_text_under_factor", "jfr_text_over_factor"],
+    ids=["other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor"],
 )
-def test_jfr_print_text_may_be_a_multiple_of_the_cap(fmt, mb, refused_with) -> None:
-    size = int(mb * 1024 * 1024)
+def test_jfr_print_text_may_be_a_multiple_of_the_cap(head, size, refused_with) -> None:
     if refused_with is None:
-        check_file_size(size, 1, "run.txt", fmt)
+        check_file_size(size, 1, "run.txt", head)
         return
     with pytest.raises(EvidenceRefusedError) as refused:
-        check_file_size(size, 1, "run.txt", fmt)
+        check_file_size(size, 1, "run.txt", head)
     assert refused.value.code == "file_too_large"
     assert refused_with in refused.value.hint
     # The value the remedy names admits the file.
-    check_file_size(size, int(refused_with.split()[-1].rstrip("`")), "run.txt", fmt)
+    check_file_size(size, int(refused_with.split()[-1].rstrip("`")), "run.txt", head)
 
 
 def test_no_repository_row_reads_as_no_index(tmp_path: Path) -> None:

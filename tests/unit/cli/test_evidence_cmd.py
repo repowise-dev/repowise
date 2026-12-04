@@ -427,6 +427,13 @@ def test_jfr_print_text_is_read_up_to_four_times_the_size_cap(indexed) -> None:
     assert _json(refused)["error"] == "file_too_large"
     assert "4 times evidence.max_file_mb" in _json(refused)["message"]
 
+    # Naming the format does not lift the cap on a file whose content is not jfr text.
+    other = root / "other.txt"
+    other.write_bytes(b"x" * path.stat().st_size)
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    named = _add(str(other), *args[1:], "--input-format", "jfr")
+    assert _json(named)["error"] == "file_too_large"
+
 
 def _status(*args: str):
     return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["status", *args])

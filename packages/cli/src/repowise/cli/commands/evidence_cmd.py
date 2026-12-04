@@ -45,7 +45,6 @@ from repowise.core.evidence.add import (
     evidence_report_dir,
     prepare_evidence_files,
 )
-from repowise.core.evidence.add import input_format as file_format
 from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES, run_class
@@ -210,7 +209,7 @@ def evidence_add(
     try:
         # Checked before reading, so a file too large is never loaded.
         for path, (size, head) in zip(paths, heads, strict=True):
-            check_file_size(size, max_file_mb, str(path), file_format(input_format, head))
+            check_file_size(size, max_file_mb, str(path), head)
         prepared = prepare_evidence_files(
             [(path, path.read_bytes()) for path in paths],
             report_dir=evidence_report_dir(paths, root),
@@ -219,6 +218,8 @@ def evidence_add(
             dirty=dirty,
             input_format_name=input_format,
             value_kind=value_kind,
+            # Again on the bytes read, which a file replaced since the check can change.
+            max_file_mb=max_file_mb,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
