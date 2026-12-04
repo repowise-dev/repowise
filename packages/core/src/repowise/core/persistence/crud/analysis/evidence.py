@@ -1313,32 +1313,32 @@ async def newer_unranked(
             "measured_at": _utc_iso(top.measured_at or top.ingested_at),
             "reason": _SKIPPED_REASON.get(position, "stale"),
         }
-    notes = await _newer_notes(
-        session, repository_id, {n["run_id"] for n in out.values() if n["reason"] == "not_ranked"}
-    )
-    for named in out.values():
-        if named["run_id"] in notes:
-            named["note"] = notes[named["run_id"]]
+    await _note_not_ranked(session, repository_id, out.values())
     return out
 
 
-async def _newer_notes(
-    session: AsyncSession, repository_id: str, run_ids: set[str]
-) -> dict[str, str]:
-    """:func:`unranked_notes` for the runs *run_ids*, against the repository's
-    ``evidence.rank_min_samples``. One statement for the runs and one for the
-    repository, then :func:`unranked_notes`'s two; none when *run_ids* is empty."""
+async def _note_not_ranked(
+    session: AsyncSession, repository_id: str, named: Iterable[dict[str, Any]]
+) -> None:
+    """Add ``note`` (:func:`unranked_notes`, against the repository's
+    ``evidence.rank_min_samples``) to each of *named* (:func:`newer_unranked`'s
+    values) whose ``reason`` is ``not_ranked`` and whose run says why. One
+    statement for the runs and one for the repository, then
+    :func:`unranked_notes`'s two; none when no run is ``not_ranked``."""
     from ....evidence.hotness import rank_floor
     from ...models import Repository
 
-    if not run_ids:
-        return {}
-    runs = (
-        await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(sorted(run_ids))))
-    ).scalars()
+    named = [n for n in named if n["reason"] == "not_ranked"]
+    if not named:
+        return
+    ids = sorted({n["run_id"] for n in named})
+    runs = (await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(ids)))).scalars()
     repository = await session.get(Repository, repository_id)
     floor = rank_floor(getattr(repository, "local_path", None) or None)
-    return await unranked_notes(session, repository_id, list(runs), min_samples=floor)
+    notes = await unranked_notes(session, repository_id, list(runs), min_samples=floor)
+    for n in named:
+        if n["run_id"] in notes:
+            n["note"] = notes[n["run_id"]]
 
 
 #: Why a workload's newer run ranks nothing, by where its commit sits.
