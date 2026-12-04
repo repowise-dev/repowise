@@ -839,6 +839,11 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
         "load_agent_usage",
         lambda root: {"claude_code": service.AgentUsage("2026-10-01T10:00:00Z", "2026-10-02", 25)},
     )
+    # The ledger is read with the probe's freshness: once the cached read is
+    # past its minute, a load serves it and the next one sees the new calls.
+    monkeypatch.setattr(setup_status, "SETUP_CACHE_SECONDS", 0.0)
+    await local.get(f"/api/repos/{repo['id']}/setup")
+    await _settle()
     steps = (await local.get(f"/api/repos/{repo['id']}/setup")).json()["setup"]
     assert steps["offer"] == "finish_setup"
     assert steps["agent_calls"] == 25 and steps["claude_code_calls"] == 25
@@ -866,3 +871,108 @@ async def test_setup_steps_are_the_actions_views_week_setup_rows(
     assert [a["id"] for a in steps] == [
         a["id"] for a in week["actions"] if a["tier"] == "improve_signal"
     ]
+
+
+@pytest.mark.anyio
+async def test_the_steps_checkout_reads_are_kept_until_their_files_change(
+    local: AsyncClient, repo: dict, cli: FakeCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loads in the cache minute read the checkout once; a config edit is read at once."""
+    from repowise.core.persistence.crud.analysis import setup_facts
+
+    reads: list[Path] = []
+    real = setup_facts.checkout_facts
+
+    def counted(root: Path, known: dict, **kw: object) -> tuple:
+        reads.append(root)
+        return real(root, known, **kw)
+
+    monkeypatch.setattr(setup_facts, "checkout_facts", counted)
+    for _ in range(3):
+        await local.get(f"/api/repos/{repo['id']}/setup")
+    assert len(reads) == 1
+
+    config = Path(repo["local_path"]) / ".repowise" / "config.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("mcp:\n  always_load: true\n", encoding="utf-8")
+    await local.get(f"/api/repos/{repo['id']}/setup")
+    assert len(reads) == 2
+
+    # The synced commit lives in state.json: an update run moves it.
+    (config.parent / "state.json").write_text('{"last_sync_commit": "abc"}', encoding="utf-8")
+    await local.get(f"/api/repos/{repo['id']}/setup")
+    assert len(reads) == 3
+
+
+@pytest.mark.anyio
+async def test_a_write_during_a_checkout_read_keeps_it_out_of_the_cache(
+    local: AsyncClient, repo: dict, cli: FakeCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import setup_facts
+
+    real = setup_facts.checkout_facts
+
+    def read_then_write(root: Path, known: dict, **kw: object) -> tuple:
+        out = real(root, known, **kw)
+        setup_status.invalidate(repo["id"])  # a write lands while this read runs
+        return out
+
+    monkeypatch.setattr(setup_facts, "checkout_facts", read_then_write)
+    resp = await local.get(f"/api/repos/{repo['id']}/setup")
+    assert resp.status_code == 200
+    assert repo["id"] not in setup_status._checkouts
+
+
+@pytest.mark.anyio
+async def test_the_discovery_walk_is_shared_and_not_rerun_on_each_probe(
+    local: AsyncClient, repo: dict, cli: FakeCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe rebuilds every minute; the walk runs at most every DISCOVERY_SECONDS,
+    once for the probe and the steps together, and again after a write."""
+    from repowise.core.analysis.health import coverage
+    from repowise.core.evidence.found import EVIDENCE_GLOBS
+
+    walks: list[object] = []
+    real = coverage.discover_artifacts
+
+    def counted(root: Path, **kw: object) -> list[Path]:
+        walks.append(kw.get("globs"))
+        return real(root, **kw)
+
+    monkeypatch.setattr(coverage, "discover_artifacts", counted)
+    report = Path(repo["local_path"]) / "coverage" / "lcov.info"
+    report.parent.mkdir()
+    report.write_text("TN:\n", encoding="utf-8")
+
+    monkeypatch.setattr(setup_status, "SETUP_CACHE_SECONDS", 0.0)
+    for _ in range(3):
+        body = (await local.get(f"/api/repos/{repo['id']}/setup")).json()
+        await _settle()
+    assert [r["path"] for r in body["coverage"]["discovered"]] == ["coverage/lcov.info"]
+    assert "coverage_found" in {a["rule"] for a in body["setup"]["actions"]}
+    # One reports walk for the probe and the steps together, and one evidence walk.
+    report_walks = len(walks)
+    assert sorted(walks, key=str) == sorted([None, EVIDENCE_GLOBS], key=str)
+
+    setup_status.invalidate(repo["id"])
+    await local.get(f"/api/repos/{repo['id']}/setup")
+    assert len(walks) > report_walks
+
+
+def test_a_write_to_one_repo_keeps_the_other_repos_walks() -> None:
+    setup_status.invalidate()
+    walks: list[str] = []
+
+    def walk() -> list[Path]:
+        walks.append("a")
+        return []
+
+    setup_status._discovery("repo-a", "reports", None, walk)
+    setup_status._discovery("repo-a", "reports", None, walk)
+    setup_status.invalidate("repo-b")
+    setup_status._discovery("repo-a", "reports", None, walk)
+    assert len(walks) == 1
+    setup_status.invalidate("repo-a")
+    setup_status._discovery("repo-a", "reports", None, walk)
+    assert len(walks) == 2
+    setup_status.invalidate()
