@@ -187,8 +187,10 @@ def test_overloads_named_alike_keep_a_row_each() -> None:
         ("src/app.py::parse#2", 3.0),
         ("src/app.py::build", 2.0),
     ]
-    # One function named with and without its line is still one row.
+    # One function named with and without its line is still one row, and its
+    # file matched, so the sample of unmatched files leaves it out.
     assert joined.skipped == {"duplicate": 1}
+    assert joined.unmatched_sample == []
 
 
 def test_a_profile_keeps_its_costliest_symbols_under_the_cap() -> None:

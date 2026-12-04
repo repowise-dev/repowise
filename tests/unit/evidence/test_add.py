@@ -610,3 +610,22 @@ def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path)
     # Only a shorter tail of an indexed path reads as py-spy's short path; one
     # the index holds in full, one that climbs out, or none never does.
     assert ("remedy" in payload) == (path == "app.py")
+
+
+def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> None:
+    # A hand-written v1 profile naming ``build`` by three lines: one row, two
+    # duplicates, and a duplicate is not an entry that failed to map.
+    root, head = indexed
+    doc = {
+        "format": "repowise-evidence-v1", "kind": "profile", "value_kind": "wall",
+        "unit": "samples",
+        "symbols": [{"path": "src/app.py", "function": "build", "line": n, "total": 3}
+                    for n in (1, 2, 3)],
+    }
+
+    payload = _ingest(
+        root, json.dumps(doc).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["rows_written"]) == (True, 1)
+    assert payload["skipped"] == {"duplicate": 2}

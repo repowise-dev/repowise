@@ -707,7 +707,9 @@ async def store_evidence(
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
     outside = await _stores_as_outside(session, repo.id, prepared, doc, joined)
-    partial = not outside and _mostly_unmapped(spec, joined.matched, len(doc.entries))
+    # A duplicate names a function already matched: not an entry that failed to map.
+    measured = len(doc.entries) - joined.skipped["duplicate"]
+    partial = not outside and _mostly_unmapped(spec, joined.matched, measured)
     provenance = RunProvenance(
         workload_name=workload,
         workload_class=stored_class,
@@ -863,8 +865,8 @@ async def _names_repo_files(
     outside the checkout: an absolute path that ends with an indexed path (the
     profile ran another checkout of this code), or a relative path that an
     indexed path ends with (it was written from a subdirectory). Compared
-    without case. Read only for a run with no frame in the checkout, so the one
-    statement runs rarely. *short_python* reads only Python frames whose
+    without case. Read only for a run with no frame in the checkout or one that
+    is refused, so the one statement runs rarely. *short_python* reads only Python frames whose
     relative path is a shorter tail of an indexed path (py-spy without
     ``--full-filenames``); a relative path that is an indexed file in full is
     read from the checkout root and is no such frame.
