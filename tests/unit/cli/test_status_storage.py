@@ -18,6 +18,25 @@ def test_health_line_for_a_repo_with_no_scored_file(monkeypatch) -> None:
     )
     line = status_cmd._query_health_line(Path("."))
     assert line is not None and "not analysed" in line and "2992" in line
+    # An older summary names no languages: the line is unchanged.
+    assert "(" not in line
+
+
+def test_health_line_names_the_languages_it_left_out(monkeypatch) -> None:
+    from repowise.cli.commands import status_cmd
+
+    monkeypatch.setattr(
+        status_cmd,
+        "_query_health",
+        lambda _path: {
+            "average_health": None,
+            "unanalysed_file_count": 14,
+            "health_unsupported_languages": [("lua", 9), ("haskell", 4), ("zig", 1), ("nim", 0)],
+        },
+    )
+    line = status_cmd._query_health_line(Path("."))
+    # The three biggest, as the performance coverage line names them.
+    assert line is not None and "(lua x9, haskell x4, zig x1)" in line
 
 
 def _health(**over) -> dict:

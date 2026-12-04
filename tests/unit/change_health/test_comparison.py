@@ -388,13 +388,13 @@ def test_a_docs_only_change_says_there_is_no_code_and_never_looks_clean(make_rep
 
 def test_an_unsupported_code_file_is_skipped_and_never_looks_clean(make_repo):
     repo = make_repo()
-    repo.commit("seed", {"lib.ex": "defmodule A do\nend\n"})
-    repo.commit("edit", {"lib.ex": "defmodule B do\nend\n"})
+    repo.commit("seed", {"lib.lua": "local A = {}\nreturn A\n"})
+    repo.commit("edit", {"lib.lua": "local B = {}\nreturn B\n"})
 
     delta = compare(repo)
 
     assert delta.status == "unavailable"
-    assert delta.skipped == {"lib.ex": "not_health_analyzable"}
+    assert delta.skipped == {"lib.lua": "not_health_analyzable"}
     assert "nothing was compared" in delta.explanation
 
 
@@ -403,7 +403,7 @@ def test_a_partial_run_is_reported_as_partial(make_repo):
     repo.commit("seed", {"app.py": "x = 1\n"})
     repo.commit(
         "mixed",
-        {"app.py": python_complex("tangle", 16), "lib.ex": "defmodule A do\nend\n"},
+        {"app.py": python_complex("tangle", 16), "lib.lua": "local A = {}\nreturn A\n"},
     )
 
     delta = compare(repo)
@@ -428,13 +428,13 @@ def test_data_and_markup_with_logic_still_make_the_run_partial(make_repo, path):
 
 def test_docs_beside_an_unsupported_code_file_are_still_partial(make_repo):
     repo = make_repo()
-    repo.commit("seed", {"app.py": "x = 1\n", "README.md": "a\n", "lib.ex": "defmodule A do\nend\n"})
-    repo.commit("edit", {"app.py": "x = 2\n", "README.md": "b\n", "lib.ex": "defmodule B do\nend\n"})
+    repo.commit("seed", {"app.py": "x = 1\n", "README.md": "a\n", "lib.lua": "local A = {}\nreturn A\n"})
+    repo.commit("edit", {"app.py": "x = 2\n", "README.md": "b\n", "lib.lua": "local B = {}\nreturn B\n"})
 
     delta = compare(repo)
 
     assert delta.status == "partial"
-    assert delta.code_skipped == {"lib.ex": "not_health_analyzable"}
+    assert delta.code_skipped == {"lib.lua": "not_health_analyzable"}
     assert delta.skipped["README.md"] == "not_code"
 
 

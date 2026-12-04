@@ -33,8 +33,7 @@ log = structlog.get_logger(__name__)
 
 _CACHE_FILENAME = "health_walk_cache.pkl"
 #: Bump when the payload's shape changes; walker changes key on the fingerprint.
-#: 3: Elixir rows (clause grouping, stab arms) join the cache.
-_CACHE_VERSION = 3
+_CACHE_VERSION = 2
 
 #: Every module whose code runs inside ``walk_file`` or ``walk_sql_file``,
 #: relative to ``repowise/core``.

@@ -2,7 +2,7 @@
 
 Resolution order:
 
-1. Declared-module index — ``defmodule Foo.Bar`` scanned from every
+1. Declared-module index — ``defmodule Foo.Bar`` (or ``defprotocol``) scanned from every
    ``.ex``/``.exs`` file, with the Mix path convention
    (``lib/foo/bar.ex`` → ``Foo.Bar``, umbrella ``apps/<app>/lib/…``
    included) as the inverse fallback for files without declarations.
@@ -23,7 +23,8 @@ from .module_name_index import get_or_build_module_index, lookup_with_trailing_s
 if TYPE_CHECKING:
     from .context import ResolverContext
 
-_DEFMODULE_RE = re.compile(r"^[ \t]*defmodule[ \t]+([A-Z][A-Za-z0-9_.]*)", re.M)
+# A protocol is a module too (``alias App.Show``); a ``defimpl`` is named by no one.
+_DEFMODULE_RE = re.compile(r"^[ \t]*(?:defmodule|defprotocol)[ \t]+([A-Z][A-Za-z0-9_.]*)", re.M)
 
 # First-segment match: Elixir stdlib + OTP-shipped applications. Checked
 # only after the local index misses (D-034 policy shape).
@@ -57,7 +58,7 @@ def _path_to_module(path: str) -> str | None:
     return ".".join("".join(part.capitalize() for part in seg.split("_")) for seg in tail)
 
 
-def _get_index(ctx: ResolverContext) -> dict[str, list[str]]:
+def module_index(ctx: ResolverContext) -> dict[str, list[str]]:
     return get_or_build_module_index(
         ctx,
         cache_attr="_elixir_module_index",
@@ -70,7 +71,7 @@ def _get_index(ctx: ResolverContext) -> dict[str, list[str]]:
 def resolve_elixir_import(
     module_path: str, importer_path: str, ctx: ResolverContext
 ) -> str | None:
-    index = _get_index(ctx)
+    index = module_index(ctx)
     hit = lookup_with_trailing_strip(index, module_path)
     if hit and hit != importer_path:
         return hit

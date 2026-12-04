@@ -52,7 +52,7 @@ def test_csharp_file_is_capped_to_the_review_tier_whatever_its_age():
     )
     finding = _file_finding(report, path)
     assert finding.confidence == pytest.approx(RISK_CAP_CONFIDENCE)
-    assert any("Reached by name" in line for line in finding.evidence)
+    assert any("Imported by namespace" in line for line in finding.evidence)
 
 
 def test_type_listed_in_a_reference_assembly_is_never_dead():

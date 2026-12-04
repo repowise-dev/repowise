@@ -240,7 +240,7 @@ async def test_a_clean_change_says_analyzed_scope_not_safe(tool, make_repo):
 async def test_a_partial_comparison_never_reads_as_clear(tool, make_repo):
     repo = make_repo()
     repo.commit("seed", {"app.py": "x = 1\n"})
-    repo.commit("mixed", {"app.py": python_complex("tangle", 18), "lib.ex": "defmodule A do\nend\n"})
+    repo.commit("mixed", {"app.py": python_complex("tangle", 18), "lib.lua": "local A = {}\nreturn A\n"})
     module = tool(repo)
 
     result = await module.get_change_risk("HEAD", baseline=0)
