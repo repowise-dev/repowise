@@ -658,7 +658,7 @@ export function BlastRadiusVerdict({
     look: riskySpots(reach).length > 0 ? { title: "Look at first", body: <LookFirst reach={reach} fileHref={fileHref} /> } : null,
     tests: {
       title: "Run these tests",
-      hint: tests.total > 0 ? formatNumber(tests.total) : undefined,
+      hint: !reviewPending && tests.total > 0 ? formatNumber(tests.total) : undefined,
       body: reviewPending ? <ReviewPending /> : plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
     },
     partners: partners > 0 ? { title: "Usually change with these", body: <MissingPartners result={result} fileHref={fileHref} /> } : null,
@@ -727,7 +727,11 @@ export function BlastRadiusVerdict({
         }
         filePath={change?.label ?? null}
         title="Review prompt"
-        description="Every fact on this page, with full paths, for your coding agent to review the change."
+        description={
+          reviewPending
+            ? "Every fact on this page, with full paths, for your coding agent to review the change. The score and tests are still being read; they join the prompt when they land."
+            : "Every fact on this page, with full paths, for your coding agent to review the change."
+        }
       />
     </div>
   );

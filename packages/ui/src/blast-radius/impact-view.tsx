@@ -747,17 +747,35 @@ function selectionKeyOf(selection: Selection | null): string {
   return selection.kind === "change" ? `change:${selection.id}` : `files:${selection.files.join("\n")}`;
 }
 
-/** A change's score and tests from their own request; a failed read is a review the server could not build. */
+type ReviewPart = Pick<Analysis, "review" | "reviewUnavailable">;
+
+/** A change's score and tests from their own request; a failed read shows as a review the server could not build. */
 async function readReview(
   adapter: ImpactAdapter,
   changeId: string,
-): Promise<Pick<Analysis, "review" | "reviewUnavailable">> {
+): Promise<{ answer: ReviewPart; failed: boolean }> {
   try {
     const r = await adapter.reviewChange!(changeId);
-    return { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null };
+    return { answer: { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }, failed: false };
   } catch (err) {
-    return { review: null, reviewUnavailable: toFriendlyMessage(err, "The review could not be read.") };
+    return {
+      answer: { review: null, reviewUnavailable: toFriendlyMessage(err, "The review could not be read.") },
+      failed: true,
+    };
   }
+}
+
+/** The review a kept answer for the same pick at another depth already holds, if any. */
+function reviewAtAnotherDepth(
+  seen: Map<string, { at: number; analysis: Analysis }>,
+  selectionKey: string,
+): ReviewPart | undefined {
+  for (const [key, { at, analysis }] of seen) {
+    if (!key.startsWith(`${selectionKey}@`) || analysis.reviewPending || analysis.review === undefined) continue;
+    if (!keptIsFresh(analysis.selection, at)) continue;
+    return { review: analysis.review, reviewUnavailable: analysis.reviewUnavailable ?? null };
+  }
+  return undefined;
 }
 
 async function analyzeSelection(
@@ -855,9 +873,20 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
       keep(next);
       return;
     }
+    // The review does not depend on the depth: one read at another depth is reused.
+    const known = reviewAtAnotherDepth(seen.current, selectionKeyOf(sel));
+    if (known) {
+      const filled: Analysis = { ...next, ...known, reviewPending: false };
+      keep(filled);
+      if (current()) setAnalysis(filled);
+      return;
+    }
+    // A pick already replaced asks for nothing more: its review would only slow the next one.
+    if (!current()) return;
     const reviewed = await readReview(adapter, (next.result as { change_id?: string }).change_id ?? sel.id);
-    const filled: Analysis = { ...next, ...reviewed, reviewPending: false };
-    keep(filled);
+    const filled: Analysis = { ...next, ...reviewed.answer, reviewPending: false };
+    // A review that could not be fetched is not kept, so going back to the change asks again.
+    if (!reviewed.failed) keep(filled);
     if (current()) setAnalysis(filled);
   }, []);
 
