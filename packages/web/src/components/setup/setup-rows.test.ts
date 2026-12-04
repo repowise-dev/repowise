@@ -349,6 +349,9 @@ describe("setup steps on the rows", () => {
     expect(found.buildPrompt!()).toContain("repowise evidence setup --format json");
     expect(row(deriveSetup(setupFixture(), { ...OPTS, evidenceConnected: true }), "evidence").tone).toBe("done");
     expect(row(deriveSetup(setupFixture(), OPTS), "evidence").tone).toBe("off");
+    // Test runs alone keep the runtime_missing step open: the row is not done.
+    const testsOnly = deriveSetup(withSteps([["runtime_missing", {}]]), { ...OPTS, evidenceConnected: true });
+    expect(row(testsOnly, "evidence").tone).toBe("off");
   });
 
   it("builds depth rows from the unlocked steps, in a fixed order, with core's words", () => {

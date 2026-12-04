@@ -574,7 +574,9 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
       files: (step.details ?? []).map((d) => d.path),
     };
   }
-  if (o.evidenceConnected) {
+  // A stored run counts once the `runtime_missing` step is gone: while it is open, only
+  // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
+  if (o.evidenceConnected && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };

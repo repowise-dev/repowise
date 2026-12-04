@@ -282,11 +282,18 @@ _NO_LEAD_NOTE = (
 _ONLY_LEAD_LEFT = "Nothing else is left to run here: if the program cannot run here, stop."
 
 
+def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The entry point a call leads with while no run that may lead a speed answer is stored.
+
+    No stored workload counts as its run: with none of a leading class stored, a
+    workload that shares its name (``app bench``, a benchmark) did not measure it.
+    """
+    waiting = _waiting_entry_points(planned, ())
+    return waiting[0] if waiting else None
+
+
 def _lead_call(
-    root: Path,
-    planned: Sequence[dict[str, Any]],
-    done: Collection[str],
-    fallback: dict[str, Any] | None,
+    root: Path, planned: Sequence[dict[str, Any]], fallback: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """With no run stored that may lead a speed answer, the first entry point waiting for its
     arguments, ahead of the tests; *fallback* is what to run instead when the program cannot
@@ -294,10 +301,9 @@ def _lead_call(
 
     Its steps hold ``<args>``, which a shell refuses as printed, so the agent fills them in.
     """
-    waiting = _waiting_entry_points(planned, done)
-    if not waiting:
+    target = _lead_target(planned)
+    if target is None:
         return None
-    target = waiting[0]
     call = _profile_call(
         root,
         target,
@@ -364,18 +370,13 @@ def evidence_setup(
         unit["test_timings"]["workload"] for stack, unit in zip(stacks, planned, strict=True)
         if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
     }
-    next_call = _with_optional(
-        _next_call(
-            root,
-            planned,
-            indexed=indexed,
-            covered=covered,
-            done=done,
-            ran=ran,
-            leads=runtime is None or runtime.leads,
-        ),
-        _optional_entry_points(planned, done),
+    leads = runtime is None or runtime.leads
+    first = _next_call(
+        root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
     )
+    # The entry point a call leads with is its steps, so ``optional`` names only the others.
+    led = None if leads or not _holds_args(first) else _lead_target(planned)
+    next_call = _with_optional(first, _optional_entry_points(planned, done, led))
     if next_call is not None:
         reason = None
     elif indexed and covered and not coverage_only and not _offers_runtime(planned):
@@ -503,8 +504,13 @@ def _with_optional(
     return {**next_call, "optional": optional}
 
 
+def _holds_args(call: dict[str, Any] | None) -> bool:
+    """Whether *call*'s steps hold ``<args>``: it leads with an entry point (:func:`_lead_call`)."""
+    return any(ARGS_PLACEHOLDER in s["run"] for s in (call or {}).get("steps", ()))
+
+
 def _optional_entry_points(
-    planned: Sequence[dict[str, Any]], done: Collection[str]
+    planned: Sequence[dict[str, Any]], done: Collection[str], led: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """Entry points waiting for their arguments, or servers waiting for requests,
     not measured here, by workload.
@@ -515,7 +521,7 @@ def _optional_entry_points(
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
-    workloads = [t["workload"] for t in _waiting_entry_points(planned, done)]
+    workloads = [t["workload"] for t in _waiting_entry_points(planned, done) if t is not led]
     if not workloads:
         return None
     return {
@@ -581,20 +587,19 @@ def _next_call(
     )
     if leads or (best is not None and best["class"] == "entry_point"):
         return runnable
-    return _without_lead(root, planned, done, best, runnable)
+    return _without_lead(root, planned, best, runnable)
 
 
 def _without_lead(
     root: Path,
     planned: Sequence[dict[str, Any]],
-    done: Collection[str],
     best: dict[str, Any] | None,
     runnable: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """``next_call`` while no run that may lead a speed answer is stored: an entry point
     waiting for its arguments first (*runnable* as its fallback), else *runnable*, its
     purpose saying it will not lead when no entry point is offered at all."""
-    lead = _lead_call(root, planned, done, runnable)
+    lead = _lead_call(root, planned, runnable)
     if lead is not None:
         return lead
     if best is None or _offers_entry_point(planned):

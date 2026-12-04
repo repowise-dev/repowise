@@ -186,6 +186,17 @@ def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path:
     assert moved["purpose"].startswith("Profile python tests") and "fallback" not in moved
 
 
+def test_a_workload_sharing_the_entry_points_name_is_not_its_run(tmp_path: Path) -> None:
+    _python(tmp_path)
+
+    # `app bench` is a benchmark: with no run of a leading class stored, it did not measure `app`.
+    bench = RuntimeInputs(measured=frozenset({("app bench", SHA)}))
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=bench)["next_call"]
+
+    assert call["purpose"].startswith("Profile a real run of app first")
+    assert "optional" not in call
+
+
 def test_with_no_entry_point_a_test_profile_says_it_will_not_lead(tmp_path: Path) -> None:
     _python(tmp_path, scripts="")
 
@@ -869,12 +880,12 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
 
 def test_a_workload_measured_at_head_is_not_asked_for_again(tmp_path: Path) -> None:
     _python(tmp_path)
-    measured = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", "b" * 40)}))
+    measured = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", "b" * 40)}), leads=True)
 
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured)
 
     assert plan["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
-    done = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}))
+    done = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}), leads=True)
     last = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=done, coverage_commit=SHA)
     assert last["next_call"] is None
     assert last["reason"].startswith("Evidence at this commit is ingested")
@@ -965,7 +976,9 @@ def test_entry_points_waiting_for_arguments_are_named_in_next_call(tmp_path: Pat
 
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
 
-    assert plan["next_call"]["optional"]["workloads"] == ["app", "tool"]
+    # The entry point the call leads with is its steps; optional names the other.
+    assert plan["next_call"]["purpose"].startswith("Profile a real run of app first")
+    assert plan["next_call"]["optional"]["workloads"] == ["tool"]
     assert ARGS_PLACEHOLDER in plan["next_call"]["optional"]["purpose"]
     # Measured and covered, only the entry points are left: next_call stays, with no steps,
     # so an agent that stops at null never stops before them.
@@ -974,7 +987,7 @@ def test_entry_points_waiting_for_arguments_are_named_in_next_call(tmp_path: Pat
     )
     left = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert left["next_call"]["steps"] == [] and left["reason"] is None
-    assert left["next_call"]["optional"] == plan["next_call"]["optional"]
+    assert left["next_call"]["optional"]["workloads"] == ["app", "tool"]
     # Once a run of an entry point is stored at this commit under filled arguments, it is
     # not asked for again; a run stored under the unfilled name does not count.
     measured = RuntimeInputs(
@@ -1013,7 +1026,7 @@ def test_a_server_waiting_for_requests_is_named_in_next_call_until_measured(tmp_
 
     assert left["next_call"]["steps"] == [] and left["next_call"]["optional"]["workloads"] == ["serve app.main:app"]
     inputs = RuntimeInputs(
-        entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)})
+        entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)}), leads=True
     )
     assert evidence_setup(tmp_path, indexed=True, head=SHA, runtime=inputs, coverage_commit=SHA)["next_call"] is None
 
