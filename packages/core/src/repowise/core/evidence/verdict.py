@@ -163,14 +163,14 @@ def _own(found: NextStep | Silence, serves: bool) -> Verdict:
 
 _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     "wait": (WAITS, "{pct} of its time is blocked waiting ({callee})"),
-    "response_write": (WAITS, "{pct} of its time writes the response to the connection ({callee})"),
+    "response_write": (WAITS, "{pct} of its time is in {callee}, which finishes and sends the response"),
     "spine": (
         EXPECTED,
         "{pct} of its time is the framework's request chain ({callee}), not work of its own",
     ),
     "input_decode": (
         EXPECTED,
-        "{pct} of its time decodes the run's input ({callee}), which reads each byte once",
+        "{pct} of its time decodes the run's input ({callee}), which the run must read",
     ),
     "regex_work": (
         EXPECTED,
@@ -178,7 +178,7 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     ),
     "package_metadata": (
         EXPECTED,
-        "{pct} of its time scans installed package metadata ({callee}), once per process",
+        "{pct} of its time scans installed package metadata ({callee}) to find plugins",
     ),
     "db_write": (
         INVESTIGATE,

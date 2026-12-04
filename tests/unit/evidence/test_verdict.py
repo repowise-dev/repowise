@@ -76,7 +76,7 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     )
     v = run_verdicts([write, spine, save], "load_test")
     assert v["lib/response.js::send"].kind == "waits"
-    assert "writes the response" in v["lib/response.js::send"].reason
+    assert "sends the response" in v["lib/response.js::send"].reason
     assert v[f"{APP}::route"].kind == "expected"
     # A database write with no rule: never "nothing to do", only no rule.
     assert v["m.go::SaveOne"].kind == "investigate"

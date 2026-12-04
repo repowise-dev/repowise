@@ -272,7 +272,7 @@ describe("PerformanceView runtime evidence", () => {
                 ...row,
                 verdict: {
                   kind: "waits" as const,
-                  reason: "72% of its time writes the response to the connection (end)",
+                  reason: "72% of its time is in end, which finishes and sends the response",
                 },
               }
             : row,
@@ -283,7 +283,7 @@ describe("PerformanceView runtime evidence", () => {
     const rows = within(await table()).getAllByRole("listitem");
     expect(within(rows[0]!).getByText("Act: walk with os.scandir")).toBeTruthy();
     expect(
-      within(rows[1]!).getByText("Waits: 72% of its time writes the response to the connection (end)"),
+      within(rows[1]!).getByText("Waits: 72% of its time is in end, which finishes and sends the response"),
     ).toBeTruthy();
     // A row with no verdict adds no line.
     expect(within(rows[2]!).queryByText(/^(Act|Waits|Covered|Expected|Investigate):/)).toBeNull();

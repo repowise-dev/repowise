@@ -1073,12 +1073,12 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     inherits it, naming the helper, when its name names that one helper and
     the caller drives at least 90% of the helper's time), `expected` (the time is the work:
     the framework's request chain, decoding the run's input once, a matcher's
-    own regular expression, a package metadata scan once per process) or
+    own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
     rule). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
-    (`waits: 72% of its time writes the response to the connection (end)`),
+    (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,
