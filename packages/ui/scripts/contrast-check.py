@@ -153,6 +153,8 @@ LIGHT = {
     "heat-1": "#F6EFE8", "heat-2": "#E7D6C2", "heat-3": "#D0B08A",
     "heat-4": "#A16215", "heat-5": "#824F10",
     # Release moment ground and glow band (What's new dialog).
+    # --color-skeleton-fill → var(--color-bg-inset) in light.
+    "skeleton-fill": "#F0EBE6",
     "release-ground": "#FBF6F1", "release-card": "#FFFFFF", "release-glow-1": "#F8DFC2", "release-glow-2": "#E8DEEF", "release-glow-3": "#DDE7F3",
 }
 
@@ -208,6 +210,8 @@ DARK = {
     # 12/26/42/75%, then accent-primary.
     "heat-1": "#2F2317", "heat-2": "#4E3619", "heat-3": "#724A1A",
     "heat-4": "#BD751E", "heat-5": "#F59520",
+    # --color-skeleton-fill → var(--color-bg-elevated) in dark.
+    "skeleton-fill": "#191A1C",
     "release-ground": "#111013", "release-card": "#1B191E", "release-glow-1": "#2B1C0E", "release-glow-2": "#1F1729", "release-glow-3": "#121A26",
 }
 
@@ -239,6 +243,9 @@ CHECKS = [
     ("text-secondary", "bg-elevated", 3.0, "Progress and data bar on elevated track"),
     # Keyboard focus ring (non-text, 3:1) on every ground a control sits on.
     *[("focus-ring", bg, 3.0, f"Focus ring on {bg}") for bg in ("bg-root", "bg-surface", "bg-elevated", "bg-inset")],
+    # A loading placeholder has to read as a shape on the page, or a long wait
+    # looks like an empty one. Not a WCAG pair: a floor both themes clear.
+    ("skeleton-fill", "bg-root", 1.08, "Loading placeholder on page"),
     # Form fields: the value, a disabled value and the placeholder on the well.
     ("text-primary", "field-bg", 7.0, "Field value"),
     ("text-secondary", "field-bg", 4.5, "Disabled field value"),

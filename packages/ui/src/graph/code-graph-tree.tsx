@@ -31,7 +31,7 @@ import {
 import { cn } from "../lib/cn";
 import { formatNumber, truncatePath } from "../lib/format";
 import { EmptyState } from "../shared/empty-state";
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { NodeBadges } from "./node-badges";
 import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphExport, GraphLink, GraphNode } from "@repowise-dev/types/graph";
@@ -549,12 +549,18 @@ export function CodeGraphTree({
 
   if (isLoading && !graph) {
     return (
-      <div className={cn("space-y-2", className)} aria-label="Loading the code graph tree">
+      // Same payload as the Map, so the same wait on a large repository: say
+      // what is being read rather than leave the rows to look stalled.
+      <SkeletonRegion
+        className={cn("space-y-2", className)}
+        label="Reading the files and the links between them…"
+        showLabel
+      >
         <Skeleton className="h-4 w-64" />
         {Array.from({ length: 10 }).map((_, index) => (
           <Skeleton key={index} className="h-7 w-full" />
         ))}
-      </div>
+      </SkeletonRegion>
     );
   }
 
