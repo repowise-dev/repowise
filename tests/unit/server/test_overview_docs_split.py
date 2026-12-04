@@ -34,6 +34,7 @@ def _page(
     provider: str,
     page_type: str = "file_page",
     freshness: str = "fresh",
+    confidence: float = 0.9,
 ) -> Page:
     return Page(
         id=f"{page_type}:{path}",
@@ -47,7 +48,7 @@ def _page(
         model_name="mock",
         provider_name=provider,
         generation_level=4,
-        confidence=0.9,
+        confidence=confidence,
         freshness_status=freshness,
         metadata_json="{}",
         created_at=_NOW,
@@ -144,7 +145,9 @@ async def test_every_page_count_leaves_tombstones_out(client: AsyncClient, app) 
         session.add(_page(repo["id"], "a.py", "anthropic"))
         session.add(_page(repo["id"], "b.py", "template"))
         session.add(_page(repo["id"], "c.py", "template", freshness="stale"))
-        session.add(_page(repo["id"], "gone.py", "anthropic", freshness="tombstone"))
+        session.add(
+            _page(repo["id"], "gone.py", "anthropic", freshness="tombstone", confidence=0.1)
+        )
 
     base = f"/api/repos/{repo['id']}"
     stats = (await client.get(f"{base}/overview-summary")).json()["stats"]

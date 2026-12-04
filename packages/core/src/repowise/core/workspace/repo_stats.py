@@ -211,16 +211,22 @@ def db_stamp(db_path: Path) -> str:
 
 
 #: Bump when a figure :func:`member_stats` returns changes what it counts. A
-#: stored row of another version no longer matches :func:`stats_stamp`, so it
-#: is read live from ``wiki.db`` (a few aggregates) until the repo's next index
-#: run moves its stamp and the refresh rewrites the row.
+#: stored row of another version no longer matches :func:`stats_stamp`: it is
+#: not served, and the next workspace refresh rewrites it.
 MEMBER_STATS_VERSION = 2
+_STATS_STAMP_PREFIX = f"v{MEMBER_STATS_VERSION}|"
 
 
 def stats_stamp(db_path: Path) -> str:
     """The stamp a stored member-stats row must carry to be served: the
     :data:`MEMBER_STATS_VERSION` that computed it and :func:`db_stamp`."""
-    return f"v{MEMBER_STATS_VERSION}|{db_stamp(db_path)}"
+    return f"{_STATS_STAMP_PREFIX}{db_stamp(db_path)}"
+
+
+def stats_of_another_version(stored_stamp: str | None) -> bool:
+    """Whether a stored stats stamp was written by another
+    :data:`MEMBER_STATS_VERSION`. A row with no stats has none to be stale."""
+    return stored_stamp is not None and not stored_stamp.startswith(_STATS_STAMP_PREFIX)
 
 
 def stamped_member_stats(db_path: Path) -> tuple[str, dict[str, Any]] | None:

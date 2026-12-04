@@ -184,9 +184,16 @@ class WorkspaceStore:
         self._conn.close()
 
     def stamps(self) -> dict[str, tuple[str, str]]:
-        """``alias -> (path, stamp)`` for every repo the store holds."""
-        rows = self._conn.execute("SELECT alias, path, stamp FROM repos")
-        return {alias: (path, stamp) for alias, path, stamp in rows}
+        """``alias -> (path, stamp)`` for every repo the store holds. A repo
+        whose stored stats another version computed reads as stamp ``""``, so
+        the refresh rewrites it although its index has not moved."""
+        from .repo_stats import stats_of_another_version
+
+        rows = self._conn.execute("SELECT alias, path, stamp, stats_stamp FROM repos")
+        return {
+            alias: (path, "" if stats_of_another_version(stats) else stamp)
+            for alias, path, stamp, stats in rows
+        }
 
     def replace_repo(self, alias: str, path: str, stamp: str, rows: RepoRows) -> None:
         """Swap one repo's rows for *rows* in one transaction."""
