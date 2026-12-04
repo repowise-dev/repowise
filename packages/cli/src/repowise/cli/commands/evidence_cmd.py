@@ -12,6 +12,7 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any, NoReturn
@@ -246,10 +247,31 @@ def evidence_add(
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
+    if payload["stored"]:
+        _refresh_agent_files(repo_path, notices)
     if fmt == "json":
         emit_json(payload)
     if not payload["stored"]:
         raise click.exceptions.Exit(1)
+
+
+def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
+    """Re-render the managed CLAUDE.md / AGENTS.md sections, best-effort, so
+    their speed-work line appears with the first stored run instead of at the
+    next ``repowise update``."""
+    try:
+        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
+        from repowise.cli.editor_integrations.codex import CodexSetup
+        from repowise.cli.editor_setup import refresh_editor_project_files
+
+        # The agent instruction files only: no editor config, no hooks.
+        refresh_editor_project_files(
+            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
+        )
+    except Exception:  # the run is stored; a stale agent file never fails the add
+        logging.getLogger(__name__).debug(
+            "evidence add: agent file refresh skipped", exc_info=True
+        )
 
 
 def _size_and_head(path: Path) -> tuple[int, bytes]:

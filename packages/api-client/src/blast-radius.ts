@@ -6,6 +6,7 @@ import type {
   ChangeBlastRadiusResponse,
   ChangeCandidatesResponse,
   ChangeHealthCheckResponse,
+  ChangeReviewResponse,
 } from "@repowise-dev/types/blast-radius";
 
 export type {
@@ -21,6 +22,7 @@ export type {
   ChangeBlastRadiusRequest,
   ChangeBlastRadiusResponse,
   ChangeHealthCheckResponse,
+  ChangeReviewResponse,
   HealthCheckFinding,
 } from "@repowise-dev/types/blast-radius";
 
@@ -52,6 +54,11 @@ export async function analyzeChangeBlastRadius(
   body: ChangeBlastRadiusRequest,
 ): Promise<ChangeBlastRadiusResponse> {
   return apiPost<ChangeBlastRadiusResponse>(`/api/repos/${repoId}/blast-radius/change`, body);
+}
+
+/** One listed change's score and tests on their own, so the page shows the blast radius first. */
+export async function reviewChange(repoId: string, changeId: string): Promise<ChangeReviewResponse> {
+  return apiPost<ChangeReviewResponse>(`/api/repos/${repoId}/blast-radius/change/review`, { change_id: changeId });
 }
 
 /** Where one listed change's review reads as Markdown for a coding agent; a link, not a fetch. */

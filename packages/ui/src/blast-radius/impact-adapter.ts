@@ -5,6 +5,7 @@ import type {
   ChangeBlastRadiusResponse,
   ChangeCandidatesResponse,
   ChangeHealthCheckResponse,
+  ChangeReviewResponse,
 } from "@repowise-dev/types/blast-radius";
 
 /** A hotspot suggestion chip — only the path is rendered. */
@@ -56,7 +57,15 @@ export interface ImpactAdapter {
     offset?: number;
     limit?: number;
     withGraph?: boolean;
+    /** False when {@link reviewChange} reads the score and tests; pass it through. */
+    review?: boolean;
   }): Promise<ChangeBlastRadiusResponse>;
+  /**
+   * A change's score and tests on their own. With it the view shows the blast
+   * radius as soon as it is read and fills the review in when this answers;
+   * without it the first change page carries both.
+   */
+  reviewChange?(changeId: string): Promise<ChangeReviewResponse>;
 
   /**
    * Run `repowise health check` on a listed change. Needs a checkout, so a

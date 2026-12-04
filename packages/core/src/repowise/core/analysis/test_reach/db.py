@@ -9,6 +9,7 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
@@ -282,7 +283,9 @@ async def _build_test_masks(
 
     A test file missing from a checkout that is there was deleted since the
     index, so a build without it is final. A checkout that is not there (a
-    drive not mounted, a moved clone) may be back for the next reader.
+    drive not mounted, a moved clone) may be back for the next reader, and so
+    may one that reads none of the test files it should hold (an empty mount
+    point, a clone being made again).
     """
     root = (
         await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
@@ -290,7 +293,7 @@ async def _build_test_masks(
     tests = [t for t in await cached_test_files(session, repo_id) if t.endswith(MASKABLE_SUFFIXES)]
     texts = await asyncio.to_thread(_read_texts, root, tests) if root else None
     if not texts:
-        return {}, texts is not None
+        return {}, texts is not None and not tests
     files = await _file_paths(session, repo_id)
     # Parsing every test file is seconds of CPU on a large repository: off the
     # event loop, so a server keeps answering other requests meanwhile.
@@ -354,6 +357,73 @@ async def any_reached(
 ) -> dict[str, ReachRow]:
     """Rank-free reached-ness for tab-level views that only need which files are reached."""
     return await any_tests_reaching(session, repo_id, targets, rank=False)
+
+
+#: The ``read_snapshots`` kind that keeps :func:`stored_reached_files` across
+#: processes. Not self-keyed: any write to a store it may read (graph edges
+#: among them, which the index stamp does not count) drops the row, and the
+#: key's index stamp is checked as well.
+REACHED_SNAPSHOT_KIND = "test_reached"
+
+
+async def stored_reached_files(
+    session: AsyncSession, repo_id: str, targets: Collection[str]
+) -> frozenset[str]:
+    """The *targets* some test reaches (:func:`any_tests_reaching`'s keys), kept across processes.
+
+    For a question seeded with most of the repository, as the Tests page asks:
+    the walk runs one query per level over the whole edge table, seconds on a
+    large graph, and this process's cache alone made every new process pay it.
+    The first reader stores the answer for the next
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`), keyed
+    by the index state and the seeds asked about, under the same guards as
+    :func:`cached_test_masks`: nothing is stored without a checkout (the walk
+    then runs without masks) or from a session inside a writer's savepoint.
+    One row per repository: another seed set replaces it.
+    """
+    seeds = tuple(sorted(set(targets)))
+    key = await _cache.key(session, repo_id, "reached_files", seeds)
+    if key in _cache:
+        return _cache.get(key)
+    digest = hashlib.sha256(json.dumps(seeds).encode("utf-8")).hexdigest()
+    snap_key = snapshot_key(REACHED_SNAPSHOT_KIND, key[2], digest)
+    stored = await read_snapshot(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key)
+    if isinstance(stored, list):
+        return _cache.remember(key, frozenset(stored))
+
+    async def walk(on: AsyncSession) -> frozenset[str]:
+        # Rank-free: ranking orders a file's tests, never whether it has one.
+        return frozenset(await any_tests_reaching(on, repo_id, seeds, rank=False))
+
+    if session.in_nested_transaction():
+        # A writer's own, possibly uncommitted, graph: kept out of the shared cache.
+        return await walk(session)
+    if not await _checkout_present(session, repo_id):
+        return _cache.remember(key, await walk(session))
+    built: list[frozenset[str]] = []
+
+    async def build(on: AsyncSession) -> list[str]:
+        built.append(await walk(on))
+        return sorted(built[-1])
+
+    await build_and_store(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key, build)
+    return _cache.remember(key, built[-1])
+
+
+async def _checkout_present(session: AsyncSession, repo_id: str) -> bool:
+    """Whether the checkout is there to read: a directory holding something,
+    since a drive not mounted can leave an empty mount point behind."""
+    root = (
+        await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    return bool(root) and await asyncio.to_thread(_non_empty_dir, Path(root))
+
+
+def _non_empty_dir(path: Path) -> bool:
+    try:
+        return path.is_dir() and next(path.iterdir(), None) is not None
+    except OSError:
+        return False
 
 
 async def reach_states_from_db(

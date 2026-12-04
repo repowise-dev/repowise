@@ -76,6 +76,16 @@ def view_ranks(view: Mapping[str, Any] | None) -> bool:
     )
 
 
+#: Groups of a ``measured_costs`` view whose rows a speed answer leads with,
+#: in that order: never unit-test runs or benchmarks alone.
+LEAD_ROW_GROUPS = ("measured", "routes", "statements")
+
+
+def view_leads(view: Mapping[str, Any] | None) -> bool:
+    """Whether a ``measured_costs`` *view* ranks a function a speed answer leads with."""
+    return any(((view or {}).get(group) or {}).get("rows") for group in LEAD_ROW_GROUPS)
+
+
 def measured_payload(view: Mapping[str, Any] | None, status: str) -> dict[str, Any]:
     """The ``measured`` route from a ``measured_costs`` *view*.
 
@@ -247,6 +257,7 @@ def json_list(text: str | None) -> list[Any] | None:
 
 
 __all__ = [
+    "LEAD_ROW_GROUPS",
     "file_language",
     "function_payload",
     "functions_payload",
@@ -255,6 +266,7 @@ __all__ = [
     "owner_history_payload",
     "runs_payload",
     "status_payload",
+    "view_leads",
     "view_ranks",
     "weighted_callers",
 ]

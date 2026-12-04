@@ -596,6 +596,7 @@ export interface ChangeBlastRadiusRequest {
   with_graph?: boolean;
   offset?: number;
   limit?: number;
+  review?: boolean;
 }
 
 export interface ChangeBlastRadiusResponse {
@@ -841,6 +842,17 @@ export interface ChangeReview {
   risk: ChangeRiskBlock;
   tests: ChangeTestsBlock;
   test_commands?: string[];
+}
+
+export interface ChangeReviewRequest {
+  change_id: string;
+}
+
+/** A change's score and tests on their own, as ``ChangeBlastRadiusResponse`` carries them. */
+export interface ChangeReviewResponse {
+  change_id: string;
+  review?: ChangeReview | null;
+  review_unavailable?: string | null;
 }
 
 /**
