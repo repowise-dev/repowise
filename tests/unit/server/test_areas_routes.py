@@ -195,6 +195,25 @@ async def test_hold_map_leaves_the_held_origins_out_of_every_figure(app, client)
     assert {f["file_path"] for f in feed["files"]} == {"src/a.py", "src/b.py"}
 
 
+async def test_the_area_map_loads_no_more_files_than_its_areas_hold(app, client):
+    """A file health has no dialect for has lines but no score: the area rollups
+    leave it out, so the files the map loads for an area leave it out too, and
+    "N of M files loaded" never reads N > M."""
+    repo_id = (await create_test_repo(client))["id"]
+    rows = [
+        {**_metric("src/a.py", 4.0, 100), "code_origin": "production"},
+        {**_metric("docker/Dockerfile", 0.0, 30), "score": None, "code_origin": "production"},
+    ]
+    async with app.state.session_factory() as session:
+        await crud.save_health_metrics(session, repo_id, rows)
+        await session.commit()
+    tree = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map"})).json()
+    feed = (await client.get(f"/api/repos/{repo_id}/health/map", params={"hold": "map", "cap": 8000})).json()
+    assert tree["root"]["file_count"] == 1
+    assert [f["file_path"] for f in feed["files"]] == ["src/a.py"]
+    assert len(feed["files"]) <= tree["root"]["file_count"]
+
+
 async def test_include_brings_one_held_origin_back(app, client):
     repo_id = await _seed_origins(app, client)
     params = {"hold": "map", "include": "test", "depth": 2}

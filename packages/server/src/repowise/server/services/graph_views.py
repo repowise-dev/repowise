@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.exclusion import node_is_excluded, spec_key
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
@@ -106,6 +107,12 @@ class Population:
         """True for a node no population counts: external, or excluded by the rules."""
         return is_external(node_id) or node_is_excluded(node_id, self.exclude_spec)
 
+    def hides_node(self, node: Any) -> bool:
+        """:meth:`hides`, plus an import target the index never read (a directory
+        an import names, an unparsed path): not a file, as ``crud.count_files``
+        does not count it, so the community totals match the Overview's."""
+        return node.language in IMPORT_TARGET_LANGUAGES or self.hides(node.node_id)
+
 
 PRODUCTION_ONLY = Population()
 
@@ -122,13 +129,14 @@ def bucket_by_community(
 ) -> tuple[dict[int, list[GraphNode]], Counter[int]]:
     """Visible members per community, and how many each community hides.
 
-    A node *population* hides outright (external, excluded) is not counted.
+    A node *population* hides outright (external, import target, excluded) is
+    not counted.
     """
     visible_ids = {n.node_id for n in visible}
     buckets: dict[int, list[GraphNode]] = {}
     hidden: Counter[int] = Counter()
     for n in all_nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         cid = n.community_id if n.community_id is not None else 0
         if n.node_id in visible_ids:
@@ -143,12 +151,12 @@ def split_population(
 ) -> tuple[list[GraphNode], Counter[str]]:
     """Return the nodes *population* keeps, and a count of every kind seen.
 
-    External and excluded nodes are dropped and not counted.
+    External, import-target and excluded nodes are dropped and not counted.
     """
     kept: list[GraphNode] = []
     counts: Counter[str] = Counter()
     for n in nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         kind = file_population(n.node_id, is_test=bool(n.is_test))
         counts[kind] += 1
@@ -451,7 +459,7 @@ async def neighbour_edge_counts(
         node = outside.get(target)
         if node is None or node.node_type != "file" or node.community_id == community_id:
             continue
-        if population.hides(node.node_id):
+        if population.hides_node(node):
             continue
         if not population.keeps(file_population(node.node_id, is_test=bool(node.is_test))):
             continue

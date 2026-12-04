@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphLink, GraphNode } from "@repowise-dev/types/graph";
 import { fileGraphToGraphology } from "../../src/graph/sigma/graphology-adapter";
 import {
@@ -53,6 +54,20 @@ describe("filterOverviewData", () => {
     // orphan.py has no edge; cochange.py only a co-change, which is not one.
     expect(out.hiddenUnlinked).toBe(2);
     expect(out.links).toHaveLength(1);
+  });
+
+  it("counts no import target as a file, drawn or unlinked", () => {
+    // A directory an import names: a node the index never read, not a file.
+    const dir = { ...node("src/vendor", 0), language: "unknown" };
+    const out = filterOverviewData(
+      { nodes: [...nodes, dir], links: [...links, dep("a.py", "src/vendor")] },
+      { showExternal: false },
+    );
+    expect(out.nodes.map((n) => n.node_id)).toEqual(["a.py", "b.py"]);
+    expect(out.hiddenUnlinked).toBe(2);
+    // So the files drawn plus the unlinked ones are the files the banner counts.
+    const files = [...nodes, dir].filter((n) => !isExternal(n.node_id) && isIndexedFile(n)).length;
+    expect(out.nodes.length + out.hiddenUnlinked).toBe(files);
   });
 
   it("draws third-party nodes when asked, and then hides none", () => {
