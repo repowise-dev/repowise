@@ -189,6 +189,18 @@ async def newest_evidence_run(
     return count, newest
 
 
+async def stores_lead_run(session: AsyncSession, repository_id: str) -> bool:
+    """Whether a run that may lead a speed answer is stored, at any commit: one of
+    :data:`~repowise.core.evidence.hotness.LEAD_CLASSES`. One keyed read."""
+    from ....evidence.hotness import LEAD_CLASSES
+
+    found = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
+    )
+    return (await session.execute(found.limit(1))).first() is not None
+
+
 async def prune_evidence_runs(
     session: AsyncSession,
     repository_id: str,

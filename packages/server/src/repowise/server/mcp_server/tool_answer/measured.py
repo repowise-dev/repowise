@@ -125,24 +125,28 @@ def _place_after_answer(payload: dict[str, Any], block: dict[str, Any]) -> None:
     payload.update(rebuilt)
 
 
-async def _no_lead_hint(
-    session: Any, repo_id: str, view: dict[str, Any] | None
-) -> dict[str, Any] | None:
+async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
     """Why a speed answer has no measured rows to lead with, and the command that
     changes it; None when no token says so.
 
-    ``no_program_run``: only test or benchmark runs rank, and a speed answer
-    leads only with a run of the program. Otherwise ``unranked_reason``'s
-    token (``no_runtime_data``, ``stale``, ``needs_update``, ...), as
-    ``get_health(include=["performance"])`` reports it.
+    With no run of a leading class stored (an entry point, a load test or
+    production), ``no_runtime_data`` when nothing is stored and
+    ``no_program_run`` when only test or benchmark runs are, both pointing at
+    evidence setup. Otherwise ``unranked_reason``'s token (``stale``,
+    ``needs_update``, ``not_ranked``, ...), as ``get_health(include=["performance"])``
+    reports it; ``command`` only when one changes it.
     """
     from repowise.core.evidence.setup import SETUP_COMMAND
-    from repowise.core.persistence.crud import unranked_command, unranked_reason
+    from repowise.core.persistence.crud import (
+        newest_evidence_run,
+        stores_lead_run,
+        unranked_command,
+        unranked_reason,
+    )
 
-    # A statement or route window that joined no function is a production run:
-    # its token comes from ``unranked_reason`` (``not_ranked``).
-    if view and (view.get("measured_in_tests") or view.get("benchmarks")):
-        return {"status": "no_program_run", "command": SETUP_COMMAND}
+    if not await stores_lead_run(session, repo_id):
+        runs, _newest = await newest_evidence_run(session, repo_id)
+        return {"status": "no_program_run" if runs else "no_runtime_data", "command": SETUP_COMMAND}
     status = await unranked_reason(session, repo_id)
     if status == "measured":
         return None
@@ -168,7 +172,7 @@ async def _measured_view(
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
-        hint = None if view_leads(view) else await _no_lead_hint(session, repo_id, view)
+        hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
         if view is None or not scope:
             return view, (), hint
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
