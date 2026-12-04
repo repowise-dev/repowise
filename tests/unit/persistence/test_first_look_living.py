@@ -7,12 +7,12 @@ import dataclasses
 
 from sqlalchemy import delete
 
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
     PerformanceOpportunity,
 )
-from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.first_look.living import build_living
 from repowise.core.report.first_look.marks import mark_item
 from repowise.core.report.first_look.render import render_first_look_markdown
