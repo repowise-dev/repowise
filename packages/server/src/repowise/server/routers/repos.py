@@ -15,10 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GraphNode,
     Page,
@@ -471,16 +470,11 @@ async def get_repo_stats(
         )
     )
     doc_coverage_pct = avg_confidence * 100
-    dead_export_count = await _scalar_or(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
-        0,
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
+    dead_export_count = len(unused_exports)
 
     # Compute true freshness score from actual page freshness statuses
     total_pages = await _scalar_or(
