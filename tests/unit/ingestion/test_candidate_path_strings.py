@@ -34,6 +34,9 @@ _PATHS = [
     "src/types.js.flow",
     "a b/c d.ts ",
     "C:Makefile",
+    "src/..py",
+    ".eslintrc.js",
+    "..",
     "C:x",
     "a:b",
     "//h/s",
@@ -59,7 +62,7 @@ def test_name_suffix_is_pathlibs(path: str) -> None:
     ("path", "expected"),
     [
         ("force-app/main/default/flows/My_Flow-1.flow", True),
-        ("flows\My_Flow-2.FLOW", True),
+        (r"flows\My_Flow-2.FLOW", True),
         ("flows/types.js.flow", False),
         ("src/flows/readme.md", False),
         ("src/app.py", False),

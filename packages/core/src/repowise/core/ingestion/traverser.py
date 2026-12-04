@@ -2139,10 +2139,10 @@ def _last_part(posix: str) -> str:
 def _name_suffix(name: str) -> str:
     """``Path(name).suffix`` for one path segment, from the string.
 
-    A name ending in a dot is left to pathlib, whose answer for it changed in
-    Python 3.14.
+    A name that starts or ends with a dot is left to pathlib, whose answer
+    for both changed in Python 3.14.
     """
-    if name.endswith("."):
+    if name.startswith(".") or name.endswith("."):
         return Path(name).suffix
     dot = name.rfind(".")
     return name[dot:] if dot > 0 else ""
