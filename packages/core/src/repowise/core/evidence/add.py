@@ -203,13 +203,30 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
     return out
 
 
-def check_file_size(size: int, max_file_mb: float, name: str) -> None:
-    """Refuse a file of *size* bytes over ``evidence.max_file_mb``."""
-    if size > max_file_mb * 1024 * 1024:
+#: How many times ``evidence.max_file_mb`` a ``jfr print`` text file may be.
+#: The text repeats every frame of every sample (0.4 to 4.8 KB a sample on a
+#: 2026-12-04 corpus: 2.2 to 24.8 MB for 12-second JVM runs, where every other
+#: format's file was under 1 MB), and PowerShell's ``>`` doubles it as UTF-16.
+#: Its reader peaks at about 3 times the file, the JSON readers at 5 to 7.
+JFR_TEXT_SIZE_FACTOR = 4
+
+
+def check_file_size(size: int, max_file_mb: float, name: str, fmt: str = "") -> None:
+    """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
+
+    *fmt* is the file's format (:func:`input_format`): ``jfr`` print text may
+    be :data:`JFR_TEXT_SIZE_FACTOR` times the setting.
+    """
+    factor = JFR_TEXT_SIZE_FACTOR if fmt == "jfr" else 1
+    if size > max_file_mb * factor * 1024 * 1024:
+        mb = size / 1048576
+        cap = f"evidence.max_file_mb ({max_file_mb:g})"
+        if factor > 1:
+            cap = f"{factor} times {cap}, the cap on jfr print text"
         raise EvidenceRefusedError(
             "file_too_large",
-            f"{name} is {size / 1048576:.1f} MB, over evidence.max_file_mb ({max_file_mb:g}).",
-            f"Run `repowise config set evidence.max_file_mb {math.ceil(size / 1048576)}`, "
+            f"{name} is {mb:.1f} MB, over {cap}.",
+            f"Run `repowise config set evidence.max_file_mb {math.ceil(mb / factor)}`, "
             "then add the file again, or ingest a smaller run.",
         )
 
@@ -358,9 +375,9 @@ def prepare_evidence(
     from .profile_convert import refuse_compiled_positions
     from .profile_formats import profile_formats
 
-    if max_file_mb is not None:
-        check_file_size(len(data), max_file_mb, str(name))
     fmt = input_format(input_format_name, data)
+    if max_file_mb is not None:
+        check_file_size(len(data), max_file_mb, str(name), fmt)
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None

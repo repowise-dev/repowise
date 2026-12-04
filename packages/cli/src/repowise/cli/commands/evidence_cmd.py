@@ -12,6 +12,7 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -44,6 +45,7 @@ from repowise.core.evidence.add import (
     evidence_report_dir,
     prepare_evidence_files,
 )
+from repowise.core.evidence.add import input_format as file_format
 from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES, run_class
@@ -202,13 +204,13 @@ def evidence_add(
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
     try:
-        sizes = [path.stat().st_size for path in paths]
+        heads = [_size_and_head(path) for path in paths]
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
     try:
         # Checked before reading, so a file too large is never loaded.
-        for path, size in zip(paths, sizes, strict=True):
-            check_file_size(size, max_file_mb, str(path))
+        for path, (size, head) in zip(paths, heads, strict=True):
+            check_file_size(size, max_file_mb, str(path), file_format(input_format, head))
         prepared = prepare_evidence_files(
             [(path, path.read_bytes()) for path in paths],
             report_dir=evidence_report_dir(paths, root),
@@ -247,6 +249,14 @@ def evidence_add(
         emit_json(payload)
     if not payload["stored"]:
         raise click.exceptions.Exit(1)
+
+
+def _size_and_head(path: Path) -> tuple[int, bytes]:
+    """*path*'s size and the first bytes its format is sniffed from."""
+    from repowise.core.evidence.profile_formats import SNIFF_BYTES
+
+    with path.open("rb") as f:
+        return os.fstat(f.fileno()).st_size, f.read(SNIFF_BYTES)
 
 
 def _refuse(exc: EvidenceRefusedError, fmt: str) -> NoReturn:

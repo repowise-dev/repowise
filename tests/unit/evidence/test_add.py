@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from repowise.core.evidence.add import EvidenceRefusedError, ingest_evidence
+from repowise.core.evidence.add import (
+    EvidenceRefusedError,
+    check_file_size,
+    ingest_evidence,
+)
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine
 from repowise.core.persistence.models import (
@@ -103,6 +107,28 @@ def test_a_refused_upload_raises_and_stores_nothing(indexed, data, options, code
 
     assert (refused.value.code, refused.value.option) == (code, option)
     assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("fmt", "mb", "refused_with"),
+    [
+        ("speedscope", 1.5, "evidence.max_file_mb 2`"),
+        ("jfr", 3.9, None),
+        ("jfr", 5.0, "evidence.max_file_mb 2`"),
+    ],
+    ids=["other_format_over", "jfr_text_under_factor", "jfr_text_over_factor"],
+)
+def test_jfr_print_text_may_be_a_multiple_of_the_cap(fmt, mb, refused_with) -> None:
+    size = int(mb * 1024 * 1024)
+    if refused_with is None:
+        check_file_size(size, 1, "run.txt", fmt)
+        return
+    with pytest.raises(EvidenceRefusedError) as refused:
+        check_file_size(size, 1, "run.txt", fmt)
+    assert refused.value.code == "file_too_large"
+    assert refused_with in refused.value.hint
+    # The value the remedy names admits the file.
+    check_file_size(size, int(refused_with.split()[-1].rstrip("`")), "run.txt", fmt)
 
 
 def test_no_repository_row_reads_as_no_index(tmp_path: Path) -> None:
