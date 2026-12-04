@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sys
@@ -44,6 +45,8 @@ from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, evidence_kinds
 
 if TYPE_CHECKING:
     from .sources import SourceBatch
+
+_log = logging.getLogger(__name__)
 
 
 class EvidenceRefusedError(Exception):
@@ -680,7 +683,7 @@ async def store_evidence(
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        conversion = await _convert(
+        conversion, changed = await _convert(
             session, repo.id, prepared.run, root, changed, prepared.value_kind
         )
         text = json.dumps(conversion.document, sort_keys=True)
@@ -1051,8 +1054,10 @@ async def _convert(
     root: Path,
     changed: frozenset[str] | None,
     value_kind: str | None,
-) -> Any:
-    """*run*'s frames joined to the index at *root*, as a v1 document (or a refusal)."""
+) -> tuple[Any, frozenset[str]]:
+    """*run*'s frames joined to the index at *root*, as a v1 document (or a
+    refusal), and *changed* less the files the resolver checked against their
+    on-disk parse (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1103,7 +1108,8 @@ async def _convert(
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
-        return convert_profile(
+        working_tree = _working_tree_files(root, symbols, changed)
+        conversion = convert_profile(
             mapped,
             root=str(root),
             symbols_by_file=symbols,
@@ -1112,9 +1118,91 @@ async def _convert(
             read_lines=reader,
             value_kind=value_kind,
             map_sources=False,
+            working_tree=working_tree,
         )
+        return conversion, (changed - working_tree.keys() if changed is not None else None)
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+
+
+def _working_tree_files(
+    root: Path,
+    symbols: Mapping[str, Sequence[Any]],
+    changed: frozenset[str] | None,
+) -> dict[str, Any]:
+    """Each indexed file in *symbols* that differs from HEAD, parsed as it is
+    on disk, with the functions whose source is still HEAD's.
+
+    *changed* is known only when the measured commit is HEAD
+    (:func:`_tree_state`), so HEAD is the commit measured. A function is
+    unchanged when its lines read the same on disk as at HEAD, character for
+    character, wherever they moved; an id the file declares twice never
+    counts. A file that cannot be read, read at HEAD or parsed is left out:
+    its frames stay skipped as ``dirty``.
+    """
+    from repowise.core.frame_resolver import dirty_path_checker
+    from repowise.core.ingestion.change_detector import ChangeDetector
+
+    if not changed:
+        return {}
+    is_dirty = dirty_path_checker(str(root), changed)
+    detector = ChangeDetector(root)
+    out: dict[str, Any] = {}
+    # Ceiling: two reads and two parses per changed file the profile ran in,
+    # which is what an edit touches; a tree with thousands pays for each.
+    for path in sorted(p for p in symbols if is_dirty(p)):
+        on_disk = _on_disk_file(detector, root, path, symbols[path])
+        if on_disk is not None:
+            out[path] = on_disk
+    return out
+
+
+def _on_disk_file(detector: Any, root: Path, path: str, indexed_symbols: Sequence[Any]) -> Any:
+    """*path* parsed as it is on disk (``frame_resolver.WorkingTreeFile``), or None."""
+    from repowise.core.analysis.git_cli import run_git
+    from repowise.core.frame_resolver import WorkingTreeFile
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    try:
+        disk = (root / path).read_bytes()
+        head = run_git(["show", f"HEAD:{path}"], root, text=False)
+        disk_parse = detector.parse_bytes(disk, path)
+        head_parse = detector.parse_bytes(head.stdout, path) if head.returncode == 0 else None
+    except Exception:  # Any read or parser failure leaves the file skipped whole, never the add failed.
+        _log.debug("evidence add: no on-disk parse of %s", path, exc_info=True)
+        return None
+    if disk_parse is None or head_parse is None:
+        return None
+    disk_text = _source_by_id(disk_parse.symbols, disk)
+    head_text = _source_by_id(head_parse.symbols, head.stdout)
+    indexed = {s.symbol_id: s for s in indexed_symbols}
+    return WorkingTreeFile(
+        symbols=[
+            IndexedSymbol(
+                symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
+                signature="", file_path=path, start_line=s.start_line, end_line=s.end_line,
+                visibility="",
+            )
+            for s in disk_parse.symbols
+        ],
+        unchanged={
+            sid: indexed[sid]
+            for sid, text in disk_text.items()
+            if sid in indexed and head_text.get(sid) == text
+        },
+    )
+
+
+def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
+    """Each symbol's lines by id; an id declared twice is left out (it names no one body)."""
+    lines = raw.splitlines()
+    out: dict[str, bytes] = {}
+    twice: set[str] = set()
+    for s in symbols:
+        if s.id in out:
+            twice.add(s.id)
+        out[s.id] = b"\n".join(lines[s.start_line - 1 : s.end_line])
+    return {sid: text for sid, text in out.items() if sid not in twice}
 
 
 def _tree_state(
