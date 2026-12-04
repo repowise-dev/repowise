@@ -105,14 +105,12 @@ def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     lead = _lead_sentence(block)
     rebuilt: dict[str, Any] = {}
     for key, value in payload.items():
-        if key == "answer":
-            if isinstance(value, str):
-                rebuilt[key] = f"{lead} {value}" if value else lead
-            else:
-                rebuilt[key] = value
-            rebuilt["measured"] = block
-        else:
-            rebuilt[key] = value
+        rebuilt[key] = value
+        if key != "answer":
+            continue
+        if isinstance(value, str):
+            rebuilt[key] = f"{lead} {value}" if value else lead
+        rebuilt["measured"] = block
     rebuilt.setdefault("measured", block)
     payload.clear()
     payload.update(rebuilt)

@@ -1203,11 +1203,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
   long, optimize) leads with a `measured` block of up to 3 rows from the
   entry-point, load-test, production route and statement runs, each in its
-  `get_health` form, with the runs they came from (`verify`, and the run `note`
-  when repo code barely explains its time). `answer` opens with the rows by name
-  and share. A `scope` keeps the rows under it. Words that also name other
-  things stay out: `hotspot` (churn), `profile`, `fast`, `performance` on its
-  own and `optimizer`. On 914 agent questions with no speed intent, 3 were
+  `get_health` form, a function or file the question names first, with the runs
+  they came from (`verify`, and the run `note` when repo code barely explains
+  its time). `answer` opens with the rows by name and share. A `scope` keeps
+  the rows under it. Words that also name other things stay out: `hotspot`
+  (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
+  hyphenated name (`faster-whisper`), the slow query log, and latency or
+  throughput naming a metric, config or chart. On 914 agent questions with no speed intent, 3 were
   routed. Read per call, never cached.
 - **Agent files**: the generated `CLAUDE.md` / `AGENTS.md` block adds one
   speed-work line while a stored run ranks a function, pointing at `get_answer`.
