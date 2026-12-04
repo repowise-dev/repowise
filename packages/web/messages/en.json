@@ -1954,7 +1954,7 @@
       "insideCommunity": "How the files in this group depend on each other.",
       "openFileHint": "Double-click a file to open it.",
       "loading": "Drawing the dependency map…",
-      "loadingHint": "Reading every file and the links between them. The larger the repository, the longer this takes.",
+      "loadingHint": "Reading the files and the links between them. The larger the repository, the longer this takes.",
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",

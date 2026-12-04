@@ -97,7 +97,7 @@ export interface GraphFlowCopy {
 
 const LOADING = "Drawing the dependency map…";
 const LOADING_HINT =
-  "Reading every file and the links between them. The larger the repository, the longer this takes.";
+  "Reading the files and the links between them. The larger the repository, the longer this takes.";
 
 export const GRAPH_FLOW_COPY: GraphFlowCopy = {
   allCommunities: "All communities",
@@ -1339,13 +1339,23 @@ export function GraphFlow(props: GraphFlowProps) {
     (isLoading || isAwaitingAsyncBuild || isBuildingGraph) &&
     !displayGraph
   )
+    // Same provider, shell and title-row wrapper as the loaded return below,
+    // so React keeps the header controls mounted across the switch and a
+    // focused scope button keeps its focus when the graph lands.
     return (
-      <GraphCanvasShell description={description} titleActions={headerActions}>
-        <CanvasSkeleton
-          title={copy.loading ?? LOADING}
-          hint={copy.loadingHint ?? LOADING_HINT}
-        />
-      </GraphCanvasShell>
+      <CommunityColorContext.Provider value={colorSlots}>
+        <GraphCanvasShell
+          description={description}
+          titleActions={
+            <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
+          }
+        >
+          <CanvasSkeleton
+            title={copy.loading ?? LOADING}
+            hint={copy.loadingHint ?? LOADING_HINT}
+          />
+        </GraphCanvasShell>
+      </CommunityColorContext.Provider>
     );
 
   const showOverlayCounts =

@@ -184,7 +184,7 @@ describe("CodeGraphTree", () => {
 
   it("says it is loading rather than reporting an empty graph", () => {
     render(<CodeGraphTree graph={undefined} isLoading />);
-    expect(screen.getByRole("status").textContent).toMatch(/Reading every file/);
+    expect(screen.getByRole("status").textContent).toMatch(/Reading the files and the links/);
     expect(screen.queryByText("No files to outline")).toBeNull();
   });
 

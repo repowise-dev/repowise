@@ -1767,7 +1767,7 @@
       "insideCommunity": "本组文件之间的依赖关系。",
       "openFileHint": "双击文件即可打开。",
       "loading": "正在绘制依赖地图…",
-      "loadingHint": "正在读取每个文件以及它们之间的链接。仓库越大，所需时间越长。",
+      "loadingHint": "正在读取文件以及它们之间的链接。仓库越大，所需时间越长。",
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",

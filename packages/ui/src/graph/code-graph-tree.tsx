@@ -551,7 +551,7 @@ export function CodeGraphTree({
       // what is being read rather than leave the rows to look stalled.
       <SkeletonRegion
         className={cn("space-y-2", className)}
-        label="Reading every file and the links between them…"
+        label="Reading the files and the links between them…"
         showLabel
       >
         <Skeleton className="h-4 w-64" />
