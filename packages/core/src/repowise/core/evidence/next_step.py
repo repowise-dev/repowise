@@ -114,6 +114,8 @@ PACKAGE_CALLS = "package_calls"
 #: Caller kinds that run only when called; any other caller (a module-level
 #: assignment, a class body, the module itself) runs at import time.
 CALLED_KINDS = frozenset({"function", "method"})
+#: The :func:`next_step` *findings* kind of a :func:`grouped_read_fact`.
+GROUPED_READ = "grouped_read"
 #: Functions a step names before it counts them instead.
 _NAMED_CALLERS = 3
 
@@ -264,12 +266,33 @@ _JVM_REGEX_RUNS = {
     "java.util.regex.Matcher": frozenset(
         {"matches", "find", "lookingAt", "replaceAll", "replaceFirst"}
     ),
+    "java.util.regex.Pattern": frozenset({"split"}),
     "kotlin.text.Regex": frozenset(
-        {"matches", "matchEntire", "containsMatchIn", "find", "replace", "split"}
+        {
+            "matches",
+            "matchEntire",
+            "matchAt",
+            "matchesAt",
+            "containsMatchIn",
+            "find",
+            "replace",
+            "replaceFirst",
+            "split",
+        }
     ),
 }
-_GO_REGEX_RUNS = re.compile(r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split)")
-_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "sub", "subn"})
+# Building a JVM matcher: set-up the engine runs before any match, on every
+# ``pattern.matcher(input)``. ``reset`` and ``region`` on a kept matcher are no
+# build (the code already reuses it), so they stay outside the lexicon.
+_JVM_MATCHER_SETUP = {
+    "java.util.regex.Pattern": frozenset({"matcher"}),
+}
+# The exported calls, and the unexported ones they inline into (a profile names
+# ``(*Regexp).doMatch`` when ``MatchString`` was inlined into its caller).
+_GO_REGEX_RUNS = re.compile(
+    r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split|doMatch|replaceAll|allMatches)"
+)
+_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "findall", "sub", "subn", "split"})
 _PY_CPROFILE_PATTERN = re.compile(r"<method '(\w+)' of 're\.Pattern' objects>")
 # Calls that compile their pattern each time they run them.
 _JVM_REGEX_PER_CALL = {
@@ -378,6 +401,27 @@ _PY_GROUPED = frozenset(
 )
 _GO_MAP = re.compile(r"^(?:runtime\.(?:mapassign|makemap|mapiter|mapIter)|internal/runtime/maps\.)")
 _GO_CGO = "runtime.cgocall"
+
+# A Go function's source that builds one grouped or ``IN`` read: a SQL literal
+# holding ``GROUP BY <column>`` or ``<column> IN ?`` / ``IN (`` (SQL keywords as
+# SQL writes them) passed straight to a query or builder call, in a function
+# with exactly one query, so the grouping is that query's. Comments and rune
+# literals are read as such; a ``.Group(`` call alone does not count (gin and
+# echo route groups share it), nor does SQL text in a log or error string.
+_GO_TOKEN = re.compile(
+    r'"(?:[^"\\\n]|\\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\\n]|\\.)*\'', re.DOTALL
+)
+_GO_SQL_ARG = re.compile(
+    r"\.\s*(?:Where|Or|Not|Having|Joins|Raw|Query|QueryRow|QueryContext|QueryRowContext)"
+    r'\(\s*(?:\w+\s*,\s*)?("(?:[^"\\\n]|\\.)*"|`[^`]*`)'
+)
+_SQL_GROUPED = re.compile(r"(?i:\bgroup\s+by\s+\w)|\w\s+IN\s*(?:\?|\()")
+# One query each: gorm's finishers and ``Raw``, database/sql's ``Query*`` (a
+# ``Scan`` or ``Rows`` reads that query's result, so it is no second query).
+_GO_QUERY_CALL = re.compile(
+    r"\.\s*(?:Find|First|Take|Last|Pluck|Count|Raw|Query|QueryRow|QueryContext"
+    r"|QueryRowContext)\("
+)
 
 # Database calls: reads repeat per item, writes and commits are per request.
 _DB_WRITE_VERBS = frozenset(
@@ -592,6 +636,24 @@ def static_finding(
         "eager_load": details.get("eager_load"),
         "orm": details.get("orm"),
     }
+
+
+def grouped_read_fact(symbol_id: str, source: str) -> dict[str, Any] | None:
+    """The fact that the Go function *symbol_id*, whose body is *source*, builds a
+    grouped or ``IN`` read (:data:`_SQL_GROUPED`); ``None`` for any other
+    function or language. The host reads the body from the checkout; a run that
+    never sampled the builder (``(*DB).Group`` costs little) still reads as one
+    grouped read."""
+    if not file_of_symbol(symbol_id).endswith(".go"):
+        return None
+    # Comments out, strings kept: the SQL must sit in a call's own argument.
+    keep = _GO_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "\"`'" else " ", source)
+    code = _GO_TOKEN.sub(" ", source)
+    if len(_GO_QUERY_CALL.findall(code)) != 1 or not any(
+        _SQL_GROUPED.search(m.group(1)) for m in _GO_SQL_ARG.finditer(keep)
+    ):
+        return None
+    return {"kind": GROUPED_READ, "symbol": symbol_id}
 
 
 def eager_default_fact(symbol_id: str, eager_defaults_json: str | None) -> dict[str, Any] | None:
@@ -1112,7 +1174,9 @@ def _refine(
     itself) is ``db_grouped``; a regex run by a function whose job is matching
     its input (a lexer, a parser, a router) is the work (``regex_work``)."""
     if family == "regex_match":
-        return ("regex_work" if _matching_is_the_job(symbol) else family), None
+        # Building a matcher per call is no matching, even in a lexer.
+        work = _matching_is_the_job(symbol) and not _matcher_built_per_call(group, lang)
+        return ("regex_work" if work else family), None
     if family != "database":
         return family, None
     family = _database_family(group, symbol)
@@ -1263,6 +1327,8 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
             return None
         if owner[1] in _JVM_REGEX_PER_CALL.get(owner[0], ()):
             return "per_call"
+        if owner[1] in _JVM_MATCHER_SETUP.get(owner[0], ()):
+            return "setup"
         return "match" if owner[1] in _JVM_REGEX_RUNS.get(owner[0], ()) else None
     if lang == "python":
         found = _PY_CPROFILE_PATTERN.fullmatch(name)
@@ -1272,6 +1338,22 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
         verb = found.group(1) if found else (_last(name) if short else "")
         return "match" if verb in _PY_PATTERN_VERBS else None
     return None
+
+
+def _matcher_built_per_call(group: Sequence[Mapping[str, Any]], lang: str) -> bool:
+    """Whether ``Pattern.matcher`` holds more than half of a JVM regex family's
+    time: the one regex lever a frame names well enough to state. Replace, search
+    and split frames do not say whether the pattern needs a fixed character, so
+    they keep the matching step."""
+    if lang != "jvm":
+        return False
+    total = sum(float(c.get("share") or 0.0) for c in group)
+    built = sum(
+        float(c.get("share") or 0.0)
+        for c in group
+        if _regex_run(str(c.get("name")), c.get("kind"), lang) == "setup"
+    )
+    return built * 2 > total
 
 
 def _regex_machinery(leaf: str, lang: str) -> bool:
@@ -1436,11 +1518,15 @@ def _one_grouped_read(
 ) -> bool:
     """One database call (the family's only one, whatever its share) whose query
     the run saw built with a GROUP BY or an ``IN`` (:data:`_GO_GROUPED`,
-    :data:`_PY_GROUPED`), and no database loop in the function repeats it: it
-    already loads every item's rows at once."""
-    if len(group) != 1 or not any(_grouping_builder(c, lang) for c in inside):
+    :data:`_PY_GROUPED`) or the function's Go source builds so
+    (:func:`grouped_read_fact`), and no database loop in the function repeats
+    it: it already loads every item's rows at once."""
+    if len(group) != 1:
         return False
-    return not _own_loop(group, symbol, findings)
+    seen = any(_grouping_builder(c, lang) for c in inside) or any(
+        f.get("kind") == GROUPED_READ and f.get("symbol") == symbol for f in findings
+    )
+    return seen and not _own_loop(group, symbol, findings)
 
 
 def _grouping_builder(callee: Mapping[str, Any], lang: str) -> bool:
@@ -1764,6 +1850,16 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
             f"{_regex_label(str(per_call[0].get('name')), ctx.lang)} compiles the pattern each time: "
             f"when the pattern is a constant, compile it once ({build}) and reuse it",
         )
+    if _matcher_built_per_call(ctx.callees, ctx.lang):
+        return (
+            f"{ctx.pct} of it is regular expression work, most of it building a Matcher ({split})",
+            "Pattern.matcher builds a new Matcher on every call: when the calls run patterns "
+            "over one input (a lexer or scanner walking a string), keep one Matcher per pattern "
+            "for that input and reposition it on each call (region(start, end), keeping the "
+            "anchoring and bounds the code relies on now) instead of calling pattern.matcher "
+            "each time; a Matcher is not thread-safe, so keep it with the input, never in a "
+            "shared static",
+        )
     methods = {
         "javascript": "startsWith or includes",
         "jvm": "startsWith or indexOf",
@@ -1841,6 +1937,7 @@ __all__ = [
     "CALLED_KINDS",
     "DOMINANT",
     "EAGER_DEFAULT",
+    "GROUPED_READ",
     "IMPORT_LEADS",
     "IMPORT_TIME",
     "NO_INSIDE",
@@ -1855,6 +1952,7 @@ __all__ = [
     "Silence",
     "eager_default_fact",
     "explain",
+    "grouped_read_fact",
     "never_called",
     "next_step",
     "package_calls",

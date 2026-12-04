@@ -25,7 +25,7 @@ from repowise.core.test_paths import dotted_name_file, files_by_stem, nodeid_fun
 from .format_v1 import EVIDENCE_FORMAT, MODULE_FUNCTION, EvidenceDocument
 from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, WORKLOAD_CLASSES, evidence_kinds
 from .route_join import RouteIndex, match_route, route_index
-from .statement_join import StatementSite, match_statement, statement_shape
+from .statement_join import StatementSite, batched_statement, match_statement, statement_shape
 from .suite_cost import timing_summary
 
 #: Why ``--class production`` is refused, as ``evidence add`` prints it.
@@ -297,7 +297,16 @@ def _join_by_statement(
     count takes the one function that issues it, or is skipped by why there is none."""
     match = match_statement(statement_shape(entry.get("shape_text")), sites)
     if spec.join == "statement":
-        return spec.row({**entry, "issuer": match.issuer}, match.symbol_id), match.reason, None
+        # The one site that sends it, when the function holds exactly one: a
+        # loop finding on that line makes the statement a per-item one.
+        held = [s for s in match.sites if s.symbol_id == match.symbol_id]
+        joined = {
+            **entry,
+            "issuer": match.issuer,
+            "site_line": held[0].line if match.issuer == "function" and len(held) == 1 else None,
+            "batched": batched_statement(entry.get("shape_text")),
+        }
+        return spec.row(joined, match.symbol_id), match.reason, None
     if match.issuer != "function":
         return None, match.reason, None
     held = [s for s in match.sites if s.symbol_id == match.symbol_id]

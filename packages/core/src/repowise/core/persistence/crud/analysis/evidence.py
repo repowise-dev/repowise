@@ -538,7 +538,8 @@ async def step_findings(
     files that are not production code (``code_origin``) are left out, so a loop
     in a test never reads as an N+1. An import row that loaded a library the
     run never ran adds that package's production call sites
-    (:func:`_package_calls`)."""
+    (:func:`_package_calls`); a Go row whose source builds a grouped read adds
+    that fact (:func:`_grouped_reads`)."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -595,7 +596,77 @@ async def step_findings(
         out
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
+        + await _grouped_reads(session, repository_id, rows)
     )
+
+
+#: A Go file larger than this (generated code) is not read for grouped reads.
+_GROUPED_READ_MAX_BYTES = 1_000_000
+
+
+async def _grouped_reads(
+    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """The Go rows among *rows* whose body in the checkout builds a grouped or
+    ``IN`` read (:func:`~repowise.core.evidence.next_step.grouped_read_fact`).
+    None without a checkout (hosted) or for a file it cannot read: the row then
+    reads only what its run sampled."""
+    import asyncio
+    from pathlib import Path
+
+    from ....evidence.next_step import grouped_read_fact
+    from ....ingestion.symbol_identity import file_of_symbol
+    from ...models import WikiSymbol
+    from .refactoring_recommendations import repository_checkout
+
+    symbols = sorted({r.symbol_id for r in rows if file_of_symbol(r.symbol_id).endswith(".go")})
+    if not symbols:
+        return []
+    checkout = await repository_checkout(session, repository_id)
+    if not checkout:
+        return []
+    spans: dict[str, tuple[int, int]] = {}
+    for i in range(0, len(symbols), _BATCH_SIZE):
+        result = await session.execute(
+            select(WikiSymbol.symbol_id, WikiSymbol.start_line, WikiSymbol.end_line).where(
+                WikiSymbol.repository_id == repository_id,
+                WikiSymbol.symbol_id.in_(symbols[i : i + _BATCH_SIZE]),
+            )
+        )
+        spans.update({sid: (start, end) for sid, start, end in result if start and end})
+
+    root = Path(checkout).resolve()
+
+    def lines_of(path: str) -> list[str] | None:
+        try:
+            file = (root / path).resolve()
+            if not file.is_relative_to(root) or file.stat().st_size > _GROUPED_READ_MAX_BYTES:
+                return None
+            # Go breaks lines only at \n (str.splitlines also splits at \f, \x85 ...).
+            return file.read_text(encoding="utf-8").split("\n")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+
+    def read() -> list[dict[str, Any]]:
+        files: dict[str, list[str] | None] = {}
+        out = []
+        for sid, (start, end) in sorted(spans.items()):
+            path = file_of_symbol(sid)
+            if path not in files:
+                files[path] = lines_of(path)
+            body = (files[path] or [])[start - 1 : end]
+            # A checkout edited since the index moves spans: read only the function's own.
+            name = sid.rsplit("::", 1)[-1]
+            if not body or not body[0].lstrip().startswith("func") or name not in body[0]:
+                continue
+            if any(line.startswith("func ") for line in body[1:]):
+                continue  # a shortened function: the old span reaches the next one
+            fact = grouped_read_fact(sid, "\n".join(body))
+            if fact:
+                out.append(fact)
+        return out
+
+    return await asyncio.to_thread(read)
 
 
 async def _package_calls(
@@ -901,6 +972,149 @@ async def statement_costs(session: AsyncSession, repository_id: str) -> list[Sta
         ).where(EvidenceStatementStats.run_id.in_(keep))
     )
     return fold_statements(runs, [tuple(p) for p in points])
+
+
+async def statement_steps(
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[Any],
+    workloads: Mapping[str, tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """The next step (``evidence.statement_step``) of each statement row in
+    *rows* (``StatementCost``: ``run_id``, ``symbol_id``) that has one, keyed by
+    ``(run_id, symbol_id)``. *workloads* maps a run id to its workload name
+    and class. Two reads: the rows' statements, then the open database loop
+    findings in their files."""
+    from ....evidence.statement_step import statement_step
+    from ....ingestion.symbol_identity import file_of_symbol
+
+    held = await _statement_facts(session, {(r.run_id, r.symbol_id) for r in rows})
+    # A stored line speaks only while the current index still has a site of the
+    # function on it: code edited since the window moves it, and a moved line
+    # must never land in an unrelated loop.
+    current = await _current_sites(session, repository_id, {s for _, s in held})
+    held = {
+        key: [f if _still_sent(key[1], f, current) else f._replace(site_line=None) for f in facts]
+        for key, facts in held.items()
+    }
+    loops = await _database_loops(session, repository_id, {file_of_symbol(s) for _, s in held})
+    out = {}
+    for (run_id, symbol_id), statements in held.items():
+        name, klass = workloads.get(run_id, (None, None))
+        step = statement_step(statements, loops.get(file_of_symbol(symbol_id), ()), name, klass)
+        if step is not None:
+            out[(run_id, symbol_id)] = step
+    return out
+
+
+async def _statement_facts(
+    session: AsyncSession, pairs: set[tuple[str, str]]
+) -> dict[tuple[str, str], list[Any]]:
+    """Each ``(run_id, symbol_id)`` pair's statements as ``StatementFacts``."""
+    from ....evidence.statement_step import StatementFacts
+
+    if not pairs:
+        return {}
+    stats = EvidenceStatementStats
+    result = await session.execute(
+        select(
+            stats.run_id,
+            stats.symbol_id,
+            stats.calls,
+            stats.total_ms,
+            stats.query_text,
+            stats.site_line,
+            stats.batched,
+        ).where(
+            stats.run_id.in_(sorted({run for run, _ in pairs})),
+            stats.issuer == "function",
+            stats.symbol_id.in_(sorted({sid for _, sid in pairs})),
+        )
+    )
+    held: dict[tuple[str, str], list[Any]] = {}
+    for run_id, symbol_id, *facts in result:
+        if (run_id, symbol_id) in pairs:
+            held.setdefault((run_id, symbol_id), []).append(StatementFacts(*facts))
+    return held
+
+
+def _still_sent(symbol_id: str, facts: Any, current: Mapping[tuple[str, int], set]) -> bool:
+    """Whether the index still holds, on the stored line, a site of the
+    function with the statement's verb and table or function."""
+    from ....evidence.statement_join import statement_shape
+
+    shape = statement_shape(facts.query_text)
+    sites = current.get((symbol_id, facts.site_line)) or set()
+    return shape is not None and (shape.verb, shape.name) in sites
+
+
+async def _current_sites(
+    session: AsyncSession, repository_id: str, symbol_ids: set[str]
+) -> dict[tuple[str, int], set[tuple[str | None, str | None]]]:
+    """``(verb, name)`` of each statement site the index holds now, by
+    ``(symbol_id, line)``, for *symbol_ids*."""
+    from ...models import StatementSiteRow
+
+    ordered = sorted(symbol_ids)
+    out: dict[tuple[str, int], set[tuple[str | None, str | None]]] = {}
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(
+                StatementSiteRow.symbol_id,
+                StatementSiteRow.line,
+                StatementSiteRow.verb,
+                StatementSiteRow.name,
+            ).where(
+                StatementSiteRow.repository_id == repository_id,
+                StatementSiteRow.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for sid, line, verb, name in result:
+            out.setdefault((sid, line), set()).add((verb, name))
+    return out
+
+
+#: Loop finding details that say the loop is no per-item one.
+_NOT_PER_ITEM = ("chunked_iteration", "loop_not_batchable")
+
+
+async def _database_loops(
+    session: AsyncSession, repository_id: str, files: set[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The open loop findings with a database boundary in *files*, per file."""
+    import json
+
+    from ....evidence.statement_step import LOOP_KINDS
+    from ...models import HealthFinding
+
+    ordered = sorted(files)
+    loops: dict[str, list[dict[str, Any]]] = {}
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        found = await session.execute(
+            select(
+                HealthFinding.file_path,
+                HealthFinding.biomarker_type,
+                HealthFinding.line_start,
+                HealthFinding.line_end,
+                HealthFinding.details_json,
+            ).where(
+                HealthFinding.repository_id == repository_id,
+                HealthFinding.dimension == "performance",
+                HealthFinding.status == "open",
+                HealthFinding.biomarker_type.in_(sorted(LOOP_KINDS)),
+                HealthFinding.file_path.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for path, kind, start, end, details in found:
+            facts = json.loads(details or "{}")
+            # A loop the finding itself calls already chunked, or one with no
+            # set of keys to send at once, is no N+1 (as its fix refuses).
+            if facts.get("boundary_kind") != "db" or any(facts.get(k) for k in _NOT_PER_ITEM):
+                continue
+            loops.setdefault(path, []).append(
+                {"kind": kind, "line_start": start, "line_end": end or start}
+            )
+    return loops
 
 
 async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRun]:
@@ -1210,6 +1424,7 @@ __all__ = [
     "route_costs",
     "save_evidence_run",
     "statement_costs",
+    "statement_steps",
     "unranked_command",
     "unranked_reason",
 ]

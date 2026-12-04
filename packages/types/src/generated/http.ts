@@ -5363,8 +5363,9 @@ export interface StatementGroup {
  * ``rank`` is by statement time and ``share`` is of the window's stored
  * statement time; there is no interval, inclusive share or samples, and no
  * freshness: the statement was joined to the function when it was stored.
- * No ``next_step``: no rule reads a statement's cost yet. ``verify`` is the
- * next production window.
+ * ``next_step`` only when its costliest statement is one item per call sent
+ * from inside a database loop (``evidence.statement_step``). ``verify`` is
+ * the next production window.
  */
 export interface StatementRow {
   symbol_id: string;
