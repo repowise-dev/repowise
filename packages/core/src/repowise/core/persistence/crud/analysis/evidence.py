@@ -336,6 +336,7 @@ async def hotness_inputs(
             library_value=run.library_value,
             environment=run.environment,
             dirty=run.dirty,
+            truncated=run.units_truncated,
         )
         for run in (
             await session.execute(

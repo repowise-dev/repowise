@@ -212,13 +212,14 @@ def symbol_line(
     (12% self, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
     ``why:`` and ``driven by:``), each after ``; ``. *windows* holds the
     production runs' window claims (:func:`_basis`)."""
+    if row.freshness == SUPERSEDED:
+        # The row's run is the earlier one: its window and deploy are not the newest run's.
+        share = _share(row)
+        earlier = f"an earlier one did ({share})" if share else "an earlier one did"
+        return f"dropped: the newest run {_basis(row)} does not measure it; {earlier}, {_age(row, now)}"
     basis = _basis(row, windows)
     if row.freshness == "stale":
         return f"stale: measured {basis} before the body changed, {_age(row, now)}"
-    if row.freshness == SUPERSEDED:
-        share = _share(row)
-        earlier = f"an earlier one did ({share})" if share else "an earlier one did"
-        return f"dropped: the newest run {basis} does not measure it; {earlier}, {_age(row, now)}"
     details = "; ".join(d for d in (_share(row), _repo_self(row)) if d)
     paren = f" ({details})" if details else ""
     line = f"{_place(row)} {basis}{paren}, {_age(row, now)}{_earlier(row)}"

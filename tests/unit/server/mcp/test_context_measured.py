@@ -145,6 +145,14 @@ def test_a_function_the_newest_run_dropped_never_reads_its_old_rank():
     assert "rank" not in line
 
 
+def test_a_dropped_production_row_never_names_the_earlier_window_as_the_newest():
+    row = _row(freshness="superseded", rank=None, workload_class="production",
+               workload_name="api")
+    line = symbol_line(row, NOW, (), {"r1": "in production over 2026-10-01 to 2026-10-08, deployed abc"})
+    assert line.startswith('dropped: the newest run in production "api" does not measure it')
+    assert "2026-10" not in line and "abc" not in line
+
+
 def test_file_line_counts_dropped_functions_apart():
     rows = [_row(f"{FILE}::a", rank=1), _row(f"{FILE}::gone", freshness="superseded", rank=None)]
     assert file_line(rows, NOW).endswith("a rank 1 (12% self, 10-14%); 1 dropped from newer runs")

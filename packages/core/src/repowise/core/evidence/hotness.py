@@ -148,6 +148,8 @@ class RunFacts:
     environment: str = "unknown"
     #: The tree had uncommitted changes: frames in changed code were not joined.
     dirty: bool | None = None
+    #: Rows the per-run cap dropped (``units_truncated``).
+    truncated: int | None = None
 
 
 @dataclass(frozen=True)
@@ -300,11 +302,13 @@ def _newest_per_workload(
     history its workloads' newer runs replaced.
 
     Per workload, the newest run that ranks any function decides: its row is
-    kept, and every other run's row of that workload is history. A function
-    that run does not hold has dropped out of the workload, unless the run's
-    tree was dirty: frames in changed code are not joined, so a dirty run's
-    silence says nothing and the next run back decides. A workload none of
-    whose runs ranks anything keeps all its rows, as before.
+    kept, and the rows of that workload's older runs are history. A function
+    that run does not hold has dropped out of the workload, unless the run
+    could have left it out: a dirty run (frames in changed code are not
+    joined) or one the per-run cap cut. Then its silence says nothing and the
+    next run back decides. A row from a run newer than the decider (one that
+    ranks nothing) stays a candidate, as before; so do all rows of a workload
+    none of whose runs ranks anything.
     """
     by_workload: dict[tuple[str, str], list[_Row]] = {}
     for row in rows:
@@ -314,16 +318,22 @@ def _newest_per_workload(
     for key, group in by_workload.items():
         held = {row.run.id: row for row in group}
         decider = next(
-            (run for run in ranking.get(key, ()) if run.id in held or run.dirty is not True),
+            (run for run in ranking.get(key, ()) if run.id in held or _complete(run)),
             None,
         )
         if decider is None:
             kept += group
             continue
-        newest = held.get(decider.id)
-        kept += [newest] if newest is not None else []
-        dropped += [row for row in group if row is not newest]
+        older = [r for r in group if r.run.id != decider.id and _age_key(r.run) < _age_key(decider)]
+        kept += [r for r in group if not any(r is o for o in older)]
+        dropped += older
     return kept, dropped
+
+
+def _complete(run: RunFacts) -> bool:
+    """A run whose silence on a function means it did not measure it: clean
+    (or not known to be dirty) and not cut by the per-run cap."""
+    return run.dirty is not True and not run.truncated
 
 
 def newest_runs(runs: Iterable[Any]) -> set[str]:

@@ -24,11 +24,12 @@ RULES = HotnessRules(top_n=10, min_samples=30, lead_min_share=0.025, lead_min_lo
 def _run(run_id: str = "r1", *, cls: str = "entry_point", commit: str = HEAD, total: float | None = 1000,
          samples: int | None = None, unit: str = "samples", explained: float | None = 400,
          day: int = 1, split: tuple[float, float, float] | None = None,
-         workload: str | None = None, dirty: bool | None = None) -> RunFacts:
+         workload: str | None = None, dirty: bool | None = None,
+         truncated: int | None = None) -> RunFacts:
     repo_self, waits, libraries = split or (None, None, None)
     return RunFacts(
         id=run_id, workload_name=workload or f"w-{run_id}", workload_class=cls, value_kind="wall",
-        unit=unit, dirty=dirty,
+        unit=unit, dirty=dirty, truncated=truncated,
         commit_sha=commit, measured_at=datetime(2026, 11, day, tzinfo=UTC), total_value=total,
         explained_value=explained, total_samples=samples, repo_self_value=repo_self,
         wait_value=waits, library_value=libraries,
@@ -446,6 +447,30 @@ def test_a_dirty_newest_run_decides_only_for_what_it_holds() -> None:
     f = rows["src/m.py::f"]
     assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "current", 1)
     assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
+
+
+def test_a_capped_newest_run_decides_only_for_what_it_holds() -> None:
+    runs = [_run("old", day=1, workload="status"),
+            _run("new", day=8, workload="status", truncated=40)]
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "current", 1)
+
+
+def test_a_later_run_that_ranks_nothing_is_never_superseded_by_an_older_one() -> None:
+    # The older run ranks g only; the later one measured f under the floor and ranks nothing.
+    runs = [_run("old", day=1, workload="status"), _run("later", day=8, workload="status")]
+    costs = {"old": [_cost("g", 150)], "later": [_cost("f", 20)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["samples"]) == ("later", "current", 20)
+
+
+def test_every_ranking_run_dirty_and_silent_keeps_the_rows_as_before() -> None:
+    runs = [_run("old", day=1, workload="status", dirty=True),
+            _run("new", day=8, workload="status", dirty=True)]
+    costs = {"old": [_cost("g", 150), _cost("f", 20)], "new": [_cost("g", 160)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["samples"]) == ("old", "current", 20)
 
 
 def test_another_workload_still_ranks_a_function_one_workload_dropped() -> None:
