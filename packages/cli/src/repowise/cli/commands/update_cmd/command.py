@@ -76,8 +76,10 @@ from .incremental import (
     _load_stored_performance_callers,
     _rebuild_graph_and_git,
     _refresh_knowledge_graph,
+    _refuse_unsafe_vector_refresh,
     _run_doc_drift_partial,
     _run_partial_analysis,
+    _vector_refresh_required,
 )
 from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
@@ -2178,7 +2180,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         if config.traversal_changed
         else persisted_paths(run.file_diffs, run.graph_builder)
     )
-    config_vector_store = _config_vector_store(run, pages, template_wiki)
+    config_vector_store = _config_vector_store(run, pages)
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
     _persist_index_only_update(
@@ -2236,7 +2238,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
 
 
-def _config_vector_store(run: UpdateRun, pages: _TemplatePages, template_wiki: bool):
+def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
     """The vector store a config-driven rebuild writes to, or None without one."""
     config = run.config
     if pages.docs_deferred:
@@ -2247,7 +2249,7 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages, template_wiki: b
         run.repo_path,
         run.cfg,
         run.degraded,
-        required=(config.rebuild_required and template_wiki),
+        required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
         _embed_config_pages(vector_store, pages.pages)
@@ -2804,6 +2806,8 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if _config_change_only(run):
         return _config_only_update(opts, run)
 
+    if not opts.dry_run:
+        _refuse_unsafe_vector_refresh(run)
     render_changed_files(run.file_diffs, verbose=opts.verbose)
     _rebuild_index(run)
     _plan_pages(opts, run)

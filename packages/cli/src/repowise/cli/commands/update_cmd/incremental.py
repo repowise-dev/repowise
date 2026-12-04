@@ -55,9 +55,7 @@ def _build_update_vector_store(
             and store_holds_vectors(store_dir)
             and (is_semantic_embedder(embedder) or _mock_would_clobber(store_dir, embedder))
         ):
-            raise RuntimeError(
-                "the configured embedder cannot safely refresh the existing vector index"
-            )
+            raise RuntimeError(_REFRESH_REFUSED)
         return store
     except Exception as exc:
         if degraded is not None:
@@ -65,6 +63,69 @@ def _build_update_vector_store(
         if required:
             raise
         return None
+
+
+_REFRESH_REFUSED = "the configured embedder cannot safely refresh the existing vector index"
+
+
+def _vector_refresh_required(run: Any) -> bool:
+    """Whether this run fails when the vector index cannot take its writes.
+
+    The docs path refreshes vectors on any traversal or generation change; an
+    index-only run only when it re-renders a template wiki for a config
+    rebuild. Both vector-store builds take ``required`` from here, and so does
+    the up-front check, so the three cannot disagree.
+    """
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    config = run.config
+    if not (config.traversal_changed or config.generation_changed):
+        return False
+    if not run.index_only:
+        return True
+    return (
+        config.rebuild_required
+        and not run.defer_docs
+        and resolve_docs_mode(run.state) == "deterministic"
+    )
+
+
+def _refuse_unsafe_vector_refresh(run: Any) -> None:
+    """Stop before any work when the vector write later in this run would be refused.
+
+    The refusal in :func:`_build_update_vector_store` is right, but it fires in
+    the decision pass, after the index rebuild and analysis, so a run could
+    work for many minutes to fail on a fact it had at the start.
+    """
+    from repowise.cli.errors import reasoned_error
+    from repowise.cli.providers import build_embedder, resolve_embedder
+    from repowise.cli.providers.vector_store import (
+        _mock_would_clobber,
+        existing_vector_dim,
+        store_holds_vectors,
+    )
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    if not _vector_refresh_required(run):
+        return
+    store_dir = vectors_dir(run.repo_path)
+    if not store_holds_vectors(store_dir):
+        return
+    embedder = build_embedder(
+        resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path), run.repo_path
+    )
+    if not _mock_would_clobber(store_dir, embedder):
+        return
+    message = (
+        f"Update stopped before any work: {_REFRESH_REFUSED}. The search index at "
+        f"{store_dir} holds {existing_vector_dim(store_dir)}-wide vectors from a real "
+        "embedder, and this run has none (no key, or the embedder is mock). Set the key "
+        "for the embedder that built it and run repowise update again, or rebuild the "
+        "index with: repowise reindex --embedder <name>."
+    )
+    if run.emitter is not None:
+        run.emitter.error(message)
+    raise reasoned_error(message, reason="embedder_cannot_refresh")
 
 
 def _build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:

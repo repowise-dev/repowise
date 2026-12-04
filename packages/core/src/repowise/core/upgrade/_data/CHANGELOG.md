@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- `repowise update` stops before any work when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and the command that fixes it. It used to find out in the decision pass, after the index rebuild and analysis.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.
