@@ -48,7 +48,10 @@ a Fix first item ("Speed up `_index_storage_bytes`", gain `up to 9% of the
 An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
 measures the function), and `get_context` on the function adds the `why` and
-`driven by` parts to its `measured` line. That line reads each workload's newest
+`driven by` parts to its `measured` line. A `get_answer` question about speed
+(what is slow, what to make faster, where the time goes) leads with the top three
+rows, with or without a model, and the generated `CLAUDE.md` / `AGENTS.md` block
+says so in one line while a stored run ranks a function. The `measured` line reads each workload's newest
 run, so after a fix the next run closes the loop: a function it no longer
 measures reads `dropped:` with the older numbers as history, never the older
 rank. The rules for each field are under
@@ -1196,6 +1199,19 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.
+- **Answers** (`get_answer`): a question with clear speed intent (slow, faster,
+  hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
+  long, optimize) leads with a `measured` block of up to 3 rows from the
+  entry-point, load-test, production route and statement runs, each in its
+  `get_health` form, with the runs they came from (`verify`, and the run `note`
+  when repo code barely explains its time). `answer` opens with the rows by name
+  and share. A `scope` keeps the rows under it. Words that also name other
+  things stay out: `hotspot` (churn), `profile`, `fast`, `performance` on its
+  own and `optimizer`. On 914 agent questions with no speed intent, 3 were
+  routed. Read per call, never cached.
+- **Agent files**: the generated `CLAUDE.md` / `AGENTS.md` block adds one
+  speed-work line while a stored run ranks a function, pointing at `get_answer`.
+  `repowise evidence add` refreshes the block after it stores a run.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,
   load-test or production run ranks, or a benchmark with stored results measures.

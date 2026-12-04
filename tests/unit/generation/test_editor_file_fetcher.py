@@ -193,6 +193,16 @@ async def test_fetch_empty_db_returns_defaults(session, repo, tmp_path):
     assert data.hotspots == []
     assert data.decisions == []
     assert data.avg_confidence == 0.0
+    assert data.measured_evidence is False
+
+
+async def test_a_ranked_run_earns_the_speed_line(session, repo, tmp_path, monkeypatch):
+    async def ranked(_session, _repo_id, *, limit):
+        assert limit == 1
+        return {"measured": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", ranked)
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
 
 
 async def test_fetch_reads_the_mcp_tool_setting(session, repo, tmp_path):
