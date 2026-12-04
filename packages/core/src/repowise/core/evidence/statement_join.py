@@ -295,9 +295,10 @@ def _postgrest_shape(inner: str, outer: str, *, complete: bool) -> StatementShap
     return replace(shape, clauses=_postgrest_clauses(shape.verb, inner, outer, complete=complete))
 
 
-#: PostgREST's own wrapper says whether it counted: ``pgrst_source_count`` when
-#: it did, a bare ``$n::bigint AS total_result_set`` when it did not.
-_COUNTED_RE = re.compile(r"\bpgrst_source_count\b")
+#: PostgREST's own wrapper says whether it counted: a ``pgrst_source_count`` CTE
+#: when it did (not a column of that name), a bare ``$n::bigint AS
+#: total_result_set`` when it did not.
+_COUNTED_RE = re.compile(r"\bpgrst_source_count\s+AS\s*\(", re.I)
 _UNCOUNTED_RE = re.compile(r"\$\d+::bigint\s+AS\s+total_result_set\b", re.I)
 _ORDER_RE = re.compile(r"\bORDER\s+BY\b", re.I)
 _ORDER_END_RE = re.compile(r"\b(?:LIMIT|OFFSET|FOR\s+UPDATE)\b", re.I)
@@ -305,7 +306,7 @@ _ORDER_ITEM_RE = re.compile(
     rf"^({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$",
     re.I,
 )
-_RETURNING_RE = re.compile(r"\bRETURNING\s+(\$\d+\s*$)?", re.I)
+_RETURNING_RE = re.compile(r"\bRETURNING\s+((?:\$\d+|\?|1)\s*$)?", re.I)
 _CONFLICT_RE = re.compile(r"\bON\s+CONFLICT\b", re.I)
 
 
@@ -314,14 +315,21 @@ def _postgrest_clauses(verb: str, inner: str, outer: str, *, complete: bool) -> 
     body; *outer*: the whole text; *complete*: the body is not cut short)."""
     if verb == "select":
         counted = (
-            True if _COUNTED_RE.search(outer) else False if _UNCOUNTED_RE.search(outer) else None
+            False if _UNCOUNTED_RE.search(outer) else True if _COUNTED_RE.search(outer) else None
         )
         return Clauses(star=_star(inner), order=_order(inner, complete=complete), counted=counted)
     returning = _RETURNING_RE.search(inner)
-    # PostgREST writes ``RETURNING 1`` (``$n`` once normalized) for return=minimal.
-    returns = None if returning is None else returning.group(1) is None
+    # PostgREST writes ``RETURNING 1`` (``$n`` or ``?`` masked) for return=minimal;
+    # a body cut short may stop inside the list, so only a whole one says rows.
+    returns = None
+    if returning is not None and returning.group(1) is not None:
+        returns = False
+    elif returning is not None and complete:
+        returns = True
     if verb == "insert":
-        upsert = True if _CONFLICT_RE.search(inner) else (False if complete else None)
+        # One way only: PostgREST leaves ``ON CONFLICT`` out of an upsert on a
+        # table with no key to conflict on, so its absence proves nothing.
+        upsert = True if _CONFLICT_RE.search(inner) else None
         return Clauses(upsert=upsert, returns=returns)
     return Clauses(returns=returns)
 
@@ -331,9 +339,15 @@ def _star(inner: str) -> bool | None:
     the text is cut short before its ``FROM``."""
     source = _top_level(_FROM_RE, inner)
     head = re.match(r"\s*SELECT\s+", inner, re.I)
-    if source is None or head is None:
+    if source is None or head is None or source.group(1) is None:
         return None
-    return any(i.strip().endswith("*") for i in _split_top(inner[head.end() : source.start()]))
+    table = _split_qualified(source.group(1))[1]
+    # Only the table's own ``*``: an embedded resource's ``"t_b_1".*`` is not it.
+    return any(
+        item.strip() == "*"
+        or (item.strip().endswith(".*") and _split_qualified(item.strip()[:-2])[1] == table)
+        for item in _split_top(inner[head.end() : source.start()])
+    )
 
 
 def _order(inner: str, *, complete: bool) -> tuple[str, ...] | None:

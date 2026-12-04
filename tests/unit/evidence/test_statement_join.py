@@ -332,6 +332,18 @@ _UPSERT = (
             Clauses(star=True, order=(), counted=False),
         ),
         (_COUNTED, Clauses(star=False, order=(), counted=True)),
+        # A column of that name is no count.
+        (
+            'WITH pgrst_source AS ( SELECT "public"."t"."pgrst_source_count" FROM "public"."t" '
+            "LIMIT $1 OFFSET $2 )" + _TAIL,
+            Clauses(star=False, order=(), counted=False),
+        ),
+        # Masked from the raw text, return=minimal reads ``RETURNING ?``.
+        (
+            'WITH pgrst_source AS (DELETE FROM "public"."pages" WHERE "public"."pages"."a" = ? '
+            "RETURNING ?) SELECT ?",
+            Clauses(returns=False),
+        ),
         # An order on a JSON path is no column the code names.
         (
             'WITH pgrst_source AS ( SELECT "public"."t"."a" FROM "public"."t" ORDER BY '
@@ -344,7 +356,19 @@ _UPSERT = (
             'ORDER BY "public"."t"."a"',
             Clauses(star=False),
         ),
-        (_INSERT, Clauses(upsert=False, returns=False)),
+        (_INSERT, Clauses(upsert=None, returns=False)),
+        # An embedded resource's ``*`` is not the table's.
+        (
+            'WITH pgrst_source AS ( SELECT "public"."t"."a", "t_b_1".* FROM "public"."t" '
+            "LIMIT $1 OFFSET $2 )" + _TAIL,
+            Clauses(star=False, order=(), counted=False),
+        ),
+        # Cut inside RETURNING: whether rows come back is unknown.
+        (
+            'WITH pgrst_source AS (DELETE FROM "public"."pages" WHERE "public"."pages"."a" = $1 '
+            'RETURNING "public"."pa',
+            Clauses(),
+        ),
         (_UPSERT, Clauses(upsert=True, returns=True)),
         (_DELETE, Clauses(returns=False)),
         # An insert cut short before ON CONFLICT could still carry one.

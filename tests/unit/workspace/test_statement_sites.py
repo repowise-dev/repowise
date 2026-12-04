@@ -485,6 +485,7 @@ async def writes(client, row, opts):
     await client.table("pages").update({"a": 1}, **opts).eq("id", 1).execute()
     await client.table("reads").select("a, b(*)").execute()
     await client.table("reads").select(COLUMNS, count="planned").execute()
+    await client.table("pages").delete(returning=opts.minimal).eq("id", 1).execute()
 """
 
 
@@ -503,3 +504,4 @@ def test_a_client_chain_reads_its_order_count_upsert_and_returning() -> None:
     # An embedded resource's ``*`` is not the table's; a count from the planner is unknown.
     assert by_line[32] == Clauses(star=False, order=(), counted=False)
     assert by_line[33] == Clauses(star=None, order=(), counted=None)
+    assert by_line[34] == Clauses(returns=None)  # ``opts.minimal`` may hold anything

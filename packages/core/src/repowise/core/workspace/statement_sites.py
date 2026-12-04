@@ -793,12 +793,22 @@ _BOOLS = {True: True, False: False}
 
 
 def _keyword_value(node: ast.expr) -> object:
-    """A literal keyword value, or the member of ``ReturnMethod.minimal``; else a sentinel."""
+    """A literal keyword value, or a member of the client's ``ReturnMethod`` or
+    ``CountMethod``; else a sentinel (``opts.minimal`` may hold anything)."""
     if isinstance(node, ast.Constant):
         return node.value
-    if isinstance(node, ast.Attribute):
+    if isinstance(node, ast.Attribute) and _last_name(node.value) in _CLIENT_ENUMS:
         return node.attr
     return _UNREAD
+
+
+_CLIENT_ENUMS = frozenset({"ReturnMethod", "CountMethod"})
+
+
+def _last_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else None
 
 
 _UNREAD = object()
