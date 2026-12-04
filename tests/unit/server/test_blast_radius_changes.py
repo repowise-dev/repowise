@@ -83,7 +83,7 @@ async def test_lists_work_in_progress_branches_and_commits(client, session, tmp_
     body = resp.json()
     assert body["working_tree_supported"] is True
     assert body["health_check_supported"] is True
-    kinds =[(c["kind"], c["label"]) for c in body["changes"]]
+    kinds = [(c["kind"], c["label"]) for c in body["changes"]]
     assert kinds == [
         ("working_tree", "Uncommitted changes"),
         ("branch", "feat/x"),
