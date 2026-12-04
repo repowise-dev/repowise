@@ -964,8 +964,12 @@ def _unused_import(
     findings: Iterable[Mapping[str, Any]],
 ) -> NextStep | None:
     """An import row's step: its heaviest item is a library the run never ran,
-    which the repo calls only from inside functions (module docstring)."""
-    lead = _lead(inside)
+    which the repo calls only from inside functions (module docstring). A repo
+    module the import loads is that module's own row, so it never leads here."""
+    own = [c for c in inside if not _is_module_import(c)]
+    if not own:
+        return None
+    lead = _lead(own)
     share = float(lead.get("share") or 0.0)
     package = str(lead.get("name") or "")
     if share < IMPORT_LEADS or package not in never_called([lead]):
@@ -976,16 +980,7 @@ def _unused_import(
     )
     if fact is None or fact.get("at_import") or not fact.get("callers"):
         return None
-    callers = [str(c) for c in fact["callers"]]
-    total = int(fact.get("callers_total") or len(callers))
-    files = {file_of_symbol(c) for c in callers}
-    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
-    if total == 1:
-        where = f"{named}, the one function that calls it"
-    elif total <= len(callers):
-        where = f"{named}, the functions that call it"
-    else:
-        where = f"the {total} functions that call it"
+    where = _callers_words(fact)
     return NextStep(
         rule="unused_import",
         why=f"{_pct(share)} of this import loads {package}, and no sample of the run ran {package}",
@@ -998,6 +993,25 @@ def _unused_import(
         callee=package,
         share=round(share, 4),
     )
+
+
+def _callers_words(fact: Mapping[str, Any]) -> str:
+    """The functions a :func:`package_calls` fact proves call its package, in words."""
+    callers = [str(c) for c in fact["callers"]]
+    total = int(fact.get("callers_total") or len(callers))
+    files = {file_of_symbol(c) for c in callers}
+    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
+    if total == 1:
+        return f"{named}, the one function that calls it"
+    if total <= len(callers):
+        return f"{named}, the functions that call it"
+    return f"the {total} functions that call it"
+
+
+def _is_module_import(item: Mapping[str, Any]) -> bool:
+    """An import row's item naming a repo module it imports (``profile_convert``
+    names those by path, kind ``import``), not the machinery or a library."""
+    return item.get("kind") == "import" and str(item.get("name") or "").endswith(".py")
 
 
 def _eager_facts(findings: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
