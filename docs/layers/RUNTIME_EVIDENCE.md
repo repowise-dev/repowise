@@ -84,7 +84,7 @@ the rounds and is decided once more, held to a 97.5% interval.
 `--save` then `--against` compares runs from two different sessions, unpaired: a short
 CPU probe timed before every run is the same code in both, and the band a change
 must clear is how far that probe moved between the sessions plus the runs' own
-lean, at least 5%. The probe sees CPU speed and load, not a slower disk or network,
+lean, never narrower than twice that lean and at least 5%. The probe sees CPU speed and load, not a slower disk or network,
 so `--base-dir` is the stronger check when a base checkout is at hand.
 CPU time, child processes included, sits next to wall time, and every saved run
 records the machine it ran on. `--check "<tests>"` runs a behaviour check on each

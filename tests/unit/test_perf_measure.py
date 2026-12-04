@@ -94,6 +94,16 @@ def test_the_unpaired_band_adds_the_machine_drift_to_the_split_half_lean() -> No
     assert unpaired_band(1.0, [0.0, 0.01]) == BEFORE_AFTER_FLOOR
     assert unpaired_band(1.12, [0.03, 0.01]) == pytest.approx(0.15)
     assert unpaired_band(0.9, [0.02]) == pytest.approx(0.12)
+    # A steady probe never narrows the band below twice the split-half noise.
+    assert unpaired_band(1.0, [0.04]) == pytest.approx(0.08)
+
+
+def test_a_steady_probe_keeps_the_protection_against_drift_it_cannot_see() -> None:
+    # Head slowed 10% from something the probe does not share (a busy disk):
+    # twice the split-half reads noise here, and so must the probe's band.
+    base = _probed([1.0] * 5 + [1.04] * 5, 0.02)
+    result = compare(base, _probed([1.10] * 10, 0.02))
+    assert result.threshold == pytest.approx(0.08) and result.verdict == "noise"
 
 
 def _probed(samples: list[float], probe: float) -> Side:
@@ -552,7 +562,7 @@ def test_a_baseline_keeps_its_probe_samples_and_drops_unusable_ones(tmp_path: Pa
     assert load_baseline(tmp_path, "base").side.probe_samples == [0.02] * 10
     raw = json.loads(path.read_text(encoding="utf-8"))
     # A baseline from before the probe, or one whose probes are not times, has no drift band.
-    for value in (None, [0.02] * 3, [0.0] * 10):
+    for value in (None, [0.02] * 3, [0.0] * 10, [None] * 10, [True] * 10, "0.02"):
         if value is None:
             raw.pop("probe_samples", None)
         else:

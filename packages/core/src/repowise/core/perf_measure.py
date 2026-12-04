@@ -31,9 +31,10 @@ each session also times a fixed pure-Python loop before every run
 (:func:`machine_probe`): the same code in both sessions, the unpaired mode's
 A/A control. The band is how far the probe's median moved between the
 sessions plus the larger split-half lean (each side's later half of runs
-against its earlier half), at least 5%. Ceiling: the probe sees CPU speed and
-load; a command slowed by something it does not share (disk, network) can
-still drift past the band, which ``--base-dir`` avoids. A side timed without
+against its earlier half), never narrower than twice that split-half noise
+and at least 5%. Ceiling: the probe sees CPU speed and load; a command slowed
+by something it does not share (disk, network) can still drift past the
+band, which ``--base-dir`` avoids. A side timed without
 the probe (a baseline from an older version) falls back to twice the larger
 split-half noise, at least 5%, and the result says the drift is unknown.
 
@@ -309,14 +310,18 @@ def threshold(mode: Mode, noises: Sequence[float]) -> float:
 def unpaired_band(drift: float, noises: Sequence[float]) -> float:
     """The band an unpaired interval must clear: how far the machine probe moved
     between the two sessions (*drift*, head probe median over base) plus the
-    larger split-half lean, at least :data:`BEFORE_AFTER_FLOOR`.
+    larger split-half lean, and never narrower than :func:`threshold`'s twice
+    the split-half noise (at least :data:`BEFORE_AFTER_FLOOR`).
 
-    The two add: drift moves every run of one session, a lean moves part of
-    one side. Chosen on simulated sessions over the probe alone, the larger of
-    the two and twice the split-half: unchanged code read faster or slower in
-    0-1 of 200 wherever the probe sees the drift.
+    The drift and the lean add: drift moves every run of one session, a lean
+    moves part of one side. The probe sees CPU speed and load only, so a steady
+    probe never narrows the band below the rule without it: a command slowed
+    by something the probe does not share keeps that protection. On simulated
+    sessions unchanged code read faster or slower in 0 of 200 wherever the
+    probe sees the drift, and never more often than without the probe.
     """
-    return max(BEFORE_AFTER_FLOOR, abs(drift - 1.0) + max(noises, default=0.0))
+    lean = max(noises, default=0.0)
+    return max(threshold("before_after", noises), abs(drift - 1.0) + lean)
 
 
 def quartiles(values: Sequence[float]) -> tuple[float, float]:
@@ -710,9 +715,15 @@ def _optional_floats(value: Any, length: int) -> list[float] | None:
 
 
 def _probe_samples(value: Any, length: int) -> list[float] | None:
-    """Stored probe times; ``None`` (no drift band) unless each is a positive time."""
-    probes = _optional_floats(value, length)
-    return probes if probes and all(math.isfinite(v) and v > 0 for v in probes) else None
+    """Stored probe times; ``None`` (no drift band) unless each is a positive
+    time. Probes are context for the band: a damaged list never refuses the
+    baseline's run times."""
+    if not isinstance(value, list) or len(value) != length:
+        return None
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in value):
+        return None
+    probes = [float(v) for v in value]
+    return probes if all(math.isfinite(v) and v > 0 for v in probes) else None
 
 
 def load_baseline(repowise_dir: Path, name: str) -> Baseline:

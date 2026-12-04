@@ -166,7 +166,8 @@ def perf_measure_command(
     tree was dirty; --against runs the same command again and compares the
     medians, unpaired, across two different sessions. Each of those runs
     follows a short CPU probe, the same code in both sessions: the band is how
-    far the probe moved between them plus the split-half lean, at least 5%.
+    far the probe moved between them plus the split-half lean, never under
+    twice the split-half noise or 5%.
     It refuses a baseline taken on different hardware.
 
     The verdict is Faster or Slower only when the whole interval clears the
@@ -401,7 +402,7 @@ def _unpaired_hint(result: Comparison, baseline: Baseline, other_python: str | N
     if result.machine_drift is None:
         why = (
             f"was saved under Python {other_python}, whose machine probe this one cannot compare"
-            if other_python
+            if other_python and baseline.side.probe_samples
             else "was saved without the machine probe (an earlier version)"
         )
         return (
@@ -757,11 +758,14 @@ def _band_line(result: Comparison) -> str:
         )
     elif drift is not None:
         lean = max(split_noise(result.base.samples), split_noise(result.head.samples))
-        moved = "slower" if drift > 1 else "faster"
+        moved = (
+            "as fast as"
+            if abs(drift - 1) < 0.0005
+            else f"{abs(drift - 1):.1%} {'slower' if drift > 1 else 'faster'} than"
+        )
         source = (
             f"band {result.threshold:.1%} (a CPU probe timed before each run ran "
-            f"{abs(drift - 1):.1%} {moved} than in the baseline's session, plus "
-            f"{lean:.1%} split-half lean; at least 5%)"
+            f"{moved} in the baseline's session, plus {lean:.1%} split-half lean; at least 5%)"
         )
     else:
         source = (

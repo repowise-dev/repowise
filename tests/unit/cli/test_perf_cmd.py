@@ -148,6 +148,22 @@ def test_a_machine_that_slowed_between_sessions_widens_the_band(repo: Path, monk
     assert "  hint    two sessions this far apart cannot call a change under" in text
 
 
+def test_save_stores_the_probes_of_the_timed_runs_not_the_warmup(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    count = iter(range(1, 100))
+    monkeypatch.setattr(perf_cmd, "machine_probe", lambda: next(count) / 100)
+    assert _invoke("--save", "base", "--warmup", "2", "--runs", "4", "--", "pytest").exit_code == 0
+    stored = json.loads((repo / ".repowise" / "perf" / "base.json").read_text(encoding="utf-8"))
+    assert stored["probe_samples"] == [0.03, 0.04, 0.05, 0.06]
+
+
+def test_a_steady_machine_reads_as_fast_as_the_baseline(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    _invoke("--save", "base", "--", "pytest")
+    text = _invoke("--against", "base", "--", "pytest").stdout
+    assert "ran as fast as in the baseline's session" in text
+
+
 def _strip_probe(repo: Path) -> None:
     path = repo / ".repowise" / "perf" / "base.json"
     raw = json.loads(path.read_text(encoding="utf-8"))

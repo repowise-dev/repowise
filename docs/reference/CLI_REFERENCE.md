@@ -1640,7 +1640,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   so. The speed is the ratio of the two medians, each side resampled on its own. Before every timed
   run each session times a fixed pure-Python loop (about 20 ms), the same code in both sessions: how
   far its median moved between the sessions is the machine drift. The band is that drift plus the
-  larger split-half lean (each side's later half of runs against its earlier half), at least 5%.
+  larger split-half lean (each side's later half of runs against its earlier half), never narrower
+  than twice that split-half noise, at least 5%, so a steady probe never narrows it.
   On simulated sessions where the machine moves 11% between them, unchanged code read `faster` or
   `slower` in 2 of 200 (twice the split-half alone: about 1 in 4). The probe sees CPU speed and
   load; a command slowed by something it does not share (disk, network) can still drift past the
