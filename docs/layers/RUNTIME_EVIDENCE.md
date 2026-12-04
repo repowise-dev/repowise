@@ -349,7 +349,11 @@ stored with no rows when its time is outside repo code (under 10% in repo code
 itself, every frame left out ran outside the checkout or in generated or
 vendored code, every frame names its file, and no frame names a file of this
 repository from outside the checkout), so "the time is outside your code" is kept as its split; a profile
-whose repo frames did not resolve is still `nothing_matched`. A stored profile
+whose repo frames did not resolve is still `nothing_matched`. When a refused
+profile's Python frames name repo files by a shorter relative path (`mypkg/x.py`
+for the indexed `src/mypkg/x.py`: py-spy without `--full-filenames`, in a src
+layout or run from a subdirectory), the result carries a `remedy` that says to
+re-record with `py-spy --full-filenames`, and the text output prints it. A stored profile
 run that ranks no function says why in `unranked` (JSON) and a "Ranks no
 function" line: most time outside repo code, with the split and where the time
 is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
@@ -792,7 +796,8 @@ or as a count under a reason. Nothing is matched by path suffix.
 **v1 entries** name their function. The join is an exact lookup: the qualified
 name or the id after the file first, a bare name only when the file declares
 nothing else under it (never with `"exact": true`), the start line to settle
-two candidates. Skip reasons: `unknown_file`, `unknown_symbol`,
+two candidates, so overloads that share one name (a JVM profile names every
+overload `JsonWriter.value`) each keep their row. Skip reasons: `unknown_file`, `unknown_symbol`,
 `ambiguous_symbol`, `generated`, `vendored`, `dirty_file` (the file differs
 from the commit measured, checked when that commit is HEAD) and `duplicate`. A
 benchmark or test keeps its row without its function and is counted under

@@ -553,7 +553,25 @@ def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
     # Every frame is outside the checkout, yet it is this repository's code: not library time.
     assert payload["conversion"]["library_share"] == 1.0
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert "remedy" not in payload
     assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize("path", ["app.py", ".\\app.py"], ids=["posix", "windows"])
+def test_a_profile_naming_repo_files_by_a_short_path_says_to_record_full_filenames(
+    indexed, path
+) -> None:
+    # py-spy without --full-filenames: ``app.py`` for the indexed ``src/app.py``.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert payload["remedy"].endswith("Re-record with py-spy --full-filenames.")
 
 
 def test_a_profile_too_short_to_rank_says_so_and_a_long_one_does_not(indexed) -> None:
@@ -589,3 +607,5 @@ def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path)
     )
 
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    # A path the index holds in full, or no path: not a short py-spy path.
+    assert "remedy" not in payload

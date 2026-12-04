@@ -169,6 +169,28 @@ def test_two_names_for_one_symbol_store_one_row() -> None:
     assert joined.skipped == {"duplicate": 1}
 
 
+def test_overloads_named_alike_keep_a_row_each() -> None:
+    # A JVM profile names every overload ``T.value``: the start line tells them apart.
+    doc = parse_evidence(
+        _profile(
+            [
+                {"path": "src/app.py", "function": "parse", "line": 70, "total": 5},
+                {"path": "src/app.py", "function": "parse", "line": 80, "total": 3},
+                {"path": "src/app.py", "function": "build", "total": 2},
+                {"path": "src/app.py", "function": "build", "line": 10, "total": 2},
+            ]
+        )
+    )
+    joined = join_entries(doc, _SYMBOLS, {}, frozenset())
+    assert [(r["symbol_id"], r["total_value"]) for r in joined.rows] == [
+        ("src/app.py::parse#1", 5.0),
+        ("src/app.py::parse#2", 3.0),
+        ("src/app.py::build", 2.0),
+    ]
+    # One function named with and without its line is still one row.
+    assert joined.skipped == {"duplicate": 1}
+
+
 def test_a_profile_keeps_its_costliest_symbols_under_the_cap() -> None:
     rows = [
         {"symbol_id": f"a::{i}", "total_value": float(i % 4), "self_value": None}
