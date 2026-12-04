@@ -784,11 +784,16 @@ is counted there as `unplaced`.
 - **Import time is a row.** Import-time code (Python `<module>`, Go package
   `init`, a Pascal program, `initialization` or `finalization` block) resolves
   to its file. A Python module body is ranked with the functions as the row `<path>::<module>` (no lines), shown as "import time":
-  a module and the repo modules it imports in turn are one import, charged to
-  the outermost one, with the libraries and standard-library modules they load
-  named by package in `inside` (`sqlalchemy`, `json`). A module a function
-  imports starts its own row, driven by that function; a library a function
-  imports stays that function's cost. An installed library's item
+  like a function, its self time is its own import (its top-level code, the
+  libraries and standard-library modules it loads, and the machinery finding
+  them) and its `total` is the whole import, the repo modules it imports in
+  turn included. Each of those repo modules is a row of its own, so a module
+  that only imports others never leads on their cost: deferring it saves only
+  the modules nothing else in the run needs, which a profile cannot tell.
+  `inside` names a library or standard-library module by package (`sqlalchemy`,
+  `json`) and a repo module it imports by path (kind `import`). A module a
+  function imports is driven by that function; a library a function imports
+  stays that function's cost. An installed library's item
   (`site-packages`; never the standard library) of an imported module (not
   the entry script) carries `called: false` when no sample of the run entered
   that package from code: the run paid to load it and never ran it. The row's
