@@ -310,7 +310,9 @@ MCP filters: `performance_view` (`detail` or `summary`), `performance_context`
 ranked by self time (waits excluded), each with the next step its profile names
 (and its own verify command when a benchmark measures it), beside its run's
 workload class, age, sample size, the workload rerun that verifies a fix, and
-where the run's time went (repo code itself, waits, libraries)
+where the run's time went (repo code itself, waits, libraries), with a `note`
+when repo code itself holds under 10% of it and the functions it measured whose
+code changed since (`changed_since`)
 ([fields](../reference/MCP_RESPONSE_FIELDS.md#performance)). Benchmarks are listed
 apart under `benchmarks`: each result with the production function it measures
 and its time and allocations per operation. A benchmark profile ranks nothing.

@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- A measured run with under 10% of its time in repo code itself says so and names where to look instead (waits or libraries: queries, caching, batching, round-trips), and a run names the functions it measured whose code changed since, instead of dropping them from its ranked rows without a word. On `repowise health`, `get_health` and the Performance tab.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

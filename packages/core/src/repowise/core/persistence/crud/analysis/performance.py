@@ -1325,6 +1325,7 @@ async def measured_costs(
     ranked = await ranked_by_workload(session, repository_id)
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
+    changed = await _changed_since(session, repository_id, ranked)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
@@ -1373,7 +1374,15 @@ async def measured_costs(
         if runs:
             view[key] = {
                 "runs": [
-                    _measured_run(run, rows, at, newer.get(run.id)) for run, rows in groups[key]
+                    _measured_run(
+                        run,
+                        rows,
+                        at,
+                        newer.get(run.id),
+                        changed.get(run.id),
+                        windows=bool(statements or routes) if key == "measured" else None,
+                    )
+                    for run, rows in groups[key]
                 ],
                 "rows": [
                     _measured_row(
@@ -1853,16 +1862,27 @@ async def _run_costs(
 
 
 def _measured_run(
-    run: Any, rows: list[Any], at: datetime, newer: dict[str, Any] | None
+    run: Any,
+    rows: list[Any],
+    at: datetime,
+    newer: dict[str, Any] | None,
+    changed: list[dict[str, Any]] | None = None,
+    *,
+    windows: bool | None = None,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
     *rows* are all the run's ranked functions, not the ones a limit kept;
     *newer* is the workload's newer run this one is listed in place of. A
     production run also names its ``window`` (``evidence.status.production_window``).
+    A run that may lead (*windows* not ``None``: whether production statement
+    or route rows are listed) under ``evidence.status.REPO_BOUND`` repo code
+    itself says why in ``note``; *changed* (:func:`_changed_since`) names the
+    functions it measured whose code changed since, as ``changed_since``. Both
+    keys only when they hold something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, time_split, unattributed_share
+    from ....evidence.status import production_window, run_note, time_split, unattributed_share
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1886,7 +1906,54 @@ def _measured_run(
     window = production_window(run)
     if window is not None:
         out["window"] = window
+    note = run_note(out, window_evidence=windows) if windows is not None else None
+    if note:
+        out["note"] = note
+    if changed:
+        out["changed_since"] = changed
     return out
+
+
+#: Functions ``changed_since`` names per run, costliest first.
+_CHANGED_CAP = 3
+
+
+async def _changed_since(
+    session: AsyncSession, repository_id: str, ranked: list[tuple[Any, list[Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """``{run id: [{symbol_id, share}]}``: functions each run measured at a cost
+    its ranked rows reach (its smallest ranked self share or more) whose body
+    changed since, so the run no longer ranks them (``evidence.hotness``
+    freshness ``stale``). Costliest first, :data:`_CHANGED_CAP` per run.
+    Ceiling: read from ``symbol_hotness``, one row per function from its
+    basis run, so a function another run measured fresh is not named here."""
+    from ...models import SymbolHotness
+
+    floor = {
+        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        for run, rows in ranked
+    }
+    if not floor:
+        return {}
+    found = (
+        await session.execute(
+            select(SymbolHotness.run_id, SymbolHotness.symbol_id, SymbolHotness.self_share)
+            .where(
+                SymbolHotness.repository_id == repository_id,
+                SymbolHotness.run_id.in_(sorted(floor)),
+                SymbolHotness.freshness == "stale",
+                SymbolHotness.self_share.is_not(None),
+            )
+            .order_by(SymbolHotness.self_share.desc(), SymbolHotness.symbol_id)
+        )
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for run_id, symbol_id, share in found:
+        least = floor.get(run_id)
+        kept = out.setdefault(run_id, [])
+        if least is not None and share >= least and len(kept) < _CHANGED_CAP:
+            kept.append({"symbol_id": symbol_id, "share": round(share, 4)})
+    return {k: v for k, v in out.items() if v}
 
 
 def _measured_row(

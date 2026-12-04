@@ -143,6 +143,8 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
         basis = _WINDOW_BASIS.get(key, _run_basis)
         for run in group["runs"]:
             console.print(f"\n[bold]{title}[/bold] [dim]({escape(basis(run))})[/dim]")
+            for line in _run_notes(run):
+                console.print(f"  [dim]{escape(line)}[/dim]")
             rows = [r for r in group["rows"] if r["run_id"] == run["run_id"]]
             for row in rows:
                 # An import row reads "<file> import time", not "<file>::<module>".
@@ -199,6 +201,16 @@ def _benchmark_numbers(row: dict[str, Any]) -> str:
     if row.get("bytes_per_op") is not None:
         parts.append(f"{row['bytes_per_op']:,.0f} B/op")
     return ", ".join(parts) or "no numbers stored"
+
+
+def _run_notes(run: dict[str, Any]) -> list[str]:
+    """A run's ``note`` and the functions it measured whose code changed since."""
+    lines = [f"note: {run['note']}"] if run.get("note") else []
+    changed = run.get("changed_since")
+    if changed:
+        names = ", ".join(f"{c['symbol_id']} ({c['share']:.0%})" for c in changed)
+        lines.append(f"changed since this run: {names}: run the workload again to measure them")
+    return lines
 
 
 def _run_basis(run: dict[str, Any]) -> str:

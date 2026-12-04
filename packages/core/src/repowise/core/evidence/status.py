@@ -93,6 +93,40 @@ def split_words(shares: Mapping[str, float | None]) -> str | None:
     return ", ".join(parts)
 
 
+#: Under this share of a run's time in repo code itself, faster repo code
+#: moves the run little. Set on fourteen real profiles: runs bound by a
+#: database, a framework or imports sat at 0.01% to 5.7% repo code, and the
+#: lowest run whose own code held its hot functions sat at 16.7%.
+REPO_BOUND = 0.10
+
+
+def run_note(shares: Mapping[str, float | None], *, window_evidence: bool = False) -> str | None:
+    """Why fixing repo code moves a run little, and where to look instead, for a
+    run under :data:`REPO_BOUND` repo code itself; ``None`` otherwise or when
+    the run did not record its split. *window_evidence*: production statement
+    or route rows are listed beside it, and they name the calls."""
+    repo = shares.get("repo_self_share")
+    if repo is None or repo >= REPO_BOUND:
+        return None
+    wait, library = shares.get("wait_share") or 0.0, shares.get("library_share") or 0.0
+    if wait >= library and wait > 0:
+        where = f"waits hold {wait:.0%}: fewer round-trips and queries, batched or cached, move it"
+    elif library > 0:
+        where = (
+            f"libraries hold {library:.0%}: calling them less (caching, batching, fewer "
+            "queries) moves it"
+        )
+    else:
+        where = "the rest is outside repo code: queries, caching, batching and round-trips move it"
+    note = (
+        f"repo code itself is {repo:.0%} of this run, so faster code of its own moves it "
+        f"little; {where}"
+    )
+    if window_evidence:
+        note += " (the production statements and routes listed name the calls)"
+    return note
+
+
 def window_claim(
     start: datetime | None, end: datetime | None, commit: str | None, base_commit: str | None
 ) -> str:
@@ -280,10 +314,12 @@ async def load_evidence_freshness(
 __all__ = [
     "ABSENT",
     "LOW_SIGNAL_FIX",
+    "REPO_BOUND",
     "evidence_status",
     "freshness_entry",
     "load_evidence_freshness",
     "low_signal",
+    "run_note",
     "run_share",
     "run_status",
     "split_words",

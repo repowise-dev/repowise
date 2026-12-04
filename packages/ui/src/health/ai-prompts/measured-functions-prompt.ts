@@ -118,6 +118,12 @@ export function buildMeasuredFunctionsPrompt({
       run.ordering_only
         ? "A deterministic tracer ran, so the rank orders the functions and no share is given."
         : null,
+      run.note ? `Note: ${run.note}.` : null,
+      run.changed_since?.length
+        ? `Changed since this run, so no longer ranked: ${run.changed_since
+            .map((c) => `\`${c.symbol_id}\` (${shareText(c.share)})`)
+            .join(", ")}. Run the workload again before trusting their place.`
+        : null,
       `Functions: **${rows.length}** in ${files.length} file${pluralS(files.length)}.`,
     ]),
     "",

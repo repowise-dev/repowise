@@ -104,8 +104,28 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
       in <code className="font-mono text-[0.9em]">{run.workload_name}</code>. The rest is libraries,
       waits and time outside indexed code; a fix in repo code moves that share and the library calls
       it makes.
+      {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
+      {run.changed_since?.length ? (
+        <span className="mt-1.5 block">
+          Changed since this run:{" "}
+          {run.changed_since.map((c, i) => (
+            <span key={c.symbol_id}>
+              {i > 0 ? ", " : ""}
+              <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code> (
+              {shareText(c.share)})
+            </span>
+          ))}
+          . Run the workload again to measure them.
+        </span>
+      ) : null}
     </p>
   );
+}
+
+/** A run note as a sentence: capitalized, with a full stop. */
+function sentence(text: string): string {
+  const body = text.charAt(0).toUpperCase() + text.slice(1);
+  return body.endsWith(".") ? body : `${body}.`;
 }
 
 function commitSub(run: MeasuredRun, summary: EvidenceRunSummary | undefined): string | undefined {
