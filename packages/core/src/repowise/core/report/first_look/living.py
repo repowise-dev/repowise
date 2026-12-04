@@ -19,8 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from repowise.core.analysis.health.grading import format_score
-
 from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
@@ -147,16 +145,16 @@ def _kept_sections(
 
 
 def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
-    """The repo-level figures a summary or headline may state, as a page prints them.
+    """The repo-level facts a summary or headline may state.
 
     Item fingerprints do not cover these, so a model's summary written at index
-    time is kept only while the health figure, its band and the headline facts
-    still read the same; otherwise the template states the live figures.
+    time is kept only while the health score, its band and the headline facts
+    are what it was written from; otherwise the template states the live ones.
+    The raw score, not the printed one: a summary written before the model was
+    kept off the score may have rounded it.
     """
     health = report.repo.get("health") or {}
-    score = health.get("score")
-    shown = format_score(float(score)) if score is not None else None
-    return shown, health.get("band"), report.repo.get("headline_facts") or None
+    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
 
 
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:

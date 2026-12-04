@@ -140,11 +140,15 @@ async def test_a_models_summary_goes_when_the_health_figure_moved(async_session,
         repo = {**report.repo, "health": {**report.repo["health"], "score": score}}
         write_report_file(tmp_path, dataclasses.replace(report, repo=repo, prose=prose))
 
-    # Same figure as a page prints it (floored): the model's summary still holds.
+    # Written from the live score: the model's summary still holds.
     store(live)
     assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] == "Model summary."
-    # Written when the score was 0.1 higher: the live figure replaces it.
-    store(live + 0.1)
+    # Written when the score was 0.01 higher (a summary may have rounded it): the live figure.
+    store(live + 0.01)
     summary = (await build_living(async_session, rid, tmp_path)).report.prose["summary"]
     assert summary != "Model summary."
     assert f"Health is {format_score(live)} out of 10" in summary
+    # Same figure, but the headline's measured facts moved: the template's text again.
+    moved = {**report.repo, "headline_facts": [{"id": "defect_accuracy", "hits": 99, "k": 99}]}
+    write_report_file(tmp_path, dataclasses.replace(report, repo=moved, prose=prose))
+    assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] != "Model summary."

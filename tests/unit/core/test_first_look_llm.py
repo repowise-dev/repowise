@@ -161,10 +161,11 @@ def test_input_holds_facts_and_basenames_only() -> None:
     assert sent["top"] == [SECRET.id, SLOW.id]
 
 
-def test_input_sends_the_health_figure_a_page_prints() -> None:
-    """Floored, so the model cannot round 8.07 up to an 8.1 no page shows."""
+def test_input_sends_the_health_band_but_not_the_score() -> None:
+    """The page prints the live score; a model's rounding of it could only disagree."""
     report = dataclasses.replace(_report(), repo={"name": "r", "health": {"score": 8.07, "band": "good"}})
-    assert build_input(report)["repo"]["health"] == {"score": 8.0, "band": "good"}
+    assert build_input(report)["repo"]["health"] == {"band": "good"}
+    assert "8.07" not in json.dumps(build_input(report))
 
 
 def test_input_drops_names_of_people() -> None:
