@@ -527,9 +527,12 @@ def _query_health_line(repo_path: Path) -> str | None:
         return None
     if data["average_health"] is None:
         # Every file is in a language health has no dialect for.
+        named = ", ".join(
+            f"{lang} x{n}" for lang, n in (data.get("health_unsupported_languages") or [])[:3]
+        )
         return (
             f"[bold]Health:[/bold] not analysed · {data['unanalysed_file_count']} files in "
-            "languages health does not support yet"
+            "languages health does not support yet" + (f" ({named})" if named else "")
         )
     worst_path = data["worst_performer_path"] or "n/a"
     worst_score = data["worst_performer_score"]

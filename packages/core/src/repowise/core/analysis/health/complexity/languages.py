@@ -43,6 +43,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 
 from tree_sitter import Node
 
@@ -52,6 +53,7 @@ from ....ingestion.extractors.tcl import (
     is_tcl_switch_arm_body,
     tcl_switch_arm_bodies,
 )
+from .elixir import call_target_text, has_body, inline_decisions
 
 
 @dataclass(frozen=True)
@@ -418,6 +420,43 @@ class LanguageNodeMap:
     extra_unit_kinds: frozenset[str] = frozenset()
     extra_unit_name: Callable[[Node], str | None] | None = None
 
+    # -- Call-node grammars (Elixir) -------------------------------------------
+    # tree-sitter-elixir gives ``defmodule``, ``def``, ``case``, ``cond`` and an
+    # ordinary call the same ``call`` node, told apart only by the target
+    # identifier's text, which a set of node types cannot express. These text
+    # sets gate the shared ``call`` type into each role; empty everywhere
+    # else, where the node type alone decides.
+    #   * ``branch`` -- one-construct decision points (``if``, ``with``),
+    #     ``loop`` the comprehensions, ``switch`` the dispatch roots whose arms
+    #     (Elixir ``stab_clause``) are counted through ``case_kinds``.
+    function_target_texts: frozenset[str] = frozenset()
+    class_target_texts: frozenset[str] = frozenset()
+    branch_target_texts: frozenset[str] = frozenset()
+    loop_target_texts: frozenset[str] = frozenset()
+    switch_target_texts: frozenset[str] = frozenset()
+    #   * ``arms_are_decisions`` -- every arm of a ``switch_target_texts`` call
+    #     counts one point, a pattern match like Python's ``match`` rather than
+    #     a table of values: an Elixir ``case`` clause is as much a path as a
+    #     ``def`` clause is.
+    arms_are_decisions: bool = False
+    #   * ``clause_group_kinds`` -- nodes whose ``case_kinds`` children are the
+    #     clauses of one function (Elixir ``fn``). The first clause is the base
+    #     path and counts nothing; each further clause is a decision.
+    clause_group_kinds: frozenset[str] = frozenset()
+    #   * ``inline_decisions`` -- for a ``branch``/``loop`` call, the decision
+    #     points written in its head beyond the one the construct itself
+    #     counts: each further refutable ``<-`` step of an Elixir ``with`` and
+    #     each ``for`` filter. They are flat, like Python's comprehension
+    #     ``if_clause``. None means the construct is one decision.
+    inline_decisions: Callable[[Node], int] | None = None
+    #   * ``group_clauses_by_name`` -- a ``name/arity`` written as several
+    #     clauses is one unit: the walker merges the rows its clauses produce
+    #     (``complexity/clauses.py``).
+    group_clauses_by_name: bool = False
+    #   * ``doc_attributes`` -- ``@doc`` / ``@moduledoc`` / ``@typedoc`` hold
+    #     documentation, which NLOC leaves out like a docstring.
+    doc_attributes: bool = False
+
     # -- Early-exit guards (``complexity/dispatch.py``) -----------------------
     #   * ``plain_guard_kinds`` -- conditionals that, with one condition, no
     #     ``else`` and a body that only leaves (``if (!buf) return -1;``, Ruby
@@ -444,6 +483,22 @@ class LanguageNodeMap:
     #     nests them deeper than ``_collect_case_children`` looks.
     command_kind: Callable[[Node], str | None] | None = None
     case_children: Callable[[Node], list[Node]] | None = None
+
+    @cached_property
+    def call_roles(self) -> dict[str, str]:
+        """Target text to the control-flow role it gives a ``call`` node.
+
+        One lookup classifies a call for the CCN walk, which meets every call
+        in a function body, instead of one per role.
+        """
+        roles: dict[str, str] = {}
+        for role, texts in (
+            ("branch", self.branch_target_texts),
+            ("loop", self.loop_target_texts),
+            ("switch", self.switch_target_texts),
+        ):
+            roles.update(dict.fromkeys(texts, role))
+        return roles
 
 
 
@@ -1710,11 +1765,70 @@ _PASCAL = LanguageNodeMap(
 )
 
 
-# Elixir has no entry on purpose. tree-sitter-elixir gives ``defmodule``,
-# ``def``, ``defp`` and an ordinary call the same ``call`` node, told apart
-# only by the target's identifier text, which a set of node types cannot
-# express. Mapping ``call`` reports the module as the file's only function, so
-# until function kinds can carry a text predicate, no entry and no rows.
+# Elixir definitions and directives all parse as ``call`` nodes (see the spec
+# note in ingestion/languages/specs/elixir.py), so every role here is gated by
+# target text rather than node type (``elixir.py`` reads what is inside one):
+#
+#   * function -- ``def``/``defp``/``defmacro``/``defmacrop`` and the ExUnit
+#     ``test "..."`` macro (a case the runner collects), when they carry a
+#     body: a protocol's ``def encode(value)`` or a defaults-only clause head
+#     is a signature, not a unit. ``defdelegate`` and ``defguard`` declare
+#     without a body and are left out.
+#   * class -- ``defmodule``/``defprotocol``/``defimpl``: the module row.
+#   * branch -- ``if``/``unless``/``with``. Each refutable ``<-`` step of a
+#     ``with`` can fall through to its ``else``, so every step after the first
+#     adds a flat point (``inline_decisions``); a bare-variable step always
+#     matches and adds none. Its ``else`` arms are ``stab_clause``s.
+#   * loop -- ``for``, plus a flat point per filter (Python's comprehension
+#     ``if_clause``); a further generator is not a decision, as in Python.
+#   * switch -- ``case``/``cond``/``receive``.
+#
+# The arm node types are real: a ``stab_clause`` is an arm of a ``case``, a
+# ``cond``, a ``receive``, a ``fn`` and a ``rescue``/``else``/``catch``/``after``
+# block alike, and counts through ``case_kinds`` in all of them, so no ``try``
+# or ``catch`` mapping is needed (the same posture Scala takes). Every arm is a
+# path, as every ``def`` clause is, so none is read as a lookup table
+# (``arms_are_decisions``); only an ``fn``'s first clause is the base path
+# (``clause_group_kinds``). Pipelines are ``binary_operator``s over ``|>`` and
+# never match the operator text sniff; ``do:``-style keyword bodies sit under
+# the def call and are walked with it.
+_ELIXIR = LanguageNodeMap(
+    function_kinds=frozenset({"call"}),
+    function_target_texts=frozenset({"def", "defp", "defmacro", "defmacrop", "test"}),
+    bodyless=lambda node: not has_body(node),
+    group_clauses_by_name=True,
+    lambda_kinds=frozenset({"anonymous_function"}),
+    case_kinds=frozenset({"stab_clause"}),
+    arms_are_decisions=True,
+    clause_group_kinds=frozenset({"anonymous_function"}),
+    inline_decisions=inline_decisions,
+    # A do-block is the statement container of every construct (the def's own
+    # body included, since the call carries no ``body`` field).
+    block_kinds=frozenset({"do_block"}),
+    # boolean operator tokens: and/or/&&/|| (the generic text sniff); guards
+    # (``when``) are their operands' own operators, not extra branches.
+    boolean_operator_kinds=frozenset(),
+    boolean_operator_text_kinds=frozenset({"binary_operator"}),
+    branch_kinds=frozenset(),
+    branch_target_texts=frozenset({"if", "unless", "with"}),
+    loop_kinds=frozenset(),
+    loop_target_texts=frozenset({"for"}),
+    try_kinds=frozenset(),
+    catch_kinds=frozenset(),
+    switch_kinds=frozenset(),
+    switch_target_texts=frozenset({"case", "cond", "receive"}),
+    class_kinds=frozenset({"call"}),
+    class_target_texts=frozenset({"defmodule", "defprotocol", "defimpl"}),
+    # Modules call their siblings bare (``helper(x)``), like Ruby; LCOM4
+    # stays at its "no signal" valve rather than guessing.
+    self_identifiers=frozenset(),
+    member_access_kinds=frozenset(),
+    # ExUnit's ``assert ...`` / ``refute ...`` are calls: the narrow prefix rule
+    # takes the ``assert`` family and ``asserts/lexicon.py`` the rest.
+    assert_call_kinds=frozenset({"call"}),
+    call_kinds=frozenset(),
+    doc_attributes=True,
+)
 
 
 def _fsharp_binds_a_value(node: Node) -> bool:
@@ -1908,7 +2022,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "perl": _PERL,
     "tcl": _TCL,
     "pascal": _PASCAL,
-    # No "elixir" entry on purpose. See the note above ``_FSHARP``.
+    "elixir": _ELIXIR,
     "fsharp": _FSHARP,
     "objectivec": _OBJC,
     "php": _PHP,
@@ -1920,6 +2034,58 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
 def get_language_map(language: str) -> LanguageNodeMap | None:
     """Return the node-type map for *language* or None when unsupported."""
     return LANGUAGE_MAPS.get(language)
+
+
+def call_role(node: Node, lmap: LanguageNodeMap) -> str | None:
+    """``"branch"``, ``"loop"`` or ``"switch"`` for a ``call`` the target-text
+    sets claim as control flow, else ``None``."""
+    roles = lmap.call_roles
+    if not roles or node.type != "call":
+        return None
+    return roles.get(call_target_text(node) or "")
+
+
+def is_function_def(node: Node, lmap: LanguageNodeMap) -> bool:
+    """The function role's membership test, call-target gate included.
+
+    Every site that treats a node as a function boundary (unit collection,
+    the CCN walk's recursion stop, dispatch descent) asks this, so a grammar
+    whose definitions share the ``call`` node type cannot leak ordinary
+    calls into the role.
+    """
+    if node.type not in lmap.function_kinds:
+        return False
+    texts = lmap.function_target_texts
+    return not texts or call_target_text(node) in texts
+
+
+def is_class_def(node: Node, lmap: LanguageNodeMap) -> bool:
+    """The class role's membership test, call-target gate included."""
+    if node.type not in lmap.class_kinds:
+        return False
+    texts = lmap.class_target_texts
+    return not texts or call_target_text(node) in texts
+
+
+def is_call_branch(node: Node, lmap: LanguageNodeMap) -> bool:
+    """A ``call`` node the branch target texts claim (Elixir ``if``)."""
+    return call_role(node, lmap) == "branch"
+
+
+def is_call_loop(node: Node, lmap: LanguageNodeMap) -> bool:
+    """A ``call`` node the loop target texts claim (Elixir ``for``)."""
+    return call_role(node, lmap) == "loop"
+
+
+def is_call_switch(node: Node, lmap: LanguageNodeMap) -> bool:
+    """A ``call`` node the switch target texts claim (Elixir ``case``)."""
+    return call_role(node, lmap) == "switch"
+
+
+def call_control_texts(lmap: LanguageNodeMap) -> frozenset[str]:
+    """Every target text marking a call node as control flow, for the
+    subtree scans that ask one question about a whole arm."""
+    return lmap.branch_target_texts | lmap.loop_target_texts | lmap.switch_target_texts
 
 
 # The status every surface reports for a file, or a repository, health could

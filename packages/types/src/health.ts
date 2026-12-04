@@ -890,6 +890,10 @@ export interface HealthOverviewSummary {
   /** Files left out of every figure here because health has no dialect for
    *  their language. Absent on an older server. */
   unanalysed_file_count?: number;
+  /** The languages those files are in, as `[language, files]` pairs with the
+   *  most files first; `unknown` for a file with no recorded language. Absent
+   *  on an older server. */
+  health_unsupported_languages?: [string, number][];
   /** Scored files over all code files, 0-1; `null` with no code files. Absent
    *  on an older server. */
   analysed_share?: number | null;

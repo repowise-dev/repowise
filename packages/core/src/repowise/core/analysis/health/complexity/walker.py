@@ -64,6 +64,7 @@ from .ast_utils import (
     unit_extent,
 )
 from .class_analysis import _collect_classes
+from .clauses import ClauseKey, clause_key, merge_clause_units
 from .cobol import walk_cobol
 from .cyclomatic import _walk_function_body
 from .deprecation import is_deprecated
@@ -191,6 +192,7 @@ def walk_file(
 
     functions: list[FunctionComplexity] = []
     fc_by_node_id: dict[int, FunctionComplexity] = {}
+    clause_keys: list[ClauseKey] = []
     # Dialect first: it is a dict hit that rules out most languages before the
     # byte scan. Keyed on the language and the bytes, never the path: above,
     # the path settles the grammar and nothing else.
@@ -283,6 +285,13 @@ def walk_file(
         )
         functions.append(fc)
         fc_by_node_id[fn_node.id] = fc
+        if lmap.group_clauses_by_name:
+            clause_keys.append(clause_key(fn_node, name, fc.param_count, lmap))
+    if lmap.group_clauses_by_name and len(functions) > 1:
+        # Elixir: a ``name/arity`` written as several clauses is one unit, and
+        # rows keyed by name downstream keep the last one, so the merge has to
+        # happen here or all clauses but one are lost.
+        functions, fc_by_node_id = merge_clause_units(functions, clause_keys, fc_by_node_id)
     _stamp_bodies(functions, language, tree.root_node, prepared, source)
     if language == "python":
         for node_id, found in eager_defaults(tree.root_node, source, fc_by_node_id).items():

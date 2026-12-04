@@ -60,7 +60,7 @@ ladder covers **44 languages, 30 of them parsed to a full AST**.
 | C | Planned | It shares the C++ grammar for parsing but reaches no health walker map, so it gets graph coverage without markers |
 | SQL / dbt | Planned | Column-level blast radius |
 | Object Pascal | Planned | Assertion and performance markers, a dedicated `uses` resolver |
-| Elixir | Planned | Health markers, and a call-resolution strategy so a bare-name call reaches beyond its own file |
+| Elixir | Planned | Health markers beyond complexity, and a call-resolution strategy so a bare-name call reaches beyond its own file |
 | F# | Planned | Health markers, and a resolver that reads the AST index instead of the declared-name regex |
 | Objective-C | Planned | Health markers, a resolver that reads the Xcode project rather than file stems, and pairing a header with its implementation across files |
 | Razor / Blazor | Planned | `@using` and `@inject` edges so component tags resolve through imports, `@code` members as symbols rather than call edges only |

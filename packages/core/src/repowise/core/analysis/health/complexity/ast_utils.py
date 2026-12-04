@@ -17,7 +17,8 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from .languages import LanguageNodeMap
+from .elixir import definition_name, parameter_holder
+from .languages import LanguageNodeMap, is_function_def
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -514,6 +515,9 @@ def _find_function_entry_name(node: Node, lmap: LanguageNodeMap) -> str:
     ):
         return name
     if node.type not in lmap.lambda_kinds:
+        if lmap.function_target_texts:
+            # A call-node grammar: the name is inside the definition's head.
+            return definition_name(node) or f"<anonymous@{node.start_point[0] + 1}>"
         if node.type == "function_body":
             sig = _dart_signature_sibling(node)
             if sig is not None:
@@ -539,7 +543,7 @@ def is_function_node(node: Node, lmap: LanguageNodeMap) -> bool:
     if is_extra_function_unit(node, lmap):
         return True
     return (
-        node.type in lmap.function_kinds
+        is_function_def(node, lmap)
         and not is_misread_scope(node, lmap)
         and not (lmap.bodyless is not None and lmap.bodyless(node))
         and not (lmap.local_value is not None and lmap.local_value(node))
@@ -683,7 +687,10 @@ def _is_context_list(params: Node) -> bool:
 
 
 def _dialect_parameter_list(fn_node: Node) -> Node | None:
-    """C, C++, Dart and Pascal keep the parameter list off the function node."""
+    """C, C++, Dart, Pascal and Elixir keep the parameter list off the function node."""
+    if fn_node.type == "call":
+        # Elixir: the head call's ``arguments`` (``def f(a, b)``).
+        return parameter_holder(fn_node)
     if fn_node.type == "function_definition":
         return _declarator_parameter_list(fn_node)
     if fn_node.type == "function_body":

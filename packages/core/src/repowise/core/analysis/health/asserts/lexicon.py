@@ -188,6 +188,17 @@ _JS_TS = AssertDialect(
 )
 
 
+# ExUnit's negative oracles. The narrow tier takes every ``assert`` family name
+# (``assert``, ``assert_raise``, ``assert_receive``, ``assert_in_delta``) on its
+# prefix; ``refute`` and ``flunk`` share none, so a test made of them would read
+# as one that checks nothing.
+_ELIXIR = AssertDialect(
+    assert_names=frozenset(
+        {"refute", "refute_receive", "refute_received", "refute_in_delta", "flunk"}
+    ),
+)
+
+
 # DUnit's ``TTestCase`` oracle family (``TestFramework.pas``), called bare
 # (inherited protected methods, no receiver) inside a test method. DUnitX's
 # ``Assert.*`` needs no row: the narrow tier already takes any callee chain
@@ -220,6 +231,7 @@ _PASCAL = AssertDialect(
 # Keyed by ``LanguageTag`` (``ingestion/models.py``), as ``LANGUAGE_MAPS`` and
 # ``MOCK_DIALECTS`` are.
 ASSERT_DIALECTS: dict[str, AssertDialect] = {
+    "elixir": _ELIXIR,
     "go": _GO,
     "java": _JAVA,
     "javascript": _JS_TS,

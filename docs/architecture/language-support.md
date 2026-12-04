@@ -866,6 +866,35 @@ and `@behaviour` are the nearest things Elixir has to inheritance and neither is
 one, and both already produce a module dependency through the import and
 type-reference captures.
 
+The health walker meets the same shape from the other side. Its
+`LanguageNodeMap` gates the shared `call` node into each role by the target's
+text (`function_target_texts`, `class_target_texts`, `branch_target_texts`,
+`loop_target_texts`, `switch_target_texts`), so every site that asks "is this a
+function boundary" goes through `is_function_def` rather than a node-type test.
+What a definition's name, parameters and body look like is read in
+`complexity/elixir.py`. The measures follow the language:
+
+- **A `name/arity` is one unit.** `def` clauses are merged per module
+  (`complexity/clauses.py`), their CCN summed, since each clause is a path
+  selected by pattern. Two modules in one file, a `defimpl` per type being the
+  common case, keep their own `init/1`.
+- **Every arm is a path.** A `case`, `receive`, `rescue` or `else` clause counts
+  one decision, a `cond` arm too (its `true ->` is the `else`), and an `fn` with
+  several clauses counts all but the first; a one-clause `fn` is a lambda and
+  counts nothing. A signature with no body (a protocol's `def encode(value)`, a
+  clause head that fixes defaults) is no unit.
+- **ExUnit `test` blocks are test cases**, named as the runner names them
+  (`test "group sums"` inside `describe "group"`), so the same test name in two
+  groups is two rows.
+- **`@doc`, `@moduledoc` and `@typedoc` are documentation**, left out of NLOC as
+  a Python docstring is.
+
+Modules that are named and never imported are reached by
+`framework_edges/elixir.py`, which reads route macros through their
+`scope "/", App do` aliases, `plug`, supervisor child lists, `defimpl`,
+`mix.exs` and `config/*.exs`, and resolves names through the same module index
+the import resolver builds.
+
 ### F#
 
 F# has no field named on any of its type nodes and no shape shared between a
@@ -1194,10 +1223,11 @@ credential's own endpoint is not read.
   objects with no metadata file in the repository get no edge.
 - **Scala import resolution is partial**, and ScalaTest's infix DSL
   (`x shouldBe y`) is not counted as an assertion.
-- **Elixir has no framework edges.** Module references come from `alias`,
-  `import`, `require` and `use` only, so Phoenix routes, endpoint `plug`s,
-  supervisor children, Oban workers, mix tasks and bare module values reach
-  nothing.
+- **Elixir framework edges name modules, nothing else.** Beyond `alias`,
+  `import`, `require` and `use`, a module is reached from a Phoenix route macro,
+  a `plug`, a supervisor child list, a `defimpl`, `mix.exs` or `config/*.exs`.
+  Oban workers named only in a queue config, mix tasks and module values held in
+  a variable reach nothing.
 - **PHP computed includes make no edge.** `require_once(...)`, `__DIR__ .`,
   `"$dir/x.php"` and `$GLOBALS[...] .` paths are not resolved; only an
   unparenthesized literal path is.
@@ -1255,7 +1285,9 @@ perf or dataflow dialect yet. Swift's map counts `guard` as a decision, a `for` 
 `catch` `where` filter as one more, and a computed property (also a subscript's
 body, and a `willSet` / `didSet` block) as a function unit named for the property;
 a struct, an enum, an extension and an actor are classes, since the grammar gives
-them all `class_declaration`.
+them all `class_declaration`. Elixir's map is the one keyed on node text rather
+than node type: a `def`, a `case` and an ordinary call are all `call`, so each
+role is gated by the target identifier (see [Elixir](#elixir)).
 
 ### 2. Performance: `analysis/health/perf/dialects/` (`PERF_DIALECTS`)
 

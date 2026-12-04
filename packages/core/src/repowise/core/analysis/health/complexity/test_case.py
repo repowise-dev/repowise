@@ -93,6 +93,11 @@ _GO = TestCaseDialect(runner_prefixes=("Test",), excluded_names=frozenset({"Test
 
 _JS_TS = TestCaseDialect(callback_callees=frozenset({"it", "test", "specify"}))
 
+# ExUnit collects the ``test "..."`` macro, whose unit name keeps its string
+# (``elixir.definition_name``). The quote is part of the prefix: a helper
+# ``def test_user(attrs)`` beside the cases is a fixture, not one.
+_ELIXIR = TestCaseDialect(name_prefixes=('test "',))
+
 # JUnit 5 plus JUnit 4's ``@Test``, which shares the name. ``@Disabled`` is not
 # excluded: a disabled test is still a test, and whether it checks anything is
 # still worth knowing.
@@ -134,6 +139,7 @@ TEST_CASE_DIALECTS: dict[str, TestCaseDialect] = {
     "cpp": _CPP,
     "go": _GO,
     "java": _JAVA,
+    "elixir": _ELIXIR,
     "javascript": _JS_TS,
     "python": _PY,
     "typescript": _JS_TS,
