@@ -636,7 +636,7 @@ async def test_a_read_that_finds_no_queue_stores_it_for_the_next(
     rid = await _seeded(file_factory)
     first = await _read_queue(file_factory, rid)
     assert first.items
-    assert await _queue_key(file_factory) == fix_first_loader._KEY
+    assert await _queue_key(file_factory) == fix_first_loader._READ_KEY
 
     no_live_build()
     assert _wire((await _read_queue(file_factory, rid)).as_dict()) == _wire(first.as_dict())
@@ -669,6 +669,8 @@ async def test_a_queue_the_snapshot_does_not_hold_is_not_stored(file_factory, as
 
 
 async def test_the_queue_a_reader_stores_is_the_one_an_index_run_stores(file_factory) -> None:
+    """Same payload, and the index run still rebuilds over it: only the writer
+    stores each unit's judgement on its row."""
     rid = await _seeded(file_factory)
     await _read_queue(file_factory, rid)
 
@@ -678,11 +680,41 @@ async def test_the_queue_a_reader_stores_is_the_one_an_index_run_stores(file_fac
             return (await session.execute(query)).scalar_one()
 
     stored_by_reader = await payload()
+    clear_fix_first_cache()
     async with file_factory() as session:
-        await session.execute(text("DELETE FROM read_snapshots"))
+        assert not await write_read_snapshots(session, rid)
         await session.commit()
+    assert await _queue_key(file_factory) == fix_first_loader._KEY
+    assert await payload() == stored_by_reader
+
+
+async def test_an_index_run_after_a_reader_still_judges_the_findings(file_factory) -> None:
+    """A store write after the last index run, then a reader: the next index
+    run writes each finding's new judgement, not only the queue."""
+    from repowise.core.persistence.models import HealthFileMetric
+
+    rid = await _seeded(file_factory)
+    async with file_factory() as session:
+        await write_read_snapshots(session, rid)
+        await session.commit()
+    async with file_factory() as session:
+        await session.execute(
+            update(HealthFileMetric)
+            .where(HealthFileMetric.file_path == "src/core.py")
+            .values(code_origin="docs_example")
+        )
+        await session.commit()
+    await _read_queue(file_factory, rid)
+    assert await _queue_key(file_factory) == fix_first_loader._READ_KEY
+
     clear_fix_first_cache()
     async with file_factory() as session:
         await write_read_snapshots(session, rid)
         await session.commit()
-    assert await payload() == stored_by_reader
+    async with file_factory() as session:
+        verdicts = (
+            await session.execute(
+                select(HealthFinding.queue_eligible).where(HealthFinding.file_path == "src/core.py")
+            )
+        ).scalars().all()
+    assert verdicts and not any(verdicts)

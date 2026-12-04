@@ -670,6 +670,9 @@ async def _stamp(session: AsyncSession, repo_id: str) -> tuple[Any, ...]:
 #: The stored production queue's ``read_snapshots.kind``.
 SNAPSHOT_KIND = "fix_first"
 _KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION)
+#: The key a reader stores the queue under: never the writer's, so an index
+#: run rebuilds over it and writes the judgements a reader does not.
+_READ_KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION, "read")
 #: Its count vocabulary, stored beside it.
 COUNTS_KIND = "fix_first_counts"
 _COUNTS_KEY = snapshot_key(COUNTS_KIND, FIX_FIRST_MODEL_VERSION)
@@ -833,6 +836,8 @@ async def _stored(session: AsyncSession, repo_id: str, scope: str) -> FixFirstQu
     if scope != "production":
         return None
     payload = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
+    if payload is None:
+        payload = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _READ_KEY)
     return decode_or_none(FixFirstQueue, payload) if payload is not None else None
 
 
@@ -901,8 +906,10 @@ async def _build_unstored(
     A write to a store the queue reads drops the row (``evidence add``, a
     coverage ingest), and only an index run wrote it back, so until the next
     update every new process (``repowise health``, an MCP server) built the
-    whole queue again. Ceiling: the counts row stays unwritten here, so a
-    count reads this stored queue instead; the next index run stores both.
+    whole queue again. The row carries a key of its own (``_READ_KEY``), so
+    the next index run rebuilds it and writes the judgements a reader never
+    does. Ceiling: the counts row stays unwritten here, so a count reads this
+    stored queue instead; the next index run stores both.
     """
     if scope != "production" or not verify:
         return await _build(
@@ -916,7 +923,7 @@ async def _build_unstored(
         )
         return asdict(built[-1])
 
-    await build_and_store(session, repository_id, SNAPSHOT_KIND, _KEY, build)
+    await build_and_store(session, repository_id, SNAPSHOT_KIND, _READ_KEY, build)
     return built[-1]
 
 
