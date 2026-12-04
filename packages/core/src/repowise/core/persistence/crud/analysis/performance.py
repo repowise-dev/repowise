@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from bisect import bisect_left
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -1378,6 +1378,7 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    no_calls = _runs_without_calls(whole, costs)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1395,6 +1396,7 @@ async def measured_costs(
                         changed.get(run.id),
                         windows=_names_calls(run, windows) if key == "measured" else None,
                         covering=coverings.get(run.id),
+                        calls_recorded=run.id not in no_calls,
                     )
                     for run, rows in groups[key]
                 ],
@@ -1929,6 +1931,7 @@ def _measured_run(
     *,
     windows: bool | None = None,
     covering: list[Any] | None = None,
+    calls_recorded: bool = True,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
@@ -1940,11 +1943,19 @@ def _measured_run(
     itself says why in ``note``; *changed* (:func:`_changed_since`) names the
     functions it measured whose code changed since, as ``changed_since``;
     *covering* (:func:`_coverings`) the functions that hold its time through
-    one path while ranking for none of it, as ``covering``. Each key only when
-    it holds something, so other runs do not grow.
+    one path while ranking for none of it, as ``covering``. A leading run
+    that recorded no calls (*calls_recorded* false, :func:`_runs_without_calls`)
+    says so in ``note`` too (``evidence.status.NO_CALLS_NOTE``). Each key only
+    when it holds something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, run_note, time_split, unattributed_share
+    from ....evidence.status import (
+        NO_CALLS_NOTE,
+        production_window,
+        run_note,
+        time_split,
+        unattributed_share,
+    )
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1968,14 +1979,34 @@ def _measured_run(
     window = production_window(run)
     if window is not None:
         out["window"] = window
-    note = run_note(out, window_evidence=windows) if windows is not None else None
-    if note:
-        out["note"] = note
+    notes = [
+        run_note(out, window_evidence=windows) if windows is not None else None,
+        None if calls_recorded else NO_CALLS_NOTE,
+    ]
+    if any(notes):
+        out["note"] = "; ".join(n for n in notes if n)
     if changed:
         out["changed_since"] = changed
     if covering:
         out["covering"] = [c.as_dict() for c in covering]
     return out
+
+
+def _runs_without_calls(
+    whole: list[tuple[Any, list[Any]]],
+    costs: Mapping[tuple[str, str], tuple[str | None, str | None]],
+) -> set[str]:
+    """The leading runs none of whose ranked rows recorded a call inside or
+    into the function (no ``inside_json`` and no ``drivers_json``: *costs*
+    holds only rows with either): a run stored before calls were recorded,
+    or a format file without them. Read on the whole run, so it never moves
+    with a limit or a *symbol_ids* filter. Ceiling: one row with calls clears
+    the run; a run that recorded calls for some rows only is not told apart."""
+    return {
+        run.id
+        for run, rows in whole
+        if rows and not any((run.id, r.symbol_id) in costs for r in rows)
+    }
 
 
 def _names_calls(run: Any, windows: bool) -> bool:

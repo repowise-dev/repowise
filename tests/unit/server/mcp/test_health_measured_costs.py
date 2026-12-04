@@ -631,8 +631,16 @@ async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
 ):
     from sqlalchemy import update
 
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
     await _seed(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2")])
     await session.execute(update(EvidenceRun).where(EvidenceRun.id == "r1").values(repo_self_value=40.0))
+    # Both runs recorded calls, so neither says it recorded none.
+    own = json.dumps([{"name": "(own code)", "kind": "own", "share": 1.0}])
+    session.add_all(
+        EvidenceSymbolCost(run_id=run, symbol_id=sid, repository_id=materialized, inside_json=own)
+        for run, sid in (("r1", LOGIN), ("r2", SHARED))
+    )
     stale = {**_hot("src/app.py::gone", self_share=0.2, freshness="stale"), "rank": None}
     await replace_symbol_hotness(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2"), stale])
     await session.commit()
