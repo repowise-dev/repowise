@@ -13,6 +13,7 @@ from repowise.core.evidence.status import (
     run_share,
     run_status,
     split_words,
+    unranked_note,
 )
 
 
@@ -207,3 +208,45 @@ def test_a_run_repo_code_barely_explains_says_where_to_look_instead() -> None:
     # At or over the bound, or with no split recorded: nothing to say.
     assert run_note({"repo_self_share": 0.10, "wait_share": 0.6, "library_share": 0.2}) is None
     assert run_note({"repo_self_share": None}) is None
+
+
+def test_a_run_that_ranks_nothing_says_why() -> None:
+    # Library-bound: no frame in repo code, so the split says where the time went.
+    lib = _run("r1", "w", None, total_value=70.0, repo_self_value=0.0, wait_value=0.0,
+               library_value=60.0, total_samples=7000)
+    assert unranked_note(lib, top_samples=None, min_samples=30) == (
+        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 86%), so no "
+        "function ranks. Libraries hold 86%: calling them less (caching, batching, fewer "
+        "queries) moves it"
+    )
+    # Neither waits nor libraries hold the time: start-up, imports, unindexed frames.
+    rest = _run("r1", "w", None, total_value=10.0, repo_self_value=0.1, wait_value=0.1,
+                library_value=0.1, total_samples=1000)
+    assert unranked_note(rest, top_samples=5, min_samples=30).endswith(
+        "It is in start-up, imports and frames outside indexed code"
+    )
+    # Too short: repo code holds the time, but no function reached the floor.
+    short = _run("r1", "w", None, total_value=1.77, repo_self_value=1.2, wait_value=0.0,
+                 library_value=0.3, total_samples=177)
+    assert unranked_note(short, top_samples=29, min_samples=30) == (
+        "177 samples, too few to rank any function (the costliest holds 29, ranking needs "
+        ">= 30): profile a longer run or repeat the workload"
+    )
+    # A function at the floor (stale, say, so unranked for another reason), a run with
+    # no sample counts, or not a profile: no reason here, whatever the split.
+    assert unranked_note(lib, top_samples=30, min_samples=30) is None
+    assert unranked_note(short, top_samples=30, min_samples=30) is None
+    assert unranked_note(_run("r1", "w", None, unit="s", total_value=1.0), top_samples=3,
+                         min_samples=30) is None
+    assert unranked_note(_run("r1", "w", None, kind="test_timing"), top_samples=1,
+                         min_samples=30) is None
+
+
+def test_a_workload_that_ranks_nothing_says_why_in_its_line() -> None:
+    run = run_status(_run("r1", "w", "a" * 40, total_value=4.0, repo_self_value=0.0,
+                          wait_value=0.0, library_value=4.0), "a" * 40)
+    assert "Ranks no function" not in _status_line(run)
+    run["unranked"] = "most time is outside repo code"
+    assert _status_line(run).endswith(
+        "\n  [yellow]Ranks no function: most time is outside repo code.[/yellow]"
+    )

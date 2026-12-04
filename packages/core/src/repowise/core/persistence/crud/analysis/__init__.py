@@ -79,6 +79,7 @@ from .evidence import (
     measured_callers,
     measured_status,
     newest_evidence_run,
+    newest_unranked_note,
     production_window_claims,
     prune_evidence_runs,
     ranked_by_workload,
@@ -90,6 +91,7 @@ from .evidence import (
     step_findings,
     stores_lead_run,
     unranked_command,
+    unranked_notes,
     unranked_reason,
 )
 from .function_facts import (
@@ -249,6 +251,7 @@ __all__ = [
     "measured_status",
     "measured_test_files",
     "newest_evidence_run",
+    "newest_unranked_note",
     "opportunity_details",
     "performance_area_counts",
     "performance_facet_counts",
@@ -292,6 +295,7 @@ __all__ = [
     "tests_for_functions",
     "tests_running_spans",
     "unranked_command",
+    "unranked_notes",
     "unranked_reason",
     "update_dead_code_status",
     "update_health_finding_status",

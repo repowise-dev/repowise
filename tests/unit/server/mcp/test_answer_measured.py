@@ -135,7 +135,7 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
     from repowise.core.persistence import crud
     from repowise.server.mcp_server.tool_answer import measured
 
-    stored = {"lead": False, "runs": 0, "reason": "measured"}
+    stored = {"lead": False, "runs": 0, "reason": "measured", "note": None}
 
     async def lead(_s, _r):
         return stored["lead"]
@@ -146,7 +146,13 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
     async def reason(_s, _r):
         return stored["reason"]
 
-    for name, fn in (("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason)):
+    async def note(_s, _r):
+        return stored["note"]
+
+    for name, fn in (
+        ("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason),
+        ("newest_unranked_note", note),
+    ):
         monkeypatch.setattr(crud, name, fn)
     setup = "repowise evidence setup --format json"
     assert await measured._no_lead_hint(None, "r") == {"status": "no_runtime_data", "command": setup}
@@ -159,6 +165,9 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
         stored["reason"] = token
         expected = {"status": token, **({"command": command} if command else {})}
         assert await measured._no_lead_hint(None, "r") == expected
+    # Nothing ranked and the newest run says why: the hint carries it.
+    stored["reason"], stored["note"] = "not_ranked", "w: 38 samples, too few to rank any function"
+    assert await measured._no_lead_hint(None, "r") == {"status": "not_ranked", "note": stored["note"]}
     stored["reason"] = "measured"
     assert await measured._no_lead_hint(None, "r") is None
 

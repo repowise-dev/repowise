@@ -115,6 +115,35 @@ async def test_stale_and_not_ranked(setup_mcp, session, materialized):
 
 
 @pytest.mark.asyncio
+async def test_not_ranked_says_why_for_the_newest_run(setup_mcp, session, materialized):
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
+    # The newest run (``r3``, by id at one time) is short: its costliest function
+    # holds 29 self samples, one under the floor.
+    session.add(EvidenceSymbolCost(
+        run_id="r3", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+    ))
+    await session.commit()
+    assert await _measured() == {
+        "basis": "unknown",
+        "status": "not_ranked",
+        "note": "w-r3: 1,000 samples, too few to rank any function (the costliest holds 29, "
+        "ranking needs >= 30): profile a longer run or repeat the workload",
+    }
+
+    # Most of its time outside repo code: that is the reason, whatever the samples.
+    run = await session.get(EvidenceRun, "r3")
+    run.repo_self_value, run.library_value = 0.0, 900.0
+    await session.commit()
+    assert (await _measured())["note"] == (
+        "w-r3: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
+        "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
+        "queries) moves it"
+    )
+
+
+@pytest.mark.asyncio
 async def test_rows_carry_their_basis_and_cap(setup_mcp, session, materialized):
     rows = [_hot(LOGIN)]
     rows += [_hot(f"src/app.py::f{i}", rank=i + 2) for i in range(3)]
@@ -626,3 +655,33 @@ def test_a_run_passes_its_covering_function_through_unchanged() -> None:
              "reason": "holds 50% of the run"}]
     assert _measured_run({**run, "covering": held})["covering"] == held
     assert "covering" not in _measured_run(run)
+
+
+@pytest.mark.asyncio
+async def test_no_note_when_a_function_clears_the_floor_or_the_run_is_partial(
+    setup_mcp, session, materialized
+):
+    from repowise.core.persistence.crud import unranked_notes
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
+    # One row counts 12 samples; another has no count, so its 80 (unit: samples) is
+    # what ranking reads: a function clears the floor and the run is unranked for
+    # another reason, so neither note applies.
+    session.add_all([
+        EvidenceSymbolCost(run_id="r3", symbol_id=LOGIN, repository_id=materialized,
+                           self_value=12.0, self_samples=12),
+        EvidenceSymbolCost(run_id="r3", symbol_id=SHARED, repository_id=materialized,
+                           self_value=80.0),
+    ])
+    await session.commit()
+    assert "note" not in await _measured()
+
+    # A partly mapped run never ranks by design; its (partial) mark says why.
+    run = await session.get(EvidenceRun, "r2")
+    run.repo_self_value = 0.0
+    await session.commit()
+    assert list(await unranked_notes(session, materialized, [run], min_samples=30)) == ["r2"]
+    run.mapping_partial = True
+    await session.commit()
+    assert await unranked_notes(session, materialized, [run], min_samples=30) == {}

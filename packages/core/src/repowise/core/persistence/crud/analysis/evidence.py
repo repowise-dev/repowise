@@ -1356,6 +1356,106 @@ async def measured_status(session: AsyncSession, repository_id: str) -> str:
     return await unranked_reason(session, repository_id)
 
 
+async def unranked_notes(
+    session: AsyncSession, repository_id: str, runs: Iterable[Any], *, min_samples: int
+) -> dict[str, str]:
+    """``{run id: note}`` for each of *runs* (stored ``EvidenceRun`` rows) that is a
+    profile outside the ``benchmark`` class, ranks no function and says why
+    (``evidence.status.unranked_note``: most of its time outside repo code, or
+    too few samples for *min_samples*). Two statements, none when no run qualifies.
+    """
+    from ....evidence.hotness import BENCHMARK_CLASS
+    from ....evidence.status import unranked_note
+
+    # A partly mapped run never ranks by design: its ``(partial)`` mark says why.
+    asked = {
+        r.id: r
+        for r in runs
+        if r.kind == "profile" and r.workload_class != BENCHMARK_CLASS and not r.mapping_partial
+    }
+    if not asked:
+        return {}
+    ranked = set(
+        (
+            await session.execute(
+                select(WorkloadHotness.run_id)
+                .where(
+                    WorkloadHotness.repository_id == repository_id,
+                    WorkloadHotness.run_id.in_(sorted(asked)),
+                )
+                .distinct()
+            )
+        ).scalars()
+    )
+    unranked = {i: r for i, r in asked.items() if i not in ranked}
+    top = await _top_samples(session, unranked) if unranked else {}
+    out: dict[str, str] = {}
+    for run_id, run in unranked.items():
+        note = unranked_note(run, top_samples=top.get(run_id), min_samples=min_samples)
+        if note is not None:
+            out[run_id] = note
+    return out
+
+
+async def _top_samples(session: AsyncSession, runs: Mapping[str, Any]) -> dict[str, int]:
+    """The most self samples any function holds in each of *runs* (by id), as
+    the ranking counts them (``evidence.hotness._samples``: counted, or the self
+    value when the unit is samples); a run with neither is left out."""
+    from sqlalchemy import case
+
+    out: dict[str, int] = {}
+    uncounted = case(
+        (EvidenceSymbolCost.self_samples.is_(None), EvidenceSymbolCost.self_value), else_=None
+    )
+    result = await session.execute(
+        select(
+            EvidenceSymbolCost.run_id,
+            func.max(EvidenceSymbolCost.self_samples),
+            func.max(uncounted),
+        )
+        .where(EvidenceSymbolCost.run_id.in_(sorted(runs)))
+        .group_by(EvidenceSymbolCost.run_id)
+    )
+    for run_id, counted, value in result:
+        # Per row, as ranking reads it: a row without a count reads its value.
+        found = [counted] if counted is not None else []
+        if runs[run_id].unit == "samples" and value is not None:
+            found.append(round(value))
+        if found:
+            out[run_id] = max(found)
+    return out
+
+
+async def newest_unranked_note(session: AsyncSession, repository_id: str) -> str | None:
+    """Why the newest profile run that may rank (not a benchmark, not partly
+    mapped) ranks nothing, prefixed with its workload (:func:`unranked_notes`,
+    against the repository's ``evidence.rank_min_samples``); ``None`` when it
+    ranks something or no reason holds. Read where nothing is ranked
+    (``not_ranked``), so a reader says why instead of nothing."""
+    from ....evidence.hotness import BENCHMARK_CLASS, _age_key, rank_floor
+    from ...models import Repository
+
+    runs = (
+        await session.execute(
+            select(EvidenceRun).where(
+                EvidenceRun.repository_id == repository_id,
+                EvidenceRun.kind == "profile",
+                EvidenceRun.workload_class != BENCHMARK_CLASS,
+                EvidenceRun.mapping_partial.is_not(True),
+            )
+        )
+    ).scalars()
+    newest = max(runs, key=_age_key, default=None)
+    if newest is None:
+        return None
+    repository = await session.get(Repository, repository_id)
+    floor = rank_floor(getattr(repository, "local_path", None) or None)
+    note = (await unranked_notes(session, repository_id, [newest], min_samples=floor)).get(
+        newest.id
+    )
+    return f"{newest.workload_name}: {note}" if note else None
+
+
 def unranked_command(status: str) -> str | None:
     """The command that moves an :func:`unranked_reason` token on: ``repowise
     update`` builds a per-workload view that was never built, or brings the
@@ -1430,6 +1530,7 @@ __all__ = [
     "list_evidence_runs",
     "measured_status",
     "newer_unranked",
+    "newest_unranked_note",
     "production_window_claims",
     "prune_evidence_runs",
     "ranked_by_workload",
@@ -1440,5 +1541,6 @@ __all__ = [
     "statement_costs",
     "statement_steps",
     "unranked_command",
+    "unranked_notes",
     "unranked_reason",
 ]
