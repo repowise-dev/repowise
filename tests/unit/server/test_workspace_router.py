@@ -348,6 +348,30 @@ class TestGetWorkspace:
         assert backend["doc_coverage_pct"] == 70.0
 
     @pytest.mark.asyncio
+    async def test_member_stats_are_read_again_only_after_the_index_moves(
+        self, tmp_path: Path
+    ) -> None:
+        """A live read is kept while the member's wiki.db and state file stay put."""
+        _create_workspace_repo_db(tmp_path, "backend")
+        db = tmp_path / "backend" / ".repowise" / "wiki.db"
+        reads: list[Path] = []
+
+        def read(path: Path) -> dict:
+            reads.append(path)
+            return query_repo_stats(path)
+
+        ws_config = _make_ws_config()
+        first = workspace._member_stats(ws_config, tmp_path, read)
+        assert workspace._member_stats(ws_config, tmp_path, read) == first
+        assert reads.count(db.resolve()) == 1
+
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("INSERT INTO wiki_pages VALUES ('p9', 0.5, 'fresh')")
+        again = workspace._member_stats(ws_config, tmp_path, read)
+        assert reads.count(db.resolve()) == 2
+        assert again["backend"]["page_count"] == first["backend"]["page_count"] + 1
+
+    @pytest.mark.asyncio
     async def test_cross_repo_summary(self, tmp_path: Path) -> None:
         """Enricher data populates cross_repo_summary."""
         ws_config = _make_ws_config()

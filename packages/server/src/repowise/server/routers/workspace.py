@@ -10,16 +10,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from repowise.core.agent_prompts import Flavor
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
-from repowise.core.workspace.repo_stats import member_stats, query_repo_stats
-from repowise.core.workspace.store import read_member_stats, store_path
+from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
+from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
     get_cross_repo_enricher,
     get_workspace_config,
@@ -82,9 +83,34 @@ def _member_stats(ws_config, ws_root: Path, read=query_repo_stats) -> dict[str, 
     wanted = {r.alias: (ws_root / r.path).resolve() for r in ws_config.repos}
     stored = read_member_stats(store_path(ws_root), wanted)
     return {
-        alias: stored[alias] if alias in stored else read(repo_db_path(repo))
+        alias: stored[alias] if alias in stored else _read_live(read, repo)
         for alias, repo in wanted.items()
     }
+
+
+#: The last live read per ``(reader, wiki.db)``: ``(stamp, stats)``. The store's
+#: row goes stale on the first write the server itself makes to an index, so
+#: without this every page load re-ran the aggregates (a second on a large one).
+_live_stats: dict[tuple[Callable[[Path], dict], Path], tuple[str, dict[str, Any]]] = {}
+
+
+def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
+    """*read* of *repo*'s ``wiki.db``, kept until the index or its state file
+    moves: the same stamps that make the store's row current."""
+    db = repo_db_path(repo)
+
+    def stamp() -> str:
+        return f"{repo_stamp(repo)}|{db_stamp(db)}"
+
+    before = stamp()
+    hit = _live_stats.get((read, db))
+    if hit is not None and hit[0] == before:
+        return dict(hit[1])
+    stats = read(db)
+    # A write that landed mid-read leaves nothing kept; the next call reads again.
+    if stamp() == before:
+        _live_stats[(read, db)] = (before, stats)
+    return dict(stats)
 
 
 # ---------------------------------------------------------------------------
