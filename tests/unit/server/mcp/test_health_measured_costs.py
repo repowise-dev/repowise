@@ -119,25 +119,26 @@ async def test_not_ranked_says_why_for_the_newest_run(setup_mcp, session, materi
     from repowise.core.persistence.models import EvidenceSymbolCost
 
     await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
-    # The newest run (``r3``, by id at one time) is short: its costliest function
+    # The newest run that may lead (``r2``, by id at one time; ``r3`` is a unit-test
+    # run, which never speaks for the program's) is short: its costliest function
     # holds 29 self samples, one under the floor.
     session.add(EvidenceSymbolCost(
-        run_id="r3", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
     ))
     await session.commit()
     assert await _measured() == {
         "basis": "unknown",
         "status": "not_ranked",
-        "note": "w-r3: 1,000 samples, too few to rank any function (the costliest holds 29, "
+        "note": "w-r2: 1,000 samples, too few to rank any function (the costliest holds 29, "
         "ranking needs >= 30): profile a longer run or repeat the workload",
     }
 
     # Most of its time outside repo code: that is the reason, whatever the samples.
-    run = await session.get(EvidenceRun, "r3")
+    run = await session.get(EvidenceRun, "r2")
     run.repo_self_value, run.library_value = 0.0, 900.0
     await session.commit()
     assert (await _measured())["note"] == (
-        "w-r3: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
+        "w-r2: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
         "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
         "queries) moves it"
     )

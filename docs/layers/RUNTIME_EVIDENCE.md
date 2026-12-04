@@ -1205,9 +1205,12 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   - **Why nothing ranks**: with no ranked row, the status (`stale`,
     `ahead_of_index`, `needs_update`, `not_ranked`) is read from the runs of a
     class that may lead a speed answer (entry point, load test, production)
-    when one is stored, else from every run. Stale unit-test rows never read
-    `stale` over a current run of the program, so that run's `note` and the
-    agent's speed line still reach the agent.
+    when one is stored (a partly mapped run decides nothing), else from every
+    run, and the `note` beside `not_ranked` comes from the same runs. Stale
+    unit-test rows never read `stale` over a current run of the program, and a
+    workload whose newest run is at the indexed commit but mapped none of the
+    functions an older run left stale reads `not_ranked`, so that run's `note`
+    and the agent's speed line still reach the agent.
   - **Covering function**: rows rank by self time, so a caller whose time is all
     in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
     `share`: its inclusive share, `through`, `reason`), the production function

@@ -1589,3 +1589,56 @@ async def test_runs_that_may_lead_decide_why_nothing_ranks(async_session, runs, 
     )
     assert await unranked_reason(async_session, repo.id) == reason
     assert await measured_status(async_session, repo.id) == reason
+
+
+async def test_the_note_comes_from_the_runs_that_decide_why_nothing_ranks(async_session) -> None:
+    """A newer unit-test run never stands in for a program run whose time is
+    outside repo code: the status and its note read the same run."""
+    from repowise.core.persistence.crud import newest_unranked_note
+
+    repo = await insert_repo(async_session)
+    program = _run(repo.id, "p1", day=10, repo_self=0.0)
+    program.wait_value, program.library_value = 0.0, 1000.0
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=12)
+    async_session.add_all([program, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [{"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "t1", "freshness": "stale"}],
+    )
+    assert await unranked_reason(async_session, repo.id) == "not_ranked"
+    note = await newest_unranked_note(async_session, repo.id)
+    assert note.startswith("w-p1: most time is outside repo code")
+
+
+@pytest.mark.parametrize(
+    ("partial", "reason"),
+    [
+        # The program's newest run is at the indexed commit and mapped none of
+        # the functions its older run holds as stale: current evidence ranks nothing.
+        (False, "not_ranked"),
+        # A partly mapped run never ranks, so it decides nothing: the stale rows do.
+        (True, "stale"),
+    ],
+)
+async def test_a_current_program_run_that_mapped_nothing_is_not_stale(
+    async_session, partial, reason
+) -> None:
+    repo = await insert_repo(async_session)
+    repo.head_commit = "d" * 40
+    old = _run(repo.id, "p0", day=10)
+    new = _run(repo.id, "p1", day=12, repo_self=0.0)
+    new.workload_name, new.commit_sha, new.mapping_partial = old.workload_name, "d" * 40, partial
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=11)
+    async_session.add_all([old, new, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "p0", "freshness": "stale"},
+            {"symbol_id": f"{APP}::g", "tier": "measured", "run_id": "t1", "freshness": "stale"},
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason

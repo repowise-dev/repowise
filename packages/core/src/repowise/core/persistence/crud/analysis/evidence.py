@@ -1247,6 +1247,8 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
         EvidenceRun.repository_id == repository_id,
         EvidenceRun.kind == "profile",
         EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
+        # A partly mapped run never ranks by design: it decides nothing.
+        EvidenceRun.mapping_partial.is_not(True),
     )
     lead = (await session.execute(has_lead.limit(1))).first() is not None
     classes = LEAD_CLASSES if lead else None
@@ -1261,9 +1263,12 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
             return "needs_update"
         return "not_ranked"
     if (await session.execute(mapped.limit(1))).first() is not None:
-        if await _newest_ahead_of_index(session, repository_id, classes):
+        positions = await _newest_positions(session, repository_id, classes)
+        if "ahead" in positions:
             return "ahead_of_index"
-        return "stale"
+        # A workload's newest run at the indexed commit mapped no function its
+        # older, stale rows hold: current evidence that ranks nothing.
+        return "not_ranked" if "indexed" in positions else "stale"
     return "not_ranked"
 
 
@@ -1374,12 +1379,19 @@ async def _run_marks(session: AsyncSession, repository_id: str) -> tuple[list[An
     return list(result), head
 
 
-async def _newest_ahead_of_index(
-    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
-) -> bool:
+async def _newest_ahead_of_index(session: AsyncSession, repository_id: str) -> bool:
     """A profile workload's newest complete run is ahead of the index (a
-    benchmark profile never ranks, so it is not one); with *classes*, a
-    workload of one of them."""
+    benchmark profile never ranks, so it is not one)."""
+    return "ahead" in await _newest_positions(session, repository_id)
+
+
+async def _newest_positions(
+    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
+) -> set[str]:
+    """Where each profile workload's newest complete run sits against the
+    indexed commit (``evidence.hotness.commit_position``: ``ahead``,
+    ``indexed`` or another); a benchmark profile never ranks, so it is not
+    one, and with *classes* only workloads of one of them count."""
     from ....evidence.hotness import BENCHMARK_CLASS, commit_position, newest_runs
 
     runs, head = await _run_marks(session, repository_id)
@@ -1391,7 +1403,7 @@ async def _newest_ahead_of_index(
         and (classes is None or r.workload_class in classes)
         and not r.mapping_partial
     )
-    return any(commit_position(r, runs, head) == "ahead" for r in runs if r.id in newest)
+    return {commit_position(r, runs, head) for r in runs if r.id in newest}
 
 
 async def measured_status(session: AsyncSession, repository_id: str) -> str:
@@ -1492,7 +1504,9 @@ async def newest_unranked_note(
     (``not_ranked``), so a reader says why instead of nothing. *lead_only*
     reads only runs of a class that may lead a speed answer
     (``evidence.hotness.LEAD_CLASSES``): a newer unit-test run does not speak
-    for the program's runs."""
+    for the program's runs. Without it, the newest run of such a class is
+    read when one is stored, and the newest of any class only when none is,
+    as :func:`unranked_reason` decides."""
     from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
     from ...models import Repository
 
@@ -1511,7 +1525,9 @@ async def newest_unranked_note(
             )
         )
     ).scalars()
-    newest = max(runs, key=_age_key, default=None)
+    runs = list(runs)
+    lead = [r for r in runs if r.workload_class in LEAD_CLASSES]
+    newest = max(lead or runs, key=_age_key, default=None)
     if newest is None:
         return None
     repository = await session.get(Repository, repository_id)
@@ -1567,6 +1583,7 @@ def _basis_of(query: Any, repository_id: str, classes: frozenset[str] | None) ->
         return query
     runs = select(EvidenceRun.id).where(
         EvidenceRun.repository_id == repository_id,
+        EvidenceRun.kind == "profile",
         EvidenceRun.workload_class.in_(sorted(classes)),
     )
     return query.where(or_(SymbolHotness.run_id.is_(None), SymbolHotness.run_id.in_(runs)))
