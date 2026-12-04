@@ -868,3 +868,42 @@ describe("accessibility", () => {
     expect(said).toEqual(expect.arrayContaining(["Review ready.", "Health check: Fail, 1 failing, 0 warnings."]));
   });
 });
+
+describe("a review read on its own", () => {
+  it("shows the blast radius first, with a labelled placeholder for the tests until the review lands", async () => {
+    let answer: (r: { change_id: string; review: ReturnType<typeof makeReview> }) => void = () => {};
+    const reviewChange = vi.fn(() => new Promise<{ change_id: string; review: ReturnType<typeof makeReview> }>((r) => (answer = r)));
+    const analyzeChange = vi.fn(async () => changeResult(["src/a.ts", "src/b.ts"]));
+    renderView(
+      <ImpactView adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange, reviewChange })} />,
+    );
+
+    // Shown, and announced through the region's status.
+    expect(await screen.findAllByText("Scoring the change and selecting its tests...")).toHaveLength(2);
+    expect(analyzeChange).toHaveBeenCalledWith({ changeId: "working-tree", maxDepth: 3, review: false });
+    // Asked for once the blast radius is on screen, with the id the analysis returned.
+    await waitFor(() => expect(reviewChange).toHaveBeenCalledWith("x"));
+    // Nothing unmeasured is claimed while it is still being read.
+    expect(screen.queryByText("Change size and test selection")).not.toBeInTheDocument();
+
+    answer({ change_id: "working-tree", review: makeReview() });
+    expect(await screen.findByText("pytest tests/test_a.py tests/test_b.py")).toBeInTheDocument();
+    expect(screen.queryAllByText("Scoring the change and selecting its tests...")).toHaveLength(0);
+  });
+
+  it("reviews a merge request opened by number at the commits its analysis pinned", async () => {
+    const pinned = `mr:7@${"a".repeat(40)}...${"b".repeat(40)}`;
+    const reviewChange = vi.fn(async () => ({ change_id: pinned, review: makeReview() }));
+    const analyzeChange = vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change_id: pinned }));
+    renderView(
+      <ImpactView
+        adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange, reviewChange })}
+        initialChange="mr:7"
+      />,
+    );
+
+    expect(await screen.findByText("pytest tests/test_a.py tests/test_b.py")).toBeInTheDocument();
+    expect(reviewChange).toHaveBeenCalledTimes(1);
+    expect(reviewChange).toHaveBeenCalledWith(pinned);
+  });
+});

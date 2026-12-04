@@ -75,6 +75,8 @@ interface Analysis {
   /** A change's score and tests; undefined for picked files, null when the server had none. */
   review?: ChangeReview | null;
   reviewUnavailable?: string | null;
+  /** The score and tests are read by their own request and have not answered yet. */
+  reviewPending?: boolean;
 }
 
 const DEPTHS: { value: number; label: string }[] = [
@@ -607,7 +609,7 @@ function ReviewBody({
   onDepth: (depth: number) => void;
   loadPage: LoadPage | undefined;
 }) {
-  const { changedFiles, changedTotal, review, reviewUnavailable } = analysis;
+  const { changedFiles, changedTotal, review, reviewUnavailable, reviewPending } = analysis;
   const pages = useReachPages(analysis.result, loadPage);
   const result = pages.result;
   const reach = useMemo(() => readReach(result, changedFiles), [result, changedFiles]);
@@ -680,6 +682,7 @@ function ReviewBody({
         markdownHref={markdownHref}
         review={review}
         reviewUnavailable={reviewUnavailable}
+        reviewPending={reviewPending}
         health={health}
         fileHref={fileHref}
         reachPanel={reachPanel}
@@ -744,17 +747,40 @@ function selectionKeyOf(selection: Selection | null): string {
   return selection.kind === "change" ? `change:${selection.id}` : `files:${selection.files.join("\n")}`;
 }
 
-async function analyzeSelection(adapter: ImpactAdapter, sel: Selection, depth: number): Promise<Analysis> {
+/** A change's score and tests from their own request; a failed read is a review the server could not build. */
+async function readReview(
+  adapter: ImpactAdapter,
+  changeId: string,
+): Promise<Pick<Analysis, "review" | "reviewUnavailable">> {
+  try {
+    const r = await adapter.reviewChange!(changeId);
+    return { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null };
+  } catch (err) {
+    return { review: null, reviewUnavailable: toFriendlyMessage(err, "The review could not be read.") };
+  }
+}
+
+async function analyzeSelection(
+  adapter: ImpactAdapter,
+  sel: Selection,
+  depth: number,
+  separateReview = false,
+): Promise<Analysis> {
   if (sel.kind === "change") {
-    const r = await adapter.analyzeChange!({ changeId: sel.id, maxDepth: depth });
+    const r = await adapter.analyzeChange!({
+      changeId: sel.id,
+      maxDepth: depth,
+      ...(separateReview ? { review: false } : {}),
+    });
     return {
       selection: sel,
       result: r,
       changedFiles: r.changed_files,
       changedTotal: r.changed_files_total,
       ...(r.change ? { change: r.change } : {}),
-      review: r.review ?? null,
-      reviewUnavailable: r.review_unavailable ?? null,
+      ...(separateReview
+        ? { review: null, reviewUnavailable: null, reviewPending: true }
+        : { review: r.review ?? null, reviewUnavailable: r.review_unavailable ?? null }),
       depth,
     };
   }
@@ -797,21 +823,42 @@ function useAnalysis(adapter: ImpactAdapter, selection: Selection | null, maxDep
       return;
     }
     setLoading(true);
+    const adapter = adapterRef.current;
+    // With its own request the review no longer holds the blast radius back.
+    // It is asked for once the blast radius lands: run beside it, its test
+    // selection's CPU work slowed the blast radius several times over. It reads
+    // the id the analysis returns, so a merge or pull request is reviewed at
+    // the commits it was pinned to.
+    const separate = sel.kind === "change" && Boolean(adapter.reviewChange);
+    let next: Analysis;
     try {
-      const next = await analyzeSelection(adapterRef.current, sel, depth);
-      seen.current.delete(cacheKey);
-      seen.current.set(cacheKey, { at: Date.now(), analysis: next });
-      // Oldest first in a Map, so the first key is the one to drop.
-      if (seen.current.size > KEPT_ANALYSES) seen.current.delete(seen.current.keys().next().value!);
-      if (current()) setAnalysis(next);
+      next = await analyzeSelection(adapter, sel, depth, separate);
     } catch (err) {
       if (current()) {
         setAnalysis(null);
         setError(analysisError(err));
+        setLoading(false);
       }
-    } finally {
-      if (current()) setLoading(false);
+      return;
     }
+    const keep = (answer: Analysis) => {
+      seen.current.delete(cacheKey);
+      seen.current.set(cacheKey, { at: Date.now(), analysis: answer });
+      // Oldest first in a Map, so the first key is the one to drop.
+      if (seen.current.size > KEPT_ANALYSES) seen.current.delete(seen.current.keys().next().value!);
+    };
+    if (current()) {
+      setAnalysis(next);
+      setLoading(false);
+    }
+    if (!separate) {
+      keep(next);
+      return;
+    }
+    const reviewed = await readReview(adapter, (next.result as { change_id?: string }).change_id ?? sel.id);
+    const filled: Analysis = { ...next, ...reviewed, reviewPending: false };
+    keep(filled);
+    if (current()) setAnalysis(filled);
   }, []);
 
   const key = selectionKeyOf(selection);
