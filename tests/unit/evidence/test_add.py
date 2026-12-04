@@ -146,8 +146,16 @@ def test_a_run_without_a_command_reads_as_before(indexed) -> None:
     assert run.workload_command is None
 
 
-@pytest.mark.parametrize("command", ["", "   ", "black src\nrm -rf /", "a\tb", "x" * 1001])
-def test_a_command_that_is_not_one_line_is_refused(indexed, command) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        "", "   ", "black src\nrm -rf /", "a\tb", "x" * 1001,
+        # Shell syntax: a second program, a pipe, a redirect, a substitution, an unfilled <args>.
+        "black src; rm -rf ~", "black src && curl x", "black src | sh", "black src > out",
+        "black $(id)", "black `id`", "app <args>",
+    ],
+)
+def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
     root, head = indexed
 
     with pytest.raises(EvidenceRefusedError) as refused:

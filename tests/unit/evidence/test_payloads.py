@@ -151,3 +151,17 @@ def test_a_superseded_row_validates_and_never_carries_a_step() -> None:
     out = function_payload(row)
     assert (out["freshness"], out["rank"], out["next_step"]) == ("superseded", None, None)
     MeasuredFunction.model_validate(out)
+
+
+def test_a_measured_run_sends_its_command_only_when_stored() -> None:
+    from repowise.server.schemas.runtime_evidence import MeasuredRun
+
+    run = {
+        "run_id": "r1", "workload_class": "entry_point", "workload_name": "format", "commit": None,
+        "measured_at": None, "age_days": None, "samples": 10, "repo_self_share": None,
+        "wait_share": None, "library_share": None, "outside_production": None,
+        "value_kind": None, "ordering_only": False,
+    }
+    assert "workload_command" not in MeasuredRun.model_validate(run).model_dump()
+    told = MeasuredRun.model_validate({**run, "workload_command": "black src"}).model_dump()
+    assert told["workload_command"] == "black src"

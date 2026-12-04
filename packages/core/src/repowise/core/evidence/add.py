@@ -150,12 +150,17 @@ def check_options(
 
 #: The longest ``--command`` stored; a verify line prints it whole.
 MAX_COMMAND_CHARS = 1000
+#: What a shell reads as more than one program's arguments: chaining, pipes,
+#: redirection, substitution and expansion. A stored command is printed in a
+#: verify line an agent runs, and a host stores what an uploader sent.
+_SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
 
 
 def _check_command(command: str | None) -> None:
     """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
-    or holds a line break or another control character: a verify line prints
-    it as one command for an agent to run."""
+    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
+    which also refuses ``<args>`` left unfilled): a verify line prints it as
+    one program for an agent to run. Quotes pass, for arguments with spaces."""
     if command is None:
         return
     if not command.strip():
@@ -163,6 +168,12 @@ def _check_command(command: str | None) -> None:
     if len(command) > MAX_COMMAND_CHARS or any(ord(c) < 32 or ord(c) == 127 for c in command):
         raise _bad_option(
             "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
+        )
+    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+        raise _bad_option(
+            "--command",
+            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
+            "for an agent to run (fill in <args> if the line still holds it).",
         )
 
 
