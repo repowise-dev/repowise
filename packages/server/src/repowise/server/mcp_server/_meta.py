@@ -319,7 +319,10 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
         try:
             import subprocess
 
-            res = subprocess.run(
+            from repowise.core.git_timeout import run_git_bounded
+
+            # A status past the timeout is stopped, never killed holding the index lock.
+            res = run_git_bounded(
                 [
                     "git",
                     "-C",
@@ -330,7 +333,6 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
                     "-z",
                     "--untracked-files=normal",
                 ],
-                capture_output=True,
                 timeout=_DIRTY_PATHS_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
             )
@@ -371,7 +373,10 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
         return set()
     import subprocess
 
-    res = subprocess.run(
+    from repowise.core.git_timeout import run_git_bounded
+
+    # git diff refreshes the index under its lock too.
+    res = run_git_bounded(
         [
             "git",
             "--literal-pathspecs",
@@ -384,7 +389,6 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
             "--",
             *paths,
         ],
-        capture_output=True,
         timeout=_DIRTY_PATHS_TIMEOUT_S,
         stdin=subprocess.DEVNULL,
     )
