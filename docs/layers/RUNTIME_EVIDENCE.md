@@ -618,9 +618,36 @@ time its statements took. A row is the same action row as a profile's, with
 statements) and `verify` the next production window. Only a statement whose
 `issuer` is `function` counts toward a function; the run's `unattributed`
 counts the rest by `issuer` (`ambiguous`, `database_schedule`, `unjoined`), so
-no statement is ever put on a function the join did not name. These rows are
-listed, never leading: no rule reads a statement's cost into a next step yet,
-so they mint no measured hotspot and no Fix first item. A store with statement
+no statement is ever put on a function the join did not name.
+
+One rule reads a statement row into a next step (`statement_per_item`), an N+1
+the window and the code agree on. It fires when the function's costliest
+statement holds at least half its statement time, was counted at least 100
+times, is sent from the function's one matching site, that site's line sits in
+an open `io_in_loop` or `nested_loop_with_io` finding with a database boundary,
+and one call names one item: no PostgREST row list (`json_to_recordset`), no
+`IN (...)` or `= ANY (...)` filter, no multi-row `VALUES`. The step names the
+statement, its line, its calls and mean, and the batch for its verb: one query
+with an `in_` filter for a read, one insert of the list, one update (kept
+update-only when the values differ), one delete. Both facts (the site's line,
+and whether a call can carry many items) are read from the whole statement text when the run is stored; a run
+stored before them has neither, so its rows get no step, and the next window
+you add does. The line counts only while the index still holds a site of the
+function on it with the statement's verb and table, so code edited since the
+window never moves the step onto another statement. A loop finding that reads
+its loop as already chunked, or as one with no set of keys to send at once,
+is no N+1 either, and a statement with a range or inequality on a parameter
+(`id > $1`, a keyset page) reads as carrying many items.
+
+Everywhere else the row stays silent. A slow statement alone does not say what
+to do: on a labelled production snapshot, statements averaging 20 ms or more
+over 100 or more calls were as often a chunked delete, a page of a large table
+or a background copy as a missing index, and time inside a database function as
+often inherent as fixable. A PostgREST statement's `rows` is its one response
+row per call, so rows per call says nothing about over-fetching there.
+
+These rows are listed, never leading, step or not, so they mint no measured
+hotspot and no Fix first item. A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
 its `unattributed` split shows on the Performance tab, the REST route and MCP.
@@ -832,7 +859,14 @@ is counted there as `unplaced`.
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names
-  that eager load; a lone foreign key read with no such loop stays silent. A
+  that eager load; a lone foreign key read with no such loop stays silent. So
+  does one grouped or `IN` read that no loop repeats: the run sampled its
+  GROUP BY or `IN` builder, or, in Go, the function's source in the checkout
+  builds it (a `GROUP BY <column>` or `<column> IN ?` string passed to the
+  function's one query or builder call). A JVM regular expression
+  step whose time is mostly `Pattern.matcher` (a Matcher built per call) says
+  to keep one Matcher with its input, never a shared static, and move it with
+  `region`; every other regex row keeps the matching step. A
   static finding on the function itself becomes the `why` when its boundary
   agrees with the callee. In Python, a value built as a `setdefault`
   default (`d.setdefault(key, Tracker())` builds one on every call, even when

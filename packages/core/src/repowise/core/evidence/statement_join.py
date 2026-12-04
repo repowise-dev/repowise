@@ -329,6 +329,30 @@ def _filters(text: str) -> frozenset[str] | None:
     return frozenset(out)
 
 
+#: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
+#: ``jsonb_to_recordset``, ``json_array_elements``, ``unnest``), an ``= ANY ($1)``
+#: or ``IN (...)`` filter, a range or inequality on a parameter (``id > $1``: a
+#: keyset page), or a ``VALUES`` list of more than one row. Matching too much
+#: only silences a step; matching too little would call a chunked loop an N+1.
+_BATCHED_RE = re.compile(
+    r"\bjsonb?_to_recordset\s*\(|\bjsonb?_array_elements\s*\(|\bunnest\s*\("
+    r"|=\s*ANY\s*\(|\bIN\s*\(|(?<![-#])(?:<>|!=|<=|>=|<|>)\s*\$\d"
+    r"|\bVALUES\b.*\)\s*,\s*\(",
+    re.I | re.S,
+)
+
+
+def batched_statement(text: str | None) -> bool | None:
+    """Whether one call of the statement can carry many items (a row list, an
+    ``IN`` or ``= ANY`` filter, a multi-row ``VALUES``), from its whole masked
+    text; None without text. A statement that only ever names one item is the
+    shape an N+1 loop sends; one that can name many is already batched (or
+    chunked), so a loop around it is never read as N+1."""
+    if not text:
+        return None
+    return _BATCHED_RE.search(text) is not None
+
+
 @dataclass(frozen=True)
 class StatementSite:
     """One place that issues a statement: a code site or a database schedule.
@@ -448,6 +472,7 @@ __all__ = [
     "StatementMatch",
     "StatementShape",
     "StatementSite",
+    "batched_statement",
     "match_statement",
     "match_statements",
     "statement_shape",
