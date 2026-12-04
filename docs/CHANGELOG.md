@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.
 - A Kotlin `catch` whose parameter ends in a trailing comma (`catch (e: E,)`, ktlint's own style) no longer ends its class early, so the methods after it keep their class in the index.
 - Kotlin profile frames join through inlined calls, nested lambdas (`run$lambda$2$0`), `internal` names (`check$module`) and companion objects. A frame whose line lies past its file's end (code an inline function put there) joins its method by name, or is counted as `inlined_line`. On a ktlint profile the repo frame time skipped drops from 77% to 4%.
+- A profile of uncommitted edits (`evidence add` at HEAD with a dirty tree) joins every function of an edited file whose source on disk still reads as it does at HEAD, wherever its lines moved. Before, every frame in the file was skipped. Frames in an edited function are counted as `edited`, and the command says to commit, run `repowise update` and add the profile again to rank them.
 
 ## [0.63.0] - 2026-12-01
 
