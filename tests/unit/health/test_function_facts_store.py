@@ -139,6 +139,7 @@ _FMT_GO = "package p\n\nfunc f(a int) int {\n\tif a > 0 {\n\t\tg(a)\n\t}\n\tretu
          "fn f(a: i32) -> i32 {\n    if a > 0 {\n        g(a);\n    }\n    a\n}\n", False),
         # A string's spaces around an escape are its text.
         ("python", "def f():\n    return \"  a\\n\"\n", "def f():\n    return \"a\\n\"\n", True),
+        ("python", "def f():\n    return \" \"\n", "def f():\n    return \"  \"\n", True),
     ],
 )
 def test_the_body_digest_changes_with_what_runs_and_not_with_layout(

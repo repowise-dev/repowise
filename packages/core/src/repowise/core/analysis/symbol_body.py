@@ -46,6 +46,11 @@ def body_rows(root: Node, source: bytes) -> list[BodyRow]:
     between its children, in source order; comments, parse-error leaves and
     layout dropped.
 
+    Ceiling: a part records its depth, not its parent's kind, so an edit that
+    regroups the same leaves at the same depths reads the same (``return`` then
+    a newline then ``x;`` in TypeScript, split by semicolon insertion). Upgrade
+    path: tag each part with its parent's kind if such edits show up in history.
+
     A cursor walk, like ``tokenizer.token_rows``: the health walk stamps every
     function of every file. Text between two kept leaves that no leaf covers
     (whitespace aside) is a node's own text, such as a string's content around
@@ -97,7 +102,9 @@ def _leaf_row(
 ) -> None:
     start, end = node.start_byte, node.end_byte
     text = source[start:end]
-    if text.strip():
+    # A named leaf of spaces on one line is a string's text (``" "``), one that
+    # spans lines is layout (JSX text between elements on their own lines).
+    if text.strip() or (text and node.is_named and b"\n" not in text):
         name = text.decode("utf-8", errors="replace") if node.type in _IDENTIFIER_KINDS else ""
         out.append((bisect_left(newlines, start) + 1, start, end, name, depth))
 
