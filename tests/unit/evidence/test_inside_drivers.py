@@ -446,3 +446,109 @@ def test_a_pathless_frame_counts_as_a_library_in_the_split_only_when_it_is_the_j
     assert (conv.libraries, conv.repo_self) == (3, 2)
     inside = {i["name"]: i["kind"] for i in _entries(conv)["pkg.app.App.run"]["inside"]}
     assert inside == {"java/util/HashMap.get": "library", "com/acme/Helper.work": "library"}
+
+
+# -- a nested def the index holds no symbol for (pyinstrument: co_name only) ---------
+
+_JOBS = "pkg/jobs.py"
+_JOBS_WIN = _JOBS.replace("/", "\\")
+_JOBS_SOURCE = (
+    ["def load_report():"]  # 1
+    + ["    x = 1"] * 2
+    + ["    async def _do():", "        return await fetch()"]  # 4-5
+    + ["    return run_async(_do())"]  # 6
+    + [""] * 3
+    + ["def fetch():", "    pass"]  # 10-11
+    + [""] * 3
+    + ["def run_async(coro):", "    async def _run():", "        return await coro"]  # 15-17
+    + ["    return asyncio.run(_run())"]  # 18
+    + [""]
+    + ["def deco(fn):", "    @wraps(fn)", "    def wrapper():", "        return fn()"]  # 20-23
+    + ["    return wrapper"]  # 24
+    + ["", "def main():", "    fetch()"]  # 26-27
+)
+_JOBS_SYMBOLS = {
+    _JOBS: [
+        _sym(_JOBS, "pkg.jobs.load_report", 1, 6, "function"),
+        _sym(_JOBS, "pkg.jobs.fetch", 10, 11, "function"),
+        _sym(_JOBS, "pkg.jobs.run_async", 15, 18, "function"),
+        _sym(_JOBS, "pkg.jobs.deco", 20, 24, "function"),
+        _sym(_JOBS, "pkg.jobs.main", 26, 27, "function"),
+    ]
+}
+NESTED = {
+    "$schema": "https://www.speedscope.app/file-format-schema.json",
+    "exporter": "pyinstrument@5.0.0",
+    "shared": {
+        "frames": [
+            {"name": "load_report", "file": _f(_JOBS_WIN), "line": 1},  # 0
+            {"name": "run_async", "file": _f(_JOBS_WIN), "line": 15},  # 1
+            {"name": "run", "file": "C:\\Python\\Lib\\asyncio\\runners.py", "line": 44},  # 2
+            {"name": "_run", "file": _f(_JOBS_WIN), "line": 16},  # 3
+            {"name": "_do", "file": _f(_JOBS_WIN), "line": 4},  # 4
+            {"name": "fetch", "file": _f(_JOBS_WIN), "line": 10},  # 5
+            {"name": "main", "file": _f(_JOBS_WIN), "line": 26},  # 6
+            {"name": "wrapper", "file": _f(_JOBS_WIN), "line": 21},  # 7
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [
+                [0, 1, 2, 3, 4, 5],  # load_report runs _do through run_async
+                [0, 1, 2, 3, 4],  # _do's own code
+                [6, 7, 5],  # a decorator's wrapper, its decorator long returned
+            ],
+            "weights": [4, 1, 5],
+        }
+    ],
+}
+
+
+def _nested(**kw):
+    return _entries(
+        _convert(
+            "speedscope",
+            _bytes(NESTED),
+            symbols=_JOBS_SYMBOLS,
+            read_lines=lambda _p: _JOBS_SOURCE,
+            **kw,
+        )
+    )
+
+
+def test_a_nested_def_drives_as_the_function_it_is_written_in() -> None:
+    got = _nested()
+    fetch = got["pkg.jobs.fetch"]
+    # Under run_async, fetch's caller is load_report, not the anonymous _do; under
+    # main the wrapper keeps its own name: deco is not on that stack.
+    assert fetch["drivers"] == [
+        {"function": "wrapper", "share": round(5 / 9, 4)},
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": round(4 / 9, 4)},
+    ]
+    # Rows stay as they were: _do has no row and charges no self time.
+    assert set(got) == {"pkg.jobs.load_report", "pkg.jobs.run_async", "pkg.jobs.fetch", "pkg.jobs.main"}
+    assert got["pkg.jobs.run_async"]["drivers"] == [
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": 1.0}
+    ]
+
+
+def test_a_nested_def_is_counted_under_its_own_reason() -> None:
+    conv = _convert(
+        "speedscope",
+        _bytes(NESTED),
+        symbols=_JOBS_SYMBOLS,
+        read_lines=lambda _p: _JOBS_SOURCE,
+    )
+    # _do, run_async's _run and the wrapper: each a def nested in an indexed function.
+    assert conv.document["skipped"]["nested_def"] == 3
+    assert "second_signal_mismatch" not in conv.document["skipped"]
+    assert conv.self_unattributed == {"nested_def": 1}
+
+
+def test_without_the_source_a_nested_def_stays_unjoined() -> None:
+    conv = _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    assert conv.document["skipped"]["second_signal_mismatch"] == 3
+    fetch = _entries(conv)["pkg.jobs.fetch"]
+    assert {d["function"] for d in fetch["drivers"]} == {"_do", "wrapper"}

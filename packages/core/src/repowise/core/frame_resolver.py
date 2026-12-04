@@ -19,7 +19,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
@@ -60,6 +60,9 @@ SkipReason = Literal[
     "no_source",  # JavaScript and Pascal: the source needed to check the frame could not be read
     "second_signal_mismatch",
     "inlined_line",  # Kotlin: a line past the file's end (inlined code) whose method no name singles out
+    # Python: a def nested in an indexed function, named only by its own name
+    # (``co_name``), that the index holds no symbol for (:attr:`FrameResolution.nested`)
+    "nested_def",
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
@@ -114,6 +117,10 @@ class FrameResolution:
     resolved: tuple[ResolvedFrame, ...]
     #: Per input frame: why it was skipped, or None when it resolved.
     reasons: tuple[SkipReason | None, ...]
+    #: Per ``nested_def`` frame, by its position in the input: the indexed
+    #: function it is written in. The frame stays skipped (no row, no self
+    #: time); a caller chain may pass through it to that function.
+    nested: Mapping[int, ResolvedFrame] = field(default_factory=dict)
 
     @property
     def skipped(self) -> dict[SkipReason, int]:
@@ -123,6 +130,13 @@ class FrameResolution:
 
 #: What a frame resolved to: the symbol (None for the file) and whether it was folded.
 _Hit = tuple["IndexedSymbol | None", bool]
+
+
+@dataclass(frozen=True)
+class _Nested:
+    """A ``nested_def`` frame: a def written inside *symbol* that has no symbol of its own."""
+
+    symbol: IndexedSymbol
 
 
 @dataclass(frozen=True)
@@ -212,20 +226,33 @@ def resolve_frames(
     (``<Run>g__Local|2_0``) or iterator or async state machine
     (``<Run>d__3.MoveNext``) folds into the method it is written in, by name;
     a lambda in a static field initializer, into the file.
+
+    A Python frame named only by its own name (``co_name``, as pyinstrument's
+    speedscope output writes it: ``_do``, not ``load.<locals>._do``) whose line
+    lies inside an indexed function, where the source holds a ``def`` of that
+    name nested in that function, is skipped as ``nested_def`` and kept in
+    :attr:`FrameResolution.nested` with the function it is written in: it gets
+    no row of its own, but a caller chain may pass through it.
     """
     paths = _PathMap(root, symbols_by_file, dirty_paths)
     reader = _read_once(read_lines) if read_lines is not None else None
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
+    nested: dict[int, ResolvedFrame] = {}
     for i, frame in enumerate(frames):
         outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
-        if isinstance(outcome, tuple):
-            path, (symbol, folded) = outcome
+        if not isinstance(outcome, tuple):
+            reasons.append(outcome)
+            continue
+        path, hit = outcome
+        if isinstance(hit, _Nested):
+            nested[i] = ResolvedFrame(i, path, hit.symbol, True)
+            reasons.append("nested_def")
+        else:
+            symbol, folded = hit
             resolved.append(ResolvedFrame(i, path, symbol, folded))
             reasons.append(None)
-        else:
-            reasons.append(outcome)
-    return FrameResolution(tuple(resolved), tuple(reasons))
+    return FrameResolution(tuple(resolved), tuple(reasons), nested)
 
 
 def frame_paths(frames: Iterable[ProfileFrame], *, root: str) -> set[str]:
@@ -331,7 +358,7 @@ def _resolve(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
-) -> tuple[str, _Hit] | SkipReason:
+) -> tuple[str, _Hit | _Nested] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
         return "outside_root"
@@ -374,6 +401,7 @@ def _resolve(
     def lines() -> list[str] | None:
         return read_lines(source) if read_lines is not None else None
 
+    outcome: _Hit | _Nested | SkipReason
     if frame.language == "javascript":
         outcome = _javascript(frame, symbols, lines)
     elif frame.language == "go":
@@ -390,6 +418,9 @@ def _resolve(
         outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
+    if isinstance(outcome, _Nested):
+        enclosing = outcome.symbol if on_disk is None else on_disk.unchanged.get(outcome.symbol.symbol_id)
+        return "edited" if enclosing is None else (rel, _Nested(enclosing))
     if not isinstance(outcome, tuple):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
@@ -456,13 +487,14 @@ def _go(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRea
 # Code objects with no def of their own: a nested scope charged to its parent.
 _PY_ANONYMOUS = frozenset({"<lambda>", "<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>"})
 _PY_DECORATOR_RE = re.compile(r"\s*@")
+_PY_DEF_RE = re.compile(r"\s*(?:async\s+def|def|class)\b")
 
 
 def _python(
     frame: ProfileFrame,
     symbols: Sequence[IndexedSymbol],
     lines: Callable[[], list[str] | None],
-) -> _Hit | SkipReason:
+) -> _Hit | _Nested | SkipReason:
     name = frame.function
     if name == "<module>":
         return (None, False)
@@ -476,7 +508,10 @@ def _python(
     decorated = _decorated(frame.line, symbols, lines)
     if decorated is not None and _qualname_tail(plain, decorated.qualified_name):
         return (decorated, False)
-    return _python_fold(name, symbol)
+    outcome = _python_fold(name, symbol)
+    if outcome == "second_signal_mismatch" and _python_nested(name, frame.line, symbol, lines):
+        return _Nested(symbol)
+    return outcome
 
 
 def _python_fold(name: str, symbol: IndexedSymbol | None) -> _Hit | SkipReason:
@@ -493,6 +528,42 @@ def _python_fold(name: str, symbol: IndexedSymbol | None) -> _Hit | SkipReason:
     if symbol is not None and any(_qualname_tail(sc, symbol.qualified_name) for sc in scopes):
         return (symbol, True)
     return miss
+
+
+def _python_nested(
+    name: str, line: int, symbol: IndexedSymbol | None, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a frame named only *name*, at *line*, runs a def nested in *symbol*.
+
+    The source must hold ``def name`` (or ``async def``) on a line of *symbol*'s
+    body at or above *line*, or directly below *line* when that is one of the
+    def's decorators (pyinstrument and cProfile give a decorated def's first
+    decorator line). The code object named *name* that runs *line* is then a def
+    written inside *symbol*: *symbol* is the innermost indexed function there.
+    A bare lambda or comprehension (``<lambda>``, ``<genexpr>``) has no name to
+    find; its line inside *symbol*'s body places it.
+    """
+    if symbol is None or symbol.kind not in _CALLABLE_KINDS:
+        return False
+    if name in _PY_ANONYMOUS:
+        # Ceiling: a lambda default on a later line of a multi-line signature
+        # passes too, though the outer scope wrote it. It only ever names the
+        # function as a driver when that function is above it on the stack
+        # (it called its own default), so the claim stays true at run time.
+        return symbol.start_line < line <= symbol.end_line
+    if not name.isidentifier():
+        return False
+    text = lines()
+    if text is None or not symbol.start_line < line <= min(symbol.end_line, len(text)):
+        return False
+    body = range(symbol.start_line + 1, min(symbol.end_line, len(text)) + 1)
+    def_re = re.compile(rf"\s+(?:async\s+)?def\s+{re.escape(name)}\s*[(\[]")
+    if any(n <= line and def_re.match(text[n - 1]) for n in body):
+        return True
+    if not _PY_DECORATOR_RE.match(text[line - 1]):
+        return False
+    below = next((n for n in body if n > line and _PY_DEF_RE.match(text[n - 1])), None)
+    return below is not None and def_re.match(text[below - 1]) is not None
 
 
 def _python_scopes(qualname: str) -> list[str]:

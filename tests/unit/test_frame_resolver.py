@@ -163,6 +163,16 @@ def test_an_edited_function_in_a_dirty_file_is_skipped_as_edited() -> None:
     assert res.skipped == {"edited": 1}
 
 
+def test_a_bare_nested_frame_in_a_dirty_file_names_the_indexed_function_only_when_unchanged() -> None:
+    def resolve(line: int):
+        return _resolve(_py(line, "<lambda>"), dirty_paths={"pkg/app.py"},
+                        working_tree={"pkg/app.py": ON_DISK})
+
+    moved = resolve(20)
+    assert (moved.skipped, moved.nested[0].symbol) == ({"nested_def": 1}, PY_RUN)
+    assert resolve(5).skipped == {"edited": 1}
+
+
 def test_a_frame_the_on_disk_parse_does_not_agree_with_never_joins() -> None:
     # Line 16 lies between the two methods on disk: the class holds it, whose
     # name the frame does not carry; the index's span (`run` 12-30) is not consulted.
