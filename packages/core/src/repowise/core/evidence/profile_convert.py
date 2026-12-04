@@ -107,7 +107,7 @@ from .format_v1 import (
 )
 
 if TYPE_CHECKING:
-    from repowise.core.frame_resolver import FrameResolution, ProfileFrame
+    from repowise.core.frame_resolver import FrameResolution, ProfileFrame, WorkingTreeFile
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     from .profile_formats import ProfileRun, Stack
@@ -431,6 +431,7 @@ def convert_profile(
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     value_kind: str | None = None,
     map_sources: bool = True,
+    working_tree: Mapping[str, WorkingTreeFile] | None = None,
 ) -> ProfileConversion:
     """*run*'s frames joined to the symbols at *root*, as a v1 profile document.
 
@@ -457,6 +458,7 @@ def convert_profile(
         dirty_paths=dirty_paths,
         origins=origins,
         read_lines=read_lines,
+        working_tree=working_tree,
     )
     tally = _Tally(run.frames, resolution, origins or {})
     for stack in run.stacks:
