@@ -185,9 +185,7 @@ class EditorFileDataFetcher:
                 # The same test get_answer's no-rows reply makes before it leads with the note.
                 if await crud.unranked_reason(self._session, self._repo_id) != "not_ranked":
                     return False
-                note = await crud.newest_unranked_note(
-                    self._session, self._repo_id, lead_only=True
-                )
+                note = await crud.newest_unranked_note(self._session, self._repo_id, lead_only=True)
         except Exception:  # an index from before the evidence tables
             return False
         return note is not None

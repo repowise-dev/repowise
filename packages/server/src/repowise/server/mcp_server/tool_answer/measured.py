@@ -103,17 +103,23 @@ async def attach_measured(
     if block is not None:
         _lead_with(payload, block)
     elif hint is not None:
-        if hint.get("note"):
-            # A stored run that ranks nothing still answers the question:
-            # the time is outside repo code, or the run was too short.
-            _lead_answer(payload, f"Stored runtime evidence for {hint['note'].rstrip('.')}.")
-        _place_after_answer(payload, hint)
+        _place_hint(payload, hint)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     """Open ``answer`` with the rows and place the block right after it."""
     _lead_answer(payload, _lead_sentence(block))
     _place_after_answer(payload, block)
+
+
+def _place_hint(payload: dict[str, Any], hint: dict[str, Any]) -> None:
+    """Put *hint* under ``measured``; with a ``note``, open ``answer`` with it:
+    a stored run that ranks nothing still answers the question (its time is
+    outside repo code, or it was too short)."""
+    note = hint.get("note")
+    if note:
+        _lead_answer(payload, f"Stored runtime evidence for {note.rstrip('.')}.")
+    _place_after_answer(payload, hint)
 
 
 def _lead_answer(payload: dict[str, Any], lead: str) -> None:
