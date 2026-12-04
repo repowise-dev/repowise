@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sys
@@ -44,6 +45,8 @@ from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, evidence_kinds
 
 if TYPE_CHECKING:
     from .sources import SourceBatch
+
+_log = logging.getLogger(__name__)
 
 
 class EvidenceRefusedError(Exception):
@@ -659,9 +662,11 @@ async def store_evidence(
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        conversion = await _convert(
+        conversion, reparsed = await _convert(
             session, repo.id, prepared.run, root, changed, prepared.value_kind
         )
+        # The resolver checked those files against their on-disk parse.
+        changed = changed - reparsed if changed is not None else None
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
@@ -1030,8 +1035,10 @@ async def _convert(
     root: Path,
     changed: frozenset[str] | None,
     value_kind: str | None,
-) -> Any:
-    """*run*'s frames joined to the index at *root*, as a v1 document (or a refusal)."""
+) -> tuple[Any, frozenset[str]]:
+    """*run*'s frames joined to the index at *root*, as a v1 document (or a
+    refusal), and the changed files parsed as they are on disk
+    (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1082,7 +1089,8 @@ async def _convert(
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
-        return convert_profile(
+        working_tree = await _working_tree_files(session, repo_id, root, symbols, changed)
+        conversion = convert_profile(
             mapped,
             root=str(root),
             symbols_by_file=symbols,
@@ -1091,9 +1099,70 @@ async def _convert(
             read_lines=reader,
             value_kind=value_kind,
             map_sources=False,
+            working_tree=working_tree,
         )
+        return conversion, frozenset(working_tree)
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+
+
+async def _working_tree_files(
+    session: Any,
+    repo_id: str,
+    root: Path,
+    symbols: Mapping[str, Sequence[Any]],
+    changed: frozenset[str] | None,
+) -> dict[str, Any]:
+    """Each indexed file in *symbols* that differs from the commit, parsed as it
+    is on disk, with the functions whose body is still the indexed one.
+
+    The body digest is the one the index stores (``function_facts``), so an
+    unchanged function is the indexed function whatever lines moved around
+    it. A file that cannot be read or parsed is left out: its frames stay
+    skipped as ``dirty``.
+    """
+    from repowise.core.analysis.change_health.moves import body_digests
+    from repowise.core.frame_resolver import WorkingTreeFile, dirty_path_checker
+    from repowise.core.ingestion.change_detector import ChangeDetector
+    from repowise.core.persistence.crud import stored_bodies
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    if not changed:
+        return {}
+    is_dirty = dirty_path_checker(str(root), changed)
+    paths = sorted(p for p in symbols if is_dirty(p))
+    if not paths:
+        return {}
+    indexed_digest = {b.symbol_id: b.digest for b in await stored_bodies(session, repo_id, paths)}
+    detector = ChangeDetector(root)
+    out: dict[str, Any] = {}
+    for path in paths:
+        try:
+            raw = (root / path).read_bytes()
+            parsed = detector.parse_bytes(raw, path)
+            digests = body_digests(path, raw, parsed.symbols) if parsed is not None else None
+        except Exception:  # An unreadable or unparsable file stays skipped whole.
+            _log.debug("evidence add: no on-disk parse of %s", path, exc_info=True)
+            continue
+        if digests is None:
+            continue
+        indexed = {s.symbol_id: s for s in symbols[path]}
+        out[path] = WorkingTreeFile(
+            symbols=[
+                IndexedSymbol(
+                    symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
+                    signature="", file_path=path, start_line=s.start_line,
+                    end_line=s.end_line, visibility="",
+                )
+                for s in parsed.symbols
+            ],
+            unchanged={
+                sid: indexed[sid]
+                for sid, digest in digests.items()
+                if sid in indexed and indexed_digest.get(sid) == digest
+            },
+        )
+    return out
 
 
 def _tree_state(

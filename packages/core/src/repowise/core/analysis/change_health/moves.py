@@ -106,18 +106,30 @@ class MoveMap:
 
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
     """The normalized body of each named symbol in *path*, read from its *raw* bytes."""
+    return [body for _, body in _symbol_bodies(path, raw, symbols)]
+
+
+def body_digests(path: str, raw: bytes, symbols: Iterable[Symbol]) -> dict[str, str]:
+    """``{symbol id: body digest}`` for each named symbol with a body in *path*:
+    the digest the index stores per function (``function_facts.body_digest``)."""
+    return {symbol.id: body.digest for symbol, body in _symbol_bodies(path, raw, symbols)}
+
+
+def _symbol_bodies(
+    path: str, raw: bytes, symbols: Iterable[Symbol]
+) -> list[tuple[Symbol, SymbolBody]]:
     language = language_of(path)
     rows = tokenize_file_rows(language, raw, path) if language else []
     if not rows:
         return []
     starts = [row[1] for row in rows]
-    out: list[SymbolBody] = []
+    out: list[tuple[Symbol, SymbolBody]] = []
     for symbol in symbols:
         if not is_body_symbol(symbol):
             continue
         span = rows_between(rows, starts, symbol.start_line, symbol.end_line)
         if span:
-            out.append(_body(symbol, path, raw, span))
+            out.append((symbol, _body(symbol, path, raw, span)))
     return out
 
 

@@ -458,6 +458,14 @@ def _report_stored(
         if counts:
             reasons = ", ".join(f"{reason} {count}" for reason, count in counts.items())
             notices.print(f"[yellow]{label}, by reason: {escape(reasons)}.[/yellow]")
+    uncommitted = sum(summary["skipped"].get(r, 0) for r in _UNCOMMITTED_REASONS)
+    if uncommitted:
+        notices.print(
+            f"[yellow]{uncommitted:,} skipped for uncommitted edits: their functions are not "
+            "the indexed ones, so they cannot rank in this run. To measure them, commit, run "
+            "`repowise update`, then add this profile again with --commit at the new "
+            "HEAD.[/yellow]"
+        )
     if truncated:
         notices.print(f"[yellow]{truncated} entries left out at the per-run cap.[/yellow]")
     if summary["tests_failed"]:
@@ -470,6 +478,10 @@ def _report_stored(
     if summary.get("low_signal"):
         notices.print(_low_signal_note(summary["low_signal"]).strip())
     _report_staleness(notices, summary, index_commit)
+
+
+#: Skip reasons that mean the profiled code had uncommitted edits.
+_UNCOMMITTED_REASONS = ("edited", "dirty", "dirty_file")
 
 
 def _production_window(summary: dict[str, Any]) -> str:

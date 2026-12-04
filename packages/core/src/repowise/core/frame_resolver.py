@@ -49,7 +49,8 @@ SkipReason = Literal[
     "outside_root",  # not under the checkout root: runtime, dependency, other checkout
     "unsupported_language",
     "bad_line",  # no 1-based line
-    "dirty",  # the file differs from the indexed commit
+    "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
+    "edited",  # the function's body differs from the indexed one (an uncommitted edit)
     "generated",
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
@@ -123,6 +124,21 @@ class FrameResolution:
 _Hit = tuple["IndexedSymbol | None", bool]
 
 
+@dataclass(frozen=True)
+class WorkingTreeFile:
+    """A file that differs from the indexed commit, parsed as it is on disk.
+
+    A profile of uncommitted code carries the lines on disk, so its frames are
+    checked against *symbols* (the on-disk parse) and join only to a function
+    whose body is the indexed one: *unchanged* maps such a function's id to
+    its indexed symbol. An edited function, one the index lacks, and the
+    file's module body never join.
+    """
+
+    symbols: Sequence[IndexedSymbol]
+    unchanged: Mapping[str, IndexedSymbol]
+
+
 def resolve_frames(
     frames: Iterable[ProfileFrame],
     *,
@@ -131,6 +147,7 @@ def resolve_frames(
     dirty_paths: Collection[str] = (),
     origins: Mapping[str, str] | None = None,
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
+    working_tree: Mapping[str, WorkingTreeFile] | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -142,7 +159,10 @@ def resolve_frames(
     file; a file without one falls back to :func:`path_origin`. *read_lines*
     returns a repo-relative file's lines from the checkout, for the JavaScript
     checks, Python decorator lines and Pascal nested routines; without it those
-    frames are skipped.
+    frames are skipped. A dirty file in *working_tree* (keyed as the index
+    spells it) is resolved against its on-disk parse instead and joins only
+    its unchanged functions (:class:`WorkingTreeFile`); any other dirty file
+    is skipped whole.
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -195,7 +215,7 @@ def resolve_frames(
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
     for i, frame in enumerate(frames):
-        outcome = _resolve(frame, paths, symbols_by_file, origins, reader)
+        outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
         if isinstance(outcome, tuple):
             path, (symbol, folded) = outcome
             resolved.append(ResolvedFrame(i, path, symbol, folded))
@@ -307,6 +327,7 @@ def _resolve(
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
+    working_tree: Mapping[str, WorkingTreeFile],
 ) -> tuple[str, _Hit] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
@@ -334,7 +355,8 @@ def _resolve(
     indexed = paths.indexed(rel)
     if indexed is not None:
         rel = indexed
-    if paths.is_dirty(rel):
+    on_disk = working_tree.get(rel) if paths.is_dirty(rel) else None
+    if on_disk is None and paths.is_dirty(rel):
         return "dirty"
     origin = (origins or {}).get(rel) or path_origin(rel)
     if origin == "generated":
@@ -343,7 +365,7 @@ def _resolve(
         return "vendored"
     if indexed is None:
         return "not_indexed"
-    symbols = symbols_by_file[rel]
+    symbols = symbols_by_file[rel] if on_disk is None else on_disk.symbols
     source = rel
 
     def lines() -> list[str] | None:
@@ -365,7 +387,19 @@ def _resolve(
         outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
-    return (rel, outcome) if isinstance(outcome, tuple) else outcome
+    if not isinstance(outcome, tuple):
+        return outcome
+    return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _unchanged_hit(rel: str, hit: _Hit, on_disk: WorkingTreeFile) -> tuple[str, _Hit] | SkipReason:
+    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is unchanged."""
+    symbol, folded = hit
+    if symbol is None:
+        # The module body of a changed file: nothing says it is the indexed one.
+        return "dirty"
+    indexed = on_disk.unchanged.get(symbol.symbol_id)
+    return "edited" if indexed is None else (rel, (indexed, folded))
 
 
 # -- Go ------------------------------------------------------------------------
@@ -1916,6 +1950,7 @@ __all__ = [
     "ProfileFrame",
     "ResolvedFrame",
     "SkipReason",
+    "WorkingTreeFile",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",

@@ -366,6 +366,53 @@ def test_entries_in_files_edited_since_the_commit_are_skipped(indexed) -> None:
     assert payload["skipped"]["dirty_file"] == 1
 
 
+def _indexed_bodies(root: Path) -> None:
+    """Store each indexed function's body digest as an index run would."""
+    from repowise.core.analysis.change_health.moves import body_digests
+    from repowise.core.ingestion.change_detector import ChangeDetector
+
+    detector = ChangeDetector(root)
+    digests = {}
+    for path in ("src/app.py", "src/edited.py"):
+        raw = (root / path).read_bytes()
+        digests.update(body_digests(path, raw, detector.parse_bytes(raw, path).symbols))
+
+    async def store(session) -> None:
+        for sid, digest in digests.items():
+            session.add(FunctionFact(repository_id="r1", symbol_id=sid, body_digest=digest))
+
+    _db(root, store)
+
+
+def test_a_profile_of_uncommitted_edits_joins_only_the_unchanged_functions(indexed) -> None:
+    root, head = indexed
+    _indexed_bodies(root)
+    # `f` moved down three lines, unchanged; `g` is new; `build`'s body was edited.
+    edited = "import os\n\n\ndef f():\n    pass\n\n\ndef g():\n    return 1\n"
+    (root / "src" / "edited.py").write_text(edited)
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    frames = [("f", "edited.py", 5), ("g", "edited.py", 9), ("build", "app.py", 2)]
+    profile = root / "edits.speedscope.json"
+    profile.write_text(json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "pyinstrument@5.1.3",
+        "shared": {"frames": [{"name": name, "file": str(root / "src" / file), "line": line}
+                              for name, file, line in frames]},
+        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0], [1], [2]],
+                      "weights": [4.0, 4.0, 4.0]}],
+    }))
+
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+
+    assert result.exit_code == 0, result.output
+    assert "skipped for uncommitted edits" in result.output
+    assert "repowise update" in result.output
+    (run,), costs = _stored(root)
+    assert run.dirty is True
+    assert [c.symbol_id for c in costs] == ["src/edited.py::f"]
+    assert json.loads(run.skipped_json)["edited"] == 2
+
+
 def test_another_commit_is_kept_and_reads_stale(indexed) -> None:
     root, _head = indexed
     other = "d" * 40
