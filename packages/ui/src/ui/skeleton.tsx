@@ -6,8 +6,9 @@ import { cn } from "../lib/cn";
  * than as N independent ones. Wrap the region in `SkeletonRegion` to add the
  * sweep; a bare `Skeleton` is a correct, calm silhouette.
  *
- * Fill is always `--color-bg-elevated`. A placeholder on any other plane
- * makes two adjacent loading states look like two different things.
+ * Fill is always `--color-skeleton-fill` (the styles' loading section picks
+ * one plane per theme). A placeholder on any other plane makes two adjacent
+ * loading states look like two different things.
  */
 function Skeleton({
   className,
@@ -16,7 +17,7 @@ function Skeleton({
   return (
     <div
       data-skeleton=""
-      className={cn("rounded-md bg-[var(--color-bg-elevated)]", className)}
+      className={cn("rounded-md bg-[var(--color-skeleton-fill)]", className)}
       {...props}
     />
   );
