@@ -7,6 +7,7 @@ payload field for field, so a builder's keys and their order are its contract.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import Any
@@ -384,7 +385,10 @@ async def savings_block(repo_local_path: str | None) -> dict:
 
     from repowise.core.savings.service import load_report
 
-    report = load_report(repo_local_path)
+    # The ledger is its own SQLite file, read with blocking calls that take
+    # seconds on a busy ledger; a worker thread keeps them off the event loop,
+    # so the index reads beside it and every other request keep running.
+    report = await asyncio.to_thread(load_report, repo_local_path)
     if report is None:
         return {"available": False}
     return {
