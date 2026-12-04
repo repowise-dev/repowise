@@ -24,10 +24,12 @@ async def _page_count(session: object, repo_id: str) -> int:
     """
     from sqlalchemy import func, select
 
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
     from repowise.core.persistence.models import Page
 
+    # The pages the wiki holds, as `status` and the web UI count them.
     result = await session.execute(  # type: ignore[attr-defined]
-        select(func.count()).select_from(Page).where(Page.repository_id == repo_id)
+        select(func.count()).select_from(Page).where(Page.repository_id == repo_id, live_page())
     )
     return int(result.scalar_one())
 

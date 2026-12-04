@@ -556,6 +556,8 @@ class Baseline:
     environment: dict[str, str] = field(default_factory=dict)
     #: The empty-shell start-up cost measured in the same session.
     spawn_s: float | None = None
+    #: The behaviour check that passed on this side before it was timed.
+    check: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -566,6 +568,7 @@ class Baseline:
             "measured_at": self.measured_at,
             "environment": dict(self.environment),
             "spawn_s": self.spawn_s,
+            "check": self.check,
             **asdict(self.side),
         }
 
@@ -661,6 +664,7 @@ def load_baseline(repowise_dir: Path, name: str) -> Baseline:
             side=side,
             environment={str(k): str(v) for k, v in (raw.get("environment") or {}).items()},
             spawn_s=float(spawn) if spawn is not None else None,
+            check=str(raw["check"]) if raw.get("check") else None,
         )
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise BaselineError(f"baseline {name!r} is malformed ({exc}); save it again") from None

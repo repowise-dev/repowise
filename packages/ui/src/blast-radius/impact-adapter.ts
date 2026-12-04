@@ -41,8 +41,10 @@ export interface ImpactAdapter {
    * Changes to pick from: work in progress, branches, recent commits. With
    * this and {@link analyzeChange}, the view leads with the list and opens the
    * most relevant change; without them it falls back to picking files.
+   * `warm: false` when the view opens a change of its own (a shared link), so
+   * the server does not start reviewing the default change it will not show.
    */
-  listChanges?(): Promise<ChangeCandidatesResponse>;
+  listChanges?(options?: { warm?: boolean }): Promise<ChangeCandidatesResponse>;
   /**
    * Analyze one change from {@link listChanges} by its id. A server that pages
    * the reached files takes `offset` and `limit` for the next page, and
