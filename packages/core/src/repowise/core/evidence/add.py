@@ -704,9 +704,7 @@ async def store_evidence(
         await _statement_sites(session, repo.id, doc),
         await _stored_routes(session, repo.id, doc),
     )
-    if code.reason is not None and joined.skipped.get("dirty_file"):
-        # A v1 profile's entries in a file that differs at the indexed commit.
-        joined.skipped[code.reason] += joined.skipped.pop("dirty_file")
+    _recount_changed(joined.skipped, code)
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
@@ -928,6 +926,13 @@ _DEPLOYED_COMMIT_UNKNOWN = {
         "deployed) and base_commit_sha (the oldest) in the file."
     ),
 }
+
+
+def _recount_changed(skipped: Any, code: _CodeState) -> None:
+    """Count a v1 profile's entries in a file that differs at the indexed
+    commit under *code*'s reason, not as an uncommitted ``dirty_file``."""
+    if code.reason is not None and skipped.get("dirty_file"):
+        skipped[code.reason] += skipped.pop("dirty_file")
 
 
 def _commit_check(summary: dict[str, Any], kind: str, code: _CodeState) -> list[dict[str, Any]]:
