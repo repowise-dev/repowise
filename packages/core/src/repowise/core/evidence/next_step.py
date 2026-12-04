@@ -593,16 +593,107 @@ class NextStep:
         return {k: v for k, v in asdict(self).items() if v is not None}
 
 
+#: Programs whose name opens a runnable command line: interpreters, package
+#: runners and build tools, and ``repowise`` itself (the verify runs it anyway).
+_LAUNCHERS = frozenset(
+    [
+        "repowise",
+        "python",
+        "python3",
+        "py",
+        "pypy",
+        "pypy3",
+        "uv",
+        "uvx",
+        "poetry",
+        "pipenv",
+        "pdm",
+        "hatch",
+        "tox",
+        "nox",
+        "pytest",
+        "node",
+        "npx",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "deno",
+        "tsx",
+        "go",
+        "cargo",
+        "java",
+        "mvn",
+        "gradle",
+        "kotlin",
+        "dotnet",
+        "ruby",
+        "bundle",
+        "rake",
+        "php",
+        "make",
+        "sh",
+        "bash",
+    ]
+)
+_PYTHON_VERSIONED = re.compile(r"python3\.\d+")
+#: A program path: explicit (``./``, ``../``, ``/``, ``~/``, a drive) or one
+#: naming a script or executable (``tools/run.py``). ``wiki/compile`` is a name.
+_PROGRAM_PATH = re.compile(
+    r"(?:\.{1,2}[/\\]|[/\\~]|[A-Za-z]:[/\\]).*|.+\.(?:sh|py|js|mjs|cjs|ts|rb|pl|php|exe|bat|cmd|ps1)",
+    re.IGNORECASE,
+)
+#: Launchers whose first argument is a script or an option, never a word:
+#: ``python startup baseline`` is a label, ``python -m pkg`` a command.
+_INTERPRETERS = frozenset(
+    ["python", "python3", "py", "pypy", "pypy3", "node", "ruby", "php", "java", "sh", "bash"]
+)
+#: An option: ``-v``, ``--fast``, ``--out=x`` (never ``-5%`` or ``---``).
+_FLAG = re.compile(r"--?[A-Za-z][\w.=:/-]*")
+
+
+def workload_command(workload_name: str) -> str:
+    """*workload_name* as the command ``perf measure`` runs: the name itself when
+    it reads as a command line (it opens with a program in :data:`_LAUNCHERS`,
+    an interpreter given a script or option, or a path to a program,
+    :data:`_PROGRAM_PATH`, or passes a flag, ``mytool load --fast``), else a
+    placeholder naming it. Program names match as typed: ``Python startup`` is
+    a label.
+
+    ``evidence add --workload`` takes any text ("wiki compile") and the run
+    stores no command, so a name that does not read as a command line is never
+    printed as one. A unit's recipe name (``packages/cli: repowise status``)
+    reads as a name too. Ceiling: a repository's own console script by bare
+    name (``black src``) gets the placeholder. Upgrade path: store the command
+    with the run.
+    """
+    placeholder = f"<command that runs {workload_name}>"
+    first, *rest = workload_name.split() or [""]
+    if first.endswith(":"):
+        return placeholder
+    if _PROGRAM_PATH.fullmatch(first) or any(_FLAG.fullmatch(arg) for arg in rest):
+        return workload_name
+    return workload_name if _launches(re.sub(r"(?i)\.exe$", "", first), rest) else placeholder
+
+
+def _launches(program: str, args: Sequence[str]) -> bool:
+    """Whether *program* with *args* reads as a command line: a launcher, and an
+    interpreter only with a script or option first (:data:`_INTERPRETERS`)."""
+    if program in _INTERPRETERS or _PYTHON_VERSIONED.fullmatch(program):
+        return not args or bool(_FLAG.fullmatch(args[0]) or re.search(r"[./\\]", args[0]))
+    return program in _LAUNCHERS
+
+
 def verify_command(workload_name: str | None, workload_class: str | None) -> str | None:
     """How to check a change against *workload_name*: ``perf measure`` for an
-    entry point (its name is the command), the load run again for a load test,
+    entry point (:func:`workload_command`), the load run again for a load test,
     the next window for production."""
     if not workload_name:
         return None
     if workload_class == "entry_point":
         return (
-            f"repowise perf measure --save before -- {workload_name} before the change, "
-            "then --against before after it"
+            f"repowise perf measure --save before -- {workload_command(workload_name)} "
+            "before the change, then --against before after it"
         )
     if workload_class == "load_test":
         return (
@@ -1959,4 +2050,5 @@ __all__ = [
     "reads_at_import",
     "static_finding",
     "verify_command",
+    "workload_command",
 ]

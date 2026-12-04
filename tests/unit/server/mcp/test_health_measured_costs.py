@@ -151,7 +151,7 @@ async def test_rows_carry_their_basis_and_cap(setup_mcp, session, materialized):
     assert "explained_share" not in runs["r1"]
     assert runs["r1"]["age_days"] is not None and runs["r1"]["commit"] == "c" * 12
     # No benchmark measures the rows: the workload's rerun, once on the run.
-    assert runs["r1"]["verify"].startswith("repowise perf measure --save before -- w-r1")
+    assert runs["r1"]["verify"].startswith("repowise perf measure --save before -- <command that runs w-r1>")
     assert runs["r2"]["verify"].startswith("run the load again")
     assert "verify" not in runs["r3"]
 
@@ -439,7 +439,7 @@ async def test_a_row_says_what_to_do_from_what_its_run_measured_inside_it(
     assert "next" not in shared
     assert not {"why", "owner", "tests", "lines", "share_low", "verify"} & set(login)
     (run,) = block["runs"]
-    assert run["verify"].startswith("repowise perf measure --save before -- w-r1")
+    assert run["verify"].startswith("repowise perf measure --save before -- <command that runs w-r1>")
 
 
 @pytest.mark.asyncio

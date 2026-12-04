@@ -218,7 +218,7 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # No benchmark measures it: the one verify command reruns its workload.
     assert (serve["tests_basis"], serve["verify_basis"]) == ("call_graph", "workload")
     assert serve["verify"] == (
-        "repowise perf measure --save before -- w-r1 before the change, "
+        "repowise perf measure --save before -- <command that runs w-r1> before the change, "
         "then --against before after it"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
@@ -1099,7 +1099,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
     assert lead.title == "Speed up serve"
     assert "os.scandir" in lead.action.steps[0].text
     assert lead.gain.text == 'up to 10% of the "w-r1" run'
-    assert lead.verify.command.startswith("repowise perf measure --save before -- w-r1")
+    assert lead.verify.command.startswith("repowise perf measure --save before -- <command that runs w-r1>")
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
     assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
