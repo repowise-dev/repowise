@@ -666,3 +666,23 @@ async def test_a_queue_the_snapshot_does_not_hold_is_not_stored(file_factory, as
     rid = await _seeded(file_factory)
     assert (await _read_queue(file_factory, rid, **ask)).items
     assert await _queue_key(file_factory) is None
+
+
+async def test_the_queue_a_reader_stores_is_the_one_an_index_run_stores(file_factory) -> None:
+    rid = await _seeded(file_factory)
+    await _read_queue(file_factory, rid)
+
+    async def payload() -> str:
+        async with file_factory() as session:
+            query = select(ReadSnapshot.payload_json).where(ReadSnapshot.kind == "fix_first")
+            return (await session.execute(query)).scalar_one()
+
+    stored_by_reader = await payload()
+    async with file_factory() as session:
+        await session.execute(text("DELETE FROM read_snapshots"))
+        await session.commit()
+    clear_fix_first_cache()
+    async with file_factory() as session:
+        await write_read_snapshots(session, rid)
+        await session.commit()
+    assert await payload() == stored_by_reader
