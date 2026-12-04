@@ -128,7 +128,7 @@ def test_save_records_the_commit_and_dirty_state(repo: Path, monkeypatch) -> Non
     assert stored["commit"] == head and stored["dirty"] is True
 
 
-def test_base_dir_runs_rotated_rounds_with_an_aa_control(
+def test_base_dir_runs_mirrored_rounds_with_an_aa_control(
     repo: Path, tmp_path_factory, monkeypatch
 ) -> None:
     base_dir = tmp_path_factory.mktemp("base").resolve()
@@ -147,14 +147,15 @@ def test_base_dir_runs_rotated_rounds_with_an_aa_control(
     assert doc["control"]["commit"] is None
     assert doc["ratio"]["q1"] == pytest.approx(0.96)
     sides = ["base" if cwd == base_dir else "head" for _cmd, cwd in calls]
-    # Warmups, then rounds of (base, control, head) rotated one step each round;
-    # the control runs in the base checkout.
+    # Warmups, then rounds in mirrored pairs of orders: (base, control, head),
+    # (head, control, base), (base, head, control), (control, head, base); the
+    # control runs in the base checkout for two rounds, then in the head's.
     assert sides == [
         "base", "head",
         "base", "base", "head",
-        "head", "head", "base",
         "head", "base", "base",
         "base", "head", "head",
+        "head", "head", "base",
     ]  # fmt: skip
 
 

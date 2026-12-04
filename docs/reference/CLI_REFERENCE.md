@@ -1612,10 +1612,11 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 - The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
   base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
   `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
-- `--base-dir` (paired): each round runs the base, the head and an A/A control, in an order that
-  rotates every round, so each takes the first, second and third slot equally. The control repeats
-  the base in even rounds and the head in odd ones, so both checkouts run equally often and a cache
-  one checkout warms run by run favours neither. The speed is the median of the per-round head/base
+- `--base-dir` (paired): each round runs the base, the head and an A/A control. The order changes
+  every round through all six orders in mirrored pairs, so whatever a slot does to a run lands on
+  head and base equally. The control repeats the base for two rounds and the head for the next two,
+  so both checkouts run about equally often and a cache one checkout warms run by run favours
+  neither. The speed is the median of the per-round head/base
   ratios, shown with their Q1 and Q3; the interval resamples whole rounds and carries the run-to-run
   noise. The band is the A/A band: how far the median ratio of each control to the run it repeats
   sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the

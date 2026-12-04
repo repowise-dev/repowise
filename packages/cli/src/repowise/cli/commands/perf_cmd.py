@@ -137,8 +137,8 @@ def perf_measure_command(
         repowise perf measure --against base -- pytest tests/test_parse.py
 
     Pick one mode. --base-dir (paired, the stronger) runs rounds of base,
-    head and an A/A control that repeats base or head in turn, rotating the
-    order each round. The speed is the median of the per-round head/base
+    head and an A/A control that repeats base or head in turn, in orders
+    that change each round in mirrored pairs. The speed is the median of the per-round head/base
     ratios with a 95% bootstrap interval; the A/A band is how far the control
     ratios' median sits from 1, at least 2%. --save stores runs in
     .repowise/perf/NAME.json with the commit, the machine and whether the

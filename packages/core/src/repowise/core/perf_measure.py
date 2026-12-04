@@ -5,9 +5,11 @@ The owner of ``repowise perf measure``'s rule. Two modes, one verdict:
 quick for process timing to say anything.
 
 Interleaved (``--base-dir``, paired): each round runs the base, the head and
-an A/A control, in an order that rotates every round so no side always goes
-first. The control repeats the base in even rounds and the head in odd ones,
-so each checkout runs equally often and a cache one checkout warms per run
+an A/A control, in an order that changes every round: the six orders in
+mirrored pairs, so whatever one slot does to a run (the first run of a round
+paying for a cold cache) lands on head and base equally within each pair. The
+control repeats the base for one pair of rounds and the head for the next, so
+each checkout runs about as often and a cache one checkout warms per run
 favours neither. Each round gives two ratios, head/base and the control over
 the run it repeats. The speed is the median of the head/base ratios, with
 their Q1-Q3 and a 95% bootstrap interval that resamples whole rounds. The
@@ -90,6 +92,16 @@ Mode = Literal["before_after", "interleaved"]
 #: The three runs of an interleaved round: base, the A/A control, head.
 RoundSide = Literal["base", "control", "head"]
 ROUND_SIDES: tuple[RoundSide, ...] = ("base", "control", "head")
+#: Every order of a round's three runs, each next to its mirror image, so any
+#: two consecutive rounds from an even index put head and base in opposite slots.
+ROUND_ORDERS: tuple[tuple[RoundSide, ...], ...] = (
+    ("base", "control", "head"),
+    ("head", "control", "base"),
+    ("base", "head", "control"),
+    ("control", "head", "base"),
+    ("control", "base", "head"),
+    ("head", "base", "control"),
+)
 
 #: Runs the command once in a directory. ``run_command`` bound to a command
 #: string and a timeout in production; a fake in tests.
@@ -128,18 +140,19 @@ def collect(
 
 
 def round_order(index: int) -> tuple[RoundSide, ...]:
-    """Round *index*'s run order: base, control, head rotated by one each round.
+    """Round *index*'s run order, from :data:`ROUND_ORDERS` in turn.
 
-    Over every three rounds each of the three runs goes first, second and
-    third once, so a warming cache or a cooling CPU never favours one side.
+    A plain rotation is not enough: it puts head two slots after base once and
+    one slot before it twice, so a slot that is steadily slower than the one
+    before it skews the median ratio. Each mirrored pair cancels that.
     """
-    k = index % len(ROUND_SIDES)
-    return ROUND_SIDES[k:] + ROUND_SIDES[:k]
+    return ROUND_ORDERS[index % len(ROUND_ORDERS)]
 
 
 def control_repeats(index: int) -> Literal["base", "head"]:
-    """The side round *index*'s A/A control runs again: base in even rounds, head in odd."""
-    return "base" if index % 2 == 0 else "head"
+    """The side round *index*'s A/A control runs again: base for one mirrored
+    pair of rounds, head for the next, so the control's slot offsets cancel too."""
+    return "base" if (index // 2) % 2 == 0 else "head"
 
 
 def collect_rounds(
@@ -577,6 +590,7 @@ __all__ = [
     "MIN_RUNS",
     "NOOP_COMMAND",
     "PARALLEL_CPU_SHARE",
+    "ROUND_ORDERS",
     "ROUND_SIDES",
     "TOO_CHEAP_MULTIPLE",
     "Baseline",
