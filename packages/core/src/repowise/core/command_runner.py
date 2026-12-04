@@ -270,10 +270,10 @@ class _TreeCpu:
         """Put the suspended *proc* in the job, then let it run, whatever happens."""
         if self._job is None:
             return
-        handle = int(proc._handle)  # type: ignore[attr-defined]
-        if not self._job.assign(handle):
+        assigned, resumed = self._job.adopt(proc.pid)
+        if not assigned:
             self.close()
-        if not _WinJob.resume(handle):
+        if not resumed:
             # A process left suspended would hang the run until its timeout.
             proc.kill()
             self.close()
@@ -297,6 +297,9 @@ class _TreeCpu:
 
 #: ``CREATE_SUSPENDED``: the child does not run until it is in the job.
 _CREATE_SUSPENDED = 0x00000004
+#: ``PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_SUSPEND_RESUME``: what
+#: joining a job and resuming need.
+_PROCESS_ACCESS = 0x0001 | 0x0100 | 0x0800
 
 
 def _children_cpu() -> float:
@@ -320,29 +323,39 @@ class _WinJob:
     def create(cls) -> _WinJob | None:
         import ctypes
 
+        if sys.platform != "win32":
+            return None
         try:
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        except (AttributeError, OSError):
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        except OSError:
             return None
         ptr = ctypes.c_void_p
         k32.CreateJobObjectW.restype = ptr
         k32.CreateJobObjectW.argtypes = [ptr, ptr]
         k32.AssignProcessToJobObject.argtypes = [ptr, ptr]
+        k32.OpenProcess.restype = ptr
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
         k32.QueryInformationJobObject.argtypes = [ptr, ctypes.c_int, ptr, ctypes.c_uint32, ptr]
         k32.CloseHandle.argtypes = [ptr]
         handle = k32.CreateJobObjectW(None, None)
         return cls(k32, handle) if handle else None
 
-    def assign(self, process: int) -> bool:
-        return bool(self._k32.AssignProcessToJobObject(self._handle, process))
-
-    @staticmethod
-    def resume(process: int) -> bool:
+    def adopt(self, pid: int) -> tuple[bool, bool]:
+        """Put suspended process *pid* in the job and resume it: (assigned, resumed)."""
         import ctypes
 
-        ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
-        ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
-        return ntdll.NtResumeProcess(process) == 0
+        if sys.platform != "win32":
+            return False, False
+        process = self._k32.OpenProcess(_PROCESS_ACCESS, False, pid)
+        if not process:
+            return False, False
+        try:
+            assigned = bool(self._k32.AssignProcessToJobObject(self._handle, process))
+            ntdll = ctypes.WinDLL("ntdll")
+            ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+            return assigned, ntdll.NtResumeProcess(process) == 0
+        finally:
+            self._k32.CloseHandle(process)
 
     def cpu_seconds(self) -> float | None:
         import ctypes

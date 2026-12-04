@@ -419,7 +419,8 @@ def _cpu_model() -> str:
             if line.lower().startswith(("model name", "hardware")):
                 return line.split(":", 1)[1].strip()
     except (OSError, subprocess.SubprocessError, IndexError, UnicodeDecodeError):
-        pass
+        # The model is context for the reader; the generic name stands in.
+        return platform.processor()
     return platform.processor()
 
 
