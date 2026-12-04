@@ -158,3 +158,8 @@ async def test_every_page_count_leaves_tombstones_out(client: AsyncClient, app) 
     assert row["doc_fresh_page_count"] == 2
     assert stats["freshness_score"] == route["freshness_score"] == pytest.approx(200 / 3)
     assert stats["doc_coverage_pct"] == route["doc_coverage_pct"] == pytest.approx(90.0)
+
+    from repowise.cli.commands.doctor_cmd._checks.core import _page_count
+
+    async with get_session(app.state.session_factory) as session:
+        assert await _page_count(session, repo["id"]) == 3

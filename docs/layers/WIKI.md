@@ -152,7 +152,7 @@ new cycle or newly selected file gets its page, a changed infra file is
 re-rendered, and a page selection drops is removed. A deleted file's
 page stays as a tombstone for 30 days, a renamed file's as a redirect.
 A tombstone is not a page of the wiki: the Docs tree, Overview, the dashboard,
-the workspace page and `repowise status` count pages and the share of fresh
+the workspace page, `repowise status` and `repowise doctor` count pages and the share of fresh
 pages without them.
 
 `--cascade-budget N` caps how many pages a single update may regenerate from

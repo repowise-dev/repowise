@@ -212,7 +212,8 @@ def db_stamp(db_path: Path) -> str:
 
 #: Bump when a figure :func:`member_stats` returns changes what it counts. A
 #: stored row of another version no longer matches :func:`stats_stamp`, so it
-#: is read live from ``wiki.db`` until the next refresh rewrites it.
+#: is read live from ``wiki.db`` (a few aggregates) until the repo's next index
+#: run moves its stamp and the refresh rewrites the row.
 MEMBER_STATS_VERSION = 2
 
 
