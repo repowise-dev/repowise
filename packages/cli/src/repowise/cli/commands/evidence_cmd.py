@@ -647,7 +647,14 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
     notices.print(f"[bold]Next[/bold]: {escape(call['purpose'])}")
     for step in call["steps"]:
         env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
-        notices.print(f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]")
+        notices.print(
+            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
+        )
+    if call.get("fallback"):
+        notices.print(
+            f"[bold]If the program cannot run here[/bold]: {escape(call['fallback']['purpose'])} "
+            "[dim](--format json lists its steps)[/dim]"
+        )
     if call.get("optional"):
         optional = call["optional"]
         notices.print(f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
@@ -857,8 +864,8 @@ def evidence_status_command(repo: str | None, compare: bool, fmt: str) -> None:
         return
     if not payload["workloads"]:
         notices.print(
-            "[yellow]No runtime evidence stored.[/yellow] Add a run with "
-            "[cyan]repowise evidence add <file> --workload <name> --class <class>[/cyan]."
+            "[yellow]No runtime evidence stored.[/yellow] "
+            "[cyan]repowise evidence setup[/cyan] prints what to profile here and the line that adds it."
         )
         return
     for run in payload["workloads"]:

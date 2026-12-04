@@ -311,7 +311,7 @@ describe("setup steps on the rows", () => {
     expect(row(view, "sync").anchors).toEqual(["sync_hook_missing"]);
     expect(row(view, "coverage").anchors).toEqual(["coverage_found"]);
     expect(row(view, "model").anchors).toEqual(["docs_model_ready"]);
-    expect(row(view, "evidence").anchors).toEqual(["evidence_found"]);
+    expect(row(view, "evidence").anchors).toEqual(["evidence_found", "runtime_missing"]);
     expect(row(view, "rewrite").anchors).toEqual(["distill_suggested"]);
   });
 
@@ -349,6 +349,9 @@ describe("setup steps on the rows", () => {
     expect(found.buildPrompt!()).toContain("repowise evidence setup --format json");
     expect(row(deriveSetup(setupFixture(), { ...OPTS, evidenceConnected: true }), "evidence").tone).toBe("done");
     expect(row(deriveSetup(setupFixture(), OPTS), "evidence").tone).toBe("off");
+    // Test runs alone keep the runtime_missing step open: the row is not done.
+    const testsOnly = deriveSetup(withSteps([["runtime_missing", {}]]), { ...OPTS, evidenceConnected: true });
+    expect(row(testsOnly, "evidence").tone).toBe("off");
   });
 
   it("builds depth rows from the unlocked steps, in a fixed order, with core's words", () => {

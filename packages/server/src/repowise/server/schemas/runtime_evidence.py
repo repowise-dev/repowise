@@ -171,6 +171,18 @@ class MeasuredChanged(_Strict):
     share: float
 
 
+class MeasuredCovering(_Strict):
+    """A function that holds a run's time through one helper other callers
+    share while ranking for none of it (``evidence.covering``)."""
+
+    symbol_id: str
+    #: Its inclusive share of the run.
+    share: float
+    #: The shared helper its time goes through.
+    through: str
+    reason: str
+
+
 class MeasuredRun(_OmitAbsentWindow):
     """A run's basis: workload, commit, age, samples and where its time went."""
 
@@ -206,8 +218,12 @@ class MeasuredRun(_OmitAbsentWindow):
     #: Functions this run measured whose code changed since, so it no longer
     #: ranks them (costliest first, at most three); absent when none did.
     changed_since: list[MeasuredChanged] | None = None
+    #: Functions that hold the run's time through one shared helper while
+    #: ranking for none of it: act there before the rows under them; absent
+    #: when none does.
+    covering: list[MeasuredCovering] | None = None
 
-    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since")
+    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since", "covering")
 
 
 class MeasuredOwner(_Strict):

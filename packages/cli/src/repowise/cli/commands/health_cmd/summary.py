@@ -204,8 +204,10 @@ def _benchmark_numbers(row: dict[str, Any]) -> str:
 
 
 def _run_notes(run: dict[str, Any]) -> list[str]:
-    """A run's ``note`` and the functions it measured whose code changed since."""
+    """A run's ``note``, the functions that hold its time through one shared
+    helper, and the functions it measured whose code changed since."""
     lines = [f"note: {run['note']}"] if run.get("note") else []
+    lines += [f"start at {c['symbol_id']}: {c['reason']}" for c in run.get("covering") or ()]
     changed = run.get("changed_since")
     if changed:
         names = ", ".join(f"{c['symbol_id']} ({c['share']:.0%})" for c in changed)

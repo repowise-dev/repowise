@@ -1554,7 +1554,9 @@ writes nothing.
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
-  coverage. What is already stored for the checkout's commit (coverage, a workload's run) is not
+  coverage. Until a run that may lead a speed answer is stored (an entry point, a load test or
+  production), an entry point waiting for `<args>` leads instead, with `fallback` holding what to
+  run when the program cannot run here. What is already stored for the checkout's commit (coverage, a workload's run) is not
   asked for again; once nothing is left, `next_call` is `null` and `reason` says so, so an agent
   that reruns `setup` after each step stops. Before the repository is indexed, the steps are `repowise init --yes --no-prose` and
   `setup` again; no store is created. `coverage setup` prints the coverage part only. Takes

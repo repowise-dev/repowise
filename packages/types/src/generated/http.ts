@@ -3310,6 +3310,17 @@ export interface MeasuredChangedIn {
   pr: number | null;
 }
 
+/**
+ * A function that holds a run's time through one helper other callers
+ * share while ranking for none of it (``evidence.covering``).
+ */
+export interface MeasuredCovering {
+  symbol_id: string;
+  share: number;
+  through: string;
+  reason: string;
+}
+
 /** A caller that drove part of a measured function's time. */
 export interface MeasuredDriver {
   name: string;
@@ -3466,6 +3477,7 @@ export interface MeasuredRun {
   window?: ProductionWindow | null;
   note?: string | null;
   changed_since?: MeasuredChanged[] | null;
+  covering?: MeasuredCovering[] | null;
 }
 
 /** Whether to act on a measured row, and why not when not (``evidence.verdict``). */

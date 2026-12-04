@@ -101,22 +101,66 @@ async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session,
 
 
 @pytest.mark.asyncio
-async def test_other_questions_and_unmeasured_repos_do_not_move(
+async def test_other_questions_do_not_move_and_unmeasured_repos_get_a_hint(
     setup_mcp, session, materialized, monkeypatch
 ):
     # Every call computed afresh, so the replies compare whole.
     monkeypatch.setenv("REPOWISE_ANSWER_DISABLE_CACHE", "1")
     speed_before = await _ask(SPEED)
     other_before = await _ask(OTHER)
-    assert "measured" not in speed_before
+    assert "measured" not in other_before
+    # No run stored: the speed answer says so and names the command that sets one up,
+    # right after the answer, and the answer text itself does not move.
+    hint = {"status": "no_runtime_data", "command": "repowise evidence setup --format json"}
+    assert speed_before["measured"] == hint
+    keys = list(speed_before)
+    assert keys.index("measured") == keys.index("answer") + 1
+    without = {k: v for k, v in speed_before.items() if k != "measured"}
 
     await _seed(session, materialized, [_hot(LOGIN), _hot("src/app.py::t", run="r3")])
     assert await _ask(OTHER) == other_before
-    assert "measured" in await _ask(SPEED)
+    assert "rows" in (await _ask(SPEED))["measured"]
 
-    # Only a unit-test run ranks: nothing an answer leads with, so no change.
+    # Only a unit-test run ranks while the program's runs are stored: nothing an answer
+    # leads with, the stored reason says why (no command ranks thin evidence), and
+    # nothing else moves.
     await _seed_tests_only(session, materialized)
-    assert await _ask(SPEED) == speed_before
+    tests_only = await _ask(SPEED)
+    assert tests_only["measured"] == {"status": "not_ranked"}
+    assert {k: v for k, v in tests_only.items() if k != "measured"} == without
+
+
+@pytest.mark.asyncio
+async def test_the_hint_reads_what_is_stored(monkeypatch):
+    from repowise.core.persistence import crud
+    from repowise.server.mcp_server.tool_answer import measured
+
+    stored = {"lead": False, "runs": 0, "reason": "measured"}
+
+    async def lead(_s, _r):
+        return stored["lead"]
+
+    async def newest(_s, _r, **_kw):
+        return stored["runs"], None
+
+    async def reason(_s, _r):
+        return stored["reason"]
+
+    for name, fn in (("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason)):
+        monkeypatch.setattr(crud, name, fn)
+    setup = "repowise evidence setup --format json"
+    assert await measured._no_lead_hint(None, "r") == {"status": "no_runtime_data", "command": setup}
+    # Test or benchmark runs alone, ranking or not: a run of the program is what is missing.
+    stored["runs"] = 2
+    assert await measured._no_lead_hint(None, "r") == {"status": "no_program_run", "command": setup}
+    # A run of the program is stored but leads nothing: the stored reason, as get_health gives it.
+    stored["lead"] = True
+    for token, command in (("not_ranked", None), ("needs_update", "repowise update"), ("stale", setup)):
+        stored["reason"] = token
+        expected = {"status": token, **({"command": command} if command else {})}
+        assert await measured._no_lead_hint(None, "r") == expected
+    stored["reason"] = "measured"
+    assert await measured._no_lead_hint(None, "r") is None
 
 
 async def _seed_tests_only(session, repo_id: str) -> None:
