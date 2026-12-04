@@ -609,7 +609,7 @@ async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
     await session.commit()
 
     runs = {run["run_id"]: run for run in (await _measured())["runs"]}
-    assert runs["r1"]["note"].startswith("repo code itself is 4% of this run")
+    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
     assert runs["r1"]["changed_since"] == [{"symbol_id": "src/app.py::gone", "share": 0.2}]
     # A run repo code explains, with nothing changed, carries neither key.
     assert "note" not in runs["r2"] and "changed_since" not in runs["r2"]

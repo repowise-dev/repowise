@@ -209,7 +209,9 @@ def _run_notes(run: dict[str, Any]) -> list[str]:
     changed = run.get("changed_since")
     if changed:
         names = ", ".join(f"{c['symbol_id']} ({c['share']:.0%})" for c in changed)
-        lines.append(f"changed since this run: {names}: run the workload again to measure them")
+        lines.append(
+            f"changed since this run, so not ranked: {names}: run the workload again to measure them"
+        )
     return lines
 
 

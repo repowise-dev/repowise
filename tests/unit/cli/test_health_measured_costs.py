@@ -107,13 +107,13 @@ def test_a_run_stored_before_the_split_says_so() -> None:
 def test_a_run_prints_its_note_and_the_functions_that_changed_since() -> None:
     run = {
         **RUN,
-        "note": "repo code itself is 4% of this run, so faster code of its own moves it little",
+        "note": "faster code of its own moves this run little",
         "changed_since": [{"symbol_id": "src/app.py::gone", "share": 0.09}],
     }
     out = _rendered({"measured": {"runs": [run], "rows": [ROW]}})
-    assert "note: repo code itself is 4% of this run" in out
+    assert "note: faster code of its own moves this run little" in out
     assert (
-        "changed since this run: src/app.py::gone (9%): run the workload again to measure them"
+        "changed since this run, so not ranked: src/app.py::gone (9%): run the workload again"
         in out
     )
     assert "note:" not in _rendered(VIEW) and "changed since" not in _rendered(VIEW)

@@ -1299,7 +1299,7 @@ async def test_a_run_repo_code_barely_explains_carries_a_note(async_session) -> 
     )
     view = await measured_costs(async_session, repo.id, now=NOW)
     runs = {r["run_id"]: r for r in view["measured"]["runs"]}
-    assert runs["r1"]["note"].startswith("repo code itself is 4% of this run")
+    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
     assert "waits hold 30%" in runs["r1"]["note"]
     # A run repo code explains, and a unit-test run, carry no key at all.
     assert "note" not in runs["r3"]
@@ -1313,10 +1313,16 @@ async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
     dropping it without a word. One cheaper than every ranked row is not named."""
     repo = await insert_repo(async_session)
     await _seed_code(async_session, repo.id)
-    async_session.add(_run(repo.id, "r1"))
+    async_session.add_all([_run(repo.id, "r1"), _run(repo.id, "r3", cls="unit_test")])
     await async_session.flush()
     await replace_workload_hotness(
-        async_session, repo.id, [_hot("serve", self_share=0.1), _hot("load", rank=2, self_share=0.05)]
+        async_session,
+        repo.id,
+        [
+            _hot("serve", self_share=0.1),
+            _hot("load", rank=2, self_share=0.05),
+            _hot("inner", run="r3", self_share=0.01),
+        ],
     )
     await replace_symbol_hotness(
         async_session,
@@ -1326,10 +1332,13 @@ async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
             {**_hot("load", rank=2, self_share=0.05)},
             {**_hot("helper", rank=None, self_share=0.2, freshness="stale")},
             {**_hot("thin", rank=None, self_share=0.01, freshness="stale")},
+            {**_hot("gone", run="r3", rank=None, self_share=0.3, freshness="stale")},
         ],
     )
     view = await measured_costs(async_session, repo.id, now=NOW)
     (run,) = view["measured"]["runs"]
+    # A unit-test run never leads, and its run does not grow.
+    assert "changed_since" not in view["measured_in_tests"]["runs"][0]
     assert run["changed_since"] == [{"symbol_id": f"{APP}::helper", "share": 0.2}]
     # Asked for one function, the run still names what changed in it.
     one = await measured_costs(async_session, repo.id, now=NOW, symbol_ids={f"{APP}::serve"})

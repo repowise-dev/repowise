@@ -1325,15 +1325,19 @@ async def measured_costs(
     ranked = await ranked_by_workload(session, repository_id)
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
-    changed = await _changed_since(session, repository_id, ranked)
+    leading = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    changed = await _changed_since(session, repository_id, leading)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
     # where its time went (``unattributed``) shows; a hotspot's rows do not.
-    statements = _window_runs(
-        await statement_costs(session, repository_id), run_id, symbol_ids, keep_unjoined=True
-    )
-    routes = _window_runs(await route_costs(session, repository_id), run_id, symbol_ids)
+    all_statements = await statement_costs(session, repository_id)
+    all_routes = await route_costs(session, repository_id)
+    # Whether production windows name the calls, read before any filter so a
+    # run's note does not move with one.
+    windows = bool(all_statements or all_routes)
+    statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
+    routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
     groups: dict[str, list[tuple[Any, list[Any]]]] = {"measured": [], "measured_in_tests": []}
     for run, rows in ranked:
@@ -1380,7 +1384,7 @@ async def measured_costs(
                         at,
                         newer.get(run.id),
                         changed.get(run.id),
-                        windows=bool(statements or routes) if key == "measured" else None,
+                        windows=_names_calls(run, windows) if key == "measured" else None,
                     )
                     for run, rows in groups[key]
                 ],
@@ -1914,6 +1918,12 @@ def _measured_run(
     return out
 
 
+def _names_calls(run: Any, windows: bool) -> bool:
+    """Whether production statement or route windows name the calls a production
+    run waits on; another class's run is not the production traffic they saw."""
+    return windows and run.workload_class == "production"
+
+
 #: Functions ``changed_since`` names per run, costliest first.
 _CHANGED_CAP = 3
 
@@ -1925,8 +1935,11 @@ async def _changed_since(
     its ranked rows reach (its smallest ranked self share or more) whose body
     changed since, so the run no longer ranks them (``evidence.hotness``
     freshness ``stale``). Costliest first, :data:`_CHANGED_CAP` per run.
-    Ceiling: read from ``symbol_hotness``, one row per function from its
-    basis run, so a function another run measured fresh is not named here."""
+    Ceilings: read from ``symbol_hotness``, one row per function from its
+    basis run, so a function another run measured fresh is not named here; and
+    a run none of whose functions still rank is not listed at all (the block's
+    ``stale`` status or ``newer_run`` says so instead). ``stale`` also covers a
+    function moved or deleted with no lineage, so surfaces say "changed"."""
     from ...models import SymbolHotness
 
     floor = {

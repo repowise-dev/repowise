@@ -191,14 +191,19 @@ def test_only_a_production_run_carries_a_window() -> None:
 def test_a_run_repo_code_barely_explains_says_where_to_look_instead() -> None:
     # A database-bound run: waits lead, so the note names round-trips and queries.
     db = run_note({"repo_self_share": 0.0025, "wait_share": 0.7, "library_share": 0.2})
-    assert db.startswith("repo code itself is 0% of this run, so faster code of its own moves it")
-    assert "waits hold 70%: fewer round-trips and queries, batched or cached" in db
+    assert db == (
+        "faster code of its own moves this run little: waits hold 70%: fewer round-trips "
+        "and queries, batched or cached, move it"
+    )
     # A framework-bound run: libraries lead.
     lib = run_note({"repo_self_share": 0.057, "wait_share": 0.0, "library_share": 0.8})
     assert "libraries hold 80%: calling them less (caching, batching" in lib
     assert run_note(
         {"repo_self_share": 0.04, "wait_share": 0.5, "library_share": 0.1}, window_evidence=True
-    ).endswith("(the production statements and routes listed name the calls)")
+    ).endswith("(see the production statements and routes listed)")
+    # Neither waits nor libraries hold much: no advice the split does not support.
+    rest = run_note({"repo_self_share": 0.04, "wait_share": 0.01, "library_share": 0.02})
+    assert "queries" not in rest and "outside repo code and its libraries" in rest
     # At or over the bound, or with no split recorded: nothing to say.
     assert run_note({"repo_self_share": 0.10, "wait_share": 0.6, "library_share": 0.2}) is None
     assert run_note({"repo_self_share": None}) is None

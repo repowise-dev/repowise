@@ -264,7 +264,7 @@ describe("PerformanceView runtime evidence", () => {
         run.run_id === "run-cli"
           ? {
               ...run,
-              note: "repo code itself is 4% of this run, so faster code of its own moves it little",
+              note: "faster code of its own moves this run little",
               changed_since: [{ symbol_id: "src/render/page.py::render_page", share: 0.09 }],
             }
           : run,
@@ -274,9 +274,9 @@ describe("PerformanceView runtime evidence", () => {
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
     await table();
     expect(
-      screen.getByText("Repo code itself is 4% of this run, so faster code of its own moves it little."),
+      screen.getByText("Faster code of its own moves this run little."),
     ).toBeTruthy();
-    expect(screen.getByText(/Changed since this run:/)).toBeTruthy();
+    expect(screen.getByText(/Changed since this run, so not ranked:/)).toBeTruthy();
     expect(screen.getByText("render_page")).toBeTruthy();
   });
 
@@ -563,12 +563,12 @@ describe("buildMeasuredFunctionsPrompt", () => {
   it("passes on the run's note and the functions that changed since", () => {
     const prompt = buildMeasuredFunctionsPrompt({
       run: measuredRun({
-        note: "repo code itself is 4% of this run",
+        note: "faster code of its own moves this run little",
         changed_since: [{ symbol_id: "src/x.py::gone", share: 0.09 }],
       }),
       rows: [measuredRow()],
     });
-    expect(prompt).toContain("Note: repo code itself is 4% of this run.");
+    expect(prompt).toContain("Note: faster code of its own moves this run little.");
     expect(prompt).toContain("Changed since this run, so no longer ranked: `src/x.py::gone` (9.0%)");
   });
 
