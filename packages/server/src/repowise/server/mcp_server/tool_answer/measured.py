@@ -149,17 +149,21 @@ def measured_block(
     to verify a fix. ``None`` when no row is in scope.
 
     A function or file *question* names is never cut from the rows. They are
-    listed by share, largest first (ties in the reader's order), after a
-    function the question names: a file stem is often a plain word ("CLI",
-    "Z-machine"), so it keeps its row in but never moves the measured order."""
+    listed in the reader's order (within a run, by share, largest first) after
+    a function the question names: a file stem is often a plain word ("CLI",
+    "Z-machine"), so it keeps its row in but never moves the measured order.
+    Shares of different runs or groups have different wholes, so rows are
+    never sorted by share across them."""
     words = {w.lower() for w in _NAME.findall(question)}
-    candidates = list(_rows_in_scope(view or {}, prefixes))
-    # Stable: the reader's order holds within each half.
-    candidates.sort(key=lambda pair: not _named_by(pair[0]["symbol_id"], words))
-    picked = candidates[:MEASURED_ANSWER_ROWS]
-    if not picked:
+    candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
+    # Stable: the reader's order holds within each part. A named function
+    # outranks a named file, so a file with many rows never crowds it out.
+    candidates.sort(key=lambda item: _named_rank(item[1][0]["symbol_id"], words))
+    kept = candidates[:MEASURED_ANSWER_ROWS]
+    if not kept:
         return None
-    picked.sort(key=lambda pair: _listed_order(pair[0], words))
+    kept.sort(key=lambda item: (not _names_function(item[1][0]["symbol_id"], words), item[0]))
+    picked = [pair for _, pair in kept]
     runs = {run["run_id"]: _run(run) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
@@ -173,10 +177,12 @@ def measured_block(
     }
 
 
-def _named_by(symbol_id: str, words: set[str]) -> bool:
-    """Whether *words* name the function (its last name part) or its file (the stem)."""
+def _named_rank(symbol_id: str, words: set[str]) -> int:
+    """0 when *words* name the function (its last name part), 1 its file (the stem), else 2."""
+    if _names_function(symbol_id, words):
+        return 0
     stem = symbol_id.partition("::")[0].rsplit("/", 1)[-1].split(".", 1)[0].lower()
-    return _names_function(symbol_id, words) or (bool(stem) and stem in words)
+    return 1 if stem and stem in words else 2
 
 
 def _names_function(symbol_id: str, words: set[str]) -> bool:
@@ -184,14 +190,6 @@ def _names_function(symbol_id: str, words: set[str]) -> bool:
     qualified = symbol_id.partition("::")[2]
     leaf = re.split(r"[.:]+", qualified)[-1].lower() if qualified else ""
     return leaf not in ("", "<module>") and leaf in words
-
-
-def _listed_order(row: dict[str, Any], words: set[str]) -> tuple[bool, float]:
-    """A named function first, then the largest share; a row with no share
-    (a traced run ranks by order alone) after the rows that have one."""
-    share = row.get("share")
-    cost = -share if isinstance(share, int | float) else float("inf")
-    return not _names_function(row["symbol_id"], words), cost
 
 
 def _rows_in_scope(

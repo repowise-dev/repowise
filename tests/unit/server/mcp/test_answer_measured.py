@@ -182,6 +182,34 @@ async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialize
 
 
 @pytest.mark.asyncio
+async def test_rows_of_two_runs_are_never_sorted_by_share_across_them(
+    setup_mcp, session, materialized
+):
+    # Each run's share is of its own run: 60% of w-r1 does not outrank w-r2's row,
+    # and the file stem "shared" keeps its row without moving it first.
+    await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, self_share=0.6)])
+
+    reply = await _ask("Why is the shared loader slow?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [LOGIN, SHARED]
+
+
+@pytest.mark.asyncio
+async def test_a_named_function_is_not_crowded_out_by_a_named_file(
+    setup_mcp, session, materialized
+):
+    rows = [_hot(f"src/cli.py::f{i}", rank=i + 1) for i in range(3)]
+    rows += [_hot(LOGIN, rank=4, self_share=0.05)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask("Why is login slow when the cli runs it?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [
+        LOGIN,
+        "src/cli.py::f0",
+        "src/cli.py::f1",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):
     await _seed(session, materialized, [_hot(SHARED), _hot(LOGIN, rank=2)])
 
