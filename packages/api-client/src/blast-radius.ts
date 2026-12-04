@@ -34,9 +34,16 @@ export async function analyzeBlastRadius(
   );
 }
 
-/** Changes to pick: uncommitted work, branches ahead of the default branch, recent commits. */
-export async function listBlastRadiusChanges(repoId: string): Promise<ChangeCandidatesResponse> {
-  return apiGet<ChangeCandidatesResponse>(`/api/repos/${repoId}/blast-radius/changes`);
+/**
+ * Changes to pick: uncommitted work, branches ahead of the default branch, recent commits.
+ * `warm: false` skips reviewing the default change ahead of the page's request.
+ */
+export async function listBlastRadiusChanges(
+  repoId: string,
+  options?: { warm?: boolean },
+): Promise<ChangeCandidatesResponse> {
+  const query = options?.warm === false ? "?warm=false" : "";
+  return apiGet<ChangeCandidatesResponse>(`/api/repos/${repoId}/blast-radius/changes${query}`);
 }
 
 /** Blast radius of one listed change, with the reach edges and per-file signals a drawing needs. */

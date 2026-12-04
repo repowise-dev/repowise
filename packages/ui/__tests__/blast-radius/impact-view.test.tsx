@@ -210,15 +210,18 @@ describe("shareable change links", () => {
 
   it("opens the linked change instead of the default, and reports picks", async () => {
     const analyzeChange = vi.fn(async () => changeResult(["src/core.ts"]));
+    const listChanges = vi.fn(async () => CHANGES);
     const onChangePicked = vi.fn();
     renderView(
       <ImpactView
-        adapter={makeAdapter({ listChanges: vi.fn(async () => CHANGES), analyzeChange })}
+        adapter={makeAdapter({ listChanges, analyzeChange })}
         initialChange="feat/x"
         onChangePicked={onChangePicked}
       />,
     );
     await waitFor(() => expect(analyzeChange).toHaveBeenCalledWith({ changeId: "branch:feat/x", maxDepth: 3 }));
+    // The server is not asked to warm the default change the link does not open.
+    expect(listChanges).toHaveBeenCalledWith({ warm: false });
     expect(analyzeChange).not.toHaveBeenCalledWith({ changeId: "working-tree", maxDepth: 3 });
 
     await openPicker(/Change under review: feat\/x/);

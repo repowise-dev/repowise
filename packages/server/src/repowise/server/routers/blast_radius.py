@@ -232,15 +232,20 @@ async def list_blast_radius_changes(
     repo_id: str,
     request: Request,
     session: AsyncSession = Depends(get_db_session),
+    warm: bool = True,
 ) -> ChangeCandidatesResponse:
     """Changes to pick for a blast radius: uncommitted work, branches ahead of
     the default branch, and recent indexed commits. Without a checkout on this
-    server, only the commits."""
+    server, only the commits.
+
+    The default change is reviewed ahead of the page's request for it;
+    ``warm=false`` (a page opening another change) skips that, since one test
+    selection runs at a time per repository and the page's own would wait."""
     checkout = await _checkout(session, repo_id)
     candidates = await list_change_candidates(session, repo_id, checkout)
     # Tasks belong to one event loop, so the loop is part of the key.
     warm_key = (repo_id, candidates.default_id or "", id(asyncio.get_running_loop()))
-    if candidates.default_id and warm_key not in _WARMING:
+    if warm and candidates.default_id and warm_key not in _WARMING:
         # The page analyzes the default change next; start it now in its own session.
         task = asyncio.create_task(
             _warm_default(
@@ -265,18 +270,37 @@ async def _review(
     the change names.
     """
     from repowise.core.analysis.change_risk import change_risk_payload, score_live_change
-    from repowise.server.mcp_server._test_selection import scored_change_tests
+    from repowise.server.mcp_server._test_selection import (
+        committed_change_tests,
+        scored_change_tests,
+    )
 
     if checkout is None:
         return None, "This server has no checkout to read the change from."
+    selecting: asyncio.Future[dict[str, Any]] | None = None
     try:
         revspec = await asyncio.to_thread(change_revspec, checkout, change_id)
+        if revspec is not None:
+            # A commit's tests need nothing from its score, so both run at once.
+            selecting = asyncio.ensure_future(
+                committed_change_tests(checkout, factory, revspec, repo=repo_id)
+            )
         scored = await asyncio.to_thread(score_live_change, checkout, revspec)
     except Exception as exc:  # git could not read the change; the blast radius still stands
+        if selecting is not None:
+            selecting.cancel()
         log.debug("change score failed", exc_info=True)
         return None, f"The change could not be scored: {exc}"
+    except BaseException:
+        if selecting is not None:
+            selecting.cancel()
+        raise
     try:
-        tests = await scored_change_tests(checkout, factory, revspec, scored, repo=repo_id)
+        tests = (
+            await selecting
+            if selecting is not None
+            else await scored_change_tests(checkout, factory, revspec, scored, repo=repo_id)
+        )
         commands = await _test_commands(factory, repo_id, tests)
         review = ChangeReview(
             revspec=revspec, risk=change_risk_payload(scored), tests=tests, test_commands=commands
