@@ -321,10 +321,17 @@ async def load_frame_symbols(
     origins: dict[str, str] = {}
     await _load_spans(session, repository_id, sorted(set(paths)), symbols, origins, fold=False)
     if fold_case:
-        found = {p.casefold() for p in symbols}
-        missed = sorted({p.lower() for p in paths if p.casefold() not in found})
         # A lower() lookup cannot use the path index, so only the misses take it.
-        await _load_spans(session, repository_id, missed, symbols, origins, fold=True)
+        # A miss that folds onto a found file still looks: a second file may
+        # differ from it only in case, and the resolver then reads both as ambiguous.
+        missed = sorted({p.lower() for p in paths if p not in symbols})
+        folded: dict[str, list[IndexedSymbol]] = {}
+        folded_origins: dict[str, str] = {}
+        await _load_spans(session, repository_id, missed, folded, folded_origins, fold=True)
+        for path, rows in folded.items():
+            symbols.setdefault(path, rows)
+        for path, origin in folded_origins.items():
+            origins.setdefault(path, origin)
     return symbols, origins
 
 

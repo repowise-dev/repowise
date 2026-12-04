@@ -272,10 +272,18 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
         _CHILD_PROCESS_PREFIXES
     ):
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):
         return False
     return any(part in path for part in CHILD_PROCESS_PATHS)
+
+
+def _rooted(raw: str) -> str:
+    """*raw* with ``/`` separators and a leading ``/``, so the standard library's
+    short paths (py-spy without ``--full-filenames``: ``multiprocessing/pool.py``)
+    match the suffixes their full paths match."""
+    path = raw.replace("\\", "/")
+    return path if path.startswith("/") else "/" + path
 
 
 def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
@@ -330,7 +338,7 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
     """Whether *frame* blocks (:data:`WAIT_FRAMES`, :data:`WAIT_FUNCTIONS`)."""
     if frame.function in WAIT_FUNCTIONS:
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     name = frame.function.rsplit(".", 1)[-1]
     return any(
         name in names and (path.endswith("/" + suffix))

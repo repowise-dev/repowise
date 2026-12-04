@@ -596,6 +596,26 @@ def test_a_relative_path_of_an_indexed_file_joins_from_the_checkout_root(indexed
     assert [c.symbol_id for c in costs] == ["src/app.py::build"]
 
 
+def test_a_short_path_profile_keeps_its_waits_off_the_caller(indexed) -> None:
+    # py-spy without --full-filenames names the standard library short too.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build", "pool"], ["build"]] * 20, [0.3, 0.1] * 20))
+    data["shared"]["frames"] = [
+        {"name": "build", "file": r"src\app.py", "line": 1},
+        {"name": "ApplyResult.get", "file": r"multiprocessing\pool.py", "line": 1},
+    ]
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert payload["stored"] is True
+    assert payload["conversion"]["wait_share"] == pytest.approx(0.75)
+    _, (cost,) = _stored(root)
+    assert cost.symbol_id == "src/app.py::build"
+    assert cost.self_value == pytest.approx(2.0)
+
+
 @pytest.mark.parametrize(
     "path", ["app.py", "../elsewhere/src/app.py", ""], ids=["subdirectory", "climbs_out", "none"]
 )
