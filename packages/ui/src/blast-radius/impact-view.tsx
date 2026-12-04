@@ -1023,15 +1023,26 @@ function markdownHrefFor(
   return adapter.changeMarkdownHref({ changeId: change.id, maxDepth, healthCheck: check?.state?.status === "done" });
 }
 
+/**
+ * Whether the host can read both sides of a change (an older server reports a
+ * checkout instead); `undefined` until the change list answers, which a
+ * change opened from a link does not wait for.
+ */
+function checkSupported(changes: ChangeCandidatesResponse | undefined): boolean | undefined {
+  if (!changes) return undefined;
+  return changes.health_check_supported ?? changes.working_tree_supported;
+}
+
 /** Where the health check stands for the change on screen; a host without one says nothing. */
 function healthLane(
   change: ChangeCandidate | undefined,
   hostChecks: boolean,
-  canCheck: boolean,
+  canCheck: boolean | undefined,
   state: HealthCheckState | undefined,
 ): HealthLane {
   if (!change || !hostChecks) return "not_a_change";
-  if (!canCheck) return "unsupported";
+  // Only a server that answered "no checkout" is one; a list still loading is not.
+  if (canCheck === false) return "unsupported";
   return state?.status ?? "not_run";
 }
 
@@ -1117,8 +1128,7 @@ export function ImpactView({
   const shownChange = analyzed?.kind === "change" ? (resolved ?? changeFor(analyzed.id, listed)) : undefined;
   usePinnedLink(state.analysis, onChangePicked);
   const filesName = selection?.kind === "files" ? count(selection.files.length, "picked file") : "";
-  // Offered only where the host can read both sides of a change (an older server reports a checkout instead).
-  const canCheck = changes?.health_check_supported ?? changes?.working_tree_supported ?? false;
+  const canCheck = checkSupported(changes);
   const check: ChangeCheck | undefined =
     shownChange && adapter.checkHealth && canCheck
       ? { state: health.checks[shownChange.id], onRun: () => void health.run(shownChange.id) }

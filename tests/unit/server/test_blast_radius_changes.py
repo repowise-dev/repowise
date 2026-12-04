@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,7 +82,8 @@ async def test_lists_work_in_progress_branches_and_commits(client, session, tmp_
     assert resp.status_code == 200
     body = resp.json()
     assert body["working_tree_supported"] is True
-    kinds = [(c["kind"], c["label"]) for c in body["changes"]]
+    assert body["health_check_supported"] is True
+    kinds =[(c["kind"], c["label"]) for c in body["changes"]]
     assert kinds == [
         ("working_tree", "Uncommitted changes"),
         ("branch", "feat/x"),
@@ -215,6 +217,7 @@ async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
 
 async def test_commit_resolves_from_the_index_without_a_checkout(client, session, tmp_path):
     repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo")
     rid = repo["id"]
     sha = "b" * 40
     session.add(GitCommit(repository_id=rid, sha=sha, subject="feat: y", files_changed=1))
@@ -227,6 +230,11 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["src/y.py"]
+
+    # The listing offers the indexed commits and no health check.
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+    assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
 
 
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
