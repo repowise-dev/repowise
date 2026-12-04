@@ -9,6 +9,7 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
@@ -354,6 +355,64 @@ async def any_reached(
 ) -> dict[str, ReachRow]:
     """Rank-free reached-ness for tab-level views that only need which files are reached."""
     return await any_tests_reaching(session, repo_id, targets, rank=False)
+
+
+#: The ``read_snapshots`` kind that keeps :func:`stored_reached_files` across
+#: processes. Not self-keyed: any write to a store it may read (graph edges
+#: among them, which the index stamp does not count) drops the row, and the
+#: key's index stamp is checked as well.
+REACHED_SNAPSHOT_KIND = "test_reached"
+
+
+async def stored_reached_files(
+    session: AsyncSession, repo_id: str, targets: Collection[str]
+) -> frozenset[str]:
+    """The *targets* some test reaches (:func:`any_tests_reaching`'s keys), kept across processes.
+
+    For a question seeded with most of the repository, as the Tests page asks:
+    the walk runs one query per level over the whole edge table, seconds on a
+    large graph, and this process's cache alone made every new process pay it.
+    The first reader stores the answer for the next
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`), keyed
+    by the index state and the seeds asked about, under the same guards as
+    :func:`cached_test_masks`: nothing is stored without a checkout (the walk
+    then runs without masks) or from a session inside a writer's savepoint.
+    One row per repository: another seed set replaces it.
+    """
+    seeds = tuple(sorted(set(targets)))
+    key = await _cache.key(session, repo_id, "reached_files", seeds)
+    if key in _cache:
+        return _cache.get(key)
+    digest = hashlib.sha256(json.dumps(seeds).encode("utf-8")).hexdigest()
+    snap_key = snapshot_key(REACHED_SNAPSHOT_KIND, key[2], digest)
+    stored = await read_snapshot(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key)
+    if isinstance(stored, list):
+        return _cache.remember(key, frozenset(stored))
+
+    async def walk(on: AsyncSession) -> frozenset[str]:
+        # Rank-free: ranking orders a file's tests, never whether it has one.
+        return frozenset(await any_tests_reaching(on, repo_id, seeds, rank=False))
+
+    if session.in_nested_transaction():
+        # A writer's own, possibly uncommitted, graph: kept out of the shared cache.
+        return await walk(session)
+    if not await _checkout_present(session, repo_id):
+        return _cache.remember(key, await walk(session))
+    built: list[frozenset[str]] = []
+
+    async def build(on: AsyncSession) -> list[str]:
+        built.append(await walk(on))
+        return sorted(built[-1])
+
+    await build_and_store(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key, build)
+    return _cache.remember(key, built[-1])
+
+
+async def _checkout_present(session: AsyncSession, repo_id: str) -> bool:
+    root = (
+        await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    return bool(root) and await asyncio.to_thread(Path(root).is_dir)
 
 
 async def reach_states_from_db(
