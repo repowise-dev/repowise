@@ -628,9 +628,12 @@ async def _grouped_reads(
     the code every row joined (a row from another commit joined only a body
     that reads the same there), so an edit or a checkout moved since never
     shifts them. With no indexed commit recorded the files on disk are read.
-    None without a checkout (hosted) or for a file git cannot read: the row
-    then reads only what its run sampled."""
+    An index built from uncommitted edits has spans of the disk text; one that
+    no longer starts at ``func <name>`` at the commit reads nothing (the guard
+    below). None without a checkout (hosted) or for a file
+    git cannot read: the row then reads only what its run sampled."""
     import asyncio
+    import subprocess
     from pathlib import Path
 
     from ....evidence.next_step import grouped_read_fact
@@ -669,7 +672,7 @@ async def _grouped_reads(
                 return None
             # Go breaks lines only at \n (str.splitlines also splits at \f, \x85 ...).
             return raw.decode("utf-8").split("\n")
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError, subprocess.SubprocessError):
             return None
 
     def read() -> list[dict[str, Any]]:

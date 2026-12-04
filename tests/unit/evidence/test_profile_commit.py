@@ -333,3 +333,59 @@ def test_a_function_whose_only_edit_is_a_comment_still_joins(two_commits) -> Non
 
     assert payload["commit_checked"] is True
     assert [c.symbol_id for c in _read(root, EvidenceSymbolCost)] == ["src/same.py::h"]
+
+
+def test_the_indexed_commit_behind_head_reads_its_lines_from_git(two_commits) -> None:
+    from repowise.core.evidence.add import _code_state
+
+    root, old, new = two_commits
+    at_head, _dirty = _code_state(root, new, new, None)
+    assert (at_head.ran_at, at_head.checked, at_head.reason) == (None, None, None)
+    import git as gitpython
+
+    repo = gitpython.Repo(root)
+    _commit(repo, root, {"src/same.py": "def h():\n    return 3\n"}, "later")
+    repo.close()
+    behind, _dirty = _code_state(root, new, new, None)
+    assert (behind.changed, behind.ran_at, behind.checked) == (None, new, None)
+    # A profile of `old` against the index at `new`: both are read from git.
+    other, _dirty = _code_state(root, old, new, None)
+    assert (other.base, other.ran_at, other.checked) == (new, old, True)
+    assert other.changed == {"src/app.py", "src/edited.py"}
+
+
+def test_git_that_times_out_leaves_the_run_unchecked(two_commits, monkeypatch) -> None:
+    import subprocess
+
+    from repowise.core.analysis import git_cli
+    from repowise.core.evidence.add import _code_state
+
+    root, old, new = two_commits
+    real = git_cli.run_git
+
+    def slow(args, *a, **kw):
+        if args[0] == "diff" and "--no-renames" in args and old in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(git_cli, "run_git", slow)
+    state, _dirty = _code_state(root, old, new, None)
+    assert (state.changed, state.checked) == (None, False)
+
+
+def test_a_v1_profile_of_another_commit_leaves_out_files_that_changed(two_commits) -> None:
+    root, old, _new = two_commits
+    doc = {
+        "format": "repowise-evidence-v1", "kind": "profile", "value_kind": "wall",
+        "unit": "samples", "total": 10, "explained": 10, "repo_self": 10, "waits": 0,
+        "libraries": 0, "tool": {"name": "custom", "version": "1"},
+        "symbols": [
+            {"path": "src/app.py", "function": "build", "line": 1, "self": 5, "total": 5},
+            {"path": "src/same.py", "function": "h", "line": 1, "self": 5, "total": 5},
+        ],
+    }
+
+    payload = _ingest(root, json.dumps(doc).encode(), old)
+
+    assert payload["skipped"] == {"changed_since_profile": 1}
+    assert [c.symbol_id for c in _read(root, EvidenceSymbolCost)] == ["src/same.py::h"]

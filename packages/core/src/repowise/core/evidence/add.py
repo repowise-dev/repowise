@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import re
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -1498,7 +1499,7 @@ def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] 
             ["diff", "--name-only", "-z", "--relative", "--no-renames", base, *target, "--"],
             root,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
         return None
@@ -1535,7 +1536,7 @@ def _commit_reader(root: Path, rev: str) -> Any:
         if rel not in cache:
             try:
                 raw = _read_at(root, rel, rev)
-            except (OSError, ValueError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
             cache[rel] = text.splitlines() if text is not None else on_disk(rel)
