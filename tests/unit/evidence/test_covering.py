@@ -194,3 +194,19 @@ def test_covered_by_replaces_investigate_and_waits_only() -> None:
     assert out[f"{P}::other"] == verdicts[f"{P}::other"]
     assert out[f"{P}::elsewhere"] == verdicts[f"{P}::elsewhere"]
     assert covered_by(verdicts, []) == verdicts
+
+
+def test_a_function_driving_itself_is_not_its_own_repo_caller() -> None:
+    """Recursion is not a caller: an entry that calls itself is still an entry."""
+    rows = [
+        CostRow(
+            f"{P}::walk",
+            0.6,
+            0.0,
+            (),
+            ({"symbol": f"{P}::walk", "share": 0.7}, {"name": "click.invoke", "share": 0.3}),
+        ),
+        _row(H, 0.7, 0.0, [("walk", 0.85), ("other", 0.15)]),
+        _row("other", 0.1, 0.0, [("x", 1.0)]),
+    ]
+    assert _found(rows) == []

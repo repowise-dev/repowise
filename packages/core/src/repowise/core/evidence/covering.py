@@ -200,7 +200,8 @@ def _called_by_repo(row: CostRow) -> bool:
     the runtime, a CLI framework or a console script calls is the run's entry
     (``launch_new_instance``, a click option wrapper): its time is the work the
     workload asked for, never a cause."""
-    return sum(_num(d.get("share")) for d in row.drivers if d.get("symbol")) >= ENTRY
+    callers = (d for d in row.drivers if d.get("symbol") not in (None, "", row.symbol_id))
+    return sum(_num(d.get("share")) for d in callers) >= ENTRY
 
 
 def _shared(child: CostRow, caller: str) -> bool:

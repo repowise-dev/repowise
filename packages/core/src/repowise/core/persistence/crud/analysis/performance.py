@@ -2127,31 +2127,22 @@ async def _coverings(
     Reads only the run's functions that could take part: a covering function's
     child holds at least ``MIN_SHARE * ONE_PATH`` of the run, and every function
     on the walk up from a ranked row holds at least ``COVERS`` of that row's
-    self share. Named only when current production code whose evidence is not
-    stale (``symbol_hotness``) and more than a wrapper (``function_facts``
-    body tokens). Ceiling: that freshness is the function's basis run's, which
-    may be another workload's."""
+    self share, never under :data:`_WALK_FLOOR` of the run (a ranked row
+    cheaper than that is not walked: the ceiling that bounds the read). Named
+    only when current production code whose evidence is not stale
+    (``symbol_hotness``) and more than a wrapper (``function_facts`` body
+    tokens), read for the few functions over ``MIN_SHARE`` only. Ceiling: that
+    freshness is the function's basis run's, which may be another workload's."""
     from ....evidence.covering import COVERS, MIN_SHARE, ONE_PATH, CostRow, covering_callers
     from ....evidence.payloads import json_list
     from ...models import EvidenceSymbolCost, FunctionFact, SymbolHotness
 
-    runs = [(run, rows) for run, rows in whole if run.total_value]
-    if not runs:
-        return {}
-    eligible = set(
-        (
-            await session.execute(
-                select(SymbolHotness.symbol_id).where(
-                    SymbolHotness.repository_id == repository_id,
-                    or_(SymbolHotness.freshness.is_(None), SymbolHotness.freshness != "stale"),
-                )
-            )
-        ).scalars()
-    )
     out: dict[str, list[Any]] = {}
-    for run, rows in runs:
-        least = min((r.self_share or 0.0 for r in rows), default=0.0)
-        floor = min(MIN_SHARE * ONE_PATH, COVERS * least) * run.total_value
+    for run, rows in whole:
+        if not run.total_value:
+            continue
+        least = min((r.self_share for r in rows if r.self_share), default=0.0)
+        floor = max(min(MIN_SHARE * ONE_PATH, COVERS * least), _WALK_FLOOR) * run.total_value
         found = await session.execute(
             select(
                 EvidenceSymbolCost.symbol_id,
@@ -2174,11 +2165,29 @@ async def _coverings(
             )
             for sid, own, total, inside, drivers in found
         ]
+        ranked = {r.symbol_id for r in rows}
         named = sorted(
-            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id in eligible
+            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id not in ranked
         )
+        if not named:
+            continue
+        eligible: set[str] = set()
         bodies: dict[str, int | None] = {}
         for batch in chunked(named):
+            eligible.update(
+                (
+                    await session.execute(
+                        select(SymbolHotness.symbol_id).where(
+                            SymbolHotness.repository_id == repository_id,
+                            SymbolHotness.symbol_id.in_(batch),
+                            or_(
+                                SymbolHotness.freshness.is_(None),
+                                SymbolHotness.freshness != "stale",
+                            ),
+                        )
+                    )
+                ).scalars()
+            )
             bodies.update(
                 (
                     await session.execute(
@@ -2189,12 +2198,15 @@ async def _coverings(
                     )
                 ).all()
             )
-        held = covering_callers(
-            costs, eligible=eligible, ranked={r.symbol_id for r in rows}, bodies=bodies
-        )
+        held = covering_callers(costs, eligible=eligible, ranked=ranked, bodies=bodies)
         if held:
             out[run.id] = held
     return out
+
+
+#: Least share of the run a function on the walk from a ranked row up to its
+#: covering function holds when read: bounds the read on a run with a long tail.
+_WALK_FLOOR = 0.01
 
 
 def _statement_run(found: Any, at: datetime) -> dict[str, Any]:
