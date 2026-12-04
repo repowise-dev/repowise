@@ -32,6 +32,7 @@ import {
   rowLocation,
   shareText,
   testsText,
+  verdictText,
   workloadClassLabel,
 } from "./measured-format";
 import { humanizeToken, symbolSubject } from "./presentation";
@@ -229,6 +230,7 @@ function MeasuredRowItem({
   const name = symbolSubject(row.symbol_id);
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
+  const verdict = verdictText(row);
   return (
     <li className="group/row grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 gap-y-2 px-1 py-3.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_210px_auto] lg:items-start">
       <span className="pt-0.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
@@ -241,6 +243,9 @@ function MeasuredRowItem({
         <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+        {verdict ? (
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+        ) : null}
         <RowMeta row={row} run={run} />
         <p className="mt-1.5">
           {findings.length > 0 ? (

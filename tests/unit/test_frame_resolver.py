@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.frame_resolver import FrameLanguage, ProfileFrame, resolve_frames
+from repowise.core.frame_resolver import (
+    FrameLanguage,
+    ProfileFrame,
+    WorkingTreeFile,
+    resolve_frames,
+)
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 ROOT = "C:/work/repo"
@@ -130,6 +135,61 @@ def test_file_url_frame_is_decoded() -> None:
 
 def test_dirty_file_is_skipped() -> None:
     res = _resolve(_py(5, "App.__init__"), dirty_paths={"pkg/app.py"})
+    assert res.skipped == {"dirty": 1}
+
+
+# On disk, `run` moved down 5 lines (an edit above it) and `__init__` was edited.
+ON_DISK = WorkingTreeFile(
+    symbols=[
+        _sym("pkg/app.py", "pkg.app.App", 1, 45, "class"),
+        _sym("pkg/app.py", "pkg.app.App.__init__", 3, 15, "method"),
+        _sym("pkg/app.py", "pkg.app.App.run", 17, 35, "method"),
+    ],
+    unchanged={PY_RUN.symbol_id: PY_RUN},
+)
+
+
+def test_a_dirty_file_parsed_on_disk_joins_an_unchanged_function_at_its_moved_line() -> None:
+    # Line 32 is past `run`'s indexed span (12-30); on disk `run` holds it.
+    res = _resolve(_py(32, "App.run"), dirty_paths={"pkg/app.py"},
+                   working_tree={"pkg/app.py": ON_DISK})
+    assert _one(res) is PY_RUN
+    assert res.resolved[0].path == "pkg/app.py"
+
+
+def test_an_edited_function_in_a_dirty_file_is_skipped_as_edited() -> None:
+    res = _resolve(_py(5, "App.__init__"), dirty_paths={"pkg/app.py"},
+                   working_tree={"pkg/app.py": ON_DISK})
+    assert res.skipped == {"edited": 1}
+
+
+def test_a_frame_the_on_disk_parse_does_not_agree_with_never_joins() -> None:
+    # Line 16 lies between the two methods on disk: the class holds it, whose
+    # name the frame does not carry; the index's span (`run` 12-30) is not consulted.
+    res = _resolve(_py(16, "App.run"), dirty_paths={"pkg/app.py"},
+                   working_tree={"pkg/app.py": ON_DISK})
+    assert res.resolved == ()
+    assert "edited" not in res.skipped
+
+
+def test_a_javascript_frame_in_a_dirty_file_never_joins_by_position_on_disk() -> None:
+    # Position is JavaScript's only signal: a function moved onto it would pass.
+    on_disk = WorkingTreeFile(symbols=[JS_SEND], unchanged={JS_SEND.symbol_id: JS_SEND})
+    frame = ProfileFrame(f"{ROOT}/lib/response.js", 5, "javascript", function="send", column=14)
+    res = _resolve(frame, dirty_paths={"lib/response.js"},
+                   working_tree={"lib/response.js": on_disk})
+    assert res.skipped == {"dirty": 1}
+
+
+def test_the_module_body_of_a_dirty_file_stays_skipped() -> None:
+    res = _resolve(_py(1, "<module>"), dirty_paths={"pkg/app.py"},
+                   working_tree={"pkg/app.py": ON_DISK})
+    assert res.skipped == {"dirty": 1}
+
+
+def test_a_dirty_file_without_an_on_disk_parse_is_skipped_whole() -> None:
+    res = _resolve(_py(20, "App.run"), dirty_paths={"pkg/app.py"},
+                   working_tree={"command.go": ON_DISK})
     assert res.skipped == {"dirty": 1}
 
 

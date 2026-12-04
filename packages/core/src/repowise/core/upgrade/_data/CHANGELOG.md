@@ -12,9 +12,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
+
 ### Changed
 
 - **`repowise perf measure` gives a verdict you can trust.** With `--base-dir`, each round runs the base, the head and an A/A control that repeats base or head in turn, each pair of rounds in a random order and then that order with head and base swapped, so no slot favours a side. The speed is the median of the per-round head/base ratios with their Q1 and Q3 and a 95% bootstrap interval over rounds, and the verdict is `faster` or `slower` only when that interval clears the band the control measured on the same machine in the same session, else `noise`. A paired result whose estimate sits past the band while its interval does not clear it runs up to twice the rounds (300 seconds at most) and is decided once more at 97.5%; the output says how many rounds ran. A command whose base run takes under twice an empty shell's start-up is `too_cheap`, with no speed verdict. CPU time (user plus system, child processes included, on Windows through a Job Object) sits next to wall time and flags parallel runs. Every saved run records the machine (OS, architecture, logical CPUs, CPU model, Python version) and `--against` refuses a baseline from other hardware. The verdict words change from `improved`, `regressed` and `inconclusive` to `faster`, `slower` and `noise`, in the JSON and in the fix plan's instructions; the exit codes are unchanged. On a laptop running other jobs, at the default 10 rounds with extension, an unchanged command read `noise` in 20 of 20 sessions and a planted 1.3x slowdown read `slower` in 20 of 20.
+
+### Fixed
+
+- A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
+- A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
+- `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.
+- A Kotlin `catch` whose parameter ends in a trailing comma (`catch (e: E,)`, ktlint's own style) no longer ends its class early, so the methods after it keep their class in the index.
+- Kotlin profile frames join through inlined calls, nested lambdas (`run$lambda$2$0`), `internal` names (`check$module`) and companion objects. A frame whose line lies past its file's end (code an inline function put there) joins its method by name, or is counted as `inlined_line`. On a ktlint profile the repo frame time skipped drops from 77% to 4%.
+- A profile of uncommitted edits (`evidence add` at HEAD with a dirty tree) joins every function of an edited file whose source on disk still reads as it does at HEAD, wherever its lines moved. Before, every frame in the file was skipped. Frames in an edited function are counted as `edited`, and the command says to commit, run `repowise update` and add the profile again to rank them.
+- `repowise evidence add` reads `jfr print` text up to four times `evidence.max_file_mb` (80 MB by default). The text repeats every frame of every sample, so a 12-second JVM run printed with the documented command reached 25 MB and was refused at the 20 MB cap. A refusal names the `repowise config set evidence.max_file_mb` value that admits the file.
 
 ## [0.63.0] - 2026-12-01
 

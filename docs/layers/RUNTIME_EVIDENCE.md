@@ -244,6 +244,29 @@ the workload `app <args>`: the agent fills both, so an `app build` run and an
 `app serve` run keep separate histories. A unit that runs under `uv` gets `uv
 run --with pyinstrument python -c ...` and no install step.
 
+pyinstrument's in-process hook runs on every Python call and return, so a run
+under the recipe takes longer than the program alone, and a function that makes
+many small calls takes more of that extra time than the rest. Measured on
+`repowise health` (8 to 10 s unprofiled, three runs of each), the recipe ran 1.3
+to 1.9 times longer than the unprofiled program on an idle machine and 3.2
+times longer in one paired run on a loaded one. As an inclusive share of the
+run, `with_package_inits` (one call doing thousands of path operations) read
+5.7% under the recipe against 3.4% of the unprofiled wall time, measured by
+timing the call itself, and a function filling one dictionary read 1.9%
+against 2.3%. When two rows sit close, or a share decides whether a change is
+worth making, profile with py-spy, which samples from outside the process with
+no per-call hook (3.3% and 2.5% on the same two functions):
+
+```bash
+py-spy record --format speedscope -o app.speedscope.json -- <command>
+repowise evidence add app.speedscope.json --workload "app <args>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
+```
+
+py-spy keeps samples only from the threads it judges busy, every such thread
+counted, so its shares approximate on-CPU time and a wait shows only where a
+thread stays busy. Add `--subprocesses` when the command starts Python through
+a launcher, such as a uv virtual environment's `python` on Windows.
+
 ### Go example
 
 On a module with a benchmark in `work/work_test.go` and a `package main` in
@@ -729,10 +752,18 @@ is counted there as `unplaced`.
   signal from the frame must agree: the qualified name for Python, the start
   line for Go, the start line and column for JavaScript, the name in any case
   for Object Pascal, the demangled name and class for C and C++.
+- **Uncommitted edits.** When `--commit` is HEAD and a file differs from it,
+  the file is parsed as it is on disk and at HEAD, and a frame joins only a
+  function whose source reads the same in both, wherever its lines moved. A
+  frame in an edited, new or twice-declared function counts as `edited`; the
+  file's module body, a JavaScript frame (joined by position alone) and a file
+  that cannot be parsed count as `dirty`. The command says to commit, run
+  `repowise update` and add the profile again.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
-  `unsupported_language`, `bad_line`, `dirty`, `generated`, `vendored`,
+  `unsupported_language`, `bad_line`, `dirty`, `edited`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
-  `second_signal_mismatch`.
+  `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
+  its file's end and whose method no name singles out).
 - **Nested code.** Lambdas, generator expressions and nested functions with no
   symbol of their own are charged to the enclosing function when the frame's
   qualified name shows it, and a Pascal nested routine when the enclosing
@@ -974,7 +1005,7 @@ The `evidence:` block of `.repowise/config.yaml`:
 
 | Key | Default | What it does |
 |---|---|---|
-| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read |
+| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this |
 | `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first; the rest are counted as truncated |
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
@@ -1008,7 +1039,11 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   and class checked; without a line, by name only when one method fits.
   Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
   and charge their caller, and a Kotlin class is found only in a file named
-  after it, under its package directories. TypeScript and bundled code join
+  after it, under its package directories. Code a Kotlin inline function
+  (`forEach`, `let`) puts in its caller carries a line past the file's end;
+  that frame joins its method by name, as a frame with no line does. Nested
+  lambdas, `internal` members (`check$module`) and companion objects join
+  their source function. TypeScript and bundled code join
   their original source through a local external source map; a frame that
   names a TypeScript file directly is refused, and so is a Go binary built
   with `-trimpath`.
@@ -1075,6 +1110,25 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     A unit-test run has neither.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).
+  - **Verdict**: whether to act on the row, read over its whole run (so the
+    limit that shows it never changes it), for an entry-point, load-test or
+    production run whose profile recorded what is inside its functions.
+    `act` when a rule names its next step. Otherwise a `reason` in plain words
+    and one of: `covered` (a caller in the run drives at least 90% of it and
+    has its own next step about that call: act there first, then measure this
+    row again; today an import row whose importer has the import step), `waits` (its
+    time is blocked waiting or, in a load-test or production run, finishes and
+    sends the response; a caller whose time is mostly in such a helper
+    inherits it, naming the helper, when its name names that one helper and
+    the caller drives at least 90% of the helper's time), `expected` (the time is the work:
+    the framework's request chain, decoding the run's input once, a matcher's
+    own regular expression, a package metadata scan that finds plugins) or
+    `investigate` (no rule names what the time is: its own code, no callee
+    holding half of it, a callee no rule reads, a database write with no batch
+    rule). `investigate` never claims nothing can be done.
+    `repowise health` prints a row that does not act with its verdict line
+    (`waits: 72% of its time is in end, which finishes and sends the response`),
+    and `get_health` adds it as `verdict`, with `via` naming the other row.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,
   load-test or production run ranks, or a benchmark with stored results measures.
