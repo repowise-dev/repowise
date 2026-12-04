@@ -1745,6 +1745,12 @@ export interface DecisionCodeEdge {
  * Exists so a caller can state a total it actually measured. The list
  * endpoint caps at 500 rows, so counting the page reported "97 of 100" on a
  * repository holding several hundred records.
+ *
+ * A different population from :class:`DecisionLaneCountsResponse`: this
+ * groups the stored ``status`` column and counts retired candidates
+ * (superseded, deprecated), so its ``total`` and ``active`` are not the
+ * recorded and in-force figures the Decisions page and Overview show. Those
+ * come from ``/decisions/lane-counts``.
  */
 export interface DecisionCountsResponse {
   total: number;
@@ -5697,8 +5703,6 @@ export interface ValidationError {
   loc: (string | number)[];
   msg: string;
   type: string;
-  input?: unknown;
-  ctx?: Record<string, unknown>;
 }
 
 /** Server version, PyPI freshness, and (optional) per-repo store status. */
