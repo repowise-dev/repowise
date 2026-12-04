@@ -594,3 +594,22 @@ async def test_production_routes_list_compactly_beside_no_profile(setup_mcp, ses
     (run,) = block["runs"]
     assert run["verify"] == "compare this row in the next api window"
     assert run["unattributed"] == {"unjoined": 0.4}
+
+
+@pytest.mark.asyncio
+async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
+    setup_mcp, session, materialized
+):
+    from sqlalchemy import update
+
+    await _seed(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2")])
+    await session.execute(update(EvidenceRun).where(EvidenceRun.id == "r1").values(repo_self_value=40.0))
+    stale = {**_hot("src/app.py::gone", self_share=0.2, freshness="stale"), "rank": None}
+    await replace_symbol_hotness(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2"), stale])
+    await session.commit()
+
+    runs = {run["run_id"]: run for run in (await _measured())["runs"]}
+    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
+    assert runs["r1"]["changed_since"] == [{"symbol_id": "src/app.py::gone", "share": 0.2}]
+    # A run repo code explains, with nothing changed, carries neither key.
+    assert "note" not in runs["r2"] and "changed_since" not in runs["r2"]

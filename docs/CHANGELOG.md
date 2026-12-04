@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
 - A production statement row names its N+1. When the function's costliest statement is sent once per item from a line inside a database loop finding, one item per call, 100 or more calls in the window, the row's next step says so and names the batch for its verb. Rows that do not meet every condition are unchanged. Runs stored before this get no step; the next window you add does.
+- A measured run with under 10% of its time in repo code itself says so and names where to look instead (waits or libraries: queries, caching, batching, round-trips), and a run names the functions it measured whose code changed since, instead of dropping them from its ranked rows without a word. On `repowise health`, `get_health` and the Performance tab.
 
 ### Changed
 
