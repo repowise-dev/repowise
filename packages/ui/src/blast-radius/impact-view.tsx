@@ -1038,11 +1038,13 @@ function healthLane(
   change: ChangeCandidate | undefined,
   hostChecks: boolean,
   canCheck: boolean | undefined,
+  listFailed: boolean,
   state: HealthCheckState | undefined,
 ): HealthLane {
   if (!change || !hostChecks) return "not_a_change";
   // Only a server that answered "no checkout" is one; a list still loading is not.
   if (canCheck === false) return "unsupported";
+  if (canCheck === undefined && listFailed) return "unknown";
   return state?.status ?? "not_run";
 }
 
@@ -1133,7 +1135,7 @@ export function ImpactView({
     shownChange && adapter.checkHealth && canCheck
       ? { state: health.checks[shownChange.id], onRun: () => void health.run(shownChange.id) }
       : undefined;
-  const healthState = healthLane(shownChange, Boolean(adapter.checkHealth), canCheck, check?.state);
+  const healthState = healthLane(shownChange, Boolean(adapter.checkHealth), canCheck, Boolean(changesError), check?.state);
   const fileHref = adapter.fileHref ? (p: string) => adapter.fileHref!(p) : undefined;
   const loadPage = useLoadPage(adapter, state.analysis);
   const markdownHref = markdownHrefFor(adapter, shownChange, maxDepth, check);

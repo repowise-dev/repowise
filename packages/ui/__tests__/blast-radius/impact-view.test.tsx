@@ -402,6 +402,23 @@ describe("a host with no checkout", () => {
     expect(await screen.findByRole("button", { name: /Run health check/ })).toBeInTheDocument();
     expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
   });
+
+  it("says why the check is not offered when the change list fails", async () => {
+    const commit = { ...CHANGES.changes[1]!, id: `commit:${"c".repeat(40)}`, kind: "commit" as const, label: "cccccccc" };
+    const adapter = makeAdapter({
+      listChanges: vi.fn().mockRejectedValue(new Error("API error 500: boom")),
+      analyzeChange: vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change: commit })),
+      checkHealth: vi.fn(),
+    });
+    renderView(
+      <SWRConfig value={{ shouldRetryOnError: false }}>
+        <ImpactView adapter={adapter} initialChange={"c".repeat(40)} />
+      </SWRConfig>,
+    );
+    expect(await screen.findByText(/the list of changes did not load/)).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Code health: not checked yet")).not.toBeInTheDocument();
+  });
 });
 
 describe("a change that fails to open", () => {
