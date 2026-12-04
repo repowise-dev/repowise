@@ -818,7 +818,8 @@ is counted there as `unplaced`.
   `repowise update` and add the profile again.
 - **Another commit than the indexed one.** When `--commit` is not the indexed
   commit, every file whose text differs between the two (the profiled commit
-  read from git, or the files on disk when it is HEAD) is parsed as the
+  read from git, or the files on disk when it is HEAD and the tree is not
+  `--clean`) is parsed as the
   profiled code had it and at the indexed commit, and a frame joins only a
   function whose body reads the same at both: the same lines, or the same
   normalized body (comments and layout aside). The frame's line is read in the
@@ -828,8 +829,11 @@ is counted there as `unplaced`.
   profile whose commit git cannot read in the checkout, or one with no commit
   against an index that has one, joins as before and the add result carries
   the warning `profile_commit_unchecked`; the result says `commit_checked`
-  (true or false) whenever the commits differ. A v1 profile's entries in a
-  file that differs count as `changed_since_profile` whole.
+  (true or false) whenever the commits differ. A source map placed from a
+  file git does not hold at the profiled commit (a bundle rebuilt since)
+  leaves the run unchecked too. A v1 profile's entries in a file that differs
+  count as `changed_since_profile` whole. Other kinds (benchmarks, tests,
+  statements) are not checked this way.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
   `unsupported_language`, `bad_line`, `dirty`, `edited`, `changed_since_profile`,
   `generated`, `vendored`,

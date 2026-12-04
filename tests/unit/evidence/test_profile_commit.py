@@ -106,7 +106,7 @@ def _speedscope(root: Path, frames: list[tuple[str, str, int]]) -> bytes:
     }).encode()
 
 
-def _ingest(root: Path, data: bytes, commit: str) -> dict:
+def _ingest(root: Path, data: bytes, commit: str, **options) -> dict:
     async def run() -> dict:
         engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
         try:
@@ -114,7 +114,7 @@ def _ingest(root: Path, data: bytes, commit: str) -> dict:
                 repo = await session.get(Repository, "r1")
                 return await ingest_evidence(
                     session, repo, data, repo_path=root, workload="app",
-                    workload_class="entry_point", commit=commit,
+                    workload_class="entry_point", commit=commit, **options,
                 )
         finally:
             await engine.dispose()
@@ -389,3 +389,34 @@ def test_a_v1_profile_of_another_commit_leaves_out_files_that_changed(two_commit
 
     assert payload["skipped"] == {"changed_since_profile": 1}
     assert [c.symbol_id for c in _read(root, EvidenceSymbolCost)] == ["src/same.py::h"]
+
+
+def test_a_clean_profile_at_head_is_checked_against_head_not_the_disk(two_commits) -> None:
+    root, _old, _new = two_commits
+    import git as gitpython
+
+    repo = gitpython.Repo(root)
+    head = _commit(repo, root, {"src/app.py": "def build():\n    return 9\n"}, "later")
+    repo.close()
+    # Profiled clean at HEAD, then app.py put back to the indexed text on disk.
+    (root / "src" / "app.py").write_text(NEW["src/app.py"])
+    frames = [("build", "src/app.py", 2), ("h", "src/same.py", 2)]
+
+    payload = _ingest(root, _speedscope(root, frames), head, dirty=False)
+
+    assert payload["skipped"]["changed_since_profile"] == 1
+    assert [c.symbol_id for c in _read(root, EvidenceSymbolCost)] == ["src/same.py::h"]
+
+
+def test_benchmark_results_of_another_commit_link_as_before(two_commits) -> None:
+    root, old, _new = two_commits
+    doc = {
+        "format": "repowise-evidence-v1", "kind": "benchmark", "benchmarks": [
+            {"name": "BenchmarkBuild", "path": "src/app.py", "function": "build", "median": 1.5},
+        ],
+    }
+
+    payload = _ingest(root, json.dumps(doc).encode(), old)
+
+    assert "commit_checked" not in payload
+    assert payload["unlinked"] == {}

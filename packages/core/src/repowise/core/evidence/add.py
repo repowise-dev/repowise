@@ -677,14 +677,19 @@ async def store_evidence(
     root = prepared.checkout_root
     index_commit = getattr(repo, "head_commit", None)
     head_sha = live_head_commit(repo_path, repo)
-    code, dirty = _code_state(root, prepared.commit, index_commit, prepared.dirty)
+    # Only a profile's frames are checked against the indexed commit; every
+    # other kind keeps the uncommitted-edit check alone.
+    profile = prepared.run is not None or (prepared.doc is not None and prepared.doc.kind == "profile")
+    code, dirty = _code_state(
+        root, prepared.commit, index_commit if profile else None, prepared.dirty
+    )
     changed = code.changed
 
     text, doc, conversion = prepared.text, prepared.doc, None
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        conversion, changed = await _convert(
+        conversion, changed, code = await _convert(
             session, repo.id, prepared.run, root, code, prepared.value_kind
         )
         text = json.dumps(conversion.document, sort_keys=True)
@@ -1238,6 +1243,9 @@ async def _convert(
 
     changed = code.changed
     reader = checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at)
+    # Read at the commit that ran, a bundle and its map place frames as they
+    # ran; the functions they land on are checked like any other.
+    map_dirty = changed if code.reason is None else ()
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
@@ -1263,7 +1271,8 @@ async def _convert(
     )
     try:
         mapped = remap_profile(run, root=str(root), read_lines=reader,
-                               origins=origins, dirty_paths=changed or ())
+                               origins=origins, dirty_paths=map_dirty or ())
+        code = _maps_from_disk(code, reader, mapped.frames != run.frames)
         # Load original sources as well as the bundle paths in the profile.
         extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
         if extra:
@@ -1285,7 +1294,7 @@ async def _convert(
             working_tree=working_tree,
             changed_reason=code.reason,
         )
-        return conversion, (changed - working_tree.keys() if changed is not None else None)
+        return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
 
@@ -1455,7 +1464,7 @@ def _code_state(
         # indexed commit behind HEAD, its lines are read from git, not disk.
         behind = index_commit is not None and not at_head
         return _CodeState(uncommitted, ran_at=commit if behind else None), dirty
-    return _other_commit(root, commit, index_commit, at_head, uncommitted), dirty
+    return _other_commit(root, commit, index_commit, at_head, uncommitted, dirty), dirty
 
 
 def _head_state(root: Path, commit: str | None) -> tuple[bool, frozenset[str] | None]:
@@ -1474,11 +1483,13 @@ def _other_commit(
     index_commit: str,
     at_head: bool,
     uncommitted: frozenset[str] | None,
+    dirty: bool | None,
 ) -> _CodeState:
     """The check of a run at *commit* (HEAD when *at_head*) against an index
     at another commit; unchecked when the run has no commit or git cannot
     compare the two here."""
-    ran_at = None if at_head else commit
+    # A clean profile at HEAD ran HEAD's committed code, whatever the disk holds now.
+    ran_at = None if at_head and dirty is not False else commit
     changed = _paths_between(root, index_commit, ran_at) if commit is not None else None
     if changed is None:
         return _CodeState(uncommitted, checked=False)
@@ -1539,10 +1550,24 @@ def _commit_reader(root: Path, rev: str) -> Any:
             except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
+            if text is None:
+                from_disk.add(rel)
             cache[rel] = text.splitlines() if text is not None else on_disk(rel)
         return cache[rel]
 
+    from_disk: set[str] = set()
+    read_lines.from_disk = from_disk  # type: ignore[attr-defined]
     return read_lines
+
+
+def _maps_from_disk(code: _CodeState, reader: Any, remapped: bool) -> _CodeState:
+    """*code*, unchecked when a source map placed frames from a file git does
+    not hold at the profiled commit (a bundle rebuilt since may place them
+    elsewhere): its rows join as before but read as unchecked, never as the
+    indexed body."""
+    if code.checked and remapped and getattr(reader, "from_disk", None):
+        return replace(code, checked=False)
+    return code
 
 
 def _summary(
