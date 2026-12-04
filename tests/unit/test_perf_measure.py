@@ -86,14 +86,16 @@ def test_a_noisy_machine_widens_the_unpaired_threshold_into_noise() -> None:
 # --- paired rounds -----------------------------------------------------------
 
 
-def test_each_pair_of_rounds_runs_an_order_then_its_mirror() -> None:
+def test_each_pair_of_rounds_swaps_head_and_base() -> None:
     every = set(permutations(("base", "control", "head")))
     seen: set[tuple[str, ...]] = set()
     for seed in range(20):
         orders = round_orders(12, random.Random(seed))
         assert set(orders) <= every
         for first, second in zip(orders[::2], orders[1::2], strict=True):
-            assert second == first[::-1]
+            assert first.index("head") == second.index("base")
+            assert first.index("base") == second.index("head")
+            assert first.index("control") == second.index("control")
         seen.update(orders)
     assert seen == every
     assert len(round_orders(5, random.Random(0))) == 5
@@ -114,19 +116,25 @@ def test_collect_rounds_alternates_which_checkout_the_control_repeats(tmp_path: 
     assert calls.count("base") == calls.count("head")
 
 
-def test_a_slot_that_is_steadily_slower_favours_neither_side(tmp_path: Path) -> None:
-    # Identical code; each later slot of a round runs 10% slower. A plain
-    # rotation put head after base once and before it twice, and the median
-    # read faster.
+@pytest.mark.parametrize(
+    "profile",
+    [(1.0, 1.1, 1.21), (1.0, 1.1, 1.0)],
+    ids=["each later slot slower", "middle slot slower"],
+)
+def test_a_slot_that_runs_slower_favours_neither_side(
+    tmp_path: Path, profile: tuple[float, float, float]
+) -> None:
+    # Identical code; a slot of every round runs slower. A plain rotation put
+    # head after base once and before it twice, and reversing a round's order
+    # left the middle slot to the same run: either way the median leaned.
     calls = {"n": 0}
 
     def runner(_cwd: Path) -> CommandRun:
         calls["n"] += 1
-        slot = (calls["n"] - 3) % 3  # after one warmup per side
-        return _ok(1.1**slot)
+        return _ok(profile[(calls["n"] - 3) % 3])  # after one warmup per side
 
-    for seed in range(10):
-        for rounds in (10, 60):
+    for seed in range(50):
+        for rounds in (4, 10, 60):
             calls["n"] = 0
             runs = collect_rounds(
                 runner,

@@ -5,13 +5,14 @@ The owner of ``repowise perf measure``'s rule. Two modes, one verdict:
 quick for process timing to say anything.
 
 Interleaved (``--base-dir``, paired): each round runs the base, the head and
-an A/A control. Each pair of rounds runs a random order, then its mirror
-image, so whatever one slot does to a run (the first run of a round paying
-for a cold cache) lands on head and base equally within the pair, and a load
-that recurs with the rounds cannot line up with the order. The control repeats
-the base in even rounds and the head in odd ones, so each checkout runs
-equally often and a cache one checkout warms per run favours neither. Each round gives two ratios, head/base and the control over
-the run it repeats. The speed is the median of the head/base ratios, with
+an A/A control. Each pair of rounds runs a random order, then the same
+order with head and base swapped, so whatever one slot does to a run (the
+first run of a round paying for a cold cache) lands on head and base equally
+within the pair, and a load that recurs with the rounds cannot line up with
+the order. The control repeats the base in even rounds and the head in odd
+ones, so each checkout runs equally often and a cache one checkout warms per
+run favours neither. Each round gives two ratios, head/base and the control
+over the run it repeats. The speed is the median of the head/base ratios, with
 their Q1-Q3 and a 95% bootstrap interval that resamples whole rounds. The
 control ratios are what the same code does to itself on this machine right
 now: the A/A band is how far their median sits from 1, at least 2%. The
@@ -131,17 +132,20 @@ def collect(
 
 
 def round_orders(rounds: int, rng: random.Random) -> list[tuple[RoundSide, ...]]:
-    """The run order of each of *rounds* rounds: per pair, a random order, then its mirror.
+    """The run order of each of *rounds* rounds: per pair, a random order, then
+    the same order with head and base swapped.
 
-    The mirror puts head and base in each other's slots, so whatever a slot
-    does to a run cancels within the pair (a fixed rotation does not: it puts
-    head two slots after base once and one slot before it twice). Drawing the
+    Within a pair head and base each take both of their slots once, so whatever
+    a slot does to a run cancels (a fixed rotation does not: it puts head two
+    slots after base once and one slot before it twice; reversing the order
+    does not either: it leaves the middle slot to the same run). Drawing the
     order keeps a load that recurs with the rounds from lining up with it.
     """
+    swap: dict[RoundSide, RoundSide] = {"base": "head", "head": "base", "control": "control"}
     orders: list[tuple[RoundSide, ...]] = []
     while len(orders) < rounds:
         first = tuple(rng.sample(ROUND_SIDES, len(ROUND_SIDES)))
-        orders += [first, first[::-1]]
+        orders += [first, tuple(swap[side] for side in first)]
     return orders[:rounds]
 
 
