@@ -38,7 +38,7 @@ export function ImpactTab({ repoId }: { repoId: string }) {
     },
     analyze: ({ changedFiles, maxDepth }) =>
       analyzeBlastRadius(repoId, { changed_files: changedFiles, max_depth: maxDepth, with_graph: true }),
-    listChanges: () => listBlastRadiusChanges(repoId),
+    listChanges: (options) => listBlastRadiusChanges(repoId, options),
     analyzeChange: ({ changeId, maxDepth, offset, limit, withGraph }) =>
       analyzeChangeBlastRadius(repoId, {
         change_id: changeId,

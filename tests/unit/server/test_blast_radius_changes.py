@@ -387,6 +387,19 @@ async def test_listing_warms_the_default_change_and_repeats_reuse_it(client, tmp
     assert runs == 2
 
 
+async def test_a_page_opening_its_own_change_lists_without_warming_the_default(client, tmp_path):
+    """A shared link asks for its change at once; a warm-up would hold its test selection back."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    resp = await client.get(f"/api/repos/{repo['id']}/blast-radius/changes?warm=false")
+
+    assert resp.status_code == 200
+    assert resp.json()["default_id"]
+    assert _warming_here(route) == []
+
+
 async def _fan_in(session, rid: str, importers: list[str]) -> None:
     """``core.py`` imported by each of *importers*."""
     for i, path in enumerate(["core.py", *importers]):

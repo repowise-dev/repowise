@@ -1092,7 +1092,8 @@ export function ImpactView({
   const listsChanges = Boolean(adapter.listChanges && adapter.analyzeChange);
   const { data: changes, error: changesError, isLoading: changesLoading } = useSWR(
     listsChanges ? `blast-radius-changes:${adapter.cacheKey}` : null,
-    () => adapter.listChanges!(),
+    // A shared link opens its own change at once: warming the default would hold its tests back.
+    () => adapter.listChanges!(initialChange ? { warm: false } : undefined),
     { revalidateOnFocus: false },
   );
 
