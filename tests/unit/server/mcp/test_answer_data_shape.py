@@ -666,3 +666,117 @@ async def test_get_answer_data_shape_reads_the_resolved_scope(monkeypatch):
     await answer_mod._data_shape_answer(ask, ScopeResolution("core", [], []))
     await answer_mod._data_shape_answer(ask, ScopeResolution(None, ["nowhere"], []))
     assert seen == ["core"]
+
+
+def test_jsdoc_block_names_the_shape_on_its_opener(tmp_path):
+    """``/** name ...`` then `` * {...}``: the opener is part of the comment block."""
+    _write(
+        tmp_path,
+        "ui/shape.ts",
+        """\
+/** foo_result shape:
+ * {"alpha", "beta"}
+ */
+export function bar() {}
+""",
+    )
+    out = mine_data_shape(tmp_path, {"foo_result"})
+    assert out is not None
+    assert out["fields"] == ["alpha", "beta"]
+
+
+def test_docstring_belongs_to_the_def_it_opens_under(tmp_path):
+    """A def just above another def does not own the second one's docstring."""
+    _write(
+        tmp_path,
+        "pkg/shapes.py",
+        '''\
+def requested_shape():
+    return build()
+
+
+def other_shape():
+    """Returns ``{"alpha", "beta"}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None
+    assert mine_data_shape(tmp_path, {"other_shape"})["fields"] == ["alpha", "beta"]
+
+
+def test_triple_quoted_expression_is_not_a_docstring(tmp_path):
+    """``x = \"\"\"...{...}...\"\"\"`` is a string value, not documentation."""
+    _write(
+        tmp_path,
+        "pkg/fixture.py",
+        '''\
+def requested_shape():
+    unrelated = """Fixture {"alpha", "beta"}."""
+    return unrelated
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None
+
+
+def test_trailing_comment_documents_the_line_above(tmp_path):
+    """A comment right under an assignment documents it; two code lines up does not."""
+    _write(
+        tmp_path,
+        "pkg/load.py",
+        """\
+requested_shape = load_schema()
+# The serialized fields are {"alpha", "beta"}.
+""",
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"})["fields"] == ["alpha", "beta"]
+
+
+def test_list_values_are_not_fields(tmp_path):
+    """``{"status": ["queued", "done"], "count": 1}`` has keys status and count."""
+    _write(
+        tmp_path,
+        "pkg/queue.py",
+        '''\
+def queue_state():
+    """Returns ``{"status": ["queued", "done"], "count": 1}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"queue_state"})["fields"] == ["status", "count"]
+
+
+def test_typescript_backtick_line_is_code(tmp_path):
+    """In TypeScript a backtick opens a template literal: its braces are code."""
+    _write(
+        tmp_path,
+        "ui/links.ts",
+        """\
+export const panel_links = { a: 1 };
+const label = `open`; const opts = { "mode_name": 1, "mode_kind": 2 };
+""",
+    )
+    assert mine_data_shape(tmp_path, {"panel_links"}) is None
+
+
+def test_bracket_inside_a_string_value_does_not_hide_keys(tmp_path):
+    """``{"prefix": "[", "count": 1}``: the ``[`` is text, ``count`` is a key."""
+    _write(
+        tmp_path,
+        "pkg/fmt.py",
+        '''\
+def list_format():
+    """Returns ``{"prefix": "[", "count": 1}``."""
+''',
+    )
+    assert mine_data_shape(tmp_path, {"list_format"})["fields"] == ["prefix", "count"]
+
+
+def test_backticks_do_not_revive_a_triple_quoted_expression(tmp_path):
+    _write(
+        tmp_path,
+        "pkg/fixture.py",
+        '''\
+def requested_shape():
+    sample = """Example `{"alpha", "beta"}`."""
+    return sample
+''',
+    )
+    assert mine_data_shape(tmp_path, {"requested_shape"}) is None
