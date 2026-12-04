@@ -112,29 +112,60 @@ async def test_share_counts_unscored_files_like_the_summary(async_session, tmp_p
     assert share == (await get_health_summary(async_session, repo.id))["analysed_share"]
 
 
-async def test_unsupported_languages_are_named_beside_the_share(async_session, tmp_path) -> None:
-    """A file health left unscored names its language, not just its count."""
-    repo = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
-    unscored = _metric("lib/app/big.ex", 0.0, 10)
-    unscored["score"] = None
-    await save_health_metrics(
-        async_session,
-        repo.id,
-        [unscored, _metric("src/small.py", 8.0, 100)],
-    )
+async def _graph_languages(session, repo_id: int | str, languages: dict[str, str]) -> None:
     from repowise.core.persistence.crud.analysis.health.metrics import GraphNode
 
-    async_session.add(
-        GraphNode(
-            node_id="lib/app/big.ex",
-            repository_id=repo.id,
-            node_type="file",
-            language="elixir",
+    for path, language in languages.items():
+        session.add(
+            GraphNode(node_id=path, repository_id=repo_id, node_type="file", language=language)
         )
+    await session.flush()
+
+
+async def test_unsupported_languages_are_named_beside_the_share(async_session, tmp_path) -> None:
+    """A file health left unscored names its language, most files first."""
+    repo = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
+    unscored = [
+        {**_metric(f"lib/{name}", 0.0, 10), "score": None}
+        for name in ("a.lua", "b.lua", "c.hs", "d.unknown")
+    ]
+    await save_health_metrics(
+        async_session, repo.id, [*unscored, _metric("src/small.py", 8.0, 100)]
     )
-    await async_session.flush()
+    await _graph_languages(
+        async_session,
+        repo.id,
+        {"lib/a.lua": "lua", "lib/b.lua": "lua", "lib/c.hs": "haskell", "src/small.py": "python"},
+    )
 
     summary = await get_health_summary(async_session, repo.id)
 
-    assert summary["health_unsupported_languages"] == [("elixir", 1)]
-    assert summary["unanalysed_file_count"] == 1
+    # ``d.unknown`` has no graph node, so no language: it is named as that.
+    assert summary["health_unsupported_languages"] == [("lua", 2), ("haskell", 1), ("unknown", 1)]
+    assert summary["unanalysed_file_count"] == 4
+    # The named files are exactly the ones the count leaves out.
+    assert sum(n for _, n in summary["health_unsupported_languages"]) == 4
+
+
+async def test_a_fully_scored_repository_names_no_language(async_session, tmp_path) -> None:
+    repo = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
+    await save_health_metrics(async_session, repo.id, [_metric("src/a.py", 8.0, 100)])
+
+    summary = await get_health_summary(async_session, repo.id)
+
+    assert summary["health_unsupported_languages"] == []
+
+
+async def test_a_repository_of_only_unsupported_files_still_names_them(
+    async_session, tmp_path
+) -> None:
+    repo = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
+    await save_health_metrics(
+        async_session, repo.id, [{**_metric("lib/a.lua", 0.0, 10), "score": None}]
+    )
+    await _graph_languages(async_session, repo.id, {"lib/a.lua": "lua"})
+
+    summary = await get_health_summary(async_session, repo.id)
+
+    assert summary["file_count"] == 0
+    assert summary["health_unsupported_languages"] == [("lua", 1)]

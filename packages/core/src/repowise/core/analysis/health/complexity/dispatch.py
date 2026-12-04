@@ -401,10 +401,8 @@ def _node_dispatch(node: Node, lmap: LanguageNodeMap) -> Dispatch | None:
     if node.type in lmap.switch_kinds or is_call_switch(node, lmap):
         cases = [c for c in _collect_case_children(node, lmap) if c.is_named]
         return _switch_dispatch(node, cases, lmap) if cases and _has_subject(node) else None
-    if (node.type in lmap.branch_kinds or is_call_branch(node, lmap)) and _is_chain_head(node):
-        arms = _chain_arms(node)
-        return _if_dispatch([node], arms, lmap) if _one_subject(arms, lmap) else None
-    return None
+    if node.type not in lmap.branch_kinds or not _is_chain_head(node):
+        return None
     arms = _chain_arms(node)
     return _if_dispatch([node], arms, lmap) if _one_subject(arms, lmap) else None
 

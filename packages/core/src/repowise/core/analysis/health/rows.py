@@ -8,6 +8,7 @@ these adapters so no consumer has to know which.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -88,6 +89,24 @@ def scored_rows(rows: Iterable[Any]) -> list[Any]:
     return [row for row in rows if field(row, "score", None) is not None]
 
 
+def unscored_languages(
+    rows: Iterable[Any], lang_by_path: Mapping[str, str]
+) -> list[tuple[str, int]]:
+    """``(language, files)`` for the rows :func:`scored_rows` leaves out, most files first.
+
+    Names what ``unanalysed_file_count`` counts, so a repository read as 40%
+    analysed says which languages the other 60% are in: the mirror of the
+    performance pass's ``unsupported_languages``. A file the language map does
+    not know is ``"unknown"``.
+    """
+    left_out = Counter(
+        lang_by_path.get(field(row, "file_path", "") or "") or "unknown"
+        for row in rows
+        if field(row, "score", None) is None
+    )
+    return left_out.most_common()
+
+
 def split_unscored(rows: Iterable[Any]) -> tuple[list[Any], int]:
     """``(scored rows, how many were left out)``, for a figure that says both."""
     rows = list(rows)
@@ -95,4 +114,12 @@ def split_unscored(rows: Iterable[Any]) -> tuple[list[Any], int]:
     return scored, len(rows) - len(scored)
 
 
-__all__ = ["detail_map", "field", "json_field", "scored_rows", "split_tests", "split_unscored"]
+__all__ = [
+    "detail_map",
+    "field",
+    "json_field",
+    "scored_rows",
+    "split_tests",
+    "split_unscored",
+    "unscored_languages",
+]

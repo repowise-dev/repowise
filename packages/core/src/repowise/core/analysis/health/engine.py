@@ -146,8 +146,11 @@ log = structlog.get_logger(__name__)
 # duplication window budget still gets clones found in its production code
 # (#6357).
 #
-# v48 (fork, on 0.63): the Elixir dialect on top of v47 — call-target role
-# gates, stab arms, name/arity clause merging, ExUnit test units.
+# v48: Elixir files are scored. Their definitions, branches and modules are
+# ``call`` nodes told apart by the target's text, ``def`` clauses of one
+# name/arity are one unit, every ``case`` / ``cond`` / ``receive`` / ``rescue``
+# clause is a path, ExUnit ``test`` blocks are test cases, and ``@doc`` text is
+# not code. Elixir files stored unscored before now carry a score.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.

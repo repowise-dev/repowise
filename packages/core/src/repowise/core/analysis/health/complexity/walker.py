@@ -44,7 +44,6 @@ The whole-file passes share one descent of the tree (``file_scan``):
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -65,6 +64,7 @@ from .ast_utils import (
     unit_extent,
 )
 from .class_analysis import _collect_classes
+from .clauses import ClauseKey, clause_key, merge_clause_units
 from .cobol import walk_cobol
 from .cyclomatic import _walk_function_body
 from .deprecation import is_deprecated
@@ -192,6 +192,7 @@ def walk_file(
 
     functions: list[FunctionComplexity] = []
     fc_by_node_id: dict[int, FunctionComplexity] = {}
+    clause_keys: list[ClauseKey] = []
     # Dialect first: it is a dict hit that rules out most languages before the
     # byte scan. Keyed on the language and the bytes, never the path: above,
     # the path settles the grammar and nothing else.
@@ -284,11 +285,13 @@ def walk_file(
         )
         functions.append(fc)
         fc_by_node_id[fn_node.id] = fc
+        if lmap.group_clauses_by_name:
+            clause_keys.append(clause_key(fn_node, name, fc.param_count, lmap))
     if lmap.group_clauses_by_name and len(functions) > 1:
-        # Elixir: a ``name/arity`` written as several clauses is one unit,
-        # and the rows keyed by name downstream keep the last one, so the
-        # merge has to happen here or all clauses but one are lost.
-        functions, fc_by_node_id = _merge_clause_units(functions, fc_by_node_id)
+        # Elixir: a ``name/arity`` written as several clauses is one unit, and
+        # rows keyed by name downstream keep the last one, so the merge has to
+        # happen here or all clauses but one are lost.
+        functions, fc_by_node_id = merge_clause_units(functions, clause_keys, fc_by_node_id)
     _stamp_bodies(functions, language, tree.root_node, prepared, source)
     if language == "python":
         for node_id, found in eager_defaults(tree.root_node, source, fc_by_node_id).items():
@@ -322,79 +325,6 @@ def walk_file(
         has_inline_tests=_detect_inline_tests(source, language),
         rust_test_line_ranges=scan.rust_test_line_ranges,
     )
-
-
-def _merge_clause_units(
-    functions: list[FunctionComplexity], fc_by_node_id: dict[int, FunctionComplexity]
-) -> tuple[list[FunctionComplexity], dict[int, FunctionComplexity]]:
-    """Merge the rows clauses of one ``name/arity`` produced into one unit.
-
-    Each clause is a pattern-selected path, so the group's CCN is the sum;
-    nesting is a max, the spans are disjoint so NLOC and the counted facts
-    sum, and the merged row runs from the first clause's start to the last
-    clause's end (its digest is restamped over that span afterwards).
-    Every clause's node id maps to the merged row, so a lookup by any clause
-    finds the unit. Shares (``dispatch``, ``terminal``) take the max: a group
-    dominated by one dispatch is still that.
-    """
-    groups: dict[tuple[str, int], list[FunctionComplexity]] = {}
-    order: list[tuple[str, int]] = []
-    for fc in functions:
-        key = (fc.name, fc.param_count)
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(fc)
-    if len(order) == len(functions):
-        return functions, fc_by_node_id
-
-    merged: list[FunctionComplexity] = []
-    source_to_merged: dict[int, FunctionComplexity] = {}
-    for key in order:
-        parts = groups[key]
-        # The collector walks the tree with a stack, so the rows arrive in
-        # reverse source order; the merged span runs first-to-last clause.
-        parts = sorted(parts, key=lambda p: p.start_line)
-        row = parts[0]
-        if len(parts) > 1:
-            deepest = max(parts, key=lambda p: p.max_nesting)
-            row = replace(
-                parts[0],
-                end_line=parts[-1].end_line,
-                # Each clause is a pattern-selected path: the group's CCN is
-                # the sum (``one path per clause``), nesting a max.
-                ccn=sum(p.ccn for p in parts),
-                cognitive=sum(p.cognitive for p in parts),
-                max_nesting=deepest.max_nesting,
-                nloc=sum(p.nloc for p in parts),
-                markup_nloc=sum(p.markup_nloc for p in parts),
-                bumps=sum(p.bumps for p in parts),
-                complex_conditions=[c for p in parts for c in p.complex_conditions],
-                assertion_blocks=[b for p in parts for b in p.assertion_blocks],
-                assertion_count=sum(p.assertion_count for p in parts),
-                verification_count=sum(p.verification_count for p in parts),
-                raise_count=sum(p.raise_count for p in parts),
-                mock_setup_count=sum(p.mock_setup_count for p in parts),
-                called_names=frozenset().union(*(p.called_names for p in parts)),
-                bare_called_names=frozenset().union(*(p.bare_called_names for p in parts)),
-                dispatch_share=max(p.dispatch_share for p in parts),
-                dispatch_arm=max(p.dispatch_arm for p in parts),
-                exit_guards=sum(p.exit_guards for p in parts),
-                copy_guards=sum(p.copy_guards for p in parts),
-                terminal_share=max(p.terminal_share for p in parts),
-                is_test_case=any(p.is_test_case for p in parts),
-                deprecated=any(p.deprecated for p in parts),
-                gated_off=any(p.gated_off for p in parts),
-                deepest_block=deepest.deepest_block,
-                facts=next((p.facts for p in parts if p.facts is not None), None),
-                body_digest=None,
-                body_tokens=None,
-            )
-        merged.append(row)
-        for part in parts:
-            source_to_merged[id(part)] = row
-    remapped = {nid: source_to_merged.get(id(fc), fc) for nid, fc in fc_by_node_id.items()}
-    return merged, remapped
 
 
 def _stamp_bodies(

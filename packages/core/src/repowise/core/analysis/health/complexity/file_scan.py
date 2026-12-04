@@ -18,8 +18,9 @@ from typing import TYPE_CHECKING
 
 from ..perf.io_boundaries import _finish_io_names, _io_visit
 from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
+from .elixir import is_doc_attribute
 from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
-from .languages import LanguageNodeMap, is_class_def
+from .languages import LanguageNodeMap, is_class_def, is_function_def
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
 from .nloc import CodeLineIndex, _source_lines, is_docstring_stmt
@@ -122,8 +123,11 @@ def scan_file(
     eh_kinds = _eh_node_kinds(language, lmap)
     class_kinds = lmap.class_kinds
     extra_unit_kinds = lmap.extra_unit_kinds
-    unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS) | extra_unit_kinds
+    function_kinds = lmap.function_kinds
+    gated_units = bool(lmap.function_target_texts)
+    unit_kinds = function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS) | extra_unit_kinds
     is_rust = language == "rust"
+    doc_attributes = lmap.doc_attributes
 
     stack: list[tuple[Node, int]] = [(root, 0)]
     pop = stack.pop
@@ -137,8 +141,17 @@ def scan_file(
             _eh_visit(node, language, lmap, hits)
         if class_kinds and t in class_kinds and node.is_named and is_class_def(node, lmap):
             class_nodes.append(node)
-        if t in unit_kinds and (
-            not extra_unit_kinds or t not in extra_unit_kinds or is_extra_function_unit(node, lmap)
+        if (
+            t in unit_kinds
+            and (
+                not extra_unit_kinds
+                or t not in extra_unit_kinds
+                or is_extra_function_unit(node, lmap)
+            )
+            # Where the function role is gated by call-target text (Elixir), a
+            # ``call`` is a candidate only if its target names a definition:
+            # every other call in the file would be one otherwise.
+            and (not (gated_units and t in function_kinds) or is_function_def(node, lmap))
         ):
             function_nodes.append(node)
         if (
@@ -153,7 +166,9 @@ def scan_file(
             if "comment" in t:
                 ctx |= _IN_COMMENT | _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
-            elif t == "expression_statement" and is_docstring_stmt(node):
+            elif (t == "expression_statement" and is_docstring_stmt(node)) or (
+                doc_attributes and t == "unary_operator" and is_doc_attribute(node)
+            ):
                 ctx |= _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
         elif not ctx & _IN_COMMENT and "comment" in t:

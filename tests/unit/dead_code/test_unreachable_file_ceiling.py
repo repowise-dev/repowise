@@ -68,11 +68,11 @@ def test_elixir_files_never_pass_the_weak_resolver_ceiling(tmp_path):
             ),
         },
     )
-    for path in (
-        "lib/app_web/controllers/health_controller.ex",
-        "lib/app_web/controllers/error_html.ex",
-        "lib/app/orphan_report.ex",
-    ):
+    # The router names the controller, so the framework edge wires it in: it is
+    # no longer a finding, which is stronger than a ceiling on one.
+    assert "lib/app_web/controllers/health_controller.ex" not in found
+    # What nothing names stays unproven, and age cannot lift it past the ceiling.
+    for path in ("lib/app_web/controllers/error_html.ex", "lib/app/orphan_report.ex"):
         assert found[path] == pytest.approx(UNPROVEN_FILE_CONFIDENCE), path
 
 

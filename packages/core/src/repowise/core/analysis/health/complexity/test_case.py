@@ -93,9 +93,10 @@ _GO = TestCaseDialect(runner_prefixes=("Test",), excluded_names=frozenset({"Test
 
 _JS_TS = TestCaseDialect(callback_callees=frozenset({"it", "test", "specify"}))
 
-# ExUnit: the ``test "..."`` macro's unit name keeps the string, so the
-# name-prefix rule reads it the way the walker spells it.
-_ELIXIR = TestCaseDialect(name_prefixes=("test",))
+# ExUnit collects the ``test "..."`` macro, whose unit name keeps its string
+# (``elixir.definition_name``). The quote is part of the prefix: a helper
+# ``def test_user(attrs)`` beside the cases is a fixture, not one.
+_ELIXIR = TestCaseDialect(name_prefixes=('test "',))
 
 # JUnit 5 plus JUnit 4's ``@Test``, which shares the name. ``@Disabled`` is not
 # excluded: a disabled test is still a test, and whether it checks anything is

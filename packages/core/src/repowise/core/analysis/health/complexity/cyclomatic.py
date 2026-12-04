@@ -11,11 +11,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import _elixir_arguments, is_extra_function_unit, is_named_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .body_facts import BodyTally, step
+from .elixir import condition_nodes, is_catch_all_condition, is_cond
 from .languages import (
     LanguageNodeMap,
     call_control_texts,
+    call_role,
     call_target_text,
     is_call_branch,
     is_call_loop,
@@ -338,10 +340,7 @@ def _condition_subtrees(node: Node, lmap: LanguageNodeMap) -> list[Node]:
     if node.type == "call" and (is_call_branch(node, lmap) or is_call_loop(node, lmap)):
         # Elixir: the condition is the call's arguments; the ``do:`` keyword
         # body and the ``do_block`` are the body, not the condition.
-        args = _elixir_arguments(node)
-        if args is None:
-            return []
-        return [c for c in args.children if c.is_named and c.type != "keywords"]
+        return condition_nodes(node)
     fsharp = _fsharp_conditions(node, lmap)
     if fsharp is not None:
         return fsharp
@@ -469,7 +468,8 @@ def _has_subject(node: Node) -> bool:
         return any(c.type == "when_subject" for c in node.children)
     if node.type == "case" and any(c.type == "when" for c in node.children):
         return node.child_by_field_name("value") is not None
-    return True
+    # Elixir ``cond do`` tests conditions, not a value: an ``if`` chain.
+    return not is_cond(node)
 
 
 class _Arms(NamedTuple):
@@ -496,14 +496,26 @@ def _split_arms(node: Node, lmap: LanguageNodeMap) -> _Arms:
     ``case`` is pattern matching, the same decision as ``if`` / ``elif`` (a
     3-arm ``match`` would score 2 against the equivalent ``if`` / ``elif``'s 4).
     Tcl's ``switch`` (glob / regexp / exact patterns) is pattern matching in
-    the same sense.
+    the same sense, and so are Elixir's ``case`` / ``receive`` / ``cond``
+    (``arms_are_decisions``), whose clauses are paths as a ``def``'s are. A
+    ``cond`` ends in ``true ->``, its ``else``.
     """
     complex_types = lmap.branch_kinds | lmap.loop_kinds | lmap.switch_kinds
     call_texts = call_control_texts(lmap)
-    cases = [arm for arm in _collect_case_children(node, lmap) if not _is_default_arm(arm)]
-    defaults = {arm.id for arm in _collect_case_children(node, lmap)} - {c.id for c in cases}
+    arms = _collect_case_children(node, lmap)
+    cond_chain = is_cond(node)
+    cases = [
+        arm
+        for arm in arms
+        if not _is_default_arm(arm) and not (cond_chain and is_catch_all_condition(arm))
+    ]
+    defaults = {arm.id for arm in arms} - {c.id for c in cases}
     tangled = {c.id for c in cases if _subtree_contains_complex(c, complex_types, call_texts)}
-    pattern_matching = node.type == "match_statement" or _effective_kind(node, lmap) == "tcl_switch"
+    pattern_matching = (
+        node.type == "match_statement"
+        or _effective_kind(node, lmap) == "tcl_switch"
+        or (lmap.arms_are_decisions and is_call_switch(node, lmap))
+    )
     if pattern_matching or (tangled and not _has_subject(node)):
         tangled = {c.id for c in cases}
     simple = {c.id for c in cases} - tangled
@@ -677,10 +689,12 @@ def _walk_function_body(
 
         nesting_increment = 0
         ccn_increment = 0
+        inline_increment = 0
 
         is_flat_match_arm = node.id in flat_arm_ids
         is_switch_arm = node.id in switch_arm_ids
         kind = _effective_kind(node, lmap)
+        role = call_role(node, lmap)
 
         # ``node.is_named`` guards grammars (Ruby) whose keyword tokens share
         # the node-type name of their parent node (an ``if`` node contains an
@@ -695,10 +709,13 @@ def _walk_function_body(
             or kind in lmap.loop_kinds
             or kind in lmap.case_kinds
             or kind in lmap.catch_kinds
-            or is_call_branch(node, lmap)
-            or is_call_loop(node, lmap)
+            or role in ("branch", "loop")
         ):
             ccn_increment = 1
+            # Steps of an Elixir ``with`` / filters of a ``for``: flat points
+            # in the construct's own head.
+            if role is not None and lmap.inline_decisions is not None:
+                inline_increment = lmap.inline_decisions(node)
             # An ``else if`` / ``elif`` chain arm, a ternary chain arm or
             # markup choice, and a comprehension / case-guard filter are flat:
             # charge the extra branch (ccn) but do not open a new nesting
@@ -724,7 +741,7 @@ def _walk_function_body(
             # its own body, and the guarded and finally bodies stay at the
             # try's depth (Sonar's cognitive complexity spec).
             bare_handler_ids.update(_bare_on_handlers(node))
-        elif node.is_named and (kind in lmap.switch_kinds or is_call_switch(node, lmap)):
+        elif node.is_named and (kind in lmap.switch_kinds or role == "switch"):
             arms = _split_arms(node, lmap)
             flat_arm_ids.update(arms.flat)
             switch_arm_ids.update(arms.counted)
@@ -732,10 +749,18 @@ def _walk_function_body(
             # The switch opens one nesting level for its whole body; each
             # case adds CCN only.
             nesting_increment = 1
+        elif node.is_named and node.type in lmap.clause_group_kinds:
+            # An Elixir ``fn`` with several clauses: the first is the base path,
+            # each further one a decision that sits in the level it is in.
+            clauses = _collect_case_children(node, lmap)
+            if clauses:
+                flat_arm_ids.add(clauses[0].id)
+                switch_arm_ids.update(c.id for c in clauses[1:])
         elif _is_boolean_operator(node, lmap):
             ccn_increment = 1
 
-        ccn += ccn_increment
+        ccn += ccn_increment + inline_increment
+        cognitive += inline_increment
         new_depth = depth + nesting_increment
         if nesting_increment:
             # Cognitive complexity: each nesting node adds (1 + depth).

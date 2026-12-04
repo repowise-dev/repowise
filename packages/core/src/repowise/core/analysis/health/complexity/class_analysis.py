@@ -27,8 +27,6 @@ from typing import TYPE_CHECKING, NamedTuple
 from ....ingestion.python_overload import is_python_overload
 from ....test_paths import is_test_related_path
 from .ast_utils import (
-    _count_parameters,
-    _find_function_entry_name,
     _find_name,
     is_extra_function_unit,
     is_function_node,
@@ -37,7 +35,8 @@ from .ast_utils import (
     member_object,
     self_member_name,
 )
-from .languages import LanguageNodeMap, get_language_map, is_class_def
+from .elixir import module_name
+from .languages import LanguageNodeMap, get_language_map, is_class_def, is_function_def
 from .models import ClassComplexity, CohesionGroup, FunctionComplexity
 from .nloc import CodeLineIndex
 from .signature import is_trait_impl
@@ -100,12 +99,10 @@ def _class_name(node: Node) -> str:
         if child is not None and child.text is not None:
             return child.text.decode("utf-8", errors="replace")
     if node.type == "call":
-        # Elixir: ``defmodule App.Foo`` -- the name is the first argument,
-        # an ``alias`` leaf whose text is the dotted module path.
-        args = next((c for c in node.children if c.type == "arguments"), None)
-        first = next((c for c in (args.children if args else []) if c.is_named), None)
-        if first is not None and first.text is not None:
-            return first.text.decode("utf-8", errors="replace")
+        # Elixir: ``defmodule App.Foo`` -- the name is the first argument.
+        named = module_name(node)
+        if named is not None:
+            return named
     return _fsharp_type_name(node) or _find_name(node)
 
 
@@ -178,7 +175,7 @@ def _collect_class_body(
         node = stack.pop()
         if is_class_def(node, lmap) and not _is_ruby_enclosing_singleton(node, language, lmap):
             body.nested.append(node)
-        elif is_function_node(node, lmap):
+        elif is_function_def(node, lmap):
             if _is_own_method(node, lmap, language, source):
                 body.methods.append(node)
         elif is_extra_function_unit(node, lmap):
@@ -953,15 +950,18 @@ def _class_complexity(
 ) -> ClassComplexity:
     """Metrics for one class, its out-of-line methods included."""
     body = _collect_class_body(class_node, lmap, language, source_str)
-    if lmap.group_clauses_by_name and body.methods:
-        # One ``name/arity`` is one method, not one clause.
-        seen: set[tuple[str, int]] = set()
+    if lmap.group_clauses_by_name:
+        # One ``name/arity`` is one method, not one clause: every clause maps
+        # to the merged row, so the first node of each row stands for it.
+        seen: set[int] = set()
         methods: list[Node] = []
         for m in body.methods:
-            key = (_find_function_entry_name(m, lmap), _count_parameters(m))
-            if key not in seen:
-                seen.add(key)
-                methods.append(m)
+            row = fc_by_node_id.get(m.id)
+            if row is not None:
+                if id(row) in seen:
+                    continue
+                seen.add(id(row))
+            methods.append(m)
         body = body._replace(methods=methods)
     body = body._replace(methods=body.methods + [n for n, _ in ool_entries])
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
