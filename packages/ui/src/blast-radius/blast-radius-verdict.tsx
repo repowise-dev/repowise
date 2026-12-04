@@ -601,10 +601,7 @@ function testsBlock(
 function ReviewPending() {
   const label = "Scoring the change and selecting its tests...";
   return (
-    <SkeletonRegion className="space-y-2" label={label}>
-      <p aria-hidden className="text-xs text-[var(--color-text-secondary)]">
-        {label}
-      </p>
+    <SkeletonRegion className="space-y-2" label={label} showLabel>
       <Skeleton className="h-3.5 w-64 max-w-full" />
       <Skeleton className="h-3.5 w-52 max-w-full" />
       <Skeleton className="h-3.5 w-40 max-w-full" />
