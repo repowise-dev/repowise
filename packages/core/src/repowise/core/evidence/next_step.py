@@ -684,15 +684,23 @@ def _launches(program: str, args: Sequence[str]) -> bool:
     return program in _LAUNCHERS
 
 
-def verify_command(workload_name: str | None, workload_class: str | None) -> str | None:
+def verify_command(
+    workload_name: str | None, workload_class: str | None, check: str | None = None
+) -> str | None:
     """How to check a change against *workload_name*: ``perf measure`` for an
     entry point (:func:`workload_command`), the load run again for a load test,
-    the next window for production."""
+    the next window for production.
+
+    *check* is the command running the function's tests: ``perf measure``
+    runs it on each side as its ``--check``, so a fix that changes behaviour
+    gets no speed verdict. Without one the text is as it always was.
+    """
     if not workload_name:
         return None
     if workload_class == "entry_point":
+        flag = f' --check "{check}"' if check else ""
         return (
-            f"repowise perf measure --save before -- {workload_command(workload_name)} "
+            f"repowise perf measure --save before{flag} -- {workload_command(workload_name)} "
             "before the change, then --against before after it"
         )
     if workload_class == "load_test":
