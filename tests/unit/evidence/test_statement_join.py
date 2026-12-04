@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from repowise.core.evidence.statement_join import (
+    Clauses,
     Columns,
     StatementShape,
     StatementSite,
@@ -97,7 +100,8 @@ _SELECT = (
     ],
 )
 def test_a_statement_reads_as_its_verb_table_columns_and_filters(text, shape) -> None:
-    assert statement_shape(text) == shape
+    # Clauses have their own test below.
+    assert replace(statement_shape(text), clauses=Clauses()) == shape
 
 
 @pytest.mark.parametrize(
@@ -136,6 +140,7 @@ def _site(
     via: str = "literal",
     columns: Columns | None = None,
     filters: Columns | None = None,
+    clauses: Clauses | None = None,
 ) -> StatementSite:
     return StatementSite(
         file_path="app/x.py",
@@ -148,6 +153,7 @@ def _site(
         symbol_id=symbol,
         columns=columns,
         filters=filters,
+        clauses=clauses,
     )
 
 
@@ -293,3 +299,150 @@ def test_columns_round_trip_through_json() -> None:
 )  # fmt: skip
 def test_a_statement_that_can_carry_many_items_reads_as_batched(text, batched) -> None:
     assert batched_statement(text) is batched
+
+
+_TAIL = " SELECT $5::bigint AS total_result_set, pg_catalog.count(_postgrest_t) AS page_total"
+_LATEST = (
+    'WITH pgrst_source AS ( SELECT "public"."snapshots"."short_id" FROM "public"."snapshots" '
+    'WHERE "public"."snapshots"."repo_id" = $1 ORDER BY "public"."snapshots"."created_at" DESC '
+    'NULLS LAST, "public"."snapshots"."id" ASC LIMIT $2 OFFSET $3 )' + _TAIL
+)
+_COUNTED = (
+    'WITH pgrst_source AS ( SELECT "public"."snapshots"."id" FROM "public"."snapshots" '
+    'WHERE "public"."snapshots"."repo_id" = $1 LIMIT $2 OFFSET $3 ) , pgrst_source_count AS '
+    '(SELECT $4 FROM "public"."snapshots" WHERE "public"."snapshots"."repo_id" = $5) SELECT '
+    "(SELECT pg_catalog.count(*) FROM pgrst_source_count) AS total_result_set"
+)
+_UPSERT = (
+    'WITH pgrst_source AS (INSERT INTO "public"."events"("event") SELECT "pgrst_body"."event" '
+    'FROM (SELECT $1 AS json_data) pgrst_payload, LATERAL (SELECT "event" FROM '
+    'json_to_record(pgrst_payload.json_data) AS _("event" text) ) pgrst_body '
+    'ON CONFLICT("event") DO UPDATE SET "event" = EXCLUDED."event" RETURNING "public"."events".*)'
+    " SELECT $2"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "clauses"),
+    [
+        (_LATEST, Clauses(star=False, order=("created_at", "id"), counted=False)),
+        (
+            'WITH pgrst_source AS ( SELECT "public"."t".* FROM "public"."t" WHERE '
+            '"public"."t"."a" = $1 LIMIT $2 OFFSET $3 )' + _TAIL,
+            Clauses(star=True, order=(), counted=False),
+        ),
+        (_COUNTED, Clauses(star=False, order=(), counted=True)),
+        # An order on a JSON path is no column the code names.
+        (
+            'WITH pgrst_source AS ( SELECT "public"."t"."a" FROM "public"."t" ORDER BY '
+            '"public"."t"."data"->>$1 ASC LIMIT $2 OFFSET $3 )' + _TAIL,
+            Clauses(star=False, order=None, counted=False),
+        ),
+        # Cut short: the list may go on, and whether it counted is unknown.
+        (
+            'WITH pgrst_source AS ( SELECT "public"."t"."a" FROM "public"."t" '
+            'ORDER BY "public"."t"."a"',
+            Clauses(star=False),
+        ),
+        (_INSERT, Clauses(upsert=False, returns=False)),
+        (_UPSERT, Clauses(upsert=True, returns=True)),
+        (_DELETE, Clauses(returns=False)),
+        # An insert cut short before ON CONFLICT could still carry one.
+        ('WITH pgrst_source AS (INSERT INTO "public"."events"("event") SELECT', Clauses()),
+        # Literal SQL: nothing read.
+        ("SELECT a FROM t ORDER BY a", Clauses()),
+    ],
+)
+def test_a_postgrest_statement_reads_its_clauses(text, clauses) -> None:
+    shape = statement_shape(text)
+    assert shape is not None and shape.clauses == clauses
+
+
+def _reader(
+    symbol: str,
+    *,
+    order: tuple[str, ...] | None,
+    columns: frozenset[str] | None = frozenset({"short_id"}),
+    star: bool = False,
+    name: str | None = "snapshots",
+) -> StatementSite:
+    return _site(
+        symbol,
+        name=name,
+        verb="select",
+        via="literal" if name else "runtime",
+        columns=Columns(columns) if columns is not None else None,
+        clauses=Clauses(star=star, order=order, counted=False),
+    )
+
+
+def test_clauses_settle_a_statement_several_functions_could_issue() -> None:
+    shape = statement_shape(_LATEST)
+    newest = _reader("a.py::newest", order=None)  # several .order() calls: unknown
+    oldest = _reader("b.py::oldest", order=("created_at",))
+    anyrow = _reader("c.py::any_row", order=())
+    helper = _reader("d.py::_one", order=(), columns=None, name=None)  # table known at run time
+    match = match_statement(shape, [newest, oldest, anyrow, helper])
+    assert (match.issuer, match.symbol_id, match.sites) == ("function", "a.py::newest", (newest,))
+
+
+def test_a_clause_either_side_does_not_know_rules_nothing_out() -> None:
+    shape = statement_shape(_LATEST)
+    other = _site("b.py::other", name="snapshots", verb="select")
+    sites = [_reader("a.py::newest", order=None), other]
+    match = match_statement(shape, sites)
+    assert (match.issuer, match.sites) == ("ambiguous", tuple(sites))
+
+
+def test_a_site_that_agrees_only_by_saying_nothing_names_no_one() -> None:
+    # The one site left reads columns the index could not read: code outside
+    # the index may send this statement, so the join stays open as it was.
+    shape = statement_shape(_LATEST)
+    sites = [
+        _reader("a.py::newest", order=None, columns=None),
+        _reader("b.py::oldest", order=("created_at",)),
+    ]
+    match = match_statement(shape, sites)
+    assert (match.issuer, match.symbol_id, match.sites) == ("ambiguous", None, tuple(sites))
+    # A select("*") vouches for a ``*`` statement, and only for one.
+    star_text = _LATEST.replace('"snapshots"."short_id" FROM', '"snapshots".* FROM')
+    star_sites = [_reader("a.py::newest", order=None, columns=None, star=True), sites[1]]
+    assert match_statement(statement_shape(star_text), star_sites).symbol_id == "a.py::newest"
+    explicit = [_reader("a.py::every_column", order=None, columns=None, star=True), sites[1]]
+    assert match_statement(shape, explicit).issuer == "ambiguous"
+
+
+def test_a_delete_vouches_with_its_whole_filter_only() -> None:
+    shape = statement_shape(_DELETE)
+    whole = Columns(frozenset({"snapshot_id", "path"}))
+
+    def drain(symbol: str, returns: bool, filters: Columns) -> StatementSite:
+        return _site(
+            symbol, name="pages", verb="delete", filters=filters, clauses=Clauses(returns=returns)
+        )
+
+    full = drain("b.py::purge", True, whole)
+    assert match_statement(shape, [drain("a.py::drain", False, whole), full]).symbol_id == (
+        "a.py::drain"
+    )
+    open_filter = drain("a.py::drain", False, Columns(frozenset({"snapshot_id"}), closed=False))
+    assert match_statement(shape, [open_filter, full]).issuer == "ambiguous"
+
+
+def test_a_statement_the_join_already_settles_is_left_as_it_was() -> None:
+    # One function, even with a clause that disagrees: the join named it before
+    # clauses existed, and clauses only ever narrow an ambiguous one.
+    shape = statement_shape(_LATEST)
+    site = _reader("a.py::oldest", order=("created_at",))
+    match = match_statement(shape, [site])
+    assert (match.issuer, match.symbol_id, match.sites) == ("function", "a.py::oldest", (site,))
+
+
+def test_clauses_round_trip_through_json() -> None:
+    for clauses in (
+        Clauses(star=True, order=("a", "b"), counted=False),
+        Clauses(order=(), upsert=True, returns=False),
+        Clauses(),
+    ):
+        assert Clauses.from_json(clauses.as_json()) == clauses
+    assert Clauses.from_json(None) is None

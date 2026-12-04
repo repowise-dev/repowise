@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.evidence.statement_join import (
+    Clauses,
     Columns,
     StatementSite,
     statement_shape,
@@ -57,7 +58,7 @@ from repowise.core.pyparse import parse_python
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 1
+STATEMENT_SITES_VERSION = 2
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -659,8 +660,15 @@ class _ChainRead:
     required: set[str] = field(default_factory=set)
     optional: set[str] = field(default_factory=set)
     conflicting: bool = False
+    #: The verb method (``upsert`` is an insert) and its call.
+    method: str | None = None
+    verb_call: ast.Call | None = None
+    #: Each ``.order(...)`` call, with whether it sits in the first chain.
+    orders: list[tuple[bool, ast.Call]] = field(default_factory=list)
 
     def read(self, name: str, link: ast.Call, first: bool) -> None:
+        if name == "order":
+            self.orders.append((first, link))
         if name in _VERB_METHODS:
             # ``t = client.table("x")`` then ``t.insert(...)`` and ``t.delete()``:
             # one builder, several statements; none of them is known.
@@ -678,6 +686,7 @@ class _ChainRead:
 
     def _verb(self, name: str, link: ast.Call) -> None:
         self.verb = _VERB_METHODS[name]
+        self.method, self.verb_call = name, link
         first_arg = link.args[0] if link.args else None
         if name != "select":
             self.columns = _columns(self.fn, first_arg)
@@ -693,6 +702,43 @@ class _ChainRead:
         return Columns(
             frozenset(self.required), frozenset(self.optional - self.required), self.closed
         )
+
+    def clauses(self, read_whole: bool) -> Clauses | None:
+        """What the chain says beyond verb and columns (*read_whole*: every
+        link of the builder was read, so a missing ``.order`` means none)."""
+        if self.conflicting or self.verb_call is None:
+            return None
+        if self.verb == "select":
+            return Clauses(
+                star=_star(self.verb_call),
+                order=self._order(read_whole),
+                counted=_counted(self.verb_call),
+            )
+        returns = _keyword_flag(self.verb_call, "returning", _RETURNING, default=True)
+        if self.verb == "insert":
+            upsert = (
+                True
+                if self.method == "upsert"
+                else _keyword_flag(self.verb_call, "upsert", _BOOLS, default=False)
+            )
+            return Clauses(upsert=upsert, returns=returns)
+        return Clauses(returns=returns)
+
+    def _order(self, read_whole: bool) -> tuple[str, ...] | None:
+        """The one ``.order("col")`` of a whole chain, () with none, None when
+        unsure: an order in a builder extended later may not run, and several
+        calls combine by client version."""
+        if not read_whole or len(self.orders) > 1:
+            return None
+        if not self.orders:
+            return ()
+        first, call = self.orders[0]
+        column = _string(call.args[0]) if call.args else None
+        if not first or column is None or not _PLAIN_COLUMN_RE.match(column):
+            return None
+        if any(kw.arg in (None, "foreign_table", "referenced_table") for kw in call.keywords):
+            return None
+        return (column.lower(),)
 
 
 def _schema_of(call: ast.Call) -> str | None:
@@ -735,8 +781,60 @@ def _postgrest_table_site(
         schema=_schema_of(call),
         columns=chain.columns,
         filters=chain.filters(),
+        clauses=chain.clauses(closed),
     )
     return site, _name_value(repo, mod, fn, call.args[0]) if call.args else None
+
+
+_PLAIN_COLUMN_RE = re.compile(r"^[A-Za-z_]\w*$")
+#: Keyword values the client takes, as what they mean for a clause.
+_RETURNING = {"minimal": False, "representation": True}
+_BOOLS = {True: True, False: False}
+
+
+def _keyword_value(node: ast.expr) -> object:
+    """A literal keyword value, or the member of ``ReturnMethod.minimal``; else a sentinel."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return _UNREAD
+
+
+_UNREAD = object()
+
+
+def _keyword_flag(
+    call: ast.Call, keyword: str, meaning: Mapping[object, bool], *, default: bool
+) -> bool | None:
+    """What *keyword* on *call* says (*default* when absent), None when unread."""
+    if any(kw.arg is None for kw in call.keywords):
+        return None  # ``**options`` may carry it
+    for kw in call.keywords:
+        if kw.arg == keyword:
+            value = _keyword_value(kw.value)
+            return meaning.get(value) if isinstance(value, (str, bool)) else None
+    return default
+
+
+def _star(select_call: ast.Call) -> bool | None:
+    """Whether ``.select(...)`` reads every column (``*``, or no argument)."""
+    texts = [_string(a) for a in select_call.args]
+    if any(t is None for t in texts):
+        return None
+    text = ",".join(t for t in texts if t is not None) or "*"
+    while (bare := _EMBEDDED_RE.sub("", text)) != text:
+        text = bare  # an embedded resource's own ``*`` is not the table's
+    return any(part.strip() == "*" for part in text.split(","))
+
+
+_EMBEDDED_RE = re.compile(r"\([^()]*\)")
+
+
+def _counted(select_call: ast.Call) -> bool | None:
+    """``count="exact"`` on ``.select``: PostgREST counts in the same statement.
+    Other counts (``planned``, ``estimated``) read the planner, so unknown."""
+    return _keyword_flag(select_call, "count", {"exact": True}, default=False)
 
 
 def _extensions(
