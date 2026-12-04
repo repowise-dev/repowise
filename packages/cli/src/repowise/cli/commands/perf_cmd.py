@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -46,6 +46,7 @@ from repowise.core.perf_measure import (
     MIN_RUNS,
     NOOP_COMMAND,
     TOO_CHEAP_MULTIPLE,
+    WIDE_UNPAIRED_BAND,
     Baseline,
     BaselineError,
     CommandFailedError,
@@ -60,6 +61,7 @@ from repowise.core.perf_measure import (
     extend_rounds,
     load_baseline,
     machine_mismatch,
+    machine_probe,
     machine_scope,
     save_baseline,
     spawn_cost,
@@ -162,8 +164,10 @@ def perf_measure_command(
     to twice --runs rounds and is decided again at 97.5%. --save stores runs in
     .repowise/perf/NAME.json with the commit, the machine and whether the
     tree was dirty; --against runs the same command again and compares the
-    medians, unpaired, against twice the split-half noise, at least 5%. It
-    refuses a baseline taken on different hardware.
+    medians, unpaired, across two different sessions. Each of those runs
+    follows a short CPU probe, the same code in both sessions: the band is how
+    far the probe moved between them plus the split-half lean, at least 5%.
+    It refuses a baseline taken on different hardware.
 
     The verdict is Faster or Slower only when the whole interval clears the
     band, else Noise. When a base run takes under twice what an empty shell
@@ -248,8 +252,16 @@ class _Job:
         )
 
     def collect(self, *, side: str = "head") -> Side:
-        runs = collect(self.runner, self.here, runs=self.runs, warmup=self.warmup, side=side)
-        return _side(runs, self.here)
+        """Unpaired runs, each timed right after a :func:`machine_probe`."""
+        probes: list[float] = []
+
+        def probed(cwd: Path) -> CommandRun:
+            probes.append(machine_probe())
+            return self.runner(cwd)
+
+        runs = collect(probed, self.here, runs=self.runs, warmup=self.warmup, side=side)
+        # Warmup runs were probed too; keep the probes of the timed runs.
+        return _side(runs, self.here, probes[-len(runs) :])
 
     def spawn(self) -> float | None:
         return spawn_cost(self.noop, self.here)
@@ -325,6 +337,13 @@ def _save(job: _Job, name: str) -> None:
         check=job.check,
     )
     path = save_baseline(repowise_dir, baseline)
+    spread = split_noise(side.samples)
+    if spread >= WIDE_UNPAIRED_BAND:
+        notice_console(job.fmt).print(
+            f"[yellow]Warning:[/yellow] these runs moved {spread:.0%} between their first and "
+            "second half, so a comparison against them cannot call a change under that. Save "
+            "again when the machine is quieter, or use --base-dir for a paired comparison"
+        )
     _emit_saved(baseline, path, job.fmt)
 
 
@@ -350,11 +369,51 @@ def _against(job: _Job, name: str) -> None:
             "[yellow]Warning:[/yellow] base and head are the same commit with "
             "clean trees, so this compares the code with itself"
         )
+    other_python = _other_python(baseline.environment, machine)
+    if other_python:
+        # The probe is Python bytecode: two interpreters time it differently.
+        head = replace(head, probe_samples=None)
     # The larger start-up cost of the two sessions: a run too cheap to time in
     # either is too cheap to compare.
     spawns = [s for s in (baseline.spawn_s, job.spawn()) if s is not None]
     result = compare(baseline.side, head, spawn_s=max(spawns, default=None))
-    _emit_comparison(result, job, baseline=baseline, machine=machine, check=checked)
+    _emit_comparison(
+        result,
+        job,
+        baseline=baseline,
+        machine=machine,
+        check=checked,
+        hint=_unpaired_hint(result, baseline, other_python),
+    )
+
+
+def _other_python(saved: dict[str, str], current: dict[str, str]) -> str | None:
+    """The baseline's Python version when it differs from this one's, else ``None``."""
+    before, now = saved.get("python"), current.get("python")
+    return before if before and now and before != now else None
+
+
+def _unpaired_hint(result: Comparison, baseline: Baseline, other_python: str | None) -> str | None:
+    """What to do when an unpaired result cannot say much: why the band is what it is."""
+    paired_advice = "or use --base-dir with a checkout of the base for a paired comparison"
+    if result.verdict == "too_cheap":
+        return None
+    if result.machine_drift is None:
+        why = (
+            f"was saved under Python {other_python}, whose machine probe this one cannot compare"
+            if other_python
+            else "was saved without the machine probe (an earlier version)"
+        )
+        return (
+            f"baseline {baseline.name!r} {why}, so the band is twice the split-half noise "
+            f"and cannot see how the machine changed between sessions. Save it again, {paired_advice}"
+        )
+    if result.verdict == "noise" and result.threshold >= WIDE_UNPAIRED_BAND:
+        return (
+            f"two sessions this far apart cannot call a change under {result.threshold:.0%}: "
+            f"run again when the machine is quieter, {paired_advice}"
+        )
+    return None
 
 
 def _against_check(job: _Job, baseline: Baseline) -> str | None:
@@ -506,12 +565,13 @@ def _repo_root(here: Path) -> Path:
     return checkout.root if checkout is not None else here
 
 
-def _side(runs: list[CommandRun], cwd: Path) -> Side:
+def _side(runs: list[CommandRun], cwd: Path, probes: list[float] | None = None) -> Side:
     samples, cpu = timings(runs)
     checkout = find_checkout(cwd)
     if checkout is None:
-        return Side(samples, None, None, str(cwd), cpu)
-    return Side(samples, read_head_commit(checkout.root), _dirty(checkout.root), str(cwd), cpu)
+        return Side(samples, None, None, str(cwd), cpu, probes)
+    commit = read_head_commit(checkout.root)
+    return Side(samples, commit, _dirty(checkout.root), str(cwd), cpu, probes)
 
 
 def _dirty(root: Path) -> bool | None:
@@ -604,6 +664,7 @@ def _emit_comparison(
     baseline: Baseline | None,
     machine: dict[str, str],
     check: dict[str, Any] | None = None,
+    hint: str | None = None,
 ) -> None:
     measured_at = _now()
     if job.fmt == "json":
@@ -617,12 +678,13 @@ def _emit_comparison(
                 "measured_at": measured_at,
                 "baseline_machine": baseline.environment if baseline else None,
                 "baseline_measured_at": baseline.measured_at if baseline else None,
+                # Unpaired only, so a paired document keeps exactly its keys.
+                **({"hint": hint} if baseline else {}),
             }
         )
     else:
-        for line in _comparison_lines(result) + _context_lines(
-            check, machine, measured_at, baseline
-        ):
+        lines = _comparison_lines(result) + ([f"  hint    {hint}"] if hint else [])
+        for line in lines + _context_lines(check, machine, measured_at, baseline):
             click.echo(line)
     # Informational: a slower verdict exits 1 so an agent can branch on it.
     if result.verdict == "slower":
@@ -656,7 +718,7 @@ def _comparison_lines(result: Comparison) -> list[str]:
         )
         how = f"interleaved: {used} paired rounds{grown} with an A/A control"
     else:
-        how = "before and after: unpaired, runs from two sessions"
+        how = "unpaired: runs from two different sessions, the baseline's and this one"
     lines = [f"{_VERDICT_LABEL[result.verdict]} ({how})", _side_line("base", result.base)]
     if result.control is not None:
         lines.append(_side_line("control", result.control))
@@ -686,11 +748,20 @@ def _speed_line(result: Comparison) -> str:
 
 
 def _band_line(result: Comparison) -> str:
+    drift = result.machine_drift
     if result.control_spread is not None:
         q1, q3 = result.control_spread
         source = (
             f"A/A band {result.threshold:.1%} (control ratios median "
             f"{result.control_median:.3f}, Q1 {q1:.3f} to Q3 {q3:.3f})"
+        )
+    elif drift is not None:
+        lean = max(split_noise(result.base.samples), split_noise(result.head.samples))
+        moved = "slower" if drift > 1 else "faster"
+        source = (
+            f"band {result.threshold:.1%} (a CPU probe timed before each run ran "
+            f"{abs(drift - 1):.1%} {moved} than in the baseline's session, plus "
+            f"{lean:.1%} split-half lean; at least 5%)"
         )
     else:
         source = (
