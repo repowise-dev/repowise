@@ -145,9 +145,13 @@ def measured_block(
     view: dict[str, Any] | None, prefixes: tuple[str, ...] = (), question: str = ""
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
-    :data:`MEASURED_ANSWER_ROWS` rows, those of a function or file *question*
-    names first and then in the reader's order, each run they come from once
-    with how to verify a fix. ``None`` when no row is in scope."""
+    :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
+    to verify a fix. ``None`` when no row is in scope.
+
+    A function or file *question* names is never cut from the rows. They are
+    listed by share, largest first (ties in the reader's order), after a
+    function the question names: a file stem is often a plain word ("CLI",
+    "Z-machine"), so it keeps its row in but never moves the measured order."""
     words = {w.lower() for w in _NAME.findall(question)}
     candidates = list(_rows_in_scope(view or {}, prefixes))
     # Stable: the reader's order holds within each half.
@@ -155,6 +159,7 @@ def measured_block(
     picked = candidates[:MEASURED_ANSWER_ROWS]
     if not picked:
         return None
+    picked.sort(key=lambda pair: _listed_order(pair[0], words))
     runs = {run["run_id"]: _run(run) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
@@ -170,10 +175,23 @@ def measured_block(
 
 def _named_by(symbol_id: str, words: set[str]) -> bool:
     """Whether *words* name the function (its last name part) or its file (the stem)."""
-    path, _, qualified = symbol_id.partition("::")
+    stem = symbol_id.partition("::")[0].rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return _names_function(symbol_id, words) or (bool(stem) and stem in words)
+
+
+def _names_function(symbol_id: str, words: set[str]) -> bool:
+    """Whether *words* name the function itself (its last name part)."""
+    qualified = symbol_id.partition("::")[2]
     leaf = re.split(r"[.:]+", qualified)[-1].lower() if qualified else ""
-    stem = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-    return bool(words & ({leaf, stem} - {"", "<module>"}))
+    return leaf not in ("", "<module>") and leaf in words
+
+
+def _listed_order(row: dict[str, Any], words: set[str]) -> tuple[bool, float]:
+    """A named function first, then the largest share; a row with no share
+    (a traced run ranks by order alone) after the rows that have one."""
+    share = row.get("share")
+    cost = -share if isinstance(share, int | float) else float("inf")
+    return not _names_function(row["symbol_id"], words), cost
 
 
 def _rows_in_scope(
