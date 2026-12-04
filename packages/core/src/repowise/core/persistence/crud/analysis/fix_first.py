@@ -73,7 +73,13 @@ from ...models import (
     RefactoringOpportunity,
     RefactoringSuggestion,
 )
-from ...read_snapshots import decode_or_none, read_snapshot, refresh_snapshot, snapshot_key
+from ...read_snapshots import (
+    build_and_store,
+    decode_or_none,
+    read_snapshot,
+    refresh_snapshot,
+    snapshot_key,
+)
 from ...sql import json_text
 from .plain_rows import plain_rows, row_shape
 from .refactoring import shown_plan_predicate
@@ -878,13 +884,40 @@ async def load_fix_first(
         if full is not None:
             _remember((*base, True, None, None), full)
         else:
-            full = await _build(
-                session, repository_id, limit=None, scope=scope, item_id=None, verify=verify
-            )
+            full = await _build_unstored(session, repository_id, scope=scope, verify=verify)
             _remember((*base, verify, None, None), full)
     queue = full if key[-2:] == (None, None) else queue_view(full, limit=limit, item_id=item_id)
     _remember(key, queue)
     return queue
+
+
+async def _build_unstored(
+    session: AsyncSession, repository_id: str, *, scope: str, verify: bool
+) -> FixFirstQueue:
+    """The queue no stored row answered, built here; the verified production
+    queue is also stored for the next process, as the actions view is
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`).
+
+    A write to a store the queue reads drops the row (``evidence add``, a
+    coverage ingest), and only an index run wrote it back, so until the next
+    update every new process (``repowise health``, an MCP server) built the
+    whole queue again. Ceiling: the counts row stays unwritten here, so a
+    count reads this stored queue instead; the next index run stores both.
+    """
+    if scope != "production" or not verify:
+        return await _build(
+            session, repository_id, limit=None, scope=scope, item_id=None, verify=verify
+        )
+    built: list[FixFirstQueue] = []
+
+    async def build(on: AsyncSession) -> dict[str, Any]:
+        built.append(
+            await _build(on, repository_id, limit=None, scope=scope, item_id=None, verify=True)
+        )
+        return asdict(built[-1])
+
+    await build_and_store(session, repository_id, SNAPSHOT_KIND, _KEY, build)
+    return built[-1]
 
 
 def _cached(key: tuple[Any, ...]) -> FixFirstQueue | None:
