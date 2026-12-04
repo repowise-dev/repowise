@@ -136,11 +136,12 @@ async def _no_lead_hint(
     token (``no_runtime_data``, ``stale``, ``needs_update``, ...), as
     ``get_health(include=["performance"])`` reports it.
     """
-    from repowise.core.evidence.payloads import view_ranks
     from repowise.core.evidence.setup import SETUP_COMMAND
     from repowise.core.persistence.crud import unranked_command, unranked_reason
 
-    if view_ranks(view):
+    # A statement or route window that joined no function is a production run:
+    # its token comes from ``unranked_reason`` (``not_ranked``).
+    if view and (view.get("measured_in_tests") or view.get("benchmarks")):
         return {"status": "no_program_run", "command": SETUP_COMMAND}
     status = await unranked_reason(session, repo_id)
     if status == "measured":

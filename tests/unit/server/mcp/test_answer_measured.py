@@ -129,6 +129,28 @@ async def test_other_questions_do_not_move_and_unmeasured_repos_get_a_hint(
     assert {k: v for k, v in tests_only.items() if k != "measured"} == without
 
 
+@pytest.mark.asyncio
+async def test_the_hint_reads_why_nothing_leads(monkeypatch):
+    from repowise.server.mcp_server.tool_answer import measured
+
+    async def reason(_session, _repo_id):
+        return reason.token
+
+    monkeypatch.setattr("repowise.core.persistence.crud.unranked_reason", reason)
+    # Tests or benchmarks alone: a run of the program is what is missing.
+    for view in ({"measured_in_tests": {"rows": [{}]}}, {"benchmarks": {"rows": [{}]}}):
+        hint = await measured._no_lead_hint(None, "r", view)
+        assert hint == {"status": "no_program_run", "command": "repowise evidence setup --format json"}
+    # A production window that joined no function reads the stored reason, as get_health does.
+    window = {"statements": {"rows": [], "total": 3}}
+    for token, command in (("not_ranked", None), ("needs_update", "repowise update"), ("stale", "repowise evidence setup --format json")):
+        reason.token = token
+        expected = {"status": token, **({"command": command} if command else {})}
+        assert await measured._no_lead_hint(None, "r", window) == expected
+    reason.token = "measured"
+    assert await measured._no_lead_hint(None, "r", None) is None
+
+
 async def _seed_tests_only(session, repo_id: str) -> None:
     from repowise.core.persistence.crud import replace_workload_hotness
 
