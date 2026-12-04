@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Measured next steps name the lever** · A regular expression step says which operation holds the time and what to do about it: a JVM matcher built per call (keep one and move it with `region`), a replace, a search or a split. JVM rows that build a `Matcher` per call get a step for the first time.
+
+### Fixed
+
+- **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

@@ -538,7 +538,8 @@ async def step_findings(
     files that are not production code (``code_origin``) are left out, so a loop
     in a test never reads as an N+1. An import row that loaded a library the
     run never ran adds that package's production call sites
-    (:func:`_package_calls`)."""
+    (:func:`_package_calls`); a Go row whose source builds a grouped read adds
+    that fact (:func:`_grouped_reads`)."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -595,7 +596,58 @@ async def step_findings(
         out
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
+        + await _grouped_reads(session, repository_id, rows)
     )
+
+
+async def _grouped_reads(
+    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """The Go rows among *rows* whose body in the checkout builds a grouped or
+    ``IN`` read (:func:`~repowise.core.evidence.next_step.grouped_read_fact`).
+    None without a checkout (hosted) or for a file it cannot read: the row then
+    reads only what its run sampled."""
+    import asyncio
+    from pathlib import Path
+
+    from ....evidence.next_step import grouped_read_fact
+    from ....ingestion.symbol_identity import file_of_symbol
+    from ...models import WikiSymbol
+    from .refactoring_recommendations import repository_checkout
+
+    symbols = sorted({r.symbol_id for r in rows if file_of_symbol(r.symbol_id).endswith(".go")})
+    if not symbols:
+        return []
+    checkout = await repository_checkout(session, repository_id)
+    if not checkout:
+        return []
+    spans: dict[str, tuple[int, int]] = {}
+    for i in range(0, len(symbols), _BATCH_SIZE):
+        result = await session.execute(
+            select(WikiSymbol.symbol_id, WikiSymbol.start_line, WikiSymbol.end_line).where(
+                WikiSymbol.repository_id == repository_id,
+                WikiSymbol.symbol_id.in_(symbols[i : i + _BATCH_SIZE]),
+            )
+        )
+        spans.update({sid: (start, end) for sid, start, end in result if start and end})
+
+    def read() -> list[dict[str, Any]]:
+        files: dict[str, list[str] | None] = {}
+        out = []
+        for sid, (start, end) in sorted(spans.items()):
+            path = file_of_symbol(sid)
+            if path not in files:
+                try:
+                    files[path] = (Path(checkout) / path).read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError):
+                    files[path] = None
+            lines = files[path]
+            fact = grouped_read_fact(sid, "\n".join(lines[start - 1 : end])) if lines else None
+            if fact:
+                out.append(fact)
+        return out
+
+    return await asyncio.to_thread(read)
 
 
 async def _package_calls(

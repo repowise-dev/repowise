@@ -112,6 +112,8 @@ PACKAGE_CALLS = "package_calls"
 #: Caller kinds that run only when called; any other caller (a module-level
 #: assignment, a class body, the module itself) runs at import time.
 CALLED_KINDS = frozenset({"function", "method"})
+#: The :func:`next_step` *findings* kind of a :func:`grouped_read_fact`.
+GROUPED_READ = "grouped_read"
 #: Functions a step names before it counts them instead.
 _NAMED_CALLERS = 3
 
@@ -262,12 +264,41 @@ _JVM_REGEX_RUNS = {
     "java.util.regex.Matcher": frozenset(
         {"matches", "find", "lookingAt", "replaceAll", "replaceFirst"}
     ),
+    "java.util.regex.Pattern": frozenset({"split"}),
     "kotlin.text.Regex": frozenset(
-        {"matches", "matchEntire", "containsMatchIn", "find", "replace", "split"}
+        {
+            "matches",
+            "matchEntire",
+            "matchAt",
+            "matchesAt",
+            "containsMatchIn",
+            "find",
+            "replace",
+            "replaceFirst",
+            "split",
+        }
     ),
 }
-_GO_REGEX_RUNS = re.compile(r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split)")
-_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "sub", "subn"})
+# Building or moving a JVM matcher: set-up the engine runs before any match, on
+# every ``pattern.matcher(input)`` (the constructor resets it) and ``region``.
+_JVM_MATCHER_SETUP = {
+    "java.util.regex.Pattern": frozenset({"matcher"}),
+    "java.util.regex.Matcher": frozenset({"reset", "region"}),
+}
+# The exported calls, and the unexported ones they inline into (a profile names
+# ``(*Regexp).doMatch`` when ``MatchString`` was inlined into its caller).
+_GO_REGEX_RUNS = re.compile(
+    r"regexp\.\(\*Regexp\)\.(?:Match\w*|Find\w*|ReplaceAll\w*|Split|doMatch|replaceAll|allMatches)"
+)
+_PY_PATTERN_VERBS = frozenset({"match", "search", "fullmatch", "findall", "sub", "subn", "split"})
+# What a regex call does, by the start of its method name, for the step's lever.
+# Anything else, and every V8 frame (it names only the pattern), reads as matching.
+_REGEX_OPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("setup", ("matcher", "reset", "region")),
+    ("replace", ("replace", "Replace", "sub")),
+    ("find", ("find", "Find", "search", "allMatches", "matchAt")),
+    ("split", ("split", "Split")),
+)
 _PY_CPROFILE_PATTERN = re.compile(r"<method '(\w+)' of 're\.Pattern' objects>")
 # Calls that compile their pattern each time they run them.
 _JVM_REGEX_PER_CALL = {
@@ -376,6 +407,13 @@ _PY_GROUPED = frozenset(
 )
 _GO_MAP = re.compile(r"^(?:runtime\.(?:mapassign|makemap|mapiter|mapIter)|internal/runtime/maps\.)")
 _GO_CGO = "runtime.cgocall"
+
+# A Go function's source that builds a grouped or ``IN`` read: a gorm ``.Group(``
+# call, or a string literal holding ``GROUP BY`` or ``IN ?`` / ``IN (`` (SQL
+# keywords as SQL writes them, so prose in a message string does not count).
+_GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
+_SQL_GROUPED = re.compile(r"(?i:\bgroup\s+by\b)|\bIN\s*(?:\?|\()")
+_GO_GROUP_CALL = re.compile(r"\.Group\(")
 
 # Database calls: reads repeat per item, writes and commits are per request.
 _DB_WRITE_VERBS = frozenset(
@@ -590,6 +628,19 @@ def static_finding(
         "eager_load": details.get("eager_load"),
         "orm": details.get("orm"),
     }
+
+
+def grouped_read_fact(symbol_id: str, source: str) -> dict[str, Any] | None:
+    """The fact that the Go function *symbol_id*, whose body is *source*, builds a
+    grouped or ``IN`` read; ``None`` for any other function or language. The
+    host reads the body from the checkout; a run that never sampled the
+    builder (``(*DB).Group`` costs little) still reads as one grouped read."""
+    if not file_of_symbol(symbol_id).endswith(".go"):
+        return None
+    strings = " ".join(m.group(0) for m in _GO_STRING.finditer(source))
+    if not (_GO_GROUP_CALL.search(_GO_STRING.sub('""', source)) or _SQL_GROUPED.search(strings)):
+        return None
+    return {"kind": GROUPED_READ, "symbol": symbol_id}
 
 
 def eager_default_fact(symbol_id: str, eager_defaults_json: str | None) -> dict[str, Any] | None:
@@ -1019,7 +1070,9 @@ def _refine(
     itself) is ``db_grouped``; a regex run by a function whose job is matching
     its input (a lexer, a parser, a router) is the work (``regex_work``)."""
     if family == "regex_match":
-        return ("regex_work" if _matching_is_the_job(symbol) else family), None
+        # Building a matcher per call is no matching, even in a lexer.
+        work = _matching_is_the_job(symbol) and _regex_lead_op(group, lang) != "setup"
+        return ("regex_work" if work else family), None
     if family != "database":
         return family, None
     family = _database_family(group, symbol)
@@ -1170,6 +1223,8 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
             return None
         if owner[1] in _JVM_REGEX_PER_CALL.get(owner[0], ()):
             return "per_call"
+        if owner[1] in _JVM_MATCHER_SETUP.get(owner[0], ()):
+            return "setup"
         return "match" if owner[1] in _JVM_REGEX_RUNS.get(owner[0], ()) else None
     if lang == "python":
         found = _PY_CPROFILE_PATTERN.fullmatch(name)
@@ -1179,6 +1234,37 @@ def _regex_run(name: str, kind: Any, lang: str) -> str | None:
         verb = found.group(1) if found else (_last(name) if short else "")
         return "match" if verb in _PY_PATTERN_VERBS else None
     return None
+
+
+def _regex_op(name: str, lang: str) -> str:
+    """What a regex callee does (:data:`_REGEX_OPS`), ``match`` when its frame does not say."""
+    if lang == "jvm":
+        owner = _jvm_owner(name)
+        method = owner[1] if owner else ""
+    elif lang == "go":
+        method = name.split(" (inline)")[0].rsplit(").", 1)[-1]
+    elif lang == "python":
+        found = _PY_CPROFILE_PATTERN.fullmatch(name)
+        method = found.group(1) if found else _last(name)
+    else:
+        return "match"
+    return next((op for op, starts in _REGEX_OPS if method.startswith(starts)), "match")
+
+
+def _regex_lead_op(group: Sequence[Mapping[str, Any]], lang: str) -> str:
+    """The op holding at least half of the regex family's time, else ``match``.
+    Set-up counts only beside a measured ``Pattern.matcher``: a ``reset`` alone is
+    a matcher the code already reuses."""
+    shares: dict[str, float] = {}
+    for c in group:
+        op = _regex_op(str(c.get("name")), lang)
+        shares[op] = shares.get(op, 0.0) + float(c.get("share") or 0.0)
+    op, share = max(shares.items(), key=lambda kv: (kv[1], kv[0]))
+    if op == "setup" and not any(
+        _jvm_owner(str(c.get("name"))) == ("java.util.regex.Pattern", "matcher") for c in group
+    ):
+        return "match"
+    return op if share * 2 >= sum(shares.values()) else "match"
 
 
 def _regex_machinery(leaf: str, lang: str) -> bool:
@@ -1343,11 +1429,15 @@ def _one_grouped_read(
 ) -> bool:
     """One database call (the family's only one, whatever its share) whose query
     the run saw built with a GROUP BY or an ``IN`` (:data:`_GO_GROUPED`,
-    :data:`_PY_GROUPED`), and no database loop in the function repeats it: it
-    already loads every item's rows at once."""
-    if len(group) != 1 or not any(_grouping_builder(c, lang) for c in inside):
+    :data:`_PY_GROUPED`) or the function's Go source builds so
+    (:func:`grouped_read_fact`), and no database loop in the function repeats
+    it: it already loads every item's rows at once."""
+    if len(group) != 1:
         return False
-    return not _own_loop(group, symbol, findings)
+    seen = any(_grouping_builder(c, lang) for c in inside) or any(
+        f.get("kind") == GROUPED_READ and f.get("symbol") == symbol for f in findings
+    )
+    return seen and not _own_loop(group, symbol, findings)
 
 
 def _grouping_builder(callee: Mapping[str, Any], lang: str) -> bool:
@@ -1671,6 +1761,10 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
             f"{_regex_label(str(per_call[0].get('name')), ctx.lang)} compiles the pattern each time: "
             f"when the pattern is a constant, compile it once ({build}) and reuse it",
         )
+    op = _regex_lead_op(ctx.callees, ctx.lang)
+    if op != "match":
+        why, step = _REGEX_OP_WORDS[op]
+        return why.format(pct=ctx.pct, split=split), step.format(**_REGEX_CALLS.get(ctx.lang, {}))
     methods = {
         "javascript": "startsWith or includes",
         "jvm": "startsWith or indexOf",
@@ -1690,6 +1784,49 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
         "grammar, a hand-written scan that accepts exactly the same strings can replace it"
         f"{state}",
     )
+
+
+# Per language, the plain-string calls a regex op's step names.
+_REGEX_CALLS = {
+    "jvm": {
+        "contains": "indexOf",
+        "replace": "String.replace",
+        "split": "an indexOf loop, or String.split on one character that is no regex metacharacter "
+        "(it skips the regex engine)",
+    },
+    "go": {
+        "contains": "strings.Contains or strings.IndexByte",
+        "replace": "strings.ReplaceAll",
+        "split": "strings.Split",
+    },
+    "python": {"contains": "in or str.find", "replace": "str.replace", "split": "str.split"},
+}
+# The why and the step of each regex op but matching (:func:`_regex_lead_op`).
+# Only languages whose frames name the op reach them (never JavaScript).
+_REGEX_OP_WORDS = {
+    "setup": (
+        "{pct} of it is regular expression work, most of it building or resetting a Matcher ({split})",
+        "Pattern.matcher builds and resets a new Matcher on every call: keep one Matcher per "
+        "pattern while the input stays the same (built once, in a field) and move it with "
+        "region(start, end), or reset(input) for a new input, instead of calling "
+        "pattern.matcher each time",
+    ),
+    "replace": (
+        "{pct} of it is regular expression work, most of it a replace ({split})",
+        "when most inputs hold nothing to replace, test first for what every match needs (a "
+        "fixed character or word, with {contains}) and return the input unchanged when it is "
+        "absent; a pattern that is fixed text needs no regex at all ({replace})",
+    ),
+    "find": (
+        "{pct} of it is regular expression work, most of it a search ({split})",
+        "when every match needs a fixed character or word, look for it first ({contains}) and "
+        "run the regex only on the inputs that hold it",
+    ),
+    "split": (
+        "{pct} of it is regular expression work, most of it a split ({split})",
+        "when the separator is fixed text, split without the regex: {split}",
+    ),
+}
 
 
 def _simple(why: str, step: str):
@@ -1748,11 +1885,13 @@ __all__ = [
     "CALLED_KINDS",
     "DOMINANT",
     "EAGER_DEFAULT",
+    "GROUPED_READ",
     "IMPORT_LEADS",
     "PACKAGE_CALLS",
     "STEP_CLASSES",
     "NextStep",
     "eager_default_fact",
+    "grouped_read_fact",
     "never_called",
     "next_step",
     "package_calls",

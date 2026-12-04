@@ -13,6 +13,7 @@ import pytest
 
 from repowise.core.evidence.next_step import (
     eager_default_fact,
+    grouped_read_fact,
     next_step,
     static_finding,
     verify_command,
@@ -802,11 +803,11 @@ def test_two_patterns_per_call_add_up_and_print_short() -> None:
     ("language", "callee", "kind", "methods"),
     [
         ("go", "regexp.(*Regexp).MatchString", "library", "strings.HasPrefix"),
-        ("go", "regexp.(*Regexp).ReplaceAllString (inline)", "library", "strings.HasPrefix"),
+        ("go", "regexp.(*Regexp).doMatch", "library", "strings.HasPrefix"),
         ("java", "java/util/regex/Matcher.find", "library", "indexOf"),
         ("java", "java/util/regex/Matcher.matches()Z_[j]", "library", "indexOf"),
         ("kotlin", "kotlin.text.Regex.containsMatchIn(CharSequence)", "library", "indexOf"),
-        ("python", "Pattern.search", "native", "str.startswith"),
+        ("python", "Pattern.match", "native", "str.startswith"),
         ("python", "<method 'fullmatch' of 're.Pattern' objects>", "native", "str.startswith"),
         # A pattern source ending in a word another family holds (``end``).
         ("typescript", r"RegExp: ^\/api\/end", "native", "startsWith"),
@@ -1123,3 +1124,180 @@ def test_a_c_or_cpp_row_takes_no_step_from_names_other_languages_mean(language: 
     )
     assert next_step(row, "javascript") is not None
     assert next_step(row, language) is None
+
+
+# --- the source says the read is grouped (F-NSP-1) ---------------------------
+
+_COUNTS_SOURCE = """func BatchGetFavoriteCounts(articleIDs []uint) map[uint]uint {
+	var results []result
+	db.Model(&FavoriteModel{}).
+		Select("favorite_id, COUNT(*) as count").
+		Where("favorite_id IN ?", articleIDs).
+		Group("favorite_id").
+		Find(&results)
+	return countMap
+}"""
+
+
+def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder() -> None:
+    # The mixed profile sampled only (*DB).Find; the body builds one grouped IN read.
+    fact = grouped_read_fact("articles/models.go::BatchGetFavoriteCounts", _COUNTS_SOURCE)
+    assert fact is not None
+    assert next_step(_counts_row([GORM_FIND]), "go", [fact]) is None
+    # A loop in the function itself still repeats it.
+    own = static_finding(
+        "articles/models.go",
+        "BatchGetFavoriteCounts",
+        "io_in_loop",
+        "a database call runs once per loop iteration",
+        {"boundary_kind": "db", "sink_call": "Find"},
+    )
+    assert next_step(_counts_row([GORM_FIND]), "go", [fact, own]).rule == "db_read"
+    # A fact about another function says nothing about this one.
+    other = grouped_read_fact("articles/models.go::Other", _COUNTS_SOURCE)
+    assert next_step(_counts_row([GORM_FIND]), "go", [other]).rule == "db_read"
+
+
+@pytest.mark.parametrize(
+    ("source", "grouped"),
+    [
+        ('db.Where("id IN ?", ids).Find(&rows)', True),
+        ("db.Raw(`SELECT a, count(*) FROM t GROUP BY a`).Scan(&rows)", True),
+        ('q.Group("a").Find(&rows)', True),
+        # Lower-case ``in`` reads as prose; a comment or a string is no call.
+        ('db.Raw("select * from t where id in (?)", ids)', False),
+        ('db.Where("a = ?", a).Find(&rows) // GROUP BY in a comment', False),
+        ('log.Printf("failed in (%s)", err)', False),
+        ('msg := "call .Group( later"', False),
+    ],
+)
+def test_grouped_read_fact_reads_sql_in_strings_and_the_group_call(
+    source: str, grouped: bool
+) -> None:
+    assert (grouped_read_fact("a/b.go::f", source) is not None) is grouped
+
+
+def test_grouped_read_fact_is_go_only() -> None:
+    assert grouped_read_fact("a/b.py::f", 'db.Where("id IN ?").Group("a")') is None
+
+
+# --- regex lexicon and per-op steps -------------------------------------------
+
+_MATCHER = "java.util.regex.Pattern.matcher(CharSequence)"
+_RESET = ("java.util.regex.Matcher.reset()", "library", 0.5)
+
+
+def test_a_matcher_built_per_call_says_reuse_one_even_in_a_lexer() -> None:
+    # A javadoc lexer's tryConsumeRegex: pattern.matcher(input).region(...).lookingAt().
+    row = _row(
+        "javadoc/CharStream.java::CharStream::tryConsumeRegex",
+        [
+            _c(_MATCHER, "library", 0.524, _RESET),
+            _c("java.util.regex.Matcher.lookingAt()", "library", 0.229),
+            _c("java.util.regex.Matcher.region(int, int)", "library", 0.229, _RESET),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "java")
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("98% of it is regular expression work, most of it building")
+    assert "keep one Matcher per pattern" in step.next and "region(start, end)" in step.next
+
+
+def test_a_reset_without_a_measured_matcher_build_reads_as_matching() -> None:
+    # The code already reuses its matcher: a reset alone is no build per call.
+    reset = "java.util.regex.Matcher.reset(CharSequence)"
+    step = next_step(_regex_row("src/Util.java::Util::check", reset, leaf=_RESET), "java")
+    assert step is not None and "keep one Matcher" not in step.next
+    # In a lexer, matching with a reused matcher is the work.
+    assert next_step(_regex_row("src/Lexer.java::Lexer::next", reset, leaf=_RESET), "java") is None
+
+
+@pytest.mark.parametrize(
+    ("language", "callee", "kind", "words", "call"),
+    [
+        (
+            "go",
+            "regexp.(*Regexp).ReplaceAllStringFunc",
+            "library",
+            "a replace",
+            "strings.ReplaceAll",
+        ),
+        ("go", "regexp.(*Regexp).replaceAll", "library", "a replace", "strings.ReplaceAll"),
+        (
+            "java",
+            "java.util.regex.Matcher.replaceAll(String)",
+            "library",
+            "a replace",
+            "String.replace",
+        ),
+        (
+            "kotlin",
+            "kotlin.text.Regex.replaceFirst(CharSequence, String)",
+            "library",
+            "a replace",
+            "String.replace",
+        ),
+        ("python", "Pattern.sub", "native", "a replace", "str.replace"),
+        ("go", "regexp.(*Regexp).FindAllStringSubmatch", "library", "a search", "strings.Contains"),
+        ("go", "regexp.(*Regexp).allMatches", "library", "a search", "strings.Contains"),
+        ("python", "<method 'findall' of 're.Pattern' objects>", "native", "a search", "str.find"),
+        ("java", "java.util.regex.Matcher.find()", "library", "a search", "indexOf"),
+        ("go", "regexp.(*Regexp).Split", "library", "a split", "strings.Split"),
+        (
+            "java",
+            "java.util.regex.Pattern.split(CharSequence)",
+            "library",
+            "a split",
+            "indexOf loop",
+        ),
+        ("python", "Pattern.split", "native", "a split", "str.split"),
+    ],
+)
+def test_a_regex_op_names_its_own_lever(
+    language: str, callee: str, kind: str, words: str, call: str
+) -> None:
+    step = next_step(_regex_row("src/util.x::clean_value", callee, kind=kind), language)
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith(f"90% of it is regular expression work, most of it {words} (")
+    assert call in step.next
+
+
+def test_matching_keeps_its_text_when_no_op_holds_half() -> None:
+    row = _row(
+        "src/util.go::clean",
+        [
+            _c("regexp.(*Regexp).MatchString", "library", 0.4),
+            _c("regexp.(*Regexp).ReplaceAllString", "library", 0.3),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "go")
+    assert step is not None and step.why.startswith("70% of it is regular expression matching")
+    assert step.next.startswith("settle the common inputs without the regex")
+
+
+def test_kotlin_matches_at_reads_as_regex() -> None:
+    callee = "kotlin.text.Regex.matchesAt(CharSequence, int)"
+    step = next_step(_regex_row("src/a.kt::check", callee), "kotlin")
+    assert step is not None and step.rule == "regex_match"
+
+
+@pytest.mark.parametrize(
+    "inside",
+    [
+        [
+            _c("runtime.makemap_small", "native", 0.612),
+            _c("(own code)", "own", 0.316),
+            _c("runtime.mapIterStart", "native", 0.061),
+        ],
+        [_c("runtime.mapassign_faststr", "native", 0.6), _c("runtime.mapIterNext", "native", 0.1)],
+    ],
+)
+def test_a_go_map_row_keeps_the_plain_map_step(inside: list[dict[str, Any]]) -> None:
+    # A make- or insert-specific lever was judged wrong on held-out code (the map
+    # was already sized, or held a live index), so every map op keeps one step.
+    step = next_step(_row("ctx.go::childContext", inside, klass="entry_point"), "go")
+    assert step is not None and step.rule == "map_build"
+    assert "builds and walks a map per call" in step.why
+    assert step.next == "build the map once and reuse it, or look up the keys you need directly"

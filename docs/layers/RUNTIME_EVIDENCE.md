@@ -793,7 +793,14 @@ is counted there as `unplaced`.
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names
-  that eager load; a lone foreign key read with no such loop stays silent. A
+  that eager load; a lone foreign key read with no such loop stays silent. So
+  does one grouped or `IN` read that no loop repeats: the run sampled its
+  GROUP BY or `IN` builder, or, in Go, the function's source in the checkout
+  builds it (gorm's `.Group(`, or a `GROUP BY` or `IN ?` string). A regular
+  expression step names the lever of the operation that holds the time: a JVM
+  `Pattern.matcher` built per call (keep one Matcher and move it with
+  `region`), a replace (skip the inputs it cannot change; fixed text needs no
+  regex), a search or a split. A
   static finding on the function itself becomes the `why` when its boundary
   agrees with the callee. In Python, a value built as a `setdefault`
   default (`d.setdefault(key, Tracker())` builds one on every call, even when
