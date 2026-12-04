@@ -246,14 +246,16 @@ def relative_frame_paths(frames: Iterable[ProfileFrame]) -> set[str]:
     the checkout's own files and the standard library's read alike. A caller
     looks these up in the index and anchors only the indexed ones
     (:func:`anchor_relative_frames`). A path that climbs out (``..``) is none.
+    Python frames only: a Rust or C++ frame's relative path is the crate's or
+    build directory's, which another crate's file of the same name would match.
     """
-    return {rel for frame in frames if (rel := _relative_path(frame.path)) is not None}
+    return {rel for frame in frames if (rel := _relative_path(frame)) is not None}
 
 
 def anchor_relative_frames(
     frames: Iterable[ProfileFrame], *, root: str, indexed: Collection[str]
 ) -> list[ProfileFrame]:
-    """*frames* with each relative path that is an *indexed* file put under *root*.
+    """*frames* with each relative Python path that is an *indexed* file put under *root*.
 
     The path is read from the checkout root and spelled as the index spells
     it (without case on a Windows root, like :func:`resolve_frames`). Any
@@ -270,14 +272,16 @@ def anchor_relative_frames(
     base = posixpath.normpath(root.replace("\\", "/"))
     out: list[ProfileFrame] = []
     for frame in frames:
-        rel = _relative_path(frame.path)
+        rel = _relative_path(frame)
         hit = paths.indexed(rel) if rel is not None else None
         out.append(frame if hit is None else replace(frame, path=posixpath.join(base, hit)))
     return out
 
 
-def _relative_path(raw: str) -> str | None:
-    path = raw.replace("\\", "/")
+def _relative_path(frame: ProfileFrame) -> str | None:
+    if frame.language != "python":
+        return None
+    path = frame.path.replace("\\", "/")
     if not path or path.startswith("/") or re.match(r"[A-Za-z]:|file://", path, re.IGNORECASE):
         return None
     path = posixpath.normpath(path)

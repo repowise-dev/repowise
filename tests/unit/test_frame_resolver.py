@@ -137,6 +137,13 @@ def test_a_relative_path_the_index_does_not_hold_stays_outside() -> None:
     assert _resolve(*anchored).skipped == {"outside_root": 4}
 
 
+def test_only_python_frames_are_anchored() -> None:
+    # A Rust workspace crate's src/lib.rs is relative to that crate, not the root.
+    rust = ProfileFrame("src/lib.rs", 5, "rust", function="app::run")
+    assert relative_frame_paths([rust]) == set()
+    assert anchor_relative_frames([rust], root=ROOT, indexed=["src/lib.rs"]) == [rust]
+
+
 def test_an_absolute_path_is_never_re_anchored() -> None:
     frames = [_rel("C:/bench/repo/pkg/app.py"), _rel("/pkg/app.py")]
     assert anchor_relative_frames(frames, root=ROOT, indexed=["pkg/app.py"]) == frames
