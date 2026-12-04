@@ -1745,6 +1745,12 @@ export interface DecisionCodeEdge {
  * Exists so a caller can state a total it actually measured. The list
  * endpoint caps at 500 rows, so counting the page reported "97 of 100" on a
  * repository holding several hundred records.
+ *
+ * A different population from :class:`DecisionLaneCountsResponse`: this
+ * groups the stored ``status`` column and counts retired candidates
+ * (superseded, deprecated), so its ``total`` and ``active`` are not the
+ * recorded and in-force figures the Decisions page and Overview show. Those
+ * come from ``/decisions/lane-counts``.
  */
 export interface DecisionCountsResponse {
   total: number;
@@ -2783,6 +2789,8 @@ export interface GraphExportResponse {
   links: GraphEdgeResponse[];
   truncated?: boolean;
   total_node_count?: number | null;
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   dead_total?: number | null;
   dead_in_view?: number | null;
   hot_total?: number | null;
@@ -3316,7 +3324,7 @@ export interface MeasuredFunction {
   workload_class: string | null;
   value_kind: string | null;
   ordering_only: boolean | null;
-  freshness: "current" | "body_unchanged" | "stale" | null;
+  freshness: "current" | "body_unchanged" | "stale" | "superseded" | null;
   evidence_commit_sha: string | null;
   measured_at: string | null;
   repo_self_share: number | null;

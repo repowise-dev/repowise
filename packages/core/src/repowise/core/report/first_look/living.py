@@ -144,6 +144,19 @@ def _kept_sections(
     return out
 
 
+def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
+    """The repo-level facts a summary or headline may state.
+
+    Item fingerprints do not cover these, so a model's summary written at index
+    time is kept only while the health score, its band and the headline facts
+    are what it was written from; otherwise the template states the live ones.
+    The raw score, not the printed one: a summary written before the model was
+    kept off the score may have rounded it.
+    """
+    health = report.repo.get("health") or {}
+    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
+
+
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:
     """Template text, with a model's baseline text wherever its facts still hold."""
     prose = template_prose(report)
@@ -157,7 +170,8 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
         k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
-    if set(before) == {i.id for i in report.items()} == same:
+    unchanged = set(before) == {i.id for i in report.items()} == same
+    if unchanged and _repo_facts(baseline) == _repo_facts(report):
         prose.update({k: was[k] for k in ("summary", "headline") if was.get(k)})
     prose["writer"] = was["writer"]
     return prose

@@ -27,7 +27,8 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
 - ``lead_candidate``: ranked, and either the function's self share of the
   run's time is at least ``lead_min_share`` with the interval's lower bound
   at least ``lead_min_lower_bound``, or, in a workload class that may lead,
-  it is ranked in ``lead_min_runs`` or more such runs. A ``unit_test`` run
+  it is ranked in ``lead_min_runs`` or more such runs, each the run of its
+  workload that still decides (:func:`_newest_per_workload`). A ``unit_test`` run
   clears the share rule like any other, and its readers keep it apart as
   measured in tests. No surface words the tier as a claim, which is why it is
   not named for one; the performance queue reads it as a measured cost
@@ -38,7 +39,8 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
   older commit whose function body is unchanged since (the digest stored at
   ingest equals the indexed one); otherwise ``stale``: kept, flagged, not
   ranked. A row measured under another symbol id follows its lineage to the
-  current id; evidence is never re-mapped by line or name.
+  current id; evidence is never re-mapped by line or name. ``superseded`` is
+  set on the stored row only (see ``symbol_hotness`` below).
 
 A ``benchmark`` run gets no rows at all: a run gives each benchmark about the
 same time, so a function's share of it tracks how many benchmarks target the
@@ -53,7 +55,13 @@ counts how many such functions its run measured (``run_unlisted``). A
 Two read models come out of one derivation (:class:`Hotness`):
 
 - ``symbol_hotness``: one row per function, from its basis run, for readers
-  that ask about a function (``get_context``);
+  that ask about a function (``get_context``). The basis is chosen among the
+  rows of each workload's newest run that ranks any function, so an older
+  run's rank never outlives a newer run of the same workload
+  (:func:`_newest_per_workload`). A function that newest run does not hold
+  keeps one row, ``superseded``: the older run's numbers as history, with no
+  place, tier or step (``stale`` when that row is stale). A dirty run (uncommitted changes, whose changed code
+  is not joined) decides only for the functions it holds;
 - ``workload_hotness``: the ranked functions of each workload's newest run
   that ranks any (by workload name and environment, as ``evidence status``
   groups them), one row per run and function, for readers that list what
@@ -139,6 +147,10 @@ class RunFacts:
     wait_value: float | None = None
     library_value: float | None = None
     environment: str = "unknown"
+    #: The tree had uncommitted changes: frames in changed code were not joined.
+    dirty: bool | None = None
+    #: Rows the per-run cap dropped (``units_truncated``).
+    truncated: int | None = None
 
 
 @dataclass(frozen=True)
@@ -235,23 +247,96 @@ def derive_hotness(
         for row in _run_rows(run, costs.get(run.id, ()), current, origins, head_commit, rules):
             rows_by_symbol.setdefault(row.symbol_id, []).append(row)
 
+    listed = [r for rows in rows_by_symbol.values() for r in rows if r.tier != "measured"]
+    ranking = _ranking_runs({r.run.id: r.run for r in listed}.values())
     symbols: list[dict[str, Any]] = []
     for symbol_id in sorted(rows_by_symbol):
         rows = rows_by_symbol[symbol_id]
-        leading = [r for r in rows if r.tier != "measured" and _may_lead(r)]
+        kept, dropped = _newest_per_workload(rows, ranking)
+        # Only runs that still decide count toward the runs rule: an older run
+        # of a workload whose newer run ranks the function differently is history.
+        leading = [r for r in kept if r.tier != "measured" and _may_lead(r)]
         if len({r.run.id for r in leading}) >= rules.lead_min_runs:
             for r in leading:
                 r.tier = "lead_candidate"
-        basis = min(rows, key=_basis_order)
+        basis = min(kept or dropped, key=_basis_order)
         stored = _stored(basis, run_count=len({r.run.id for r in rows}))
+        if not kept and basis.freshness != "stale":
+            # A stale row already ranks nothing and says why; only a fresh one
+            # could outlive the newer run with its old rank.
+            stored.update(_SUPERSEDED)
         stored["drivers_json"] = _current_drivers(stored["drivers_json"], current)
         symbols.append(stored)
-    listed = [r for rows in rows_by_symbol.values() for r in rows if r.tier != "measured"]
     # A newer run that ranks nothing never hides the run before it that does.
     newest = newest_runs({r.run.id: r.run for r in listed}.values())
     workloads = [_workload_row(r) for r in listed if r.run.id in newest]
     workloads.sort(key=lambda w: (w["run_id"], w["rank"], w["symbol_id"]))
     return Hotness(symbols, workloads)
+
+
+#: The freshness of a function only older runs of its workloads measured.
+SUPERSEDED = "superseded"
+#: What such a function's row stores over its basis row: no place, no tier, no
+#: step; the numbers stay as that run's history.
+_SUPERSEDED: Mapping[str, Any] = {
+    "freshness": SUPERSEDED,
+    "tier": "measured",
+    "rank": None,
+    "inside_json": None,
+    "drivers_json": None,
+}
+
+
+def _ranking_runs(runs: Iterable[RunFacts]) -> dict[tuple[str, str], list[RunFacts]]:
+    """Each workload's runs that rank any function, newest first (by name and
+    environment, as :func:`newest_runs` groups them)."""
+    out: dict[tuple[str, str], list[RunFacts]] = {}
+    for run in runs:
+        out.setdefault((run.workload_name, run.environment), []).append(run)
+    for group in out.values():
+        group.sort(key=_age_key, reverse=True)
+    return out
+
+
+def _newest_per_workload(
+    rows: list[_Row], ranking: Mapping[tuple[str, str], list[RunFacts]]
+) -> tuple[list[_Row], list[_Row]]:
+    """*rows* (one function's) split into those that may be its basis and the
+    history its workloads' newer runs replaced.
+
+    Per workload, the newest run that ranks any function decides: its row is
+    kept, and the rows of that workload's older runs are history. A function
+    that run does not hold has dropped out of the workload, unless the run
+    could have left it out: a dirty run (frames in changed code are not
+    joined) or one the per-run cap cut. Then its silence says nothing and the
+    next run back decides. A row from a run newer than the decider (one that
+    ranks nothing) stays a candidate, as before; so do all rows of a workload
+    none of whose runs ranks anything.
+    """
+    by_workload: dict[tuple[str, str], list[_Row]] = {}
+    for row in rows:
+        by_workload.setdefault((row.run.workload_name, row.run.environment), []).append(row)
+    kept: list[_Row] = []
+    dropped: list[_Row] = []
+    for key, group in by_workload.items():
+        held = {row.run.id: row for row in group}
+        decider = next(
+            (run for run in ranking.get(key, ()) if run.id in held or _complete(run)),
+            None,
+        )
+        if decider is None:
+            kept += group
+            continue
+        older = [r for r in group if r.run.id != decider.id and _age_key(r.run) < _age_key(decider)]
+        kept += [r for r in group if not any(r is o for o in older)]
+        dropped += older
+    return kept, dropped
+
+
+def _complete(run: RunFacts) -> bool:
+    """A run whose silence on a function means it did not measure it: clean
+    (or not known to be dirty) and not cut by the per-run cap."""
+    return run.dirty is not True and not run.truncated
 
 
 def newest_runs(runs: Iterable[Any]) -> set[str]:
@@ -644,6 +729,7 @@ async def refresh_symbol_hotness(
 __all__ = [
     "BENCHMARK_CLASS",
     "LEAD_CLASSES",
+    "SUPERSEDED",
     "TIERS",
     "CostFacts",
     "CurrentFunctions",

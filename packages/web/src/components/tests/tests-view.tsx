@@ -54,6 +54,7 @@ export function TestsView({ repoId: id }: { repoId: string }) {
       unreachedTitle: t("unreachedTitle"),
       unavailableTitle: t("unavailableTitle"),
       unavailableBody: t("unavailableBody"),
+      loading: t("loading"),
     }),
     [t],
   );
