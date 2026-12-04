@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Measured next steps name the lever** · A regular expression step says which operation holds the time and what to do about it: a JVM matcher built per call (keep one and move it with `region`), a replace, a search or a split. JVM rows that build a `Matcher` per call get a step for the first time.
+- **A JVM Matcher built per call gets its own next step** · A measured JVM function whose regex time is mostly `Pattern.matcher` is told to keep one Matcher with its input and move it with `region`, even in a lexer. The regex lexicon also reads `Pattern.split`, Kotlin `Regex.replaceFirst`, `matchAt` and `matchesAt`, Go regexp internals that show when the exported call is inlined, and Python `Pattern.findall` and `split`.
 
 ### Fixed
 

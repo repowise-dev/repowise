@@ -66,3 +66,19 @@ async def test_no_fact_without_a_readable_checkout(async_session, tmp_path) -> N
         for f in await step_findings(async_session, repo_id, rows)
         if f.get("kind") == "grouped_read"
     ]
+
+
+async def test_a_span_moved_by_an_edit_since_the_index_reads_nothing(
+    async_session, tmp_path
+) -> None:
+    # Two lines added above the function: the indexed span no longer starts at it.
+    (tmp_path / "articles").mkdir()
+    moved = MODELS.replace("package articles\n", "package articles\n\n// Counts.\n", 1)
+    (tmp_path / "articles" / "models.go").write_text(moved, encoding="utf-8")
+    repo_id = await _seed(async_session, str(tmp_path))
+    rows = [_row("articles/models.go::BatchGetFavoriteCounts")]
+    assert not [
+        f
+        for f in await step_findings(async_session, repo_id, rows)
+        if f.get("kind") == "grouped_read"
+    ]

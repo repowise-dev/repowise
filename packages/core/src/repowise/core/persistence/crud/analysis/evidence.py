@@ -600,6 +600,10 @@ async def step_findings(
     )
 
 
+#: A Go file larger than this (generated code) is not read for grouped reads.
+_GROUPED_READ_MAX_BYTES = 1_000_000
+
+
 async def _grouped_reads(
     session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
 ) -> list[dict[str, Any]]:
@@ -631,18 +635,31 @@ async def _grouped_reads(
         )
         spans.update({sid: (start, end) for sid, start, end in result if start and end})
 
+    root = Path(checkout).resolve()
+
+    def lines_of(path: str) -> list[str] | None:
+        try:
+            file = (root / path).resolve()
+            if not file.is_relative_to(root) or file.stat().st_size > _GROUPED_READ_MAX_BYTES:
+                return None
+            # Go breaks lines only at \n (str.splitlines also splits at \f, \x85 ...).
+            return file.read_text(encoding="utf-8").split("\n")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+
     def read() -> list[dict[str, Any]]:
         files: dict[str, list[str] | None] = {}
         out = []
         for sid, (start, end) in sorted(spans.items()):
             path = file_of_symbol(sid)
             if path not in files:
-                try:
-                    files[path] = (Path(checkout) / path).read_text(encoding="utf-8").splitlines()
-                except (OSError, UnicodeDecodeError):
-                    files[path] = None
-            lines = files[path]
-            fact = grouped_read_fact(sid, "\n".join(lines[start - 1 : end])) if lines else None
+                files[path] = lines_of(path)
+            body = (files[path] or [])[start - 1 : end]
+            # A checkout edited since the index moves spans: read only the function's own.
+            name = sid.rsplit("::", 1)[-1]
+            if not body or not body[0].lstrip().startswith("func") or name not in body[0]:
+                continue
+            fact = grouped_read_fact(sid, "\n".join(body))
             if fact:
                 out.append(fact)
         return out

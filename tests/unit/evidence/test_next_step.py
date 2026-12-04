@@ -1163,17 +1163,21 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
     [
         ('db.Where("id IN ?", ids).Find(&rows)', True),
         ("db.Raw(`SELECT a, count(*) FROM t GROUP BY a`).Scan(&rows)", True),
-        ('q.Group("a").Find(&rows)', True),
-        # Lower-case ``in`` reads as prose; a comment or a string is no call.
+        ('c := \'"\'; db.Where("id IN ?", ids).Find(&rows)', True),
+        # A .Group( call alone is no SQL: gin and echo route groups share the name.
+        ('q.Group("a").Find(&rows)', False),
+        ('api := r.Group("/api"); db.Find(&rows)', False),
+        # Lower-case ``in`` reads as prose; comments are never read as SQL.
         ('db.Raw("select * from t where id in (?)", ids)', False),
-        ('db.Where("a = ?", a).Find(&rows) // GROUP BY in a comment', False),
+        ('db.Where("a = ?", a).Find(&rows) // GROUP BY a in a comment', False),
+        ('db.Find(&rows) /* "id IN ?" later */', False),
         ('log.Printf("failed in (%s)", err)', False),
-        ('msg := "call .Group( later"', False),
+        ('log.Print("missing GROUP BY"); db.Find(&rows)', False),
+        # The grouping must be the one query's: a second query may be the plain read.
+        ('db.Where("id IN ?", ids).Find(&a); db.Where("x = ?", x).First(&b)', False),
     ],
 )
-def test_grouped_read_fact_reads_sql_in_strings_and_the_group_call(
-    source: str, grouped: bool
-) -> None:
+def test_grouped_read_fact_reads_sql_in_strings_of_one_query(source: str, grouped: bool) -> None:
     assert (grouped_read_fact("a/b.go::f", source) is not None) is grouped
 
 
@@ -1200,87 +1204,81 @@ def test_a_matcher_built_per_call_says_reuse_one_even_in_a_lexer() -> None:
     )
     step = next_step(row, "java")
     assert step is not None and step.rule == "regex_match"
-    assert step.why.startswith("98% of it is regular expression work, most of it building")
+    assert step.why.startswith("75% of it is regular expression work, most of it building")
     assert "keep one Matcher per pattern" in step.next and "region(start, end)" in step.next
+    assert "never in a shared static" in step.next
 
 
-def test_a_reset_without_a_measured_matcher_build_reads_as_matching() -> None:
-    # The code already reuses its matcher: a reset alone is no build per call.
-    reset = "java.util.regex.Matcher.reset(CharSequence)"
-    step = next_step(_regex_row("src/Util.java::Util::check", reset, leaf=_RESET), "java")
-    assert step is not None and "keep one Matcher" not in step.next
-    # In a lexer, matching with a reused matcher is the work.
-    assert next_step(_regex_row("src/Lexer.java::Lexer::next", reset, leaf=_RESET), "java") is None
-
-
-@pytest.mark.parametrize(
-    ("language", "callee", "kind", "words", "call"),
-    [
-        (
-            "go",
-            "regexp.(*Regexp).ReplaceAllStringFunc",
-            "library",
-            "a replace",
-            "strings.ReplaceAll",
-        ),
-        ("go", "regexp.(*Regexp).replaceAll", "library", "a replace", "strings.ReplaceAll"),
-        (
-            "java",
-            "java.util.regex.Matcher.replaceAll(String)",
-            "library",
-            "a replace",
-            "String.replace",
-        ),
-        (
-            "kotlin",
-            "kotlin.text.Regex.replaceFirst(CharSequence, String)",
-            "library",
-            "a replace",
-            "String.replace",
-        ),
-        ("python", "Pattern.sub", "native", "a replace", "str.replace"),
-        ("go", "regexp.(*Regexp).FindAllStringSubmatch", "library", "a search", "strings.Contains"),
-        ("go", "regexp.(*Regexp).allMatches", "library", "a search", "strings.Contains"),
-        ("python", "<method 'findall' of 're.Pattern' objects>", "native", "a search", "str.find"),
-        ("java", "java.util.regex.Matcher.find()", "library", "a search", "indexOf"),
-        ("go", "regexp.(*Regexp).Split", "library", "a split", "strings.Split"),
-        (
-            "java",
-            "java.util.regex.Pattern.split(CharSequence)",
-            "library",
-            "a split",
-            "indexOf loop",
-        ),
-        ("python", "Pattern.split", "native", "a split", "str.split"),
-    ],
-)
-def test_a_regex_op_names_its_own_lever(
-    language: str, callee: str, kind: str, words: str, call: str
-) -> None:
-    step = next_step(_regex_row("src/util.x::clean_value", callee, kind=kind), language)
-    assert step is not None and step.rule == "regex_match"
-    assert step.why.startswith(f"90% of it is regular expression work, most of it {words} (")
-    assert call in step.next
-
-
-def test_matching_keeps_its_text_when_no_op_holds_half() -> None:
+def test_a_reset_or_region_on_a_kept_matcher_stays_outside_the_lexicon() -> None:
+    # The code already reuses its matcher: no build per call, and no step.
+    for callee in (
+        "java.util.regex.Matcher.reset(CharSequence)",
+        "java.util.regex.Matcher.region(int, int)",
+    ):
+        row = _regex_row("src/Util.java::Util::check", callee, leaf=_RESET)
+        assert next_step(row, "java") is None
+    # Beside matching, a reset leaves the matching row's text as it was.
     row = _row(
-        "src/util.go::clean",
+        "src/Util.java::Util::check",
         [
-            _c("regexp.(*Regexp).MatchString", "library", 0.4),
-            _c("regexp.(*Regexp).ReplaceAllString", "library", 0.3),
+            _c("java.util.regex.Matcher.matches()", "library", 0.7),
+            _c("java.util.regex.Matcher.reset(CharSequence)", "library", 0.2, _RESET),
         ],
         klass="entry_point",
     )
-    step = next_step(row, "go")
-    assert step is not None and step.why.startswith("70% of it is regular expression matching")
+    step = next_step(row, "java")
+    assert (
+        step.why == "70% of it is regular expression matching (70% java.util.regex.Matcher.matches)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("language", "callee", "kind"),
+    [
+        ("go", "regexp.(*Regexp).ReplaceAllStringFunc", "library"),
+        ("go", "regexp.(*Regexp).replaceAll", "library"),
+        ("go", "regexp.(*Regexp).doMatch", "library"),
+        ("go", "regexp.(*Regexp).allMatches", "library"),
+        ("go", "regexp.(*Regexp).Split", "library"),
+        ("java", "java.util.regex.Matcher.replaceAll(String)", "library"),
+        ("java", "java.util.regex.Pattern.split(CharSequence)", "library"),
+        ("kotlin", "kotlin.text.Regex.replaceFirst(CharSequence, String)", "library"),
+        ("python", "Pattern.sub", "native"),
+        ("python", "<method 'findall' of 're.Pattern' objects>", "native"),
+        ("python", "Pattern.split", "native"),
+    ],
+)
+def test_replace_search_and_split_keep_the_matching_step(
+    language: str, callee: str, kind: str
+) -> None:
+    # Their frames do not say whether the pattern needs a fixed character (a
+    # character class of control characters has none), so no op-specific lever.
+    step = next_step(_regex_row("src/util.x::clean_value", callee, kind=kind), language)
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("90% of it is regular expression matching (")
     assert step.next.startswith("settle the common inputs without the regex")
 
 
-def test_kotlin_matches_at_reads_as_regex() -> None:
-    callee = "kotlin.text.Regex.matchesAt(CharSequence, int)"
+def test_a_matcher_build_short_of_half_keeps_the_matching_step() -> None:
+    row = _row(
+        "src/StringUtil.java::StringUtil::strip",
+        [
+            _c("java.util.regex.Matcher.replaceAll(String)", "library", 0.91),
+            _c(_MATCHER, "library", 0.09),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "java")
+    assert step.why.startswith("100% of it is regular expression matching (")
+    assert step.next.startswith("settle the common inputs without the regex")
+
+
+@pytest.mark.parametrize("method", ["matchesAt", "matchAt"])
+def test_kotlin_anchored_matches_read_as_matching(method: str) -> None:
+    callee = f"kotlin.text.Regex.{method}(CharSequence, int)"
     step = next_step(_regex_row("src/a.kt::check", callee), "kotlin")
     assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("90% of it is regular expression matching")
 
 
 @pytest.mark.parametrize(
