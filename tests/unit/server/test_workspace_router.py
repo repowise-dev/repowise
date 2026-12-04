@@ -278,7 +278,8 @@ def _create_workspace_repo_db(
             INSERT INTO wiki_symbols (id) VALUES ('sym-foo'), ('sym-bar'), ('sym-baz');
             INSERT INTO wiki_pages (id, confidence, freshness_status) VALUES
                 ('page-a', 0.8, 'fresh'),
-                ('page-b', 0.6, 'stale');
+                ('page-b', 0.6, 'stale'),
+                ('page-gone', 0.0, 'tombstone');
             INSERT INTO git_metadata (id, churn_percentile, is_hotspot) VALUES
                 ('src/a.py', 0.95, 1),
                 ('src/b.py', 0.10, 0);
@@ -334,7 +335,9 @@ class TestGetWorkspace:
 
     @pytest.mark.asyncio
     async def test_repo_entry_counts_fresh_pages(self, tmp_path: Path) -> None:
-        """Freshness comes from page status; doc_coverage_pct is mean confidence."""
+        """Freshness comes from page status; doc_coverage_pct is mean confidence.
+
+        Both over the pages the wiki holds: the tombstone is not a page."""
         _create_workspace_repo_db(tmp_path, "backend")
         app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
         transport = ASGITransport(app=app)

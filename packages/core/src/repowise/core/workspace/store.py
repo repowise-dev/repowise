@@ -573,14 +573,15 @@ def read_repo_health(path: Path) -> dict[str, dict[str, Any]] | None:
 def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str, Any]]:
     """``alias -> stored member stats`` for the repos of *wanted* (``alias ->
     repo path``) whose stored figures are still current: same path, same
-    ``state.json`` stamp and same ``wiki.db`` stamp. A repo missing here is
+    ``state.json`` stamp, same ``wiki.db`` stamp and the same version of
+    the figures (:func:`.repo_stats.stats_stamp`). A repo missing here is
     read from its own ``wiki.db`` by the caller, so a write the store has not
     seen (``repowise health`` persisting scores, say) is never served stale.
     Empty when the store is absent, unreadable or of another schema version;
     read only, so a reader never rebuilds it.
     """
     from .registry import repo_db_path
-    from .repo_stats import db_stamp
+    from .repo_stats import stats_stamp
 
     if not Path(path).is_file():
         return {}
@@ -597,10 +598,10 @@ def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str
     except sqlite3.Error:
         return {}
     out: dict[str, dict[str, Any]] = {}
-    for alias, key, stamp, stats, stats_stamp in rows:
+    for alias, key, stamp, stats, stored_stamp in rows:
         repo = wanted.get(alias)
         if repo is None or key != str(repo) or stamp != repo_stamp(repo):
             continue
-        if stats_stamp == db_stamp(repo_db_path(repo)):
+        if stored_stamp == stats_stamp(repo_db_path(repo)):
             out[alias] = json.loads(stats)
     return out
