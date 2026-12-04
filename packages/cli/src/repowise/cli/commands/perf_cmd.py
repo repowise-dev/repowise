@@ -140,8 +140,7 @@ def perf_measure_command(
     head and an A/A control that repeats base or head in turn, rotating the
     order each round. The speed is the median of the per-round head/base
     ratios with a 95% bootstrap interval; the A/A band is how far the control
-    ratios'
-    Q1 or Q3 sits from 1, at least 2%. --save stores runs in
+    ratios' median sits from 1, at least 2%. --save stores runs in
     .repowise/perf/NAME.json with the commit, the machine and whether the
     tree was dirty; --against runs the same command again and compares the
     medians, unpaired, against twice the split-half noise, at least 5%. It
@@ -305,9 +304,10 @@ def _interleaved(job: _Job, base_root: Path) -> None:
         )
     job.announce(paired=True)
     runs = collect_rounds(job.runner, base_root, job.here, rounds=job.runs, warmup=job.warmup)
+    control_wall, control_cpu = timings(runs["control"])
     result = compare_paired(
         _side(runs["base"], base_root),
-        Side(*timings(runs["control"])),  # repeats base and head in turn: no one commit
+        Side(control_wall, cpu_samples=control_cpu),  # base and head in turn: no one commit
         _side(runs["head"], job.here),
         spawn_s=job.spawn(),
     )
@@ -491,7 +491,10 @@ def _speed_line(result: Comparison) -> str:
 def _band_line(result: Comparison) -> str:
     if result.control_spread is not None:
         q1, q3 = result.control_spread
-        source = f"A/A band {result.threshold:.1%} (control ratios Q1 {q1:.3f} to Q3 {q3:.3f})"
+        source = (
+            f"A/A band {result.threshold:.1%} (control ratios median "
+            f"{result.control_median:.3f}, Q1 {q1:.3f} to Q3 {q3:.3f})"
+        )
     else:
         source = (
             f"threshold {result.threshold:.1%} (twice the split-half noise, at least 5% unpaired)"

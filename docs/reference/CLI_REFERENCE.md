@@ -1616,9 +1616,11 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   rotates every round, so each takes the first, second and third slot equally. The control repeats
   the base in even rounds and the head in odd ones, so both checkouts run equally often and a cache
   one checkout warms run by run favours neither. The speed is the median of the per-round head/base
-  ratios, shown with their Q1 and Q3; the interval resamples whole rounds. The band is the A/A band:
-  how far the ratios of each control to the run it repeats sit from 1 at Q1 or Q3, at least 2%. Machine drift during the session lands on all three runs of a round, so the
-  per-round ratios cancel it.
+  ratios, shown with their Q1 and Q3; the interval resamples whole rounds and carries the run-to-run
+  noise. The band is the A/A band: how far the median ratio of each control to the run it repeats
+  sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
+  interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
+  session lands on all three runs of a round, so the per-round ratios cancel it.
 - `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
   of the two medians, each side resampled on its own, and the band is twice the larger split-half
   noise (each side's later half of runs against its earlier half), at least 5%. A baseline whose OS,
@@ -1640,7 +1642,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
-  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`q1`, `q3`), `threshold`, `threshold_rule`
+  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `threshold`, `threshold_rule`
   (`aa_band` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
   `baseline_machine` and `baseline_measured_at`; an error is `{"error", "message"}`.

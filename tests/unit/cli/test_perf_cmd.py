@@ -141,7 +141,10 @@ def test_base_dir_runs_rotated_rounds_with_an_aa_control(
     assert doc["mode"] == "interleaved" and doc["paired"] is True
     assert doc["threshold"] == pytest.approx(0.02) and doc["threshold_rule"] == "aa_band"
     assert doc["verdict"] == "faster"
-    assert doc["control"]["runs"] == 4 and doc["control_ratio"] == {"q1": 1.0, "q3": 1.0}
+    assert doc["control"]["runs"] == 4
+    assert doc["control_ratio"] == {"median": 1.0, "q1": 1.0, "q3": 1.0}
+    # The control runs in both checkouts, so it names no commit.
+    assert doc["control"]["commit"] is None
     assert doc["ratio"]["q1"] == pytest.approx(0.96)
     sides = ["base" if cwd == base_dir else "head" for _cmd, cwd in calls]
     # Warmups, then rounds of (base, control, head) rotated one step each round;

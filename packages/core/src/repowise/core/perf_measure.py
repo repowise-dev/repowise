@@ -12,7 +12,9 @@ favours neither. Each round gives two ratios, head/base and the control over
 the run it repeats. The speed is the median of the head/base ratios, with
 their Q1-Q3 and a 95% bootstrap interval that resamples whole rounds. The
 control ratios are what the same code does to itself on this machine right
-now: the A/A band is the larger distance of their Q1 or Q3 from 1, at least 2%. The
+now: the A/A band is how far their median sits from 1, at least 2%. The
+interval already carries the run-to-run noise; the band adds the lean an A/A
+comparison shows, so more rounds narrow what a verdict needs. The
 verdict is ``faster`` only when the whole interval sits below ``1 - band``,
 ``slower`` only when it sits above ``1 + band``, else ``noise``. Machine drift
 during the session lands on every run of a round alike, so the per-round
@@ -219,14 +221,16 @@ def quartiles(values: Sequence[float]) -> tuple[float, float]:
 
 
 def aa_band(control_ratios: Sequence[float]) -> float:
-    """The A/A band: how far the control ratios' Q1 or Q3 sits from 1.
+    """The A/A band: how far the control ratios' median sits from 1.
 
-    The control runs base or head again, so its ratios are pure noise, and their
-    middle half spans what this machine does to the same code right now.
+    The control runs base or head again, so a median away from 1 is a lean
+    this machine gives the same code right now (slot order, a warming cache).
+    The paired interval already carries the run-to-run spread, so the band
+    takes only the lean: measured against the per-round spread instead, it
+    would count the noise twice and no number of rounds could clear it.
     At least :data:`INTERLEAVED_FLOOR`.
     """
-    q1, q3 = quartiles(control_ratios)
-    return max(INTERLEAVED_FLOOR, abs(q1 - 1.0), abs(q3 - 1.0))
+    return max(INTERLEAVED_FLOOR, abs(statistics.median(control_ratios) - 1.0))
 
 
 def verdict(interval: RatioInterval, limit: float) -> Verdict:
@@ -285,6 +289,8 @@ class Comparison:
     spread: tuple[float, float] | None = None
     #: Q1 and Q3 of the per-round control ratios, each over the run it repeats (paired only).
     control_spread: tuple[float, float] | None = None
+    #: The median of those control ratios (paired only): the A/A band's source.
+    control_median: float | None = None
     #: The median start-up cost of an empty shell in this session, in seconds.
     spawn_s: float | None = None
 
@@ -333,7 +339,11 @@ class Comparison:
                 "method": self.interval.method,
             },
             "control_ratio": (
-                {"q1": self.control_spread[0], "q3": self.control_spread[1]}
+                {
+                    "median": self.control_median,
+                    "q1": self.control_spread[0],
+                    "q3": self.control_spread[1],
+                }
                 if self.control_spread
                 else None
             ),
@@ -386,6 +396,7 @@ def compare_paired(
         control=control,
         spread=quartiles(ratios),
         control_spread=quartiles(control_ratios),
+        control_median=statistics.median(control_ratios),
         spawn_s=spawn_s,
     )
 

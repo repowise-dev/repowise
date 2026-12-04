@@ -158,11 +158,27 @@ def test_paired_rounds_cancel_drift_that_swamps_unpaired_medians() -> None:
     assert compare(Side(base), Side(head)).verdict == "noise"
 
 
-def test_the_aa_band_is_the_control_quartile_farthest_from_one() -> None:
+def test_the_aa_band_is_how_far_the_control_median_leans_from_one() -> None:
     assert aa_band([1.0] * 8) == INTERLEAVED_FLOOR
-    ratios = [0.90, 0.95, 0.97, 1.0, 1.0, 1.01, 1.03, 1.12]
-    # Nearest-rank Q1 is the 2nd value (0.95), Q3 the 6th (1.01).
-    assert aa_band(ratios) == pytest.approx(0.05)
+    # Wide but centred: the spread is the interval's business, not the band's.
+    assert aa_band([0.80, 0.90, 0.97, 1.0, 1.0, 1.03, 1.10, 1.20]) == INTERLEAVED_FLOOR
+    assert aa_band([1.02, 1.04, 1.05, 1.07, 1.09, 1.30]) == pytest.approx(0.06)
+
+
+def test_a_noisy_but_centred_control_lets_a_clear_change_through() -> None:
+    # Every run swings up to 15% either way; the head is 1.12x the base in every
+    # round. Measured against the control ratios' spread, the change was noise.
+    swing = [1.0, 0.85, 1.15, 0.9, 1.1, 1.0, 0.85, 1.15, 0.9, 1.1]
+    base = [s * b for s, b in zip(swing, _STEADY, strict=True)]
+    head = [b * 1.12 for b in base]
+    control = [
+        (b if r % 2 == 0 else h) * swing[(r + 3) % 10]
+        for r, (b, h) in enumerate(zip(base, head, strict=True))
+    ]
+    result = _paired(base, control, head)
+    assert result.control_spread is not None and result.control_spread[0] <= 0.9
+    assert result.threshold == INTERLEAVED_FLOOR
+    assert result.verdict == "slower"
 
 
 def test_a_change_inside_the_aa_band_is_noise() -> None:
@@ -247,7 +263,11 @@ def test_paired_json_carries_every_field() -> None:
         "threshold", "threshold_rule", "too_cheap", "spawn_s", "cpu",
     }  # fmt: skip
     assert set(doc["ratio"]) == {"estimate", "low", "high", "q1", "q3", "confidence", "method"}
-    assert doc["threshold_rule"] == "aa_band" and doc["control_ratio"] == {"q1": 1.0, "q3": 1.0}
+    assert doc["threshold_rule"] == "aa_band" and doc["control_ratio"] == {
+        "median": 1.0,
+        "q1": 1.0,
+        "q3": 1.0,
+    }
     assert doc["ratio"]["method"].startswith("bootstrap_paired_median_ratio")
 
 
