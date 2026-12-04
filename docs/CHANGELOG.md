@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A function's `measured` line on `get_context`, the Performance drawer and the functions route reads each workload's newest run: after a fix, a function that run no longer measures reads `dropped: the newest run ... does not measure it; an earlier one did (13% self), 9d old` instead of keeping the older run's rank. A run with uncommitted changes decides only for the functions it holds.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

@@ -432,6 +432,13 @@ def test_a_function_the_newest_run_does_not_hold_is_superseded_history() -> None
     assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
 
 
+def test_a_dropped_function_whose_older_row_is_stale_stays_stale() -> None:
+    runs = [_run("old", day=1, workload="status", commit=OLD), _run("new", day=8, workload="status")]
+    costs = {"old": [_cost("f", 200, digest="before")], "new": [_cost("g", 150)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "stale", None)
+
+
 def test_a_dirty_newest_run_decides_only_for_what_it_holds() -> None:
     # Frames in uncommitted edits are not joined, so a dirty run's silence is no evidence.
     costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150), _cost("h", 90)]}

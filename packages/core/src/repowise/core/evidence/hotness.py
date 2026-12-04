@@ -59,7 +59,7 @@ Two read models come out of one derivation (:class:`Hotness`):
   run's rank never outlives a newer run of the same workload
   (:func:`_newest_per_workload`). A function that newest run does not hold
   keeps one row, ``superseded``: the older run's numbers as history, with no
-  place, tier or step. A dirty run (uncommitted changes, whose changed code
+  place, tier or step (``stale`` when that row is stale). A dirty run (uncommitted changes, whose changed code
   is not joined) decides only for the functions it holds;
 - ``workload_hotness``: the ranked functions of each workload's newest run
   that ranks any (by workload name and environment, as ``evidence status``
@@ -256,7 +256,9 @@ def derive_hotness(
         kept, dropped = _newest_per_workload(rows, ranking)
         basis = min(kept or dropped, key=_basis_order)
         stored = _stored(basis, run_count=len({r.run.id for r in rows}))
-        if not kept:
+        if not kept and basis.freshness != "stale":
+            # A stale row already ranks nothing and says why; only a fresh one
+            # could outlive the newer run with its old rank.
             stored.update(_SUPERSEDED)
         stored["drivers_json"] = _current_drivers(stored["drivers_json"], current)
         symbols.append(stored)
