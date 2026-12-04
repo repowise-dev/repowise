@@ -407,11 +407,11 @@ _GO_CGO = "runtime.cgocall"
 # literals are read as such; a ``.Group(`` call alone does not count (gin and
 # echo route groups share it), nor does SQL text in a log or error string.
 _GO_TOKEN = re.compile(
-    r'"(?:[^"\\n]|\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\n]|\.)*\'', re.DOTALL
+    r'"(?:[^"\\\n]|\\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\\n]|\\.)*\'', re.DOTALL
 )
 _GO_SQL_ARG = re.compile(
     r"\.\s*(?:Where|Or|Not|Having|Joins|Raw|Query|QueryRow|QueryContext|QueryRowContext)"
-    r'\(\s*(?:\w+\s*,\s*)?("(?:[^"\\n]|\.)*"|`[^`]*`)'
+    r'\(\s*(?:\w+\s*,\s*)?("(?:[^"\\\n]|\\.)*"|`[^`]*`)'
 )
 _SQL_GROUPED = re.compile(r"(?i:\bgroup\s+by\s+\w)|\w\s+IN\s*(?:\?|\()")
 # One query each: gorm's finishers and ``Raw``, database/sql's ``Query*`` (a

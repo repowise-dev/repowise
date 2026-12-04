@@ -1162,6 +1162,9 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
     ("source", "grouped"),
     [
         ('db.Where("id IN ?", ids).Find(&rows)', True),
+        # Any letter, a newline escape and an escaped quote inside the literal.
+        ('db.Where("name IN ?", ids).Find(&rows)', True),
+        (r'db.Where("note = \"n\\n\" AND created_on IN ?", ids).Find(&rows)', True),
         ("db.Raw(`SELECT a, count(*) FROM t GROUP BY a`).Scan(&rows)", True),
         ('c := \'"\'; db.Where("id IN ?", ids).Find(&rows)', True),
         # A .Group( call alone is no SQL: gin and echo route groups share the name.
