@@ -1132,6 +1132,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
+    A run stores its workload's name, not its command, so the entry-point form
+    runs the name only when it reads as a command (an interpreter, a package
+    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
+    `-- <command that runs wiki compile>` for the agent to fill in.
     A unit-test run has neither.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).

@@ -277,7 +277,7 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
     assert load["next_step"]["rule"] == "db_read"
     assert "N+1" not in load["next_step"]["next"]
-    assert load["next_step"]["verify"].startswith("repowise perf measure --save before -- w-r1")
+    assert load["next_step"]["verify"].startswith("repowise perf measure --save before -- <command that runs w-r1>")
 
     async with session_factory() as session:
         session.add(finding("src/jobs.py", ["src/jobs.py::sync_all", "src/api.py::list_users"]))

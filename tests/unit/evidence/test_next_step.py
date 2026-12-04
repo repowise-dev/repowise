@@ -17,6 +17,7 @@ from repowise.core.evidence.next_step import (
     next_step,
     static_finding,
     verify_command,
+    workload_command,
 )
 
 
@@ -575,6 +576,64 @@ def test_verify_command_per_workload_class() -> None:
     )
     assert verify_command("pytest", "unit_test") is None
     assert verify_command(None, "entry_point") is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "repowise status",
+        "python -m mypkg build",
+        "python3.12 tools/run.py",
+        "uv run mypkg",
+        "node bin/cli.js",
+        "go run ./cmd/server",
+        "cargo run --release",
+        "./build.sh fast",
+        ".venv/Scripts/python.exe app.py",
+        "bin/run.sh",
+        r"C:\tools\App.EXE serve",
+        "../venv/bin/python app.py",
+        "python manage.py runserver",
+        "python.EXE -X importtime app.py",
+        "pkg insert rows data.csv --csv",
+    ],
+)
+def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
+    assert workload_command(name) == name
+    assert verify_command(name, "entry_point") == (
+        f"repowise perf measure --save before -- {name} before the change, "
+        "then --against before after it"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "wiki compile",
+        "cli build",
+        "w-r1",
+        "wiki - compile",
+        "packages/cli: repowise status --json",
+        "black src",
+        "wiki/compile",
+        "api/v1 login",
+        "checkout -5% discount",
+        "serve app:app",
+        "jvm run",
+        "CPU/IO baseline",
+        "wiki compile -- nightly",
+        "Python startup baseline",
+        "python startup baseline",
+        "node server warm",
+    ],
+)
+def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -> None:
+    assert verify_command(name, "entry_point") == (
+        f"repowise perf measure --save before -- <command that runs {name}> before the change, "
+        "then --against before after it"
+    )
+    # A load test's name is a name there: it stays as written.
+    assert f'--workload "{name}" --class load_test' in verify_command(name, "load_test")
 
 
 def test_as_dict_drops_empty_fields() -> None:
