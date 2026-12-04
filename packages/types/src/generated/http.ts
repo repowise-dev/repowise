@@ -3279,6 +3279,12 @@ export interface MeasuredCallee {
   called?: boolean | null;
 }
 
+/** A function a run measured whose body changed since the run. */
+export interface MeasuredChanged {
+  symbol_id: string;
+  share: number;
+}
+
 export interface MeasuredChangedIn {
   sha: string;
   pr: number | null;
@@ -3438,6 +3444,8 @@ export interface MeasuredRun {
   ordering_only: boolean;
   newer_run?: NewerRun | null;
   window?: ProductionWindow | null;
+  note?: string | null;
+  changed_since?: MeasuredChanged[] | null;
 }
 
 /** Whether to act on a measured row, and why not when not (``evidence.verdict``). */

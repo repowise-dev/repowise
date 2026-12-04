@@ -20,7 +20,7 @@ from tests.unit.persistence.test_measured_costs import _hot, _run
 
 APP = "src/app.py"
 SEED = "def serve():\n    a = 1\n    return a\n\n\ndef helper():\n    b = 2\n    return b\n"
-RERUN = "repowise perf measure --save before -- w-r1 before the change"
+RERUN = "repowise perf measure --save before -- <command that runs w-r1> before the change"
 
 
 @pytest.fixture(autouse=True)

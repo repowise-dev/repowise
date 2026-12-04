@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
 - A production statement row names its N+1. When the function's costliest statement is sent once per item from a line inside a database loop finding, one item per call, 100 or more calls in the window, the row's next step says so and names the batch for its verb. Rows that do not meet every condition are unchanged. Runs stored before this get no step; the next window you add does.
+- A measured run with under 10% of its time in repo code itself says so and names where to look instead (waits or libraries: queries, caching, batching, round-trips), and a run names the functions it measured whose code changed since, instead of dropping them from its ranked rows without a word. On `repowise health`, `get_health` and the Performance tab.
 
 ### Changed
 
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A measured row's `verify` names the program only when the workload's name reads as a command (it opens with an interpreter, a package runner, a build tool, `repowise` or a path, or passes a flag). A descriptive name from `evidence add --workload "wiki compile"` reads `repowise perf measure --save before -- <command that runs wiki compile> ...`, where it used to print `-- wiki compile` as if that ran something.
 - A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
 - A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
 - `repowise update` stops before rebuilding the index when its embedder cannot refresh the existing search index (no key, or the mock embedder, over vectors a real embedder built), with the same message and what fixes it. It used to find out in the decision pass, after the index rebuild and analysis. A run that can still ask for a key keeps the later check.

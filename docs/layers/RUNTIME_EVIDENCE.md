@@ -1126,6 +1126,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   measurement, the function's own owner and last change, its tests and one
   `verify` command. Each row names where every field it holds came from in
   `sources`.
+  - **Run note**: an entry-point, load-test or production run with under 10%
+    of its time in repo code itself (`note`) says faster code of its own moves
+    it little and names where the time is instead, when waits or libraries hold
+    at least 25% of it: waits (fewer round-trips and queries, batched or
+    cached) or libraries (call them less); otherwise the time no bucket names
+    (start-up, imports, frames outside indexed code). On fourteen
+    real profiles, runs bound by a database, a framework or imports sat at
+    0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
+  - **Changed since**: a function a run measured at a cost its ranked rows
+    reach, whose body changed after the run, leaves the ranked rows (its
+    evidence is stale). The run names up to 3 of them in `changed_since`
+    (`symbol_id`, `share`), so they are not dropped without a word, and
+    `repowise health` prints `changed since this run, so not ranked: ...: run
+    the workload again to measure them`. A function another run measured fresh
+    is ranked there instead and not named here. A production run whose waits
+    note fires points at the production statements and routes when they are stored.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).
@@ -1135,6 +1151,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
+    A run stores its workload's name, not its command, so the entry-point form
+    runs the name only when it reads as a command (an interpreter, a package
+    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
+    `-- <command that runs wiki compile>` for the agent to fill in.
     A unit-test run has neither.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).
