@@ -65,20 +65,30 @@ def _entries(conv) -> dict[tuple[str, str], dict]:
     return {(e["path"], e["function"]): e for e in conv.document["symbols"]}
 
 
-def test_an_import_and_the_repo_modules_it_imports_are_one_row_of_self_time() -> None:
+def test_each_module_is_a_row_of_its_own_import_cost() -> None:
     conv = _convert()
     entries = _entries(conv)
     app = entries[("pkg/app.py", "<module>")]
-    # db.py is imported by app.py with only import machinery between: one import.
-    assert ("pkg/db.py", "<module>") not in entries
+    db = entries[("pkg/db.py", "<module>")]
     assert "line" not in app
-    assert app["self"] == 10 and app["total"] == 20
-    # Libraries by top-level package (the standard library too), never by frame.
+    # app.py's self time is only its own import: the machinery finding db.py
+    # and the json it loads. The whole import, db.py included, is inclusive.
+    assert app["self"] == 2 and app["total"] == 20
+    # The repo module it imports is named by path; db.py ranks by its own cost.
     assert app["inside"] == [
         {"name": "pkg.app.App.run", "kind": "repo", "share": 0.5},
-        {"name": "sqlalchemy", "kind": "library", "share": 0.3},
-        {"name": "(own code)", "kind": "own", "share": 0.1},
+        {"name": "pkg/db.py", "kind": "import", "share": 0.4},
+        {"name": "_find_and_load", "kind": "import", "share": 0.05},
     ]
+    assert db["self"] == 8 and db["total"] == 8
+    # Libraries by top-level package (the standard library too), never by frame.
+    # db.py was imported (not the entry script), so a library it loads that the
+    # run never ran says so.
+    assert db["inside"] == [
+        {"name": "sqlalchemy", "kind": "library", "share": 0.75, "called": False},
+        {"name": "(own code)", "kind": "own", "share": 0.25},
+    ]
+    assert db["drivers"] == [{"function": "<module>", "path": "pkg/app.py", "share": 1.0}]
     # A module a function imports starts its own row, driven by that function.
     other = entries[("pkg/other.py", "<module>")]
     assert other["self"] == 3
@@ -101,14 +111,15 @@ def test_an_import_and_the_repo_modules_it_imports_are_one_row_of_self_time() ->
 def test_import_rows_rank_with_functions_by_self_time() -> None:
     order = [(e["path"], e["function"]) for e in _convert().document["symbols"]]
     assert order == [
-        ("pkg/app.py", "<module>"),
+        ("pkg/db.py", "<module>"),
         ("pkg/app.py", "pkg.app.App.run"),
         ("pkg/other.py", "<module>"),
+        ("pkg/app.py", "<module>"),
     ]
 
 
 def test_the_rest_of_an_import_is_the_machinery_and_own_code() -> None:
-    conv = _convert(samples=[([0, 1, 2, 3], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
+    conv = _convert(samples=[([0, 1], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
     inside = _entries(conv)[("pkg/app.py", "<module>")]["inside"]
     assert inside == [
         {"name": "_find_and_load", "kind": "import", "share": 0.6},

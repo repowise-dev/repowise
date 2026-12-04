@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A Python import-time row ranks by the module's own import, not the whole import beneath it. `health/engine.py <module>` led `repowise status` at 8.5% to 20% self, while skipping that import saves about 1% of the run; it reads 0.2% to 1.2% self instead, with the whole import as its inclusive share and the repo modules it loads named by path in `inside`. Each module those imports load is a row of its own.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.
