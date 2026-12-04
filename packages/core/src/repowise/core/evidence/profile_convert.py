@@ -637,7 +637,7 @@ class _Tally:
         self._mark_calls(stack.frames, first)
         self._charge(stack.frames, rows, weight, samples)
         if first and weight > 0:
-            self._split(stack.frames, rows, first, last, weight)
+            self._split(stack.frames, first, last, weight)
 
     def _mark_calls(self, frames: tuple[int, ...], first: dict[str, int]) -> None:
         """The Python packages *frames* run as a call, and the module rows they reach
@@ -687,12 +687,7 @@ class _Tally:
         return self._package[above] is not None or not self._import[above]
 
     def _split(
-        self,
-        frames: tuple[int, ...],
-        rows: list[str | None],
-        first: dict[str, int],
-        last: dict[str, int],
-        weight: float,
+        self, frames: tuple[int, ...], first: dict[str, int], last: dict[str, int], weight: float
     ) -> None:
         """*weight* to each symbol's callee below its innermost position and its caller
         above its outermost (``inside`` and ``drivers``, see the module docstring)."""
@@ -725,7 +720,7 @@ class _Tally:
         for sid, k in first.items():
             prev = above[k]
             if prev >= 0:
-                key = self._driver_key(frames, rows, prev)
+                key = self._driver_key(frames, prev)
             elif k > 0:
                 key = self._frame_key(frames[k - 1])
             else:
@@ -813,20 +808,29 @@ class _Tally:
             self._named[key] = {"name": _written_name(frame.function or frame.path or "(unknown)")}
         return key
 
-    def _driver_key(self, frames: tuple[int, ...], rows: list[str | None], at: int) -> tuple[Any, ...]:
+    def _driver_key(self, frames: tuple[int, ...], at: int) -> tuple[Any, ...]:
         """The caller key of the maintained repo frame at position *at*.
 
         A ``nested_def`` frame (:attr:`FrameResolution.nested`) passes through to
-        the function it is written in when that function's row is above it on
-        this stack: the nested def runs while the function that wrote it is still
-        running (``run_async(_do())``). A decorator's wrapper, run long after the
-        decorator returned, has no such frame above it and keeps its own name.
+        the function it is written in when that function's own frame (not a frame
+        folded into it) is above it on this stack: the nested def runs while the
+        function that wrote it is still running (``run_async(_do())``). A
+        decorator's wrapper, run after the decorator returned, has no such frame
+        above it and keeps its own name; so does a closure the function returned.
         """
         nested = self._nested.get(frames[at])
-        if nested is not None and nested.symbol is not None and nested.symbol.symbol_id in rows[:at]:
+        if nested is not None and nested.symbol is not None and self._running(frames[:at], nested.symbol):
             return self._symbol_key(nested.path, nested.symbol)
         key, _ = self._repo_key(frames[at], callee=False)
         return key
+
+    def _running(self, frames: tuple[int, ...], symbol: IndexedSymbol) -> bool:
+        """Whether one of *frames* is *symbol*'s own frame, not one folded into it."""
+        hits = (self._resolved.get(i) for i in frames)
+        return any(
+            h is not None and not h.folded and h.symbol is not None and h.symbol.symbol_id == symbol.symbol_id
+            for h in hits
+        )
 
     def _symbol_key(self, path: str, symbol: IndexedSymbol) -> tuple[Any, ...]:
         key = ("symbol", symbol.symbol_id)

@@ -891,8 +891,9 @@ is counted there as `unplaced`.
   callers (`drivers`): the nearest repo frame above its outermost occurrence,
   through any library in between, else the frame directly above. A
   `nested_def` frame drives as the function it is written in when that
-  function is above it on the stack (a decorator's wrapper, run after the
-  decorator returned, keeps its own name). The `functions` route returns both;
+  function's own frame is above it on the stack (a decorator's wrapper, or a
+  closure the function returned, runs after it returned and keeps its own
+  name). The `functions` route returns both;
   a run stored before they were recorded has none: add the profile again. A
   run stored before `nested_def` keeps the nested frame's name as the driver
   until the profile is added again.

@@ -552,3 +552,27 @@ def test_without_the_source_a_nested_def_stays_unjoined() -> None:
     assert conv.document["skipped"]["second_signal_mismatch"] == 3
     fetch = _entries(conv)["pkg.jobs.fetch"]
     assert {d["function"] for d in fetch["drivers"]} == {"_do", "wrapper"}
+
+
+def test_a_nested_def_changes_only_the_drivers_below_it() -> None:
+    with_source, without = _nested(), _entries(
+        _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    )
+    assert with_source.keys() == without.keys()
+    for name, row in with_source.items():
+        changed = {k for k in row.keys() | without[name].keys() if row.get(k) != without[name].get(k)}
+        assert changed == ({"drivers"} if name == "pkg.jobs.fetch" else set()), name
+
+
+def test_a_frame_folded_into_the_function_is_not_the_function_running() -> None:
+    # A closure load_report returned runs later from main: load_report itself
+    # has returned, so the _do under it keeps its own name.
+    doc = json.loads(_bytes(NESTED))
+    frames = doc["shared"]["frames"]
+    frames.append({"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2})  # 8
+    doc["profiles"][0]["samples"] = [[6, 8, 4, 5]]
+    doc["profiles"][0]["weights"] = [3]
+    got = _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+    assert got["pkg.jobs.fetch"]["drivers"] == [{"function": "_do", "share": 1.0}]
