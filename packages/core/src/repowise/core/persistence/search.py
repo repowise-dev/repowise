@@ -119,15 +119,15 @@ _ID_CHUNK = 500
 
 
 async def _fts_repo_predicate(conn: Any, param: str = "rid") -> str:
-    """SQLite predicate matching ``:{param}`` or unowned legacy empty-repo rows."""
+    """SQLite predicate matching ``:{param}`` or unowned legacy empty/NULL-repo rows."""
     if await FullTextSearch._page_table_exists(conn):
         return (
             f"(repository_id = :{param} OR ("
-            f"repository_id = '' AND NOT EXISTS ("
+            f"COALESCE(repository_id, '') = '' AND NOT EXISTS ("
             f"SELECT 1 FROM wiki_pages p WHERE p.id = page_fts.page_id AND p.repository_id != :{param}"
             ")))"
         )
-    return f"(repository_id = :{param} OR repository_id = '')"
+    return f"(repository_id = :{param} OR COALESCE(repository_id, '') = '')"
 
 
 async def _delete_page_ids(
@@ -195,7 +195,7 @@ _ORPHAN_PREDICATE = (
     "NOT EXISTS ("
     "SELECT 1 FROM wiki_pages p "
     "WHERE p.id = page_fts.page_id "
-    "AND (page_fts.repository_id = '' OR p.repository_id = page_fts.repository_id)"
+    "AND (COALESCE(page_fts.repository_id, '') = '' OR p.repository_id = page_fts.repository_id)"
     ")"
 )
 _ORPHAN_COUNT_SQL = f"SELECT count(*) FROM page_fts WHERE {_ORPHAN_PREDICATE}"
@@ -646,10 +646,11 @@ class FullTextSearch:
         exclude, and nothing would report the disagreement. The page itself is
         untouched: it stays in ``wiki_pages`` and stays a valid link target.
         """
-        await self.index_many(
-            [(page_id, title, content, summary, target_path, digest)],
-            repository_id=repository_id,
-        )
+        batch = [(page_id, title, content, summary, target_path, digest)]
+        if repository_id is not None:
+            await self.index_many(batch, repository_id=repository_id)
+        else:
+            await self.index_many(batch)
 
     async def index_pages(
         self, pages: Iterable[Any], *, repository_id: str | None = None
@@ -664,13 +665,14 @@ class FullTextSearch:
         failure loses at most one chunk and memory holds one chunk's copies.
         """
         for chunk in chunked(list(pages)):
-            await self.index_many(
-                [
-                    (p.page_id, p.title, p.content, p.summary, p.target_path, p.digest)
-                    for p in chunk
-                ],
-                repository_id=repository_id,
-            )
+            items = [
+                (p.page_id, p.title, p.content, p.summary, p.target_path, p.digest)
+                for p in chunk
+            ]
+            if repository_id is not None:
+                await self.index_many(items, repository_id=repository_id)
+            else:
+                await self.index_many(items)
 
     async def index_many(
         self,
@@ -904,7 +906,7 @@ class FullTextSearch:
             self._df_cache.move_to_end(cache_key)
             return self._df_cache[cache_key]
 
-        repo_clause = " AND (repository_id = :repo_id OR repository_id = '')"
+        repo_clause = " AND (repository_id = :repo_id OR COALESCE(repository_id, '') = '')"
         scoped = repository_id is not None and await self._has_repository_id_column(conn)
         if term:
             if scoped:
@@ -915,7 +917,10 @@ class FullTextSearch:
                 params = {"q": _match_term(term)}
         else:
             if scoped:
-                sql = "SELECT count(*) FROM page_fts WHERE (repository_id = :repo_id OR repository_id = '')"
+                sql = (
+                    "SELECT count(*) FROM page_fts "
+                    "WHERE (repository_id = :repo_id OR COALESCE(repository_id, '') = '')"
+                )
                 params = {"repo_id": repository_id}
             else:
                 sql = "SELECT count(*) FROM page_fts"
@@ -962,7 +967,7 @@ class FullTextSearch:
         scoped, scope_params = _path_filter("f.target_path", path_prefix)
         if repository_id is not None:
             fts_repo_clause = (
-                " AND (f.repository_id = :repo_id OR f.repository_id = '')"
+                " AND (f.repository_id = :repo_id OR COALESCE(f.repository_id, '') = '')"
                 if await self._has_repository_id_column(conn)
                 else ""
             )
