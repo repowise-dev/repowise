@@ -41,6 +41,7 @@ from repowise.server.schemas import (
     PopulationBreakdown,
     UnclusteredFiles,
 )
+from repowise.server.services.file_edges import load_file_edges
 from repowise.server.services.node_signals import (
     EMPTY_SIGNALS,
     collect_node_signals,
@@ -379,15 +380,12 @@ async def build_architecture_graph(
     kept_communities = {a.community_id for a in arch_nodes}
 
     # Collapse cross-community edges; a doc link or co-change across is not coupling.
-    # Only visible nodes are mapped, so an edge with an excluded end is skipped.
-    edge_result = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.edge_type.notin_(NON_CODE_EDGE_TYPES),
-        )
-    )
+    # Only visible file nodes are mapped, so an edge with an excluded end is
+    # skipped, and only file-to-file edges can count: read just those.
     edge_counts: dict[tuple[int, int], int] = {}
-    for source, target in edge_result.all():
+    for _id, source, target, _names, edge_type, _conf in await load_file_edges(session, repo_id):
+        if edge_type in NON_CODE_EDGE_TYPES:
+            continue
         src_c = node_to_community.get(source)
         tgt_c = node_to_community.get(target)
         if src_c is None or tgt_c is None or src_c == tgt_c:

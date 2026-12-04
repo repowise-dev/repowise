@@ -11,7 +11,7 @@ from sqlalchemy.orm import load_only
 
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
 from repowise.core.exclusion import build_exclude_spec, node_is_excluded
-from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES
+from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
@@ -21,6 +21,7 @@ from repowise.server.mcp_server._graph_utils import _node_id_is_excluded
 from repowise.server.mcp_server._helpers import filter_edge_rows
 from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import GraphExportResponse, NodeSearchResult
+from repowise.server.services.file_edges import load_file_edges
 from repowise.server.services.graph_views import _EDGE_COLUMNS, edge_response
 from repowise.server.services.node_signals import (
     EMPTY_SIGNALS,
@@ -92,6 +93,23 @@ def _flow_member_ids(
             current = best_id
         members |= visited
     return {file_of_symbol(node_id) for node_id in members}
+
+
+async def _execution_edges(session: AsyncSession, repo_id: str, exclude_spec: Any) -> list[Any]:
+    """The execution edges a flow walk can take, minus excluded files.
+
+    Only these types pass :func:`is_walkable_execution_edge`, so the walk reads
+    them alone. Unordered like the whole-table read it replaces: the walk keeps
+    the first of equally confident successors, so the read order is the one
+    that read saw.
+    """
+    rows = await session.execute(
+        select(*_EDGE_COLUMNS, GraphEdge.resolution_origin).where(
+            GraphEdge.repository_id == repo_id,
+            GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
+        )
+    )
+    return filter_edge_rows(rows.all(), exclude_spec)
 
 
 @router.get("/{repo_id}/nodes/search", response_model=list[NodeSearchResult])
@@ -187,17 +205,18 @@ async def export_graph(
     total_node_count = len(all_nodes)
     truncated = total_node_count > limit
 
-    # The canvas has no doc-link edge kind yet. Read as column rows, not ORM
-    # entities: this is every edge in the repo (~400k on a 7k-file one) and
-    # hydrating each into a GraphEdge was most of the request. The columns are
-    # what `edge_response` and `_flow_member_ids` read.
-    edge_result = await session.execute(
-        select(*_EDGE_COLUMNS, GraphEdge.resolution_origin).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.edge_type.notin_(DOCUMENTATION_EDGE_TYPES),
-        )
+    # The canvas draws file nodes and has no doc-link edge kind yet, so its
+    # links come from the file layer, read once per index state and shared
+    # with the other graph views (not the whole edge table, ~400k rows on a
+    # 7k-file repo, three quarters of them symbol edges no link can use).
+    file_edges = filter_edge_rows(
+        [
+            e
+            for e in await load_file_edges(session, repo_id)
+            if e.edge_type not in DOCUMENTATION_EDGE_TYPES
+        ],
+        exclude_spec,
     )
-    edges = filter_edge_rows(edge_result.all(), exclude_spec)
 
     # Repo-wide signals: needed for the *_total counts and, when truncating,
     # for reserved-slot selection (flagged nodes are known before the cut).
@@ -219,7 +238,10 @@ async def export_graph(
             limit=_FLOW_ENTRY_POINTS,
             exclude_spec=exclude_spec,
         )
-        flow_ids = _flow_member_ids(edges, [n.node_id for n in entry_nodes])
+        flow_ids = _flow_member_ids(
+            await _execution_edges(session, repo_id, exclude_spec),
+            [n.node_id for n in entry_nodes],
+        )
 
         kept_ids: set[str] = set()
         flagged_classes = (
@@ -248,7 +270,7 @@ async def export_graph(
 
     link_responses = [
         edge_response(e)
-        for e in edges
+        for e in file_edges
         if e.source_node_id in kept_ids and e.target_node_id in kept_ids
     ]
 
