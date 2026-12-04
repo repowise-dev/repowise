@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
 - A function's `measured` line on `get_context`, the Performance drawer and the functions route reads each workload's newest run: after a fix, a function that run no longer measures reads `dropped: the newest run ... does not measure it; an earlier one did (13% self), 9d old` instead of keeping the older run's rank. A run with uncommitted changes decides only for the functions it holds.
 - A function becomes a lead candidate by the runs rule (`evidence.lead_min_runs`) only on runs that still decide: each workload's newest run that ranks any function (the run before when that one had uncommitted changes or was capped and does not hold the function). Ranked in two older runs of one workload and fifth in its newest, it reads `ranked`, not `lead_candidate`.
+- A measured function from an earlier commit keeps its rank only while its body is unchanged, and that check now sees every edit to what runs: an import inside the function, a statement moved out of an `if` or a loop, and a string's text around an escape. Comments and layout still leave the body unchanged. A row stored before this release can read stale once its file is analysed again, until the function is measured again.
 
 ## [0.63.0] - 2026-12-01
 

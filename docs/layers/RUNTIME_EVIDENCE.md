@@ -919,6 +919,12 @@ older commit, `add` says to run `repowise update` and add the file again. The sa
 file added again with the same flags against the same index restamps the stored
 run instead of adding a second one; after `repowise update` it is joined afresh.
 
+A function measured at an earlier commit keeps its rank while its body is
+unchanged since that commit (`earlier commit, same body`). Comments and layout
+may differ; anything that runs may not, including an import inside the
+function, a statement moved out of a block and a string's text. Otherwise the
+row reads `stale`.
+
 ### `evidence status`
 
 ```bash

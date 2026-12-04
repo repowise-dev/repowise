@@ -19,8 +19,7 @@ from itertools import pairwise
 from types import MappingProxyType
 
 from ...ingestion.models import Symbol
-from ..health.duplication.tokenizer import TokenRow, tokenize_file_rows
-from ..symbol_body import body_digest, body_parts, rows_between
+from ..symbol_body import BodyRow, body_digest, body_parts, file_body_rows, rows_between
 from .analyzer import language_of
 
 #: ``(path, symbol name)``.
@@ -107,10 +106,10 @@ class MoveMap:
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
     """The normalized body of each named symbol in *path*, read from its *raw* bytes."""
     language = language_of(path)
-    rows = tokenize_file_rows(language, raw, path) if language else []
+    rows = file_body_rows(language, raw, path) if language else []
     if not rows:
         return []
-    starts = [row[1] for row in rows]
+    starts = [row[0] for row in rows]
     out: list[SymbolBody] = []
     for symbol in symbols:
         if not is_body_symbol(symbol):
@@ -243,7 +242,7 @@ def _length(span: tuple[int, int]) -> int:
     return span[1] - span[0]
 
 
-def _body(symbol: Symbol, path: str, raw: bytes, rows: Sequence[TokenRow]) -> SymbolBody:
+def _body(symbol: Symbol, path: str, raw: bytes, rows: Sequence[BodyRow]) -> SymbolBody:
     name = symbol.name
     parts = body_parts(rows, raw, name)
     digest = body_digest(parts)
