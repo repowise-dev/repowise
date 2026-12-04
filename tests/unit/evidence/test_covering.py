@@ -8,6 +8,7 @@ from repowise.core.evidence.verdict import (
     COVERED,
     EXPECTED,
     INVESTIGATE,
+    WAITS,
     Verdict,
     covered_by,
 )
@@ -174,7 +175,7 @@ def test_a_walk_through_a_driver_with_no_symbol_covers_nothing() -> None:
     assert held.covers == {}
 
 
-def test_covered_by_replaces_investigate_and_waits_only() -> None:
+def test_covered_by_replaces_investigate_and_keeps_act_and_expected() -> None:
     (held,) = _found(
         [*_health(), _row("other", 0.05, 0.05, [("load_queue", 1.0)])],
         ranked={f"{P}::leaf", f"{P}::other"},
@@ -210,3 +211,24 @@ def test_a_function_driving_itself_is_not_its_own_repo_caller() -> None:
         _row("other", 0.1, 0.0, [("x", 1.0)]),
     ]
     assert _found(rows) == []
+
+
+def test_waits_rows_are_covered_too() -> None:
+    rows = [*_health(), _row("waiting", 0.05, 0.0, [("load_queue", 1.0)])]
+    (held,) = _found(rows, ranked={f"{P}::waiting"})
+    out = covered_by({f"{P}::waiting": Verdict(WAITS, "blocked")}, [held])
+    assert out[f"{P}::waiting"].kind == COVERED
+
+
+def test_a_partial_hop_above_the_first_never_claims_the_caller() -> None:
+    """``mid`` takes 91% of its time from ``load_queue`` and the rest from
+    another caller, which may have driven all of ``leaf2``: aggregate shares
+    cannot say, so ``leaf2`` is not covered."""
+    rows = [
+        *_health(),
+        _row("mid", 0.08, 0.0, [("load_queue", 0.91), ("load_report", 0.09)]),
+        _row("leaf2", 0.011, 0.011, [("mid", 1.0)]),
+        _row("leaf3", 0.02, 0.02, [("mid", 0.95)]),
+    ]
+    (held,) = _found(rows, ranked={f"{P}::leaf2", f"{P}::leaf3"})
+    assert held.covers == {}

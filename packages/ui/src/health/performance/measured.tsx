@@ -107,14 +107,23 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
       waits and time outside indexed code; a fix in repo code moves that share and the library calls
       it makes.
       {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
-      {(run.covering ?? []).map((c) => (
-        <span key={c.symbol_id} className="mt-1.5 block">
-          Start at <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code>: it{" "}
-          {c.reason}.
-        </span>
-      ))}
       <ChangedSince run={run} />
     </p>
+  );
+}
+
+/** The function that holds the run's time through a shared helper: where to start. */
+function CoveringLine({ run }: { run: MeasuredRun }) {
+  if (!run.covering?.length) return null;
+  return (
+    <>
+      {run.covering.map((c) => (
+        <p key={c.symbol_id} className="mt-2 text-[var(--color-text-secondary)]">
+          Start at <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code>: it{" "}
+          {c.reason}.
+        </p>
+      ))}
+    </>
   );
 }
 
@@ -1021,6 +1030,7 @@ function LeadRun({
         </div>
         <StatRibbon stats={stripStats(run, runs)} />
         <WindowClaim claim={run.window?.claim} className="mt-2" />
+        <CoveringLine run={run} />
         {summary && runs ? (
           <div className="mt-4">
             <RunOverview

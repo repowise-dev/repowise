@@ -34,7 +34,8 @@ a wrapper:
   dominant path (the outermost is kept).
 
 A ranked row that no rule gives a step and that the function drives at least
-:data:`COVERS` of, up its top driver hop by hop, reads covered by it
+:data:`COVERS` of, directly or through functions only one caller drives,
+reads covered by it
 (``evidence.verdict.covered_by``). Ceiling: a driver the index does not hold
 (a nested coroutine such as ``_do``, an anonymous callback) has no symbol, so
 that walk stops there and the row keeps its own verdict.
@@ -64,6 +65,8 @@ MIN_BODY_TOKENS = 60
 ENTRY = 0.5
 #: Share of a ranked row's time the covering function must drive, hop by hop.
 COVERS = 0.9
+#: A driver share that reads as the whole of a function's time (stored rounded).
+_WHOLE = 0.999
 #: Hops the walk from a ranked row up to its covering function takes at most.
 _MAX_HOPS = 24
 
@@ -120,10 +123,11 @@ def covering_callers(
 ) -> list[Covering]:
     """The covering functions of one run, largest first (module docstring).
 
-    *eligible* are the functions that may be named (current production code);
-    *ranked* the run's ranked rows, which are never named and are the rows a
-    covering function may cover (function rows only); *bodies* each
-    function's body tokens (a function with none known is never named)."""
+    *eligible* are the functions that may be named (current production code
+    whose body is the one the run measured); *ranked* the run's ranked rows,
+    which are never named and are the rows a covering function may cover
+    (function rows only); *bodies* each function's body tokens (a function
+    with none known is never named)."""
     by_id = {c.symbol_id: c for c in costs}
     kids = _children(by_id.values())
     dominant = {sid: _dominant(row, kids.get(sid, ()), by_id) for sid, row in by_id.items()}
@@ -138,20 +142,24 @@ def covering_callers(
     named = {row.symbol_id for row in found}
     kept = [row for row in found if not _below_another(row.symbol_id, named, dominant)]
     kept.sort(key=lambda r: (-r.inclusive, r.symbol_id))
-    out = []
-    for row in kept:
-        child, share = dominant[row.symbol_id]
-        held = {
-            sid: drive
-            for sid in sorted(ranked)
-            # A module body runs once per process: how often its importer runs
-            # does not move it.
-            if sid in by_id
-            and not is_import_row(sid)
-            and (drive := _drives_up(sid, row.symbol_id, by_id)) >= COVERS
-        }
-        out.append(Covering(row.symbol_id, row.inclusive, row.self_share, child, share, held))
-    return out
+    return [_covering(row, dominant[row.symbol_id], ranked, by_id) for row in kept]
+
+
+def _covering(
+    row: CostRow, dominant: tuple[str, float], ranked: Collection[str], by_id: Mapping[str, CostRow]
+) -> Covering:
+    """*row* as a :class:`Covering`, with the ranked function rows it drives
+    :data:`COVERS` of. A module body runs once per process: how often its
+    importer runs does not move it, so it is never covered."""
+    held = {
+        sid: drive
+        for sid in sorted(ranked)
+        if sid in by_id
+        and not is_import_row(sid)
+        and (drive := _drives_up(sid, row.symbol_id, by_id)) >= COVERS
+    }
+    child, share = dominant
+    return Covering(row.symbol_id, row.inclusive, row.self_share, child, share, held)
 
 
 def _children(rows: Iterable[CostRow]) -> dict[str, list[tuple[str, float]]]:
@@ -243,21 +251,37 @@ def _below_another(
 
 
 def _drives_up(symbol_id: str, caller: str, by_id: Mapping[str, CostRow]) -> float:
-    """The share of *symbol_id*'s time *caller* drives, up each row's top driver
-    hop by hop (the product of the hops); 0 when the walk does not reach it."""
-    share, at, seen = 1.0, symbol_id, {symbol_id}
+    """The share of *symbol_id*'s time *caller* drives: its top driver's share,
+    when that driver is *caller* or reaches it through functions each driven
+    whole by one caller (:data:`_WHOLE`). 0 otherwise.
+
+    Only the first hop may be partial: aggregate shares cannot say which of an
+    intermediate's callers drove the part that reached this row, so a product
+    of partial hops could claim a caller that drove far less of it."""
+    row = by_id.get(symbol_id)
+    first = _top_driver(row) if row else None
+    if first is None:
+        return 0.0
+    up, share = first
+    seen = {symbol_id}
     for _ in range(_MAX_HOPS):
-        row = by_id.get(at)
-        top = max(row.drivers, key=lambda d: _num(d.get("share")), default=None) if row else None
-        up = str(top.get("symbol") or "") if top else ""
-        if not up or up in seen:
-            return 0.0
-        share *= _num(top.get("share"))
         if up == caller:
             return share
+        if up in seen or up not in by_id:
+            return 0.0
         seen.add(up)
-        at = up
+        nxt = _top_driver(by_id[up])
+        if nxt is None or nxt[1] < _WHOLE:
+            return 0.0
+        up = nxt[0]
     return 0.0
+
+
+def _top_driver(row: CostRow) -> tuple[str, float] | None:
+    """A row's heaviest driver as ``(symbol, share)``; ``None`` when it has no symbol."""
+    top = max(row.drivers, key=lambda d: _num(d.get("share")), default=None)
+    symbol = str(top.get("symbol") or "") if top else ""
+    return (symbol, _num(top.get("share"))) if symbol else None
 
 
 def _fn(symbol: str) -> str:

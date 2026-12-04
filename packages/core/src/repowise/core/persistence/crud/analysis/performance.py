@@ -2122,40 +2122,63 @@ async def _coverings(
     session: AsyncSession, repository_id: str, whole: list[tuple[Any, list[Any]]]
 ) -> dict[str, list[Any]]:
     """``{run id: [evidence.covering.Covering]}``: per leading run, the functions
-    that hold its time through one path while ranking for none of it.
+    that hold its time through one shared helper while ranking for none of it.
 
-    Reads only the run's functions that could take part: a covering function's
-    child holds at least ``MIN_SHARE * ONE_PATH`` of the run, and every function
-    on the walk up from a ranked row holds at least ``COVERS`` of that row's
-    self share, never under :data:`_WALK_FLOOR` of the run (a ranked row
-    cheaper than that is not walked: the ceiling that bounds the read). Named
-    only when current production code whose evidence is not stale
-    (``symbol_hotness``) and more than a wrapper (``function_facts`` body
-    tokens), read for the few functions over ``MIN_SHARE`` only. Ceiling: that
-    freshness is the function's basis run's, which may be another workload's."""
-    from ....evidence.covering import COVERS, MIN_SHARE, ONE_PATH, CostRow, covering_callers
-    from ....evidence.payloads import json_list
-    from ...models import EvidenceSymbolCost, FunctionFact, SymbolHotness
+    Named only when current production code with evidence (``symbol_hotness``)
+    whose body is the one the run measured (the digest the run stored equals
+    the indexed one) and more than a wrapper (``function_facts`` body tokens),
+    read for the few functions over ``MIN_SHARE`` only."""
+    from ....evidence.covering import MIN_SHARE, covering_callers
 
     out: dict[str, list[Any]] = {}
     for run, rows in whole:
         if not run.total_value:
             continue
-        least = min((r.self_share for r in rows if r.self_share), default=0.0)
-        floor = max(min(MIN_SHARE * ONE_PATH, COVERS * least), _WALK_FLOOR) * run.total_value
-        found = await session.execute(
-            select(
-                EvidenceSymbolCost.symbol_id,
-                EvidenceSymbolCost.self_value,
-                EvidenceSymbolCost.total_value,
-                EvidenceSymbolCost.inside_json,
-                EvidenceSymbolCost.drivers_json,
-            ).where(
-                EvidenceSymbolCost.run_id == run.id,
-                EvidenceSymbolCost.total_value >= floor,
-            )
+        costs, digests = await _run_cost_rows(session, run, rows)
+        ranked = {r.symbol_id for r in rows}
+        named = sorted(
+            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id not in ranked
         )
-        costs = [
+        if not named:
+            continue
+        eligible, bodies = await _namable(session, repository_id, named, digests)
+        held = covering_callers(costs, eligible=eligible, ranked=ranked, bodies=bodies)
+        if held:
+            out[run.id] = held
+    return out
+
+
+async def _run_cost_rows(
+    session: AsyncSession, run: Any, rows: list[Any]
+) -> tuple[list[Any], dict[str, str | None]]:
+    """The run's functions that could take part in a covering fold, as
+    ``evidence.covering.CostRow`` shares of the run, and the body digest the
+    run stored for each.
+
+    A covering function's child holds at least ``MIN_SHARE * ONE_PATH`` of the
+    run, and every function on the walk up from a ranked row holds at least
+    ``COVERS`` of that row's self share, never under :data:`_WALK_FLOOR` of the
+    run (a ranked row cheaper than that is not walked: the ceiling that bounds
+    the read)."""
+    from ....evidence.covering import COVERS, MIN_SHARE, ONE_PATH, CostRow
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    least = min((r.self_share for r in rows if r.self_share), default=0.0)
+    floor = max(min(MIN_SHARE * ONE_PATH, COVERS * least), _WALK_FLOOR) * run.total_value
+    found = await session.execute(
+        select(
+            EvidenceSymbolCost.symbol_id,
+            EvidenceSymbolCost.self_value,
+            EvidenceSymbolCost.total_value,
+            EvidenceSymbolCost.inside_json,
+            EvidenceSymbolCost.drivers_json,
+            EvidenceSymbolCost.body_digest,
+        ).where(EvidenceSymbolCost.run_id == run.id, EvidenceSymbolCost.total_value >= floor)
+    )
+    costs, digests = [], {}
+    for sid, own, total, inside, drivers, digest in found:
+        costs.append(
             CostRow(
                 sid,
                 (total or 0.0) / run.total_value,
@@ -2163,45 +2186,46 @@ async def _coverings(
                 json_list(inside) or (),
                 json_list(drivers) or (),
             )
-            for sid, own, total, inside, drivers in found
-        ]
-        ranked = {r.symbol_id for r in rows}
-        named = sorted(
-            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id not in ranked
         )
-        if not named:
-            continue
-        eligible: set[str] = set()
-        bodies: dict[str, int | None] = {}
-        for batch in chunked(named):
-            eligible.update(
-                (
-                    await session.execute(
-                        select(SymbolHotness.symbol_id).where(
-                            SymbolHotness.repository_id == repository_id,
-                            SymbolHotness.symbol_id.in_(batch),
-                            or_(
-                                SymbolHotness.freshness.is_(None),
-                                SymbolHotness.freshness != "stale",
-                            ),
-                        )
+        digests[sid] = digest
+    return costs, digests
+
+
+async def _namable(
+    session: AsyncSession,
+    repository_id: str,
+    named: list[str],
+    digests: dict[str, str | None],
+) -> tuple[set[str], dict[str, int | None]]:
+    """Of *named*, the functions a run may name (current production code with
+    evidence that is not stale, whose indexed body digest is the one the run
+    stored), and each one's body tokens."""
+    from ...models import FunctionFact, SymbolHotness
+
+    hot: set[str] = set()
+    facts: dict[str, tuple[int | None, str | None]] = {}
+    for batch in chunked(named):
+        hot.update(
+            (
+                await session.execute(
+                    select(SymbolHotness.symbol_id).where(
+                        SymbolHotness.repository_id == repository_id,
+                        SymbolHotness.symbol_id.in_(batch),
+                        or_(SymbolHotness.freshness.is_(None), SymbolHotness.freshness != "stale"),
                     )
-                ).scalars()
-            )
-            bodies.update(
-                (
-                    await session.execute(
-                        select(FunctionFact.symbol_id, FunctionFact.body_tokens).where(
-                            FunctionFact.repository_id == repository_id,
-                            FunctionFact.symbol_id.in_(batch),
-                        )
-                    )
-                ).all()
-            )
-        held = covering_callers(costs, eligible=eligible, ranked=ranked, bodies=bodies)
-        if held:
-            out[run.id] = held
-    return out
+                )
+            ).scalars()
+        )
+        found = await session.execute(
+            select(
+                FunctionFact.symbol_id, FunctionFact.body_tokens, FunctionFact.body_digest
+            ).where(FunctionFact.repository_id == repository_id, FunctionFact.symbol_id.in_(batch))
+        )
+        facts.update({sid: (tokens, digest) for sid, tokens, digest in found})
+    eligible = {
+        sid for sid in hot if digests.get(sid) and facts.get(sid, (None, None))[1] == digests[sid]
+    }
+    return eligible, {sid: tokens for sid, (tokens, _) in facts.items()}
 
 
 #: Least share of the run a function on the walk from a ranked row up to its

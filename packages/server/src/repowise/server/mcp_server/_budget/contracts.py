@@ -350,6 +350,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "refactoring_summary",
             "performance_opportunities[]",
             "performance_summary",
+            # A run's covering function goes before any measured row it sits beside.
+            "performance_measured.runs[].covering",
             "performance_measured.routes[]",
             "performance_measured.statements[]",
             "performance_measured.rows[]",
