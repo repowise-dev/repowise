@@ -592,9 +592,30 @@ time its statements took. A row is the same action row as a profile's, with
 statements) and `verify` the next production window. Only a statement whose
 `issuer` is `function` counts toward a function; the run's `unattributed`
 counts the rest by `issuer` (`ambiguous`, `database_schedule`, `unjoined`), so
-no statement is ever put on a function the join did not name. These rows are
-listed, never leading: no rule reads a statement's cost into a next step yet,
-so they mint no measured hotspot and no Fix first item. A store with statement
+no statement is ever put on a function the join did not name.
+
+One rule reads a statement row into a next step (`statement_per_item`), an N+1
+the window and the code agree on. It fires when the function's costliest
+statement holds at least half its statement time, was counted at least 100
+times, is sent from the function's one matching site, that site's line sits in
+an open `io_in_loop` or `nested_loop_with_io` finding with a database boundary,
+and one call names one item: no PostgREST row list (`json_to_recordset`), no
+`IN (...)` or `= ANY (...)` filter, no multi-row `VALUES`. The step names the
+statement, its line, its calls and mean, and the batch for its verb: one query
+with an `in_` filter for a read, one insert of the list, one update or upsert,
+one delete. Both facts (the site's line, and whether a call can carry many
+items) are read from the whole statement text when the run is stored; a run
+stored before 0.64 has neither and gets no step until it is added again.
+
+Everywhere else the row stays silent. A slow statement alone does not say what
+to do: on a labelled production snapshot, statements averaging 20 ms or more
+over 100 or more calls were as often a chunked delete, a page of a large table
+or a background copy as a missing index, and time inside a database function as
+often inherent as fixable. A PostgREST statement's `rows` is its one response
+row per call, so rows per call says nothing about over-fetching there.
+
+These rows are listed, never leading, step or not, so they mint no measured
+hotspot and no Fix first item. A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
 its `unattributed` split shows on the Performance tab, the REST route and MCP.

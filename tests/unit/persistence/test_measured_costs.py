@@ -1151,6 +1151,41 @@ async def test_production_statements_list_as_action_rows_that_never_lead(async_s
     assert (empty["rows"], empty["total"], len(empty["runs"])) == ([], 2, 1)
 
 
+async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_session) -> None:
+    """The costliest statement of ``serve`` is one update per item, sent from
+    line 10 inside an open database ``io_in_loop``: its row names the batch.
+    Every other row stays as it was (no step)."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    await _seed_statements(async_session, repo.id)
+    stored = await async_session.get(EvidenceStatementStats, ("s1", "c" * 16))
+    stored.query_text = 'WITH pgrst_source AS (UPDATE "public"."orders" SET "state" = $1'
+    stored.calls, stored.site_line, stored.batched = 400, 10, False
+    await async_session.flush()
+    # No loop finding yet: no step.
+    before = await measured_costs(async_session, repo.id, now=NOW)
+    (per_item,) = [r for r in before["statements"]["rows"] if r["symbol_id"] == f"{APP}::serve"]
+    assert per_item["next_step"] is None
+    loop = _finding(repo.id, 10, None)
+    loop.details_json = json.dumps({"boundary_kind": "db"})
+    async_session.add(loop)
+    await async_session.flush()
+
+    after = await measured_costs(async_session, repo.id, now=NOW)
+    serve, load = after["statements"]["rows"]
+    step = serve["next_step"]
+    assert step["rule"] == "statement_per_item" and step["static"] == "io_in_loop"
+    assert step["why"] == (
+        "its update on orders at line 10 runs once per item of a loop: 400 calls in the window, "
+        "1 ms each"
+    )
+    assert serve["sources"]["next_step"] == "static_finding"
+    assert {k: v for k, v in serve.items() if k not in ("next_step", "sources")} == {
+        k: v for k, v in per_item.items() if k not in ("next_step", "sources")
+    }
+    assert load == before["statements"]["rows"][1]
+
+
 async def test_a_profile_comparison_never_marks_a_statement_row_slower(async_session) -> None:
     """A slower profile of the same workload name measures something else."""
     from repowise.core.evidence.compare import Comparison, Slower

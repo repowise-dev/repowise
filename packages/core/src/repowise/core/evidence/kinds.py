@@ -220,6 +220,8 @@ def _statement_row(entry: Mapping[str, Any], symbol_id: str | None) -> Row:
         "total_ms": entry["total_ms"],
         "mean_ms": entry["mean_ms"],
         "row_count": entry["rows"],
+        "site_line": entry.get("site_line"),
+        "batched": entry.get("batched"),
     }
 
 

@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- A production statement row names its N+1. When the function's costliest statement is sent once per item from a line inside a database loop finding, one item per call, 100 or more calls in the window, the row's next step says so and names the batch for its verb. Rows that do not meet every condition are unchanged. Add a statement run again to get the step for it.
+
+---
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

@@ -72,6 +72,9 @@ def test_each_statement_names_its_function_or_says_why_not() -> None:
     assert (by_fp["2" * 16]["symbol_id"], by_fp["2" * 16]["issuer"]) == (None, "database_schedule")
     # Plain SQL text: neither client call issued it.
     assert (by_fp["3" * 16]["symbol_id"], by_fp["3" * 16]["issuer"]) == (None, None)
+    # The one site that sends it, and whether a call can carry many items.
+    assert (by_fp["1" * 16]["site_line"], by_fp["1" * 16]["batched"]) == (1, False)
+    assert (by_fp["2" * 16]["site_line"], by_fp["2" * 16]["batched"]) == (None, False)
     assert joined.matched == 4 and not joined.skipped
     assert joined.unlinked == {"database_schedule": 1, "no_statement_site": 2}
     assert "shape_text" not in by_fp["1" * 16]
@@ -150,10 +153,12 @@ def test_evidence_add_stores_the_issuing_function_and_what_the_join_found(indexe
         finally:
             await engine.dispose()
 
-    stored = {r.statement_fp: (r.symbol_id, r.issuer) for r in asyncio.run(rows())}
+    stored = {
+        r.statement_fp: (r.symbol_id, r.issuer, r.site_line, r.batched) for r in asyncio.run(rows())
+    }
     assert stored == {
-        "1" * 16: ("src/app.py::build", "function"),
-        "2" * 16: (None, "database_schedule"),
-        "3" * 16: (None, None),
-        "4" * 16: (None, None),
+        "1" * 16: ("src/app.py::build", "function", 1, False),
+        "2" * 16: (None, "database_schedule", None, False),
+        "3" * 16: (None, None, None, False),
+        "4" * 16: (None, None, None, False),
     }

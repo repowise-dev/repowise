@@ -903,6 +903,78 @@ async def statement_costs(session: AsyncSession, repository_id: str) -> list[Sta
     return fold_statements(runs, [tuple(p) for p in points])
 
 
+async def statement_steps(
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[Any],
+    workloads: Mapping[str, tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """The next step (``evidence.statement_step``) of each statement row in
+    *rows* (``StatementCost``: ``run_id``, ``symbol_id``) that has one, keyed by
+    ``(run_id, symbol_id)``. *workloads* maps a run id to its workload name
+    and class. Two reads: the rows' statements, then the open database loop
+    findings in their files."""
+    import json
+
+    from ....evidence.statement_step import LOOP_KINDS, StatementFacts, statement_step
+    from ....ingestion.symbol_identity import file_of_symbol
+    from ...models import HealthFinding
+
+    pairs = {(r.run_id, r.symbol_id) for r in rows}
+    if not pairs:
+        return {}
+    held: dict[tuple[str, str], list[StatementFacts]] = {}
+    stats = EvidenceStatementStats
+    result = await session.execute(
+        select(
+            stats.run_id,
+            stats.symbol_id,
+            stats.calls,
+            stats.total_ms,
+            stats.query_text,
+            stats.site_line,
+            stats.batched,
+        ).where(
+            stats.run_id.in_(sorted({run for run, _ in pairs})),
+            stats.issuer == "function",
+            stats.symbol_id.in_(sorted({sid for _, sid in pairs})),
+        )
+    )
+    for run_id, symbol_id, *facts in result:
+        if (run_id, symbol_id) in pairs:
+            held.setdefault((run_id, symbol_id), []).append(StatementFacts(*facts))
+    files = sorted({file_of_symbol(sid) for _, sid in held})
+    loops: dict[str, list[dict[str, Any]]] = {}
+    for i in range(0, len(files), _BATCH_SIZE):
+        found = await session.execute(
+            select(
+                HealthFinding.file_path,
+                HealthFinding.biomarker_type,
+                HealthFinding.line_start,
+                HealthFinding.line_end,
+                HealthFinding.details_json,
+            ).where(
+                HealthFinding.repository_id == repository_id,
+                HealthFinding.dimension == "performance",
+                HealthFinding.status == "open",
+                HealthFinding.biomarker_type.in_(sorted(LOOP_KINDS)),
+                HealthFinding.file_path.in_(files[i : i + _BATCH_SIZE]),
+            )
+        )
+        for path, kind, start, end, details in found:
+            if json.loads(details or "{}").get("boundary_kind") == "db":
+                loops.setdefault(path, []).append(
+                    {"kind": kind, "line_start": start, "line_end": end or start}
+                )
+    out = {}
+    for (run_id, symbol_id), statements in held.items():
+        name, klass = workloads.get(run_id, (None, None))
+        step = statement_step(statements, loops.get(file_of_symbol(symbol_id), ()), name, klass)
+        if step is not None:
+            out[(run_id, symbol_id)] = step
+    return out
+
+
 async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRun]:
     """Each production route workload's newest run, newest first, with what
     each handler's requests cost in the window
@@ -1210,6 +1282,7 @@ __all__ = [
     "route_costs",
     "save_evidence_run",
     "statement_costs",
+    "statement_steps",
     "unranked_command",
     "unranked_reason",
 ]

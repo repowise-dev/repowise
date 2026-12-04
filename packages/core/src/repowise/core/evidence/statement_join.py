@@ -329,6 +329,25 @@ def _filters(text: str) -> frozenset[str] | None:
     return frozenset(out)
 
 
+#: A statement that carries a set: PostgREST's payload as a row list
+#: (``json_to_recordset``), an ``= ANY ($1)`` or ``IN (...)`` filter, or a
+#: ``VALUES`` list of more than one row.
+_BATCHED_RE = re.compile(
+    r"json_to_recordset\s*\(|=\s*ANY\s*\(|\bIN\s*\(|\bVALUES\s*\([^()]*\)\s*,\s*\(", re.I
+)
+
+
+def batched_statement(text: str | None) -> bool | None:
+    """Whether one call of the statement can carry many items (a row list, an
+    ``IN`` or ``= ANY`` filter, a multi-row ``VALUES``), from its whole masked
+    text; None without text. A statement that only ever names one item is the
+    shape an N+1 loop sends; one that can name many is already batched (or
+    chunked), so a loop around it is never read as N+1."""
+    if not text:
+        return None
+    return _BATCHED_RE.search(text) is not None
+
+
 @dataclass(frozen=True)
 class StatementSite:
     """One place that issues a statement: a code site or a database schedule.
@@ -448,6 +467,7 @@ __all__ = [
     "StatementMatch",
     "StatementShape",
     "StatementSite",
+    "batched_statement",
     "match_statement",
     "match_statements",
     "statement_shape",
