@@ -34,6 +34,7 @@ def test_only_the_trailing_comma_is_blanked(source: bytes, expected: bytes) -> N
         b"/* catch (a,) */",
         b'val r = """catch (e: E,)"""',
         b"val c = '\"'; val s = \"catch (x,)\"",
+        b"} catch (e: E // a note,\n) {",
         b"",
     ],
 )

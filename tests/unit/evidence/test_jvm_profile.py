@@ -614,3 +614,49 @@ def test_a_line_past_the_end_is_read_as_inlined_only_for_kotlin() -> None:
     src = (FIXTURE / REL).read_text().splitlines()
     res = resolve_frames(placed, root=ROOT, symbols_by_file=_symbols(), read_lines=lambda r: src)
     assert res.reasons == ("no_span",)
+
+
+def _join(rel: str, source: bytes, language: str, frames: list[ProfileFrame]) -> dict[int, str]:
+    parsed = ASTParser().parse_file(_make_file_info(rel, language), source)
+    symbols = {
+        rel: [
+            IndexedSymbol(
+                symbol_id=s.id,
+                name=s.name,
+                qualified_name=s.qualified_name,
+                kind=s.kind,
+                signature="",
+                file_path=rel,
+                start_line=s.start_line,
+                end_line=s.end_line,
+                visibility="public",
+            )
+            for s in parsed.symbols
+        ]
+    }
+    lines = source.decode().splitlines()
+    placed = place_jvm_frames(frames, root=ROOT, files=[rel])
+    res = resolve_frames(placed, root=ROOT, symbols_by_file=symbols, read_lines=lambda r: lines if r == rel else None)
+    return {r.index: _local(r.symbol.symbol_id) for r in res.resolved}
+
+
+def test_a_companion_class_elsewhere_in_the_file_leaves_the_companion_join() -> None:
+    source = KOTLIN_ENGINE + b"\nclass Other {\n    class Companion\n}\n"
+    frames = [ProfileFrame("", 23, "java", "com.acme.Engine$Companion.create(List)")]
+    assert _join(KOTLIN_ENGINE_REL, source, "kotlin", frames) == {0: "Engine::create"}
+
+
+def test_a_backticked_dollar_name_is_not_read_as_an_internal_member() -> None:
+    source = KOTLIN_ENGINE.replace(
+        b"    companion object {", b"    fun `check$core`(node: String) = node.length\n\n    companion object {"
+    )
+    frames = [ProfileFrame("", 0, "java", "com.acme.Engine.check$core(String)")]
+    joined = _join(KOTLIN_ENGINE_REL, source, "kotlin", frames)
+    assert joined.get(0) != "Engine::check"
+
+
+def test_a_java_method_named_like_a_nested_kotlin_lambda_is_not_folded() -> None:
+    rel = "src/main/java/com/acme/Runner.java"
+    source = b"package com.acme;\n\nclass Runner {\n    void run$lambda$2$0(String s) {\n        s.length();\n    }\n}\n"
+    frames = [ProfileFrame("", 5, "java", "com.acme.Runner.run$lambda$2$0(String)")]
+    assert _join(rel, source, "java", frames) == {0: "Runner::run$lambda$2$0"}

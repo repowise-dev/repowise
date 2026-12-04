@@ -675,9 +675,10 @@ _JVM_PRIMITIVES = {
     "I": "int", "J": "long", "S": "short", "Z": "boolean", "V": "void",
 }
 _JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;]+;)")
-# javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``), and
-# Kotlin's lambda nested in a lambda, ``name$lambda$2$0``.
-_JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda(?:[$-]\d+)+")
+# javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``).
+_JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda[$-]\d+")
+# In a Kotlin file also a lambda nested in a lambda, ``name$lambda$2$0``.
+_KOTLIN_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda(?:[$-]\d+)+")
 # Kotlin compiles an ``internal`` member as ``name$module_name``, the module's
 # name with every non-identifier character turned into ``_``.
 _KOTLIN_INTERNAL_RE = re.compile(r"(?P<name>[A-Za-z_]\w*?)\$[a-z_][a-z0-9_]*")
@@ -920,12 +921,13 @@ def _jvm_segments(cls: str, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -
 
     A local class is ``Outer$1Local``: the index names it ``Local``. kotlinc
     compiles an unnamed ``companion object`` to ``Outer$Companion``, and the
-    index holds its members under ``Outer``, unless the file itself declares
+    index holds its members under ``Outer``, unless ``Outer`` itself declares
     a class named ``Companion``.
     """
     segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in cls.split("$"))
     if kotlin and len(segments) > 1 and segments[-1] == "Companion" and not any(
-        s.name == "Companion" and s.kind not in _CALLABLE_KINDS for s in symbols
+        s.name == "Companion" and s.kind not in _CALLABLE_KINDS and _id_parent(s) == segments[-2]
+        for s in symbols
     ):
         return segments[:-1]
     return segments
@@ -937,22 +939,25 @@ def _jvm_owner(segments: tuple[str, ...], *, kotlin: bool) -> str:
     return "" if kotlin and len(segments) == 1 and owner.endswith("Kt") else owner
 
 
-def _jvm_wanted(name: JvmFrameName, named: tuple[str, ...], *, kotlin: bool, lambda_: bool) -> str:
+def _jvm_wanted(name: JvmFrameName, named: tuple[str, ...], symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> str:
     """The method name to find: the class for a constructor, and for Kotlin an
-    ``internal`` member's ``name$module`` read as ``name``."""
+    ``internal`` member's ``name$module`` read as ``name``, unless the file
+    declares the ``$`` name itself (a backticked name)."""
     if name.method == "<init>" and named:
         return named[-1]
-    internal = _KOTLIN_INTERNAL_RE.fullmatch(name.method) if kotlin and not lambda_ else None
-    return internal["name"] if internal else name.method
+    internal = _KOTLIN_INTERNAL_RE.fullmatch(name.method) if kotlin else None
+    if internal is None or any(s.name.strip("`") == name.method for s in symbols):
+        return name.method
+    return internal["name"]
 
 
 def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _JvmCall:
     segments = _jvm_segments(name.cls, symbols, kotlin=kotlin)
     named = tuple(s for s in segments if not s.isdigit())
-    lam = _JVM_LAMBDA_RE.fullmatch(name.method)
+    lam = (_KOTLIN_LAMBDA_RE if kotlin else _JVM_LAMBDA_RE).fullmatch(name.method)
     owner = _jvm_owner(segments, kotlin=kotlin)
     init = name.method == "<init>"
-    wanted = _jvm_wanted(name, named, kotlin=kotlin, lambda_=lam is not None)
+    wanted = name.method if lam else _jvm_wanted(name, named, symbols, kotlin=kotlin)
     # A compiled parameter count is the source's for a Java method, and for a
     # top-level class's constructor; not for a nested class's (its outer
     # instance), an enum's (name and ordinal) or Kotlin's (an extension's receiver).

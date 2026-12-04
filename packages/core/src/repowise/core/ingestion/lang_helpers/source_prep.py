@@ -170,7 +170,8 @@ def prepare_kotlin_source(source: bytes) -> bytes:
         # The lookahead's \Z must see the paren's inside only, so search a slice.
         inner = source[match.end() : close]
         comma = _KOTLIN_TRAILING_COMMA_RE.search(inner)
-        if comma is not None:
+        # A comma that ends a ``// note,`` comment is the comment's own text.
+        if comma is not None and b"//" not in inner[inner.rfind(b"\n", 0, comma.start()) + 1 : comma.start()]:
             spans.append((match.end() + comma.start(), match.end() + comma.end()))
     return _blank_spans(source, spans)
 
