@@ -55,6 +55,7 @@ every item you were given, in the order given.
 Hard rules:
 - Use only the facts given. Every number you write must appear in that item's \
 facts (or, for an intro, in that section's counts or facts).
+- Never write the repository's health score: the page prints it beside your text. Its band word is fine.
 - Never write a file path, URL, command, code or markdown. Name a file only by \
 the "file" value you were given.
 - Never invent an item or an id. Copy ids exactly.
@@ -267,6 +268,10 @@ def build_input(report: FirstLookReport) -> dict[str, Any]:
     keep their template text, so the call stays one size on any repo.
     """
     repo = {k: v for k, v in report.repo.items() if k in ("name", "branch", "files", "health")}
+    if repo.get("health"):
+        # The band only: the page prints the live score beside the summary, and a
+        # score the model wrote would be one rounding of an index-time figure.
+        repo["health"] = {k: v for k, v in repo["health"].items() if k != "score"}
     repo["commit"] = (report.stamp.commit or "")[:12] or None
     if report.repo.get("headline_facts"):
         repo["headline_facts"] = [_facts(f) for f in report.repo["headline_facts"]]

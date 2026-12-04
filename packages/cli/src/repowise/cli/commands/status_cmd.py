@@ -362,7 +362,8 @@ def _answers_line(repo_path: Path, scope: dict[str, Any]) -> str | None:
 
 
 def _query_page_count(repo_path: Path) -> int:
-    """Return the number of generated wiki pages for a repo, or 0."""
+    """Return the number of wiki pages a repo holds (tombstones left out, as
+    the Docs tree and Overview count them), or 0."""
 
     async def _query() -> int:
         from sqlalchemy import func as sa_func
@@ -373,6 +374,7 @@ def _query_page_count(repo_path: Path) -> int:
             create_session_factory,
             get_session,
         )
+        from repowise.core.persistence.crud.tombstoned_pages import live_page
         from repowise.core.persistence.models import Page, Repository
 
         url = get_db_url_for_repo(repo_path)
@@ -390,7 +392,7 @@ def _query_page_count(repo_path: Path) -> int:
                 count_result = await session.execute(
                     sa_select(sa_func.count())
                     .select_from(Page)
-                    .where(Page.repository_id == repo_id)
+                    .where(Page.repository_id == repo_id, live_page())
                 )
                 return int(count_result.scalar_one() or 0)
         finally:

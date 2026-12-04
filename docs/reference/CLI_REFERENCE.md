@@ -1606,9 +1606,17 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 | `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
+| `--check CMD` | A behaviour check (the tests covering the change) run once on each side before timing. `--save` stores it and `--against` reruns it; any other check, or one for a baseline saved without a check, is refused. | |
 | `--format` | `table` or `json`. | `table` |
 
 - Pass exactly one of `--save`, `--against` and `--base-dir`.
+- With `--check`, a base that fails its check is refused (exit `2`). A head that fails it is
+  checked again; failing twice, it gets no speed verdict: the verdict is `behaviour_changed`,
+  nothing is timed, the check's last output is printed and the exit code is `1`. A head check
+  that times out, or fails and then passes (flaky), measures nothing (exit `2`). The JSON `check` is `{"command", "base", "head"}` (`passed`,
+  `failed`, or `null` for a side not checked), `null` without a check. A measured row's `verify`
+  names the row's tests as the check when all of them are pytest tests and none holds a character a
+  shell would expand.
 - The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
   base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
   `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
@@ -1644,9 +1652,9 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   through a Job Object.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
-- Exits `0` when saved, faster, noise or too cheap, `1` when slower, `2` when nothing could be
-  measured (a run failed, a missing or unreadable baseline, a baseline from other hardware, a usage
-  error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
+- Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when
+  nothing could be measured (a run failed, a missing or unreadable baseline, a baseline from other
+  hardware, a base that fails its check, a usage error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
   `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,

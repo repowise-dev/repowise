@@ -7,6 +7,7 @@ import dataclasses
 
 from sqlalchemy import delete
 
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
@@ -126,3 +127,28 @@ async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, t
     assert data["prose_source"] == {
         "writer": "model-x", "written_at": report.stamp.created_at, "cost_usd": 0.003,
     }
+
+
+async def test_a_models_summary_goes_when_the_health_figure_moved(async_session, tmp_path) -> None:
+    """Item fingerprints miss the repo score, so the summary is checked against it."""
+    rid = await _seed(async_session)
+    report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
+    live = report.repo["health"]["score"]
+    prose = {**report.prose, "writer": "model-x", "summary": "Model summary."}
+
+    def store(score: float) -> None:
+        repo = {**report.repo, "health": {**report.repo["health"], "score": score}}
+        write_report_file(tmp_path, dataclasses.replace(report, repo=repo, prose=prose))
+
+    # Written from the live score: the model's summary still holds.
+    store(live)
+    assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] == "Model summary."
+    # Written when the score was 0.01 higher (a summary may have rounded it): the live figure.
+    store(live + 0.01)
+    summary = (await build_living(async_session, rid, tmp_path)).report.prose["summary"]
+    assert summary != "Model summary."
+    assert f"Health is {format_score(live)} out of 10" in summary
+    # Same figure, but the headline's measured facts moved: the template's text again.
+    moved = {**report.repo, "headline_facts": [{"id": "defect_accuracy", "hits": 99, "k": 99}]}
+    write_report_file(tmp_path, dataclasses.replace(report, repo=moved, prose=prose))
+    assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] != "Model summary."
