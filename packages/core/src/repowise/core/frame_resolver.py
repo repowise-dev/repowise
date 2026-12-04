@@ -915,27 +915,44 @@ def _jvm_synthetic(name: JvmFrameName) -> bool:
     )
 
 
-def _declares(symbols: Sequence[IndexedSymbol], name: str) -> bool:
-    """Whether the file declares a type (class, interface, object) called *name*."""
-    return any(s.name == name and s.kind not in _CALLABLE_KINDS for s in symbols)
+def _jvm_segments(cls: str, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> tuple[str, ...]:
+    """The class chain of *cls* as the index names it.
+
+    A local class is ``Outer$1Local``: the index names it ``Local``. kotlinc
+    compiles an unnamed ``companion object`` to ``Outer$Companion``, and the
+    index holds its members under ``Outer``, unless the file itself declares
+    a class named ``Companion``.
+    """
+    segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in cls.split("$"))
+    if kotlin and len(segments) > 1 and segments[-1] == "Companion" and not any(
+        s.name == "Companion" and s.kind not in _CALLABLE_KINDS for s in symbols
+    ):
+        return segments[:-1]
+    return segments
+
+
+def _jvm_owner(segments: tuple[str, ...], *, kotlin: bool) -> str:
+    """The id parent a method must sit under: ``""`` for a Kotlin file class's top-level function."""
+    owner = segments[-1]
+    return "" if kotlin and len(segments) == 1 and owner.endswith("Kt") else owner
+
+
+def _jvm_wanted(name: JvmFrameName, named: tuple[str, ...], *, kotlin: bool, lambda_: bool) -> str:
+    """The method name to find: the class for a constructor, and for Kotlin an
+    ``internal`` member's ``name$module`` read as ``name``."""
+    if name.method == "<init>" and named:
+        return named[-1]
+    internal = _KOTLIN_INTERNAL_RE.fullmatch(name.method) if kotlin and not lambda_ else None
+    return internal["name"] if internal else name.method
 
 
 def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _JvmCall:
-    # A local class is ``Outer$1Local``: the index names it ``Local``.
-    segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in name.cls.split("$"))
-    if kotlin and len(segments) > 1 and segments[-1] == "Companion" and not _declares(symbols, "Companion"):
-        # An unnamed ``companion object`` compiles to ``Outer$Companion``; the index
-        # holds its members under ``Outer``.
-        segments = segments[:-1]
+    segments = _jvm_segments(name.cls, symbols, kotlin=kotlin)
     named = tuple(s for s in segments if not s.isdigit())
     lam = _JVM_LAMBDA_RE.fullmatch(name.method)
-    owner = segments[-1]
-    if kotlin and len(segments) == 1 and owner.endswith("Kt"):
-        owner = ""  # a top-level function: the index nests it in no class
+    owner = _jvm_owner(segments, kotlin=kotlin)
     init = name.method == "<init>"
-    wanted = named[-1] if init and named else name.method
-    if kotlin and lam is None and (internal := _KOTLIN_INTERNAL_RE.fullmatch(wanted)):
-        wanted = internal["name"]
+    wanted = _jvm_wanted(name, named, kotlin=kotlin, lambda_=lam is not None)
     # A compiled parameter count is the source's for a Java method, and for a
     # top-level class's constructor; not for a nested class's (its outer
     # instance), an enum's (name and ordinal) or Kotlin's (an extension's receiver).
