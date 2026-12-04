@@ -1968,8 +1968,8 @@ def _measured_run(
         "ordering_only": any(r.ordering_only for r in rows),
         "newer_run": newer,
     }
-    # Only when stored, so other runs do not grow: an entry point's verify runs it.
-    if run.workload_command:
+    # An entry point's verify runs it; only when stored, so other runs do not grow.
+    if run.workload_command and run.workload_class == "entry_point":
         out["workload_command"] = run.workload_command
     # Production only, so other runs do not grow.
     window = production_window(run)

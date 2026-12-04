@@ -227,15 +227,17 @@ def _program_command(tool: str | None, name: Any) -> str | None:
 
     ``pyinstrument -m pkg``, ``-c`` and ``--from-path prog`` all write
     ``Program: <name> <args>`` without saying which ran, so only a first word
-    naming a ``.py`` file gives a command. None for any other tool, a custom
-    description, or an argument a shell would split or expand. Ceiling: an
-    argument that held a quoted space reads as two; the interpreter is ``python``.
+    naming a ``.py`` file gives a command. The arguments are joined with
+    spaces, so ``a "b c"`` and ``a b c`` read alike: only a script with at most
+    one argument is unambiguous. None for any other tool, a custom
+    description, more arguments, or an argument a shell would read
+    differently. Ceiling: the interpreter is ``python``.
     """
     if tool != "pyinstrument" or not isinstance(name, str):
         return None
     found = _PYINSTRUMENT_PROGRAM.fullmatch(name)
     words = found.group(1).split(" ") if found else []
-    if not words or not words[0].lower().endswith(".py"):
+    if not 1 <= len(words) <= 2 or not words[0].lower().endswith(".py"):
         return None
     return "python " + " ".join(words) if all(_PLAIN_ARG.fullmatch(w) for w in words) else None
 

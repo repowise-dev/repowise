@@ -677,6 +677,9 @@ _AT = "2026-12-05T10-00-00"
         # ``-m pkg build`` and ``--from-path black src`` read alike: which ran is unknown.
         ("pyinstrument@5.1.4", f"CPU profile for 'Program: black src' at {_AT}", None),
         ("pyinstrument@5.1.4", f"CPU profile for 'Program: -c print(1)' at {_AT}", None),
+        # Two arguments or more: ``--label "hello world"`` reads as ``--label hello world``.
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py --label hello world' at {_AT}", None),
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py a b' at {_AT}", None),
         # An argument a shell would read differently, after its quoting was lost.
         ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py a;b' at {_AT}", None),
         ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py $HOME' at {_AT}", None),

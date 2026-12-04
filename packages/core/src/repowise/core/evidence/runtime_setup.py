@@ -950,8 +950,8 @@ def _awaiting_args(target: dict[str, Any]) -> dict[str, Any]:
 
 #: Added to :data:`_ARGS_REASON` when the ingest line stores the command.
 _COMMAND_ARGS_REASON = (
-    "Replace it in the ingest line's --command too, with the full arguments: the verify "
-    "line reruns that command."
+    "Replace it in the ingest line's --command too, with the full arguments (single quotes "
+    "around one with a space): the verify line reruns that command."
 )
 
 

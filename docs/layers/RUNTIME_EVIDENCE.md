@@ -1228,7 +1228,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     The entry-point form runs the command stored with the run: the one
     `evidence add --command` names, the one the `evidence setup` ingest line
     passes (an entry point of a unit at the repository root), or the script a
-    pyinstrument Speedscope file names (`python <script> <args>`; a `-m` or
+    pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument; a `-m` or
     PATH program reads the same as a name there, so it gives none). A run with
     no stored command runs the name only when it reads as a command (an
     interpreter, a package runner, a build tool, `repowise` or a path first, or

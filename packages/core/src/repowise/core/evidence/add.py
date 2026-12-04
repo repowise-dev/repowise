@@ -965,10 +965,12 @@ _DEPLOYED_COMMIT_UNKNOWN = {
 
 
 def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | None:
-    """The command stored with the run: *command* as given, else the profile's own."""
+    """The command stored with the run: *command* as given, else the profile's
+    own when it fits :data:`MAX_COMMAND_CHARS`."""
     if command is not None:
         return command.strip()
-    return prepared.run.command if prepared.run is not None else None
+    found = prepared.run.command if prepared.run is not None else None
+    return found if found and len(found) <= MAX_COMMAND_CHARS else None
 
 
 def _window(doc: EvidenceDocument) -> dict[str, Any]:

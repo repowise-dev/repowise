@@ -96,21 +96,16 @@ def _dump(value: object) -> str:
 
 #: Document fields added after the golden was written, unset by these files.
 _LATER_FIELDS = ("window_start", "window_end", "base_commit_sha")
-#: Run row fields added after the golden was written, unset by its provenance.
-_LATER_RUN_FIELDS = ("workload_command",)
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_v1_kind_reads_joins_and_stores_as_before_the_registry(kind: str) -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))[kind]
     now = snapshot(kind)
-    # A field the document or the run row gained reads as absent; nothing else may move.
+    # A field the document gained reads as absent; nothing else may move.
     for name in _LATER_FIELDS:
         assert now["document"].pop(name) is None
         golden["document"].pop(name, None)
-    for name in _LATER_RUN_FIELDS:
-        assert now["run"].pop(name) is None
-        golden["run"].pop(name, None)
     assert _dump(now) == _dump(golden)
 
 

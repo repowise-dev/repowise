@@ -508,7 +508,8 @@ def run_fields(
         "format": EVIDENCE_FORMAT,
         "source": provenance.source,
         "workload_name": provenance.workload_name,
-        "workload_command": provenance.workload_command,
+        # Only when said, so a run without one maps as before (NULL column).
+        **({"workload_command": provenance.workload_command} if provenance.workload_command else {}),
         "workload_class": provenance.workload_class,
         "value_kind": doc.value_kind,
         "unit": doc.unit,

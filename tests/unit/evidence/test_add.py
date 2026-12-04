@@ -135,6 +135,11 @@ def test_a_run_reads_its_command_from_the_profile_unless_one_is_given(indexed) -
 
     assert (found["command"], given["command"]) == ("python tools/run.py --fast", "make run")
 
+    # A command the profile names past the --command cap is not stored.
+    named["name"] = f"CPU profile for 'Program: run.py {'x' * 1000}' at 2026-12-05T10-00-00"
+    long = _ingest(root, json.dumps(named).encode(), workload="run3", workload_class="entry_point", commit=head)
+    assert long["stored"] is True and "command" not in long
+
 
 def test_a_run_without_a_command_reads_as_before(indexed) -> None:
     root, head = indexed

@@ -704,3 +704,17 @@ async def test_a_run_stored_with_its_command_verifies_with_that_command(
     )
     # The command reaches the verify line only: the run's fields are as they were.
     assert "workload_command" not in run and run["workload_name"] == "w-r1"
+
+
+@pytest.mark.asyncio
+async def test_a_load_test_run_with_a_command_reads_as_before(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(LOGIN, run="r2")])
+    before = await _measured()
+    run = await session.get(EvidenceRun, "r2")
+    run.workload_command = "locust -f load.py"
+    await session.commit()
+
+    # Only an entry point's verify reruns a command: a load test's block is byte-identical.
+    assert json.dumps(await _measured(), sort_keys=True, default=str) == json.dumps(
+        before, sort_keys=True, default=str
+    )
