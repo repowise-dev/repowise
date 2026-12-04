@@ -4,7 +4,9 @@
 to, each with its heaviest ``leaf``; ``profile_convert``) and ``drivers`` and
 names what the time is and what to do, from a small per-language lexicon keyed
 on the callee and its leaf. :func:`verify_command` says how to check a change
-for the row's workload. Nothing here reads a store: the host passes the row,
+for the row's workload. :func:`explain` returns the step or, when there is
+none, the :class:`Silence` that says why (the verdict fold in :mod:`.verdict`
+reads it). Nothing here reads a store: the host passes the row,
 the language and the static performance findings it holds
 (:func:`static_finding` turns a stored ``health_findings`` row into one).
 
@@ -748,6 +750,35 @@ def package_calls(
     }
 
 
+@dataclass(frozen=True)
+class Silence:
+    """Why a leading row has no next step (:func:`explain`).
+
+    *reason* is the silent lexicon family that holds the time (``wait``,
+    ``spine``, ``response_write``, ``db_write`` ...), or why no family does:
+    :data:`NO_INSIDE`, :data:`IMPORT_TIME`, :data:`NO_LEXICON`, :data:`OWN`,
+    :data:`SPREAD`, :data:`WRAPPER`, or :data:`UNNAMED` (a callee no rule
+    reads). *callee* is the heaviest callee behind it, *share* that callee's
+    family's share of the function's time and *kind* the callee's ``inside``
+    kind (``repo``, ``library`` ...).
+    """
+
+    reason: str
+    callee: str = ""
+    share: float | None = None
+    kind: str | None = None
+
+
+#: :class:`Silence` reasons when no lexicon family names the time.
+NO_INSIDE = "no_inside"
+IMPORT_TIME = "import_time"
+NO_LEXICON = "no_lexicon"
+OWN = "own"
+SPREAD = "spread"
+WRAPPER = "wrapper"
+UNNAMED = "unnamed"
+
+
 def next_step(
     row: Mapping[str, Any],
     language: str,
@@ -762,30 +793,49 @@ def next_step(
     function or naming it or its drivers in a loop are read, the rest ignored;
     and :func:`package_calls` facts, which an import row reads.
     """
+    found = explain(row, language, findings)
+    return found if isinstance(found, NextStep) else None
+
+
+def explain(
+    row: Mapping[str, Any],
+    language: str,
+    findings: Iterable[Mapping[str, Any]] = (),
+) -> NextStep | Silence | None:
+    """:func:`next_step`, or the :class:`Silence` that says why there is none.
+
+    ``None`` only when the row's workload does not lead (a unit-test or a
+    benchmark run): those rows speak elsewhere and take no verdict.
+    """
     inside = _items(row.get("inside"))
     symbol = row.get("symbol_id") or ""
-    if row.get("workload_class") not in STEP_CLASSES or not inside:
+    if row.get("workload_class") not in STEP_CLASSES:
         return None
+    if not inside:
+        return Silence(NO_INSIDE)
     if is_import_row(symbol):
-        return _unused_import(row, inside, findings)
+        lead = _lead(inside)
+        silent = Silence(IMPORT_TIME, str(lead.get("name") or ""), lead.get("share"))
+        return _unused_import(row, inside, findings) or silent
     lang = _family(language)
     if lang in _NO_LEXICON:
-        return None
+        return Silence(NO_LEXICON)
     findings = list(findings)
     eager = _eager_default(row, symbol, inside, lang, findings)
     if eager is not None:
         return eager
     own_static = [f for f in findings if _on(f, symbol)]
     picked = _dominant(inside, lang, own_static, symbol)
-    if picked is None:
-        return None
+    if isinstance(picked, Silence):
+        return picked
     family, share, group = picked
     drivers = _items(row.get("drivers"))
     family, loop = _refine(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
     if family in _SILENT:
-        return None
+        lead = _lead(group)
+        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     lead = _lead(group)
     why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
@@ -984,9 +1034,10 @@ def _dominant(
     lang: str,
     own_static: Sequence[Mapping[str, Any]],
     symbol: str,
-) -> tuple[str, float, list[Mapping[str, Any]]] | None:
+) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
     """The callee family holding :data:`DOMINANT` of the time, its share and callees;
-    ``None`` for own code, an unknown callee, or a thin wrapper named like its callee."""
+    a :class:`Silence` for own code, an unknown callee, no family that large, or a
+    thin wrapper named like its callee."""
     families: dict[str, float] = {}
     members: dict[str, list[Mapping[str, Any]]] = {}
     for callee in inside:
@@ -994,12 +1045,15 @@ def _dominant(
         families[family] = families.get(family, 0.0) + float(callee.get("share") or 0.0)
         members.setdefault(family, []).append(callee)
     family, share = max(families.items(), key=lambda kv: (kv[1], kv[0]))
+    top = _lead(members[family])
+    lead = str(top.get("name"))
     if share < DOMINANT or family == "own" or family.startswith("other:"):
-        return None
-    lead = str(_lead(members[family]).get("name"))
+        reason = SPREAD if share < DOMINANT else OWN if family == "own" else UNNAMED
+        return Silence(reason, "" if reason == OWN else lead, round(share, 4), top.get("kind"))
     # A V8 pattern's source is no call name (``RegExp: ^\/api\/end`` under ``end``).
     if not lead.startswith("RegExp: ") and _last(symbol.rsplit("::", 1)[-1]) == _last(lead):
-        return None  # a thin wrapper: the cost belongs to whoever calls it
+        # A thin wrapper: the cost belongs to whoever calls it.
+        return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
 
 
@@ -1751,8 +1805,17 @@ __all__ = [
     "IMPORT_LEADS",
     "PACKAGE_CALLS",
     "STEP_CLASSES",
+    "IMPORT_TIME",
+    "NO_INSIDE",
+    "NO_LEXICON",
+    "OWN",
+    "SPREAD",
+    "UNNAMED",
+    "WRAPPER",
     "NextStep",
+    "Silence",
     "eager_default_fact",
+    "explain",
     "never_called",
     "next_step",
     "package_calls",

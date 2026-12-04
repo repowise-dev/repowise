@@ -977,6 +977,65 @@ async def test_a_row_carries_the_step_its_run_measured_inside_it(async_session) 
     assert serve["verify_basis"] == load["verify_basis"] == "workload"
 
 
+async def test_each_row_says_whether_to_act_from_its_whole_run(async_session) -> None:
+    """``serve`` acts on its step; ``helper`` writes the response, so it waits;
+    ``load``, whose time is mostly in ``helper``, inherits that wait. A limit
+    that cuts ``helper`` away leaves ``load``'s verdict as it was."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    inside = {
+        "serve": [{"name": "is_file", "kind": "library", "share": 0.6,
+                   "leaf": {"name": "stat", "kind": "native", "share": 0.6}},
+                  {"name": "rglob", "kind": "library", "share": 0.3}],
+        "load": [{"name": "app.helper", "kind": "repo", "share": 0.8}],
+        "helper": [{"name": "sendall", "kind": "library", "share": 0.9}],
+    }
+    drivers = {"helper": [{"symbol": f"{APP}::load", "name": "load", "share": 1.0}]}
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+    async_session.add_all(
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            inside_json=json.dumps(found), drivers_json=json.dumps(drivers.get(name)) if name in drivers else None,
+        )
+        for name, found in inside.items()
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session, repo.id, [_hot("serve"), _hot("load", rank=2), _hot("helper", rank=3)]
+    )
+
+    rows = {
+        r["symbol_id"]: r
+        for r in (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    }
+    cut = (await measured_costs(async_session, repo.id, now=NOW, limit=2))["measured"]["rows"]
+
+    assert rows[f"{APP}::serve"]["verdict"] == {"kind": "act"}
+    assert rows[f"{APP}::helper"]["verdict"]["kind"] == "waits"
+    assert rows[f"{APP}::load"]["verdict"]["symbol"] == f"{APP}::helper"
+    assert rows[f"{APP}::load"]["sources"]["verdict"] == "run_inside"
+    assert [r["verdict"] for r in cut] == [rows[f"{APP}::serve"]["verdict"], rows[f"{APP}::load"]["verdict"]]
+
+
+async def test_a_unit_test_row_takes_no_verdict(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add(_run(repo.id, "t1", cls="unit_test"))
+    await async_session.flush()
+    async_session.add(
+        EvidenceSymbolCost(
+            run_id="t1", symbol_id=f"{APP}::serve", repository_id=repo.id,
+            inside_json=json.dumps([{"name": "busy", "kind": "own", "share": 0.9}]),
+        )
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("serve", run="t1")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured_in_tests"]["rows"]
+    assert "verdict" not in row and "verdict" not in row["sources"]
+
+
 async def _measured_items(session, cls: str = "entry_point") -> tuple[str, list]:
     """``serve`` and ``load`` measured above the bar by one *cls* run, a step
     firing on ``serve`` only (its run measured stat calls per entry inside it)."""

@@ -1,0 +1,271 @@
+"""Whether to act on a measured row, and why not when not: one pure fold per run.
+
+Every ranked row of a run in a class that leads gets one :class:`Verdict`:
+
+- ``act``: a rule names the next step (:func:`.next_step.next_step`); the row's
+  ``next_step`` says what and why.
+- ``covered``: no step of its own, and a caller in the same run that drives at
+  least :data:`COVERS` of its time has a step that removes the call into it.
+  The agent fixes once, at the caller. Only an import qualifies so far: a
+  module body's import time whose importer's step moves that import off the
+  path. A caller's step about another callee leaves the helper's time where
+  it is, so it covers nothing. Ceiling: a rule whose step removes a call to a
+  helper (cache its result per key) would cover that helper too; none names
+  one yet.
+- ``waits``: most of its time is blocked (a wait the converter saw: a lock,
+  a queue, an event loop, a child process) or writes the response to the
+  connection, so faster code of its own moves little. A caller whose time is
+  mostly in a repo helper that waits inherits it, naming the helper
+  (``symbol``), up the measured call chain: the helper must list the caller
+  among the drivers its run measured, and its name must be the callee's.
+- ``expected``: the time is the work itself: the framework's request chain,
+  decoding the run's input once, a matcher's own regular expression, a
+  package metadata scan once per process.
+- ``investigate``: no rule names what the time is (its own code, no family
+  holding half of it, a callee no rule reads, a database write per call, cgo
+  time a profile cannot split), so a person or agent reads the function. Never
+  a claim that nothing can be done.
+
+A unit-test or benchmark run gets no verdict: those rows never lead. Nor
+does a row whose run recorded nothing inside it (stored before ``inside``
+was): the run cannot say. A
+recursive pair cannot cover each other: only a row with a step covers, and a
+covered row has none, so each cycle keeps one entry that acts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from repowise.core.ingestion.symbol_identity import base_symbol_id
+
+from .format_v1 import is_import_row
+from .next_step import (
+    DOMINANT,
+    IMPORT_TIME,
+    NO_INSIDE,
+    NO_LEXICON,
+    OWN,
+    SPREAD,
+    UNNAMED,
+    WRAPPER,
+    NextStep,
+    Silence,
+)
+
+ACT = "act"
+COVERED = "covered"
+WAITS = "waits"
+EXPECTED = "expected"
+INVESTIGATE = "investigate"
+
+#: Share of a helper's time one caller must drive to cover it.
+COVERS = 0.9
+#: Step rules whose fix removes the call into the helper the caller drives.
+_REMOVES_CALL = frozenset({"import"})
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Whether to act on one row: ``kind`` and, unless it acts, the plain ``reason``.
+
+    ``symbol`` names the other row the verdict comes from: the caller that
+    covers it, or the helper whose wait it inherits."""
+
+    kind: str
+    reason: str | None = None
+    symbol: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in (("kind", self.kind), ("reason", self.reason), ("symbol", self.symbol)) if v}
+
+
+@dataclass(frozen=True)
+class RunRow:
+    """One ranked row as the fold reads it: what :func:`.next_step.explain` said
+    and the callers its run measured (``drivers``: ``symbol`` and ``share``)."""
+
+    symbol_id: str
+    found: NextStep | Silence | None
+    drivers: Sequence[Mapping[str, Any]] = ()
+
+
+def run_verdicts(rows: Iterable[RunRow]) -> dict[str, Verdict]:
+    """The verdict of each row of one run that takes one, by symbol id."""
+    rows = [r for r in rows if _speaks(r.found)]
+    verdicts = {r.symbol_id: _own(r.found) for r in rows}
+    by_id = {r.symbol_id: r for r in rows}
+    for row in rows:
+        caller = _covering_caller(row, by_id, verdicts)
+        if caller is not None:
+            verdicts[row.symbol_id] = Verdict(
+                COVERED,
+                f"{_fn(caller.symbol_id)} drives {_pct(_drives(row, caller.symbol_id))} of it, "
+                "and its next step moves this import off the path: act there",
+                caller.symbol_id,
+            )
+    # Up the chain one row at a time: each pass settles at least one caller or stops.
+    changed = True
+    while changed:
+        changed = False
+        for row in rows:
+            helper = _waiting_helper(row, rows, verdicts)
+            if helper is not None:
+                found = row.found
+                share = found.share if isinstance(found, Silence) else None
+                verdicts[row.symbol_id] = Verdict(
+                    WAITS,
+                    f"{_pct(share)} of its time is in {_fn(helper)}: "
+                    f"{verdicts[helper].reason}",
+                    helper,
+                )
+                changed = True
+    return verdicts
+
+
+def _speaks(found: NextStep | Silence | None) -> bool:
+    """Whether a row takes a verdict: its run leads and recorded what is inside it
+    (a run stored before ``inside`` was recorded says nothing either way)."""
+    return found is not None and not (isinstance(found, Silence) and found.reason == NO_INSIDE)
+
+
+def _own(found: NextStep | Silence) -> Verdict:
+    """A row's verdict from its own step or silence, before its callers and helpers."""
+    if isinstance(found, NextStep):
+        return Verdict(ACT)
+    pct, callee = _pct(found.share), _name(found.callee)
+    words = _SILENCE_WORDS.get(found.reason)
+    if words is None:
+        return Verdict(INVESTIGATE, f"no rule names what its time is ({pct} {callee})")
+    kind, text = words
+    return Verdict(kind, text.format(pct=pct, callee=callee))
+
+
+_SILENCE_WORDS: dict[str, tuple[str, str]] = {
+    "wait": (WAITS, "{pct} of its time is blocked waiting ({callee})"),
+    "response_write": (WAITS, "{pct} of its time writes the response to the connection ({callee})"),
+    "spine": (EXPECTED, "{pct} of its time is the framework's request chain ({callee}), not work of its own"),
+    "input_decode": (
+        EXPECTED,
+        "{pct} of its time decodes the run's input ({callee}), which reads each byte once",
+    ),
+    "regex_work": (
+        EXPECTED,
+        "matching its input is its job, so the regular expression ({callee}) is the work",
+    ),
+    "package_metadata": (
+        EXPECTED,
+        "{pct} of its time scans installed package metadata ({callee}), once per process",
+    ),
+    "db_write": (
+        INVESTIGATE,
+        "{pct} of its time is a database write per call ({callee}) that no loop repeats, "
+        "so batching does not apply",
+    ),
+    "db_grouped": (
+        INVESTIGATE,
+        "{pct} of its time is one grouped read ({callee}) that already loads every item's rows",
+    ),
+    "unknown_native": (
+        INVESTIGATE,
+        "{pct} of its time is inside runtime.cgocall ({callee}), which this profile cannot "
+        "split into work and waiting",
+    ),
+    OWN: (INVESTIGATE, "{pct} of its time is its own code, and no callee names the cost"),
+    SPREAD: (INVESTIGATE, "no one kind of call holds half its time (largest: {pct} {callee})"),
+    UNNAMED: (INVESTIGATE, "{pct} of its time is in {callee}, which no rule reads yet"),
+    WRAPPER: (INVESTIGATE, "a thin wrapper around {callee}: its time is its callers' to cut"),
+    IMPORT_TIME: (
+        INVESTIGATE,
+        "import time ({pct} {callee}): no rule proves an import here can move off this path",
+    ),
+    NO_LEXICON: (INVESTIGATE, "no rule reads this language's callees yet"),
+}
+
+
+def _covering_caller(
+    row: RunRow, by_id: Mapping[str, RunRow], verdicts: Mapping[str, Verdict]
+) -> RunRow | None:
+    """The caller that covers *row* (module docstring), else ``None``."""
+    if not is_import_row(row.symbol_id) or verdicts[row.symbol_id].kind == ACT:
+        return None
+    for driver in row.drivers:
+        caller = by_id.get(str(driver.get("symbol") or ""))
+        if caller is None or caller.symbol_id == row.symbol_id:
+            continue
+        step = caller.found
+        if (
+            float(driver.get("share") or 0.0) >= COVERS
+            and isinstance(step, NextStep)
+            and step.rule in _REMOVES_CALL
+        ):
+            return caller
+    return None
+
+
+def _waiting_helper(
+    row: RunRow, rows: Sequence[RunRow], verdicts: Mapping[str, Verdict]
+) -> str | None:
+    """The repo helper whose wait *row* inherits: its dominant callee is that
+    helper (:data:`.next_step.DOMINANT` of its time), the helper's run measured
+    *row* among its drivers, and the helper waits. ``None`` otherwise."""
+    found = row.found
+    if (
+        verdicts[row.symbol_id].kind != INVESTIGATE
+        or not isinstance(found, Silence)
+        or found.reason != UNNAMED
+        or found.kind != "repo"
+        or (found.share or 0.0) < DOMINANT
+    ):
+        return None
+    name = _last(found.callee)
+    for helper in rows:
+        if (
+            helper.symbol_id != row.symbol_id
+            and verdicts[helper.symbol_id].kind == WAITS
+            and _last(base_symbol_id(helper.symbol_id)) == name
+            and any(d.get("symbol") == row.symbol_id for d in helper.drivers)
+        ):
+            return helper.symbol_id
+    return None
+
+
+def _drives(row: RunRow, caller: str) -> float | None:
+    return next((d.get("share") for d in row.drivers if d.get("symbol") == caller), None)
+
+
+def _last(name: str) -> str:
+    """The last segment of a frame or symbol name: ``lib.view.View.render`` -> ``render``."""
+    return name.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("/", 1)[-1]
+
+
+def _name(callee: str) -> str:
+    """A frame name without its Go module path: ``gorm.io/gorm.(*DB).Save`` -> ``gorm.(*DB).Save``."""
+    return callee.split(" (inline)")[0].rsplit("/", 1)[-1]
+
+
+def _fn(symbol: str) -> str:
+    """A symbol id as people write it: ``state.py::read_index_synced_at``; a module
+    body's row reads as its file's import."""
+    if is_import_row(symbol):
+        return f"the import of {symbol.split('::', 1)[0].rsplit('/', 1)[-1]}"
+    return symbol.rsplit("/", 1)[-1].split("::", 1)[-1].replace("::", ".")
+
+
+def _pct(share: float | None) -> str:
+    return "?" if share is None else f"{round(share * 100)}%"
+
+
+__all__ = [
+    "ACT",
+    "COVERED",
+    "COVERS",
+    "EXPECTED",
+    "INVESTIGATE",
+    "WAITS",
+    "RunRow",
+    "Verdict",
+    "run_verdicts",
+]
