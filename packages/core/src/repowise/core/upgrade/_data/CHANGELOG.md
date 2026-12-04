@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
+- A development checkout on Python 3.13 or 3.14 installs numpy 2 from a wheel. The lock held numpy 1.26 on every Python, which has no 3.13 wheels, so `uv sync` built it from source and on Windows the build could crash on import. The `graph-extra` extra installs graspologic on Python 3.11 and 3.12 only, as graspologic itself requires; on 3.13 and later it adds nothing and communities use Louvain.
 
 ## [0.63.0] - 2026-12-01
 
