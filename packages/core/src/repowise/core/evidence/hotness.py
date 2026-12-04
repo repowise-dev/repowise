@@ -126,6 +126,18 @@ def hotness_rules(config: Mapping[str, Any] | None) -> HotnessRules:
     )
 
 
+def rank_floor(repo_path: Any) -> int:
+    """``evidence.rank_min_samples`` for the repository at *repo_path*: the
+    default with no path or a config that does not parse."""
+    from repowise.core.repo_config import RepoConfigError, load_repo_config
+
+    try:
+        config = load_repo_config(repo_path) if repo_path else None
+    except RepoConfigError:
+        config = None
+    return hotness_rules(config).min_samples
+
+
 @dataclass(frozen=True)
 class RunFacts:
     """The ``evidence_runs`` columns the derivation reads, for one profile run."""
@@ -740,6 +752,7 @@ __all__ = [
     "derive_hotness",
     "hotness_rules",
     "newest_runs",
+    "rank_floor",
     "rebuild_symbol_hotness",
     "refresh_symbol_hotness",
     "run_samples",

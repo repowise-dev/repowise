@@ -355,6 +355,8 @@ async def _store(
             payload["truncated"],
             payload["index_commit"],
         )
+        if payload.get("unranked"):
+            notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:
             payload["compare"] = compared
@@ -906,6 +908,11 @@ def _status_line(run: dict[str, Any]) -> str:
         + "."
         + (" [red](partial)[/red]" if run["mapping_partial"] else "")
         + _low_signal_note(run.get("low_signal"))
+        + (
+            f"\n  [yellow]Ranks no function: {escape(run['unranked'])}.[/yellow]"
+            if run.get("unranked")
+            else ""
+        )
     )
 
 
@@ -948,12 +955,24 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
 async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare import comparison_payload
     from repowise.core.evidence.compare_history import load_comparisons
+    from repowise.core.evidence.hotness import rank_floor
     from repowise.core.evidence.status import evidence_status
-    from repowise.core.persistence.crud import list_evidence_runs
+    from repowise.core.persistence.crud import list_evidence_runs, unranked_notes
 
     async def read(session: Any, repo_row: Any) -> dict[str, Any]:
         runs = await list_evidence_runs(session, repo_row.id)
         out = evidence_status(runs, repo_row.head_commit)
+        shown = {w["run_id"] for w in out["workloads"]}
+        notes = await unranked_notes(
+            session,
+            repo_row.id,
+            [r for r in runs if r.id in shown],
+            min_samples=rank_floor(repo_path),
+        )
+        for workload in out["workloads"]:
+            # Only a profile run that ranks nothing, so every other entry is unchanged.
+            if workload["run_id"] in notes:
+                workload["unranked"] = notes[workload["run_id"]]
         if compare:
             found = await load_comparisons(session, repo_row.id, repo_path)
             out["compare"] = [comparison_payload(c) for c in found]

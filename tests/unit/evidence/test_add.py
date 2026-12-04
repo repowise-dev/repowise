@@ -500,3 +500,92 @@ def test_input_format_sniffs_junit_when_test_name_mentions_v1(tmp_path: Path) ->
     assert input_format(None, hyperfine_mention) == "hyperfine"
     assert input_format(None, hyperfine_nested_format) == "hyperfine"
     assert input_format(None, b"unclaimed plain text") == EVIDENCE_FORMAT
+
+
+# ---------------------------------------------------------------------------
+# A run that ranks nothing: stored, and says why
+# ---------------------------------------------------------------------------
+
+_LIBRARY = "/usr/lib/python3.12/site-packages/requests/api.py"
+
+
+def test_a_profile_with_no_frame_in_repo_code_is_stored_with_where_its_time_went(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _sampled(root, [[_LIBRARY]] * 40, [0.1] * 40),
+        workload="client", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["rows_written"], payload["matched"]) == (True, 0, 0)
+    assert payload["unranked"].startswith(
+        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
+    )
+    (run,), costs = _stored(root)
+    assert costs == []
+    assert (run.repo_self_value, run.library_value) == (0.0, run.total_value)
+
+
+def test_a_profile_whose_repo_frames_do_not_map_is_still_refused(indexed) -> None:
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["name"] = "no_such_function"
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert "unranked" not in payload
+    assert _stored(root) == ([], [])
+
+
+def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
+    root, head = indexed
+    other = Path("/elsewhere/checkout/src/app.py").as_posix()
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = other
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    # Every frame is outside the checkout, yet it is this repository's code: not library time.
+    assert payload["conversion"]["library_share"] == 1.0
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert _stored(root) == ([], [])
+
+
+def test_a_profile_too_short_to_rank_says_so_and_a_long_one_does_not(indexed) -> None:
+    root, head = indexed
+
+    short = _ingest(
+        root, _sampled(root, [["build"]] * 5, [0.1] * 5),
+        workload="short", workload_class="entry_point", commit=head,
+    )
+    long = _ingest(
+        root, _sampled(root, [["build"]] * 40, [0.1] * 40),
+        workload="long", workload_class="entry_point", commit=head,
+    )
+
+    assert short["stored"] is True
+    assert short["unranked"] == (
+        "5 samples, too few to rank any function (the costliest holds 5, ranking needs "
+        ">= 30): profile a longer run or repeat the workload"
+    )
+    assert long["stored"] is True and "unranked" not in long
+
+
+@pytest.mark.parametrize("path", ["src/app.py", "./src/app.py", ""], ids=["relative", "dot", "none"])
+def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path) -> None:
+    # A relative path is outside every root to the resolver, and a frame with
+    # no file cannot be placed: either may be this repository's own code.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")

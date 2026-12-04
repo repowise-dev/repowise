@@ -1506,6 +1506,12 @@ writes nothing.
   stored run; after `repowise update` it is joined afresh.
 - Caps come from the [`evidence:` block](CONFIG.md#the-evidence-block): file size, functions per
   profile, rows per run, runs kept per workload and per kind.
+- A profile with no frame in repo code is stored with no rows when its time ran outside repo code
+  (libraries, waits, the runtime), so its split still answers "is the time in my code?". A profile
+  whose repo frames did not resolve, or that ran another checkout of this repository, is still
+  refused. A stored profile run that ranks no function prints why ("Ranks no function: ...", and
+  `unranked` in the JSON): most time outside repo code with the split, or
+  `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`.
 - Exits `1` when nothing was stored (no index, an invalid or oversized file, nothing matched, over
   half unmapped without `--allow-partial`), `2` on a usage error. With `--format json`, stdout is
   one document either way.
@@ -1513,7 +1519,7 @@ writes nothing.
   kind keeps. Each run says its freshness against the indexed commit (`current`, `stale`, or
   `unknown` when either commit is missing), where its time went (`repo_self_share`,
   `wait_share`, `library_share`; unknown for a run stored before they were recorded, or with no
-  total), and its counts. `--compare` adds what got slower: each workload's newest run against a band
+  total), and its counts. A profile run that ranks no function says why (`unranked`). `--compare` adds what got slower: each workload's newest run against a band
   of up to 5 earlier runs at other commits, and the commits in between that changed a function the
   slower workload ran ([rules](../layers/RUNTIME_EVIDENCE.md#evidence-status)).
 - `tests` reads the JUnit XML timings `evidence add` stored (the newest run of each test workload) and says

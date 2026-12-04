@@ -344,7 +344,16 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 
 It exits 1 when nothing was stored and 2 on a usage error. A run that reads
 but does not store has `stored: false` and a `reason` (`no_index`,
-`mostly_unmapped`, `nothing_matched`); a file refused before it is read
+`mostly_unmapped`, `nothing_matched`). A profile with no frame in repo code is
+stored with no rows when its time is outside repo code (under 10% in repo code
+itself, every frame left out ran outside the checkout or in generated or
+vendored code, every frame names its file, and no frame names a file of this
+repository from outside the checkout), so "the time is outside your code" is kept as its split; a profile
+whose repo frames did not resolve is still `nothing_matched`. A stored profile
+run that ranks no function says why in `unranked` (JSON) and a "Ranks no
+function" line: most time outside repo code, with the split and where the time
+is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
+when no function reached `evidence.rank_min_samples`. A file refused before it is read
 (`file_too_large`, `invalid_evidence`) prints an `error`, `message` and
 `remedy` instead; for `file_too_large` the remedy is the `repowise config set
 evidence.max_file_mb <n>` line that admits the file. The text output names what was
@@ -958,7 +967,10 @@ the run went to production repo code itself, to waits and to libraries, and
 recorded: add the profile again). The JSON form adds
 `runs_stored` per kind and, per run, the tool, value kind, unit, `ingested_at`,
 unit counts (`total`, `matched`, `skipped`, `outside_repo`, `truncated`) and
-skip reasons. An unknown value reads as unknown, never 0.
+skip reasons. An unknown value reads as unknown, never 0. A profile run that
+ranks no function gets a second line, `Ranks no function: ...`, and `unranked`
+in the JSON, with the reason `evidence add` gave (most time outside repo code,
+or too few samples to rank).
 
 `--compare` adds what got slower: each workload's newest run (pooled with other
 runs of the same commit) against a band of up to 5 earlier runs at other commits.

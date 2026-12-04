@@ -1281,3 +1281,33 @@ def test_add_and_status_compare_a_run_with_its_band(indexed) -> None:
     assert [c["verdict"] for c in status["compare"]] == ["slower"]
     assert "BenchmarkJoin 2.87x" in _status("--compare").stdout
     assert "compare" not in _json(_status("--format", "json"))
+
+
+def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(indexed) -> None:
+    root, head = indexed
+    args = ("--class", "entry_point", "--commit", head)
+    # Library-bound: no frame in repo code, once refused as "nothing matched".
+    library = _write(root, repo_self=0, waits=0, libraries=90, explained=0,
+                     skipped={"outside_repo": 12}, symbols=[])
+    added = _add(str(library), "--workload", "client", *args)
+    assert added.exit_code == 0, added.output
+    assert "Ranks no function: most time is outside repo code (repo code itself 0%, waits 0%, " \
+        "libraries 90%), so no function ranks." in " ".join(added.output.split())
+    # Too short: the one function holds 12 samples, under the floor of 30.
+    short = _write(root, symbols=[{"path": "src/app.py", "function": "build", "line": 1,
+                                   "self": 12, "total": 20}])
+    assert _add(str(short), "--workload", "short", *args).exit_code == 0
+
+    workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
+    assert workloads["client"]["unranked"].startswith("most time is outside repo code")
+    assert workloads["short"]["unranked"] == (
+        "100 samples, too few to rank any function (the costliest holds 12, ranking needs "
+        ">= 30): profile a longer run or repeat the workload"
+    )
+    table = " ".join(_status().stdout.split())
+    assert "Ranks no function: 100 samples, too few to rank any function" in table
+
+    # A run that ranks keeps its entry as it was.
+    _add(str(_write(root)), "--workload", "cli build", *args)
+    workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
+    assert "unranked" not in workloads["cli build"]

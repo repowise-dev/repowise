@@ -134,11 +134,13 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
     ``no_program_run`` when only test or benchmark runs are, both pointing at
     evidence setup. Otherwise ``unranked_reason``'s token (``stale``,
     ``needs_update``, ``not_ranked``, ...), as ``get_health(include=["performance"])``
-    reports it; ``command`` only when one changes it.
+    reports it; ``command`` only when one changes it, and for ``not_ranked``
+    ``note``, why the newest run ranks nothing, when one is known.
     """
     from repowise.core.evidence.setup import SETUP_COMMAND
     from repowise.core.persistence.crud import (
         newest_evidence_run,
+        newest_unranked_note,
         stores_lead_run,
         unranked_command,
         unranked_reason,
@@ -151,7 +153,12 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
     if status == "measured":
         return None
     command = unranked_command(status)
-    return {"status": status, **({"command": command} if command else {})}
+    hint: dict[str, Any] = {"status": status, **({"command": command} if command else {})}
+    if status == "not_ranked":
+        note = await newest_unranked_note(session, repo_id)
+        if note:
+            hint["note"] = note
+    return hint
 
 
 async def _measured_view(

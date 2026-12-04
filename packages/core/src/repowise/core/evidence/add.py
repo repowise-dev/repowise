@@ -657,7 +657,6 @@ async def store_evidence(
     does not take.
     """
     from repowise.core.analysis.health.coverage import live_head_commit
-    from repowise.core.analysis.health.coverage.discovery import mostly_unmapped
     from repowise.core.persistence.crud import save_evidence_run
 
     from .hotness import refresh_symbol_hotness
@@ -707,11 +706,8 @@ async def store_evidence(
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
-    partial = (
-        spec.join in LOCATION_JOINS
-        and not spec.keeps_unlinked
-        and mostly_unmapped(joined.matched, len(doc.entries))
-    )
+    outside = await _stores_as_outside(session, repo.id, prepared, doc, joined)
+    partial = not outside and _mostly_unmapped(spec, joined.matched, len(doc.entries))
     provenance = RunProvenance(
         workload_name=workload,
         workload_class=stored_class,
@@ -737,10 +733,9 @@ async def store_evidence(
             warnings.append(_DEPLOYED_COMMIT_UNKNOWN)
     if warnings:
         summary["warnings"] = warnings
-    if partial and not allow_partial:
-        return StoredEvidence({**summary, "stored": False, "reason": "mostly_unmapped"})
-    if not joined.rows:
-        return StoredEvidence({**summary, "stored": False, "reason": "nothing_matched"})
+    refused = _not_stored(partial and not allow_partial, bool(joined.rows) or outside)
+    if refused is not None:
+        return StoredEvidence({**summary, "stored": False, "reason": refused})
 
     rows, truncated = cap_rows(doc.kind, joined.rows, caps)
     if doc.kind == "profile":
@@ -787,7 +782,133 @@ async def store_evidence(
         "truncated": truncated,
         "runs_pruned": write.runs_pruned,
     }
+    if doc.kind == "profile":
+        # Only when the run ranks nothing, so every other result is unchanged.
+        payload.update(await _unranked(session, repo.id, write.run_id, repo_path))
     return StoredEvidence(payload, rows_kept=len(rows))
+
+
+#: Skips for code nobody here maintains (the converter's and the join's): not
+#: a fault of the mapping.
+_NOT_REPO_CODE = frozenset({"outside_repo", "generated", "vendored"})
+
+
+async def _stores_as_outside(
+    session: Any, repository_id: str, prepared: PreparedEvidence, doc: EvidenceDocument, joined: Any
+) -> bool:
+    """A profile with no row that is stored anyway: its time ran outside repo
+    code (:func:`_outside_repo_code`). One recorded in another checkout of this
+    repository reads as all outside too, and is refused as before, never
+    stored as library time (:func:`_names_repo_files`)."""
+    if joined.rows or not _outside_repo_code(doc, joined.skipped):
+        return False
+    if prepared.run is None:
+        # A v1 file says its split itself; it has no frames to check.
+        return True
+    if any(not f.path for f in prepared.run.frames):
+        # A frame with no file could be repo code the resolver could not place.
+        return False
+    return not await _names_repo_files(session, repository_id, prepared.run)
+
+
+def _outside_repo_code(doc: EvidenceDocument, skipped: Mapping[str, int]) -> bool:
+    """A profile with no row to store because its time ran outside repo code.
+
+    It recorded its split, repo code itself holds under
+    ``evidence.status.REPO_BOUND`` of it, and every frame or entry left out
+    ran outside the checkout or in generated or vendored code. Such a run is
+    stored with no rows, so "the time is outside your code" is kept as its
+    split; a profile with repo frames that did not resolve (a moved function,
+    a mismatched line, an edited file) is still refused.
+    """
+    from .status import outside_repo_code, run_share
+
+    if doc.kind != "profile":
+        return False
+    shares = {"repo_self_share": run_share(doc.total, doc.repo_self)}
+    return outside_repo_code(shares) and set(doc.skipped) | set(skipped) <= _NOT_REPO_CODE
+
+
+async def _names_repo_files(session: Any, repository_id: str, run: Any) -> bool:
+    """Whether a frame of *run* names a file this repository indexes from
+    outside the checkout: an absolute path that ends with an indexed path (the
+    profile ran another checkout of this code), or a relative path that an
+    indexed path ends with (it was written from a subdirectory). Compared
+    without case. Read only for a run with no frame in the checkout, so the one
+    statement runs rarely.
+
+    Ceiling: a library file that shares a root-level file's name (a vendored
+    ``utils.py`` beside the repo's own) reads as this code too, and the run is
+    refused as it was before, never stored wrongly."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    frames = {f.path.replace("\\", "/").casefold() for f in run.frames if f.path}
+    if not frames:
+        return False
+    indexed = {
+        path.casefold()
+        for path in (
+            await session.execute(
+                select(WikiSymbol.file_path)
+                .where(WikiSymbol.repository_id == repository_id)
+                .distinct()
+            )
+        ).scalars()
+    }
+    # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
+    # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
+    tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
+    for frame in frames:
+        parts = [p for p in frame.split("/") if p and p != "."]
+        if not parts:
+            continue
+        if "/".join(parts) in tails and not _absolute(frame):
+            return True
+        if any("/".join(parts[i:]) in indexed for i in range(len(parts))):
+            return True
+    return False
+
+
+def _absolute(path: str) -> bool:
+    """A POSIX, drive-letter or ``file://`` path, as the frame resolver reads one."""
+    return path.startswith("/") or bool(re.match(r"[a-z]:/|file://", path))
+
+
+def _not_stored(partial: bool, has_rows: bool) -> str | None:
+    """Why a joined run is not stored: ``mostly_unmapped`` (a fragment, not
+    allowed), ``nothing_matched`` (no row, and not a run outside repo code);
+    ``None`` to store it."""
+    if partial:
+        return "mostly_unmapped"
+    return None if has_rows else "nothing_matched"
+
+
+def _mostly_unmapped(spec: Any, matched: int, entries: int) -> bool:
+    """Whether fewer than half the entries mapped, for a kind that needs the
+    join: a benchmark or test keeps its row without its function, and a route
+    or statement names none, so only the location kinds can be mostly unmapped."""
+    from repowise.core.analysis.health.coverage.discovery import mostly_unmapped
+
+    return spec.join in LOCATION_JOINS and not spec.keeps_unlinked and mostly_unmapped(matched, entries)
+
+
+async def _unranked(
+    session: Any, repository_id: str, run_id: str, repo_path: Any
+) -> dict[str, str]:
+    """``{"unranked": why}`` when the profile run just stored ranks no function
+    and a reason holds (``crud.unranked_notes``), else empty."""
+    from repowise.core.persistence.crud import unranked_notes
+    from repowise.core.persistence.models import EvidenceRun
+
+    from .hotness import rank_floor
+
+    run = await session.get(EvidenceRun, run_id)
+    if run is None:
+        return {}
+    notes = await unranked_notes(session, repository_id, [run], min_samples=rank_floor(repo_path))
+    return {"unranked": notes[run_id]} if run_id in notes else {}
 
 
 #: The warning a production run with no deployed commit gets.
