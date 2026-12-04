@@ -260,9 +260,14 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
     their speed-work line appears with the first stored run instead of at the
     next ``repowise update``."""
     try:
+        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
+        from repowise.cli.editor_integrations.codex import CodexSetup
         from repowise.cli.editor_setup import refresh_editor_project_files
 
-        refresh_editor_project_files(notices, repo_path)
+        # The agent instruction files only: no editor config, no hooks.
+        refresh_editor_project_files(
+            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
+        )
     except Exception:  # the run is stored; a stale agent file never fails the add
         logging.getLogger(__name__).debug(
             "evidence add: agent file refresh skipped", exc_info=True

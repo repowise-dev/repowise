@@ -17,7 +17,6 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
-from itertools import islice
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
@@ -27,8 +26,13 @@ _log = logging.getLogger(__name__)
 #: Rows an answer leads with. ``get_health`` pages the rest.
 MEASURED_ANSWER_ROWS = 3
 
-#: Rows per run read for a scoped question, before the scope cut: the reader's ceiling.
-_SCOPED_READ = 10
+#: Rows per run read before the scope cut and the question's own names pick
+#: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
+#: row ranked below what it read is not seen here, and ``more`` reaches it.
+_READ_PER_RUN = 10
+
+#: Words of a question that may name a function or file.
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 #: ``grounding`` of replies that answer a different kind of question.
 _OWN_ANSWER = frozenset({"git_history", "data_shape"})
@@ -44,14 +48,18 @@ _GROUPS = LEAD_ROW_GROUPS
 #: ``hot-path`` or ``measured-hot function`` names a concept, not where this
 #: code spends its time, so ``hot`` counts only as a separate word; a
 #: hyphenated name (``faster-whisper``, ``slow-start``) is not a speed word.
+#: ``slow query log`` is a setting, and ``latency`` or ``throughput`` naming a
+#: metric, a config or a chart is not a question about this code's speed.
 _SPEED_INTENT = re.compile(
     r"""\b(?:
-        (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-)
+        (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
       | (?<![-\w])(?:faster|fastest|quicker)(?!-)
       | speed(?:s|ing)?[\s-]+(?:\w+\s+){0,2}?up | speed-?ups?
       | (?<![-\w])hot\s+(?:path|loop|function|code)s? | hottest
       | bottlenecks?
-      | latenc(?:y|ies) | throughput
+      | (?:latenc(?:y|ies)|throughput)(?!\s+(?:metric|histogram|percentile|counter|gauge|
+          config|setting|field|header|log|budget|slo|sla|test|chart|graph|dashboard)s?\b)
+      | where\s+(?:does|did|do)\s+(?:the|its|their|all\s+the)\s+time\s+go
       | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)
       | tak(?:es?|ing)\s+(?:so\s+|too\s+|very\s+)?long
       | time\s+(?:is\s+)?spent | spends?\s+(?:\w+\s+){0,4}?time
@@ -86,7 +94,7 @@ async def attach_measured(
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
-    block = measured_block(view, prefixes)
+    block = measured_block(view, prefixes, question)
     if block is None:
         return
     _lead_with(payload, block)
@@ -124,10 +132,7 @@ async def _measured_view(
     ctx = await _resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
-        # A wide read: the scope cut comes after it, so a scoped question still
-        # finds an in-scope row ranked below the first three.
-        limit = _SCOPED_READ if scope else MEASURED_ANSWER_ROWS
-        view = await measured_costs(session, repo_id, limit=limit)
+        view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         if view is None or not scope:
             return view, ()
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
@@ -139,22 +144,38 @@ async def _measured_view(
 
 
 def measured_block(
-    view: dict[str, Any] | None, prefixes: tuple[str, ...] = ()
+    view: dict[str, Any] | None, prefixes: tuple[str, ...] = (), question: str = ""
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
-    :data:`MEASURED_ANSWER_ROWS` rows in the reader's order, each run they come
-    from once with how to verify a fix. ``None`` when no row is in scope."""
-    picked = list(islice(_rows_in_scope(view or {}, prefixes), MEASURED_ANSWER_ROWS))
+    :data:`MEASURED_ANSWER_ROWS` rows, those of a function or file *question*
+    names first and then in the reader's order, each run they come from once
+    with how to verify a fix. ``None`` when no row is in scope."""
+    words = {w.lower() for w in _NAME.findall(question)}
+    candidates = list(_rows_in_scope(view or {}, prefixes))
+    # Stable: the reader's order holds within each half.
+    candidates.sort(key=lambda pair: not _named_by(pair[0]["symbol_id"], words))
+    picked = candidates[:MEASURED_ANSWER_ROWS]
     if not picked:
         return None
     runs = {run["run_id"]: _run(run) for _, run in picked if run}
-    # One run names its workload once, on the run.
-    named = len(runs) != 1
+    # One run is named once, on the run; several keep each row's run id.
+    several = len(runs) > 1
+    if several:
+        for run_id, run in runs.items():
+            run["run_id"] = run_id
     return {
-        "rows": [_row(row, run, named=named) for row, run in picked],
+        "rows": [_row(row, keep_run=several) for row, _ in picked],
         "runs": list(runs.values()),
         "more": 'get_health(include=["performance"])',
     }
+
+
+def _named_by(symbol_id: str, words: set[str]) -> bool:
+    """Whether *words* name the function (its last name part) or its file (the stem)."""
+    path, _, qualified = symbol_id.partition("::")
+    leaf = re.split(r"[.:]+", qualified)[-1].lower() if qualified else ""
+    stem = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return bool(words & ({leaf, stem} - {"", "<module>"}))
 
 
 def _rows_in_scope(
@@ -172,16 +193,15 @@ def _rows_in_scope(
                 yield row, by_id.get(row["run_id"], {})
 
 
-def _row(row: dict[str, Any], run: dict[str, Any], *, named: bool) -> dict[str, Any]:
-    """The row's ``get_health`` form, with its workload in place of the run id."""
+def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
+    """The row's ``get_health`` form; its ``run_id`` only beside other runs' rows."""
     from repowise.core.evidence.action_row import row_compact
 
     out = row_compact(row)
-    del out["run_id"]
+    if not keep_run:
+        del out["run_id"]
     if isinstance(out.get("share"), float):
         out["share"] = round(out["share"], 3)
-    if named:
-        out["workload"] = run.get("workload_name")
     return out
 
 
@@ -202,15 +222,18 @@ def _run(run: dict[str, Any]) -> dict[str, Any]:
 
 def _lead_sentence(block: dict[str, Any]) -> str:
     """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``."""
-    named = {run["workload"] for run in block["runs"]}
+    runs = block["runs"]
+    workload = {run.get("run_id"): run["workload"] for run in runs}
     parts = []
     for row in block["rows"]:
         share = row.get("share")
         cost = f" {share:.0%}" if isinstance(share, int | float) else ""
-        # With one run the workload follows the last row instead of each one.
-        where = f" of `{row['workload']}`" if row.get("workload") else ""
+        # Beside other runs each row names its own workload; one run is named last.
+        name = workload.get(row["run_id"]) if "run_id" in row else None
+        where = f" of `{name}`" if name else ""
         parts.append(f"`{row['symbol_id']}`{cost}{where}")
-    tail = f" of `{next(iter(named))}`" if len(named) == 1 and None not in named else ""
+    one = runs[0]["workload"] if len(runs) == 1 else None
+    tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 
 

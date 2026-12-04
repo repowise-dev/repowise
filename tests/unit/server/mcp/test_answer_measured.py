@@ -34,6 +34,8 @@ OTHER = "How does login check the password?"
         "How do I speed the export up?",
         "Is there a performance regression in the tokenizer?",
         "Why does status take so long on a large index?",
+        "Where does the time go in the export?",
+        "Where is latency added on the search endpoint?",
     ],
 )
 def test_speed_questions_route(question):
@@ -52,6 +54,9 @@ def test_speed_questions_route(question):
         "How does the optimizer pass fold constants?",
         "Where is the hot_path_sync_io finding produced, and how do hot-path proxies rank?",
         "How does faster-whisper get loaded, and where is slow-start configured?",
+        "Where is the slow query log configured?",
+        "How does the throughput metric get reported?",
+        "Where is the latency histogram recorded?",
         "",
     ],
 )
@@ -96,27 +101,59 @@ async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session,
 
 
 @pytest.mark.asyncio
-async def test_other_questions_and_unmeasured_repos_do_not_move(setup_mcp, session, materialized):
-    before_speed = await _ask(SPEED + " (no evidence yet)")
-    assert "measured" not in before_speed
-    assert not before_speed["answer"].startswith("Measured")
+async def test_other_questions_and_unmeasured_repos_do_not_move(
+    setup_mcp, session, materialized, monkeypatch
+):
+    # Every call computed afresh, so the replies compare whole.
+    monkeypatch.setenv("REPOWISE_ANSWER_DISABLE_CACHE", "1")
+    speed_before = await _ask(SPEED)
+    other_before = await _ask(OTHER)
+    assert "measured" not in speed_before
 
-    await _seed(session, materialized, [_hot(LOGIN)])
-    other = await _ask(OTHER)
-    assert "measured" not in other
-    assert not other["answer"].startswith("Measured")
+    await _seed(session, materialized, [_hot(LOGIN), _hot("src/app.py::t", run="r3")])
+    assert await _ask(OTHER) == other_before
+    assert "measured" in await _ask(SPEED)
+
+    # Only a unit-test run ranks: nothing an answer leads with, so no change.
+    await _seed_tests_only(session, materialized)
+    assert await _ask(SPEED) == speed_before
+
+
+async def _seed_tests_only(session, repo_id: str) -> None:
+    from repowise.core.persistence.crud import replace_workload_hotness
+
+    await replace_workload_hotness(session, repo_id, [_hot("src/app.py::t", run="r3")])
+    await session.commit()
 
 
 @pytest.mark.asyncio
-async def test_rows_from_two_runs_name_their_workload(setup_mcp, session, materialized):
+async def test_a_function_the_question_names_leads(setup_mcp, session, materialized):
+    rows = [_hot(f"src/app.py::f{i}", rank=i + 1) for i in range(3)]
+    rows += [_hot(LOGIN, rank=4)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask("Why is login slow?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [
+        LOGIN,
+        "src/app.py::f0",
+        "src/app.py::f1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialized):
     await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, rank=2)])
 
     reply = await _ask(SPEED)
-    assert [(r["symbol_id"], r["workload"]) for r in reply["measured"]["rows"]] == [
-        (LOGIN, "w-r2"),
-        (SHARED, "w-r1"),
+    # Each row keeps its run id beside rows of another run.
+    assert [(r["symbol_id"], r["run_id"]) for r in reply["measured"]["rows"]] == [
+        (LOGIN, "r2"),
+        (SHARED, "r1"),
     ]
-    assert [run["workload"] for run in reply["measured"]["runs"]] == ["w-r2", "w-r1"]
+    assert [(run["run_id"], run["workload"]) for run in reply["measured"]["runs"]] == [
+        ("r2", "w-r2"),
+        ("r1", "w-r1"),
+    ]
     assert f"`{LOGIN}` 10% of `w-r2`, `{SHARED}` 10% of `w-r1` (rows" in reply["answer"]
 
 
@@ -130,9 +167,9 @@ async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):
     elsewhere = await _ask(SPEED, scope="src/auth/missing_dir")
     assert "measured" not in elsewhere
 
-    # "." is unscoped, as get_answer reads it.
+    # "." is unscoped, as get_answer reads it (login leads: the question names it).
     whole = await _ask(SPEED, scope=".")
-    assert [r["symbol_id"] for r in whole["measured"]["rows"]] == [SHARED, LOGIN]
+    assert [r["symbol_id"] for r in whole["measured"]["rows"]] == [LOGIN, SHARED]
 
 
 @pytest.mark.asyncio
