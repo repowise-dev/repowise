@@ -3457,7 +3457,8 @@ class SymbolHotness(Base):
     value_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A deterministic tracer ran: the rank orders, and no share is given.
     ordering_only: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    # ``current``, ``body_unchanged`` (older commit, same body) or ``stale``.
+    # ``current``, ``body_unchanged`` (older commit, same body), ``stale``, or
+    # ``superseded`` (only older runs of its workloads measured it: history).
     freshness: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # The basis run's ``evidence_symbol_costs.inside_json`` and ``drivers_json``.
     inside_json: Mapped[str | None] = mapped_column(Text, nullable=True)

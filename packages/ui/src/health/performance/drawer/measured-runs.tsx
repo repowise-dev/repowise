@@ -24,6 +24,7 @@ const FRESHNESS: Record<NonNullable<MeasuredFunction["freshness"]>, string> = {
   current: "current",
   body_unchanged: "body unchanged",
   stale: "stale",
+  superseded: "not in the newest run",
 };
 
 function basisLine(fn: MeasuredFunction): string {
