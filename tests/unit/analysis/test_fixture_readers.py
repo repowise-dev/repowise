@@ -539,8 +539,11 @@ def test_helper_readers_matches_checking_every_test_file_against_every_helper() 
         for h in helpers
         if str(PurePosixPath(h).parent) != "." and not fr._configured(h, sources.get)
     }
-    wanted = {n.lower() for words, ds in names.values() for n in (*words, *ds)}
-    texts = fr._naming_texts(files, wanted, sources.get)
+    # Every text stripped, none skipped: the prefilter may only drop texts no pair reads.
+    texts = {}
+    for p in files:
+        code = fr.code_text(p, sources[p].lower())
+        texts[p] = fr._join_dots(code) if p.endswith(".py") else code
     every_pair = {
         h: [p for p in sorted(files) if p != h and fr._reads(p, h, found, texts)]
         for h, found in names.items()
@@ -548,3 +551,15 @@ def test_helper_readers_matches_checking_every_test_file_against_every_helper() 
 
     assert fr.helper_readers(helpers, files, sources.get) == every_pair
     assert any(every_pair.values())
+
+
+
+def test_a_stripped_text_is_reused_until_the_text_changes() -> None:
+    from repowise.core.analysis import fixture_readers as fr
+
+    first = fr.code_text("tests/a.py", "x = 1  # tools\n")
+    assert fr.code_text("tests/a.py", "x = 1  # tools\n") is first
+    assert "tools" not in first
+    assert "tools" in fr.code_text("tests/a.py", "x = 'tools'\n")
+    # The path picks the dialect: the same text in another language is stripped on its own.
+    assert fr.code_text("tests/a.ts", "x = 1  # tools\n") != first
