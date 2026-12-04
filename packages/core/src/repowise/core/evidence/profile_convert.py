@@ -323,6 +323,8 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         tool_version=next((run.tool_version for run in runs if run.tool_version), None),
         skipped=dict(skipped),
         tests_failed=sum(failed) if failed else None,
+        # A command only when every profile names the same one.
+        command=runs[0].command if len({run.command for run in runs}) == 1 else None,
     )
 
 

@@ -187,6 +187,18 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     assert len(_stored(root)[0]) == 1
 
 
+def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:
+    root, head = indexed
+    result = _add(
+        str(_write(root)), "--workload", "cli build", "--command", "uv run cli build --fast",
+        "--class", "entry_point", "--commit", head, "--format", "json",
+    )
+    assert result.exit_code == 0, result.output
+    assert _json(result)["command"] == "uv run cli build --fast"
+    (run,), _ = _stored(root)
+    assert (run.workload_name, run.workload_command) == ("cli build", "uv run cli build --fast")
+
+
 def _db(root: Path, work):
     async def run():
         engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
@@ -307,6 +319,7 @@ def test_production_is_never_set_by_a_flag(indexed) -> None:
         (["--class", "smoke"], "is not one of"),
         (["--class", "entry_point", "--commit", "b" * 40, "--environment", "my laptop"],
          "one word"),
+        (["--class", "entry_point", "--commit", "b" * 40, "--command", " "], "name the command"),
     ],
 )
 def test_usage_errors_exit_2(indexed, args, message) -> None:

@@ -8,7 +8,9 @@ profile in the file is merged into one run. Frame names are what the tool
 wrote (a Python ``co_qualname`` or ``co_name``), and ``col``, when present,
 is the 1-based column of a JavaScript function's start. ``testsFailed``,
 a key outside the schema that repowise's own test-suite recipe writes, is
-how many tests failed in the profiled run.
+how many tests failed in the profiled run. pyinstrument's own renderer names
+the file after the program it ran (:func:`_program_command`), the one format
+here that keeps the command line.
 """
 
 from __future__ import annotations
@@ -78,6 +80,7 @@ def read(data: bytes) -> ProfileRun:
         tool_version=version,
         skipped=skipped,
         tests_failed=_count(doc.get("testsFailed")),
+        command=_program_command(tool, doc.get("name")),
     )
 
 
@@ -206,6 +209,35 @@ def _apply(open_frames: list[int], kind: str, frame: int) -> bool:
         del open_frames[len(open_frames) - 1 - open_frames[::-1].index(frame) :]
         return True
     return False
+
+
+#: pyinstrument's file name for a run of its command line (``--target-description``
+#: left at ``Program: {args}``): ``CPU profile for 'Program: app.py --fast' at 2026-12-05T10-00-00``.
+_PYINSTRUMENT_PROGRAM = re.compile(
+    r"CPU profile for 'Program: (.+)' at \d{4}-\d\d-\d\dT\d\d-\d\d-\d\d"
+)
+#: An argument every shell reads as written; pyinstrument joins the arguments
+#: with spaces, so any quoting they had is lost.
+_PLAIN_ARG = re.compile(r"[\w./\\:=,+-]+")
+
+
+def _program_command(tool: str | None, name: Any) -> str | None:
+    """The command line pyinstrument ran, from the file's name: ``python
+    <script> <args>`` for a script it ran by path.
+
+    ``pyinstrument -m pkg``, ``-c`` and ``--from-path prog`` all write
+    ``Program: <name> <args>`` without saying which ran, so only a first word
+    naming a ``.py`` file gives a command. None for any other tool, a custom
+    description, or an argument a shell would split or expand. Ceiling: an
+    argument that held a quoted space reads as two; the interpreter is ``python``.
+    """
+    if tool != "pyinstrument" or not isinstance(name, str):
+        return None
+    found = _PYINSTRUMENT_PROGRAM.fullmatch(name)
+    words = found.group(1).split(" ") if found else []
+    if not words or not words[0].lower().endswith(".py"):
+        return None
+    return "python " + " ".join(words) if all(_PLAIN_ARG.fullmatch(w) for w in words) else None
 
 
 def _exporter(raw: Any) -> tuple[str | None, str | None]:

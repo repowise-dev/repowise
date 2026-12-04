@@ -109,6 +109,57 @@ def test_a_refused_upload_raises_and_stores_nothing(indexed, data, options, code
     assert _stored(root) == ([], [])
 
 
+def test_a_run_stores_the_command_that_ran_it(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _speedscope(root), workload="format", workload_class="entry_point", commit=head,
+        command="  black src ",
+    )
+
+    assert payload["stored"] is True and payload["command"] == "black src"
+    (run,), _ = _stored(root)
+    assert (run.workload_name, run.workload_command) == ("format", "black src")
+
+
+def test_a_run_reads_its_command_from_the_profile_unless_one_is_given(indexed) -> None:
+    root, head = indexed
+    named = json.loads(_speedscope(root))
+    named["name"] = "CPU profile for 'Program: tools/run.py --fast' at 2026-12-05T10-00-00"
+    data = json.dumps(named).encode()
+
+    found = _ingest(root, data, workload="run", workload_class="entry_point", commit=head)
+    given = _ingest(
+        root, data, workload="run2", workload_class="entry_point", commit=head, command="make run"
+    )
+
+    assert (found["command"], given["command"]) == ("python tools/run.py --fast", "make run")
+
+
+def test_a_run_without_a_command_reads_as_before(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(root, _speedscope(root), workload="app", workload_class="entry_point", commit=head)
+
+    assert "command" not in payload
+    (run,), _ = _stored(root)
+    assert run.workload_command is None
+
+
+@pytest.mark.parametrize("command", ["", "   ", "black src\nrm -rf /", "a\tb", "x" * 1001])
+def test_a_command_that_is_not_one_line_is_refused(indexed, command) -> None:
+    root, head = indexed
+
+    with pytest.raises(EvidenceRefusedError) as refused:
+        _ingest(
+            root, _speedscope(root), workload="app", workload_class="entry_point", commit=head,
+            command=command,
+        )
+
+    assert (refused.value.code, refused.value.option) == ("invalid_option", "--command")
+    assert _stored(root) == ([], [])
+
+
 _JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
 _MB = 1024 * 1024
 

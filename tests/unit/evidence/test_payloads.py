@@ -106,6 +106,18 @@ def test_next_step_from_the_row_and_the_file_language() -> None:
     assert function_payload(_hot("a.py::f", "ranked"))["next_step"] is None
 
 
+def test_an_entry_points_step_verifies_with_its_runs_command_and_lists_no_new_field() -> None:
+    row = _hot("lib/view.js::tryStat", "ranked")
+    row.workload_name, row.workload_class = "view build", "entry_point"
+    row.inside_json = '[{"name": "statSync", "kind": "library", "share": 0.99}]'
+    # A host row from before the column existed: the placeholder, as before.
+    assert "<command that runs view build>" in function_payload(row)["next_step"]["verify"]
+    row.workload_command = "node bin/view.js build"
+    out = function_payload(row)
+    assert "-- node bin/view.js build before the change" in out["next_step"]["verify"]
+    assert "workload_command" not in out
+
+
 def test_weighted_callers_lead_with_the_measured_caller_heaviest_first() -> None:
     drivers = json.dumps(
         [

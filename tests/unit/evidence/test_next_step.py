@@ -636,6 +636,34 @@ def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -
     assert f'--workload "{name}" --class load_test' in verify_command(name, "load_test")
 
 
+@pytest.mark.parametrize("name", ["black src", "wiki compile", "python -m app"])
+def test_a_stored_command_is_what_the_rerun_runs(name: str) -> None:
+    assert workload_command(name, "uv run black src") == "uv run black src"
+    assert verify_command(name, "entry_point", "pytest t.py", command="uv run black src") == (
+        'repowise perf measure --save before --check "pytest t.py" -- uv run black src '
+        "before the change, then --against before after it"
+    )
+    # Load tests and production windows name the workload, never the command.
+    assert verify_command(name, "load_test", command="x") == verify_command(name, "load_test")
+    assert verify_command(name, "production", command="x") == verify_command(name, "production")
+    assert verify_command(name, "unit_test", command="x") is None
+    # No command (None or empty): the name decides, as before.
+    assert verify_command(name, "entry_point", command="") == verify_command(name, "entry_point")
+
+
+def test_a_row_carries_its_runs_command_into_the_step() -> None:
+    row = _row(
+        "lib/view.js::tryStat", [_c("statSync", "library", 0.99)], workload="view build",
+        klass="entry_point",
+    )
+    without = next_step(row, "javascript")
+    assert "<command that runs view build>" in without.verify
+    step = next_step({**row, "workload_command": "node bin/view.js build"}, "javascript")
+    assert step.verify == without.verify.replace(
+        "<command that runs view build>", "node bin/view.js build"
+    )
+
+
 def test_as_dict_drops_empty_fields() -> None:
     step = next_step(
         _row("lib/view.js::tryStat", [_c("statSync", "library", 0.99)], workload=""), "javascript"

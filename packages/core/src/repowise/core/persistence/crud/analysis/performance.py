@@ -1760,6 +1760,7 @@ async def measured_in_change(
                 EvidenceRun.workload_name,
                 EvidenceRun.workload_class,
                 WorkloadHotness.rank,
+                EvidenceRun.workload_command,
             )
             .join(EvidenceRun, EvidenceRun.id == WorkloadHotness.run_id)
             .where(
@@ -1767,7 +1768,10 @@ async def measured_in_change(
                 WorkloadHotness.symbol_id.in_(batch),
             )
         )
-        ranked += [(sid, Ranked(name, cls, rank)) for sid, name, cls, rank in result.tuples()]
+        ranked += [
+            (sid, Ranked(name, cls, rank, command))
+            for sid, name, cls, rank, command in result.tuples()
+        ]
     sources = await _callers_of(session, repository_id, edited)
     reach, ran = await _benchmark_reach(session, repository_id, edited, spans, sources)
     # Measured means a stored result: a benchmark nobody ran measured nothing yet.
@@ -1964,6 +1968,9 @@ def _measured_run(
         "ordering_only": any(r.ordering_only for r in rows),
         "newer_run": newer,
     }
+    # Only when stored, so other runs do not grow: an entry point's verify runs it.
+    if run.workload_command:
+        out["workload_command"] = run.workload_command
     # Production only, so other runs do not grow.
     window = production_window(run)
     if window is not None:
@@ -2058,6 +2065,7 @@ def _measured_row(
         lines=(span.start_line, span.end_line) if span is not None else None,
         workload_name=run.workload_name,
         workload_class=run.workload_class,
+        workload_command=run.workload_command,
         next_step=step,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
@@ -2086,6 +2094,7 @@ def _explain(
         run.workload_name,
         run.workload_class,
         findings,
+        run.workload_command,
     )
 
 

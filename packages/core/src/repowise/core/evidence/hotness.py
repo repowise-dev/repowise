@@ -163,6 +163,8 @@ class RunFacts:
     dirty: bool | None = None
     #: Rows the per-run cap dropped (``units_truncated``).
     truncated: int | None = None
+    #: The command line that ran the workload, when stored with the run.
+    workload_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -660,6 +662,7 @@ def _stored(row: _Row, *, run_count: int) -> dict[str, Any]:
         **time_split(run),
         "run_unlisted": row.unlisted,
         "workload_name": run.workload_name,
+        "workload_command": run.workload_command,
         "workload_class": run.workload_class,
         "value_kind": run.value_kind,
         "ordering_only": row.ordering_only,

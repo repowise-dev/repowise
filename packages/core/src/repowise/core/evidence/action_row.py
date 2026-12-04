@@ -62,6 +62,7 @@ def row_verify(
     workload_name: str | None,
     workload_class: str | None,
     tests: Sequence[str] | None = None,
+    workload_command: str | None = None,
 ) -> tuple[str | None, str | None]:
     """The row's one verify command and its basis (:data:`VERIFY_BENCHMARK` or
     :data:`VERIFY_WORKLOAD`); ``(None, None)`` when neither has one.
@@ -71,10 +72,12 @@ def row_verify(
     function alone, where a workload rerun times everything else that ran.
     *tests* are the row's tests (:func:`.function_tests.row_tests`): a
     workload rerun runs them as its behaviour check (:func:`row_check`).
+    *workload_command* is the run's stored command line, which an entry
+    point's rerun runs (:func:`.next_step.workload_command`).
     """
     if benchmark:
         return benchmark, VERIFY_BENCHMARK
-    command = verify_command(workload_name, workload_class, row_check(tests))
+    command = verify_command(workload_name, workload_class, row_check(tests), workload_command)
     return (command, VERIFY_WORKLOAD) if command else (None, None)
 
 
@@ -116,10 +119,13 @@ def row_step(
     workload_name: str | None,
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
-    found = row_explain(symbol_id, inside, drivers, workload_name, workload_class, findings)
+    found = row_explain(
+        symbol_id, inside, drivers, workload_name, workload_class, findings, workload_command
+    )
     return found if isinstance(found, NextStep) else None
 
 
@@ -130,15 +136,18 @@ def row_explain(
     workload_name: str | None,
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
 ) -> NextStep | Silence | None:
     """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
-    a run's verdicts read (:func:`.verdict.run_verdicts`)."""
+    a run's verdicts read (:func:`.verdict.run_verdicts`). *workload_command*
+    is the run's stored command line, for the step's verify."""
     row = {
         "symbol_id": symbol_id,
         "inside": inside,
         "drivers": drivers,
         "workload_name": workload_name,
         "workload_class": workload_class,
+        "workload_command": workload_command,
     }
     return explain(row, file_language(file_of_symbol(symbol_id)), findings)
 
@@ -300,6 +309,7 @@ def action_row(
     lines: Sequence[int] | None = None,
     workload_name: str | None = None,
     workload_class: str | None = None,
+    workload_command: str | None = None,
     next_step: NextStep | None = None,
     callers: Sequence[str] = (),
     callers_total: int | None = None,
@@ -317,7 +327,8 @@ def action_row(
 
     *measured* is its ``workload_hotness`` row (``symbol_id``, ``run_id``,
     ``rank``, ``self_share`` and its interval, ``total_share``, ``samples``,
-    ``freshness``); *workload_name* and *workload_class* are its run's.
+    ``freshness``); *workload_name*, *workload_class* and *workload_command*
+    (the command line stored with it, or None) are its run's.
     *next_step* is :func:`row_step` over the run's ``inside`` and ``drivers``.
     *callers* are the function's production callers by the call graph, best
     first, and *drivers_json* the callers its run measured
@@ -338,7 +349,9 @@ def action_row(
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
-    verify, basis = row_verify(benchmark, workload_name, workload_class, tests.tests)
+    verify, basis = row_verify(
+        benchmark, workload_name, workload_class, tests.tests, workload_command
+    )
     history = history or {}
     return ActionRow(
         symbol_id=symbol_id,
@@ -630,7 +643,9 @@ def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def run_verify(run: Mapping[str, Any]) -> str | None:
     """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(run.get("workload_name"), run.get("workload_class"))
+    return verify_command(
+        run.get("workload_name"), run.get("workload_class"), command=run.get("workload_command")
+    )
 
 
 __all__ = [
