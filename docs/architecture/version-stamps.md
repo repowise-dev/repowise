@@ -81,6 +81,7 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/pipeline/incremental/resolution_cache.py` | `resolved_imports.pkl` is discarded and imports are resolved again. Also keyed on the parser fingerprint | The cached resolution payload changes shape |
 | `_VERSION` | `core/ingestion/content_baseline.py` | `content_baseline.json` reads as missing, so `update` on a folder with no git commit asks for one `repowise init` | The baseline file changes shape |
 | `_CACHE_VERSION` | `core/ingestion/parse_cache.py` | `parse_cache.pkl` is discarded | The pickle's shape changes. Extraction changes bump `PARSER_SCHEMA_VERSION` instead |
+| `MEMBER_STATS_VERSION` | `core/workspace/repo_stats.py` | The member figures stored in `.repowise-workspace/workspace.db` read as absent (the workspace page reads each member's `wiki.db`) until the next workspace refresh rewrites them | A figure `member_stats` returns changes what it counts |
 | `_CACHE_VERSION` | `core/analysis/health/walk_cache.py` | `health_walk_cache.pkl` is discarded and the health walk runs cold | The payload changes shape. Walker changes key on the fingerprint |
 | `_CACHE_VERSION` | `core/analysis/health/duplication/token_cache.py` | `duplication_cache.pkl` is discarded and files are re-tokenized | The payload changes shape. Tokenizer changes key on the fingerprint |
 | `_DELTA_VERSION` | `core/analysis/health/duplication/token_cache.py` | `duplication_cache_delta.pkl` is discarded | The delta payload changes shape |

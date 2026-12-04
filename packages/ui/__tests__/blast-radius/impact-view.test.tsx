@@ -385,6 +385,42 @@ describe("a host with no checkout", () => {
     expect(screen.getByRole("radio", { name: /Commits/ })).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /Working tree/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Run health check/ })).not.toBeInTheDocument();
+    expect(await screen.findByText(/this server has none/)).toBeInTheDocument();
+  });
+
+  it("does not say a server has no checkout while its change list is still loading", async () => {
+    const commit = { ...CHANGES.changes[1]!, id: `commit:${"c".repeat(40)}`, kind: "commit" as const, label: "cccccccc" };
+    let answer: (v: ChangeCandidatesResponse) => void = () => {};
+    const listChanges = vi.fn(() => new Promise<ChangeCandidatesResponse>((r) => (answer = r)));
+    const adapter = makeAdapter({
+      listChanges,
+      analyzeChange: vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change: commit })),
+      checkHealth: vi.fn(),
+    });
+    renderView(<ImpactView adapter={adapter} initialChange={"c".repeat(40)} />);
+    // A change opened from a link is analyzed before the list answers.
+    expect(await screen.findByText("Code health: not checked yet")).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+    answer({ ...CHANGES, health_check_supported: true, changes: [...CHANGES.changes, commit] });
+    expect(await screen.findByRole("button", { name: /Run health check/ })).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+  });
+
+  it("says why the check is not offered when the change list fails", async () => {
+    const commit = { ...CHANGES.changes[1]!, id: `commit:${"c".repeat(40)}`, kind: "commit" as const, label: "cccccccc" };
+    const adapter = makeAdapter({
+      listChanges: vi.fn().mockRejectedValue(new Error("API error 500: boom")),
+      analyzeChange: vi.fn(async () => ({ ...changeResult(["src/core.ts"]), change: commit })),
+      checkHealth: vi.fn(),
+    });
+    renderView(
+      <SWRConfig value={{ shouldRetryOnError: false }}>
+        <ImpactView adapter={adapter} initialChange={"c".repeat(40)} />
+      </SWRConfig>,
+    );
+    expect(await screen.findByText(/the list of changes did not load/)).toBeInTheDocument();
+    expect(screen.queryByText(/this server has none/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Code health: not checked yet")).not.toBeInTheDocument();
   });
 });
 
