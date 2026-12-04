@@ -80,7 +80,22 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    try {
+      setCollapsed(window.localStorage.getItem("repowise:sidebar:collapsed") === "true");
+    } catch {
+      setCollapsed(false);
+    }
+  }, []);
+  React.useEffect(() => {
+    if (collapsed === null) return;
+    try {
+      window.localStorage.setItem("repowise:sidebar:collapsed", String(collapsed));
+    } catch {
+      // A blocked or full storage area should not make the sidebar unusable.
+    }
+  }, [collapsed]);
 
   // Workspace group: collapsed unless the user is on a workspace route, so
   // the (more used) per-repo navigation leads. Tracks route changes in both
@@ -103,7 +118,7 @@ export function Sidebar({
     });
   };
 
-  const isIconOnly = collapsed;
+  const isIconOnly = collapsed === true;
 
   return (
     <aside

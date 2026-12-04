@@ -47,10 +47,19 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.clearAllMocks();
 });
 
 describe("Setup entry in the desktop sidebar", () => {
+  it("persists the collapsed state across remounts", () => {
+    wrap(<Sidebar repos={[repo("indexed")]} />);
+    fireEvent.click(screen.getByRole("button", { name: /collapse/i }));
+    cleanup();
+    wrap(<Sidebar repos={[repo("indexed")]} />);
+    expect(screen.getByRole("button", { name: /expand/i })).toBeVisible();
+  });
+
   it("links to the active indexed repo's Setup with its progress", async () => {
     wrap(<Sidebar repos={[repo("indexed")]} />);
     const link = await screen.findByRole("link", OPEN);
