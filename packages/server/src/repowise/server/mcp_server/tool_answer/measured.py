@@ -12,7 +12,9 @@ added when the question is not about speed: every other reply stays
 byte-identical. A speed question with nothing a speed answer may lead with
 gets a small ``measured`` block instead, ``status`` saying why and
 ``command`` what fixes it (``get_health``'s empty-state tokens), so the
-agent learns it can profile a run.
+agent learns it can profile a run. When the newest stored run ranks nothing
+for a reason it knows (its time is outside repo code, or it was too short),
+``note`` says so and the answer opens with it: that is the measured answer.
 """
 
 from __future__ import annotations
@@ -101,16 +103,24 @@ async def attach_measured(
     if block is not None:
         _lead_with(payload, block)
     elif hint is not None:
+        if hint.get("note"):
+            # A stored run that ranks nothing still answers the question:
+            # the time is outside repo code, or the run was too short.
+            _lead_answer(payload, f"Stored runtime evidence for {hint['note'].rstrip('.')}.")
         _place_after_answer(payload, hint)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     """Open ``answer`` with the rows and place the block right after it."""
-    lead = _lead_sentence(block)
+    _lead_answer(payload, _lead_sentence(block))
+    _place_after_answer(payload, block)
+
+
+def _lead_answer(payload: dict[str, Any], lead: str) -> None:
+    """Open ``answer`` with *lead*, when the reply has one."""
     answer = payload.get("answer")
     if isinstance(answer, str):
         payload["answer"] = f"{lead} {answer}" if answer else lead
-    _place_after_answer(payload, block)
 
 
 def _place_after_answer(payload: dict[str, Any], block: dict[str, Any]) -> None:
@@ -135,7 +145,8 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
     evidence setup. Otherwise ``unranked_reason``'s token (``stale``,
     ``needs_update``, ``not_ranked``, ...), as ``get_health(include=["performance"])``
     reports it; ``command`` only when one changes it, and for ``not_ranked``
-    ``note``, why the newest run ranks nothing, when one is known.
+    ``note``, why the newest run of a leading class ranks nothing, when one
+    is known (the answer then opens with it).
     """
     from repowise.core.evidence.setup import SETUP_COMMAND
     from repowise.core.persistence.crud import (
@@ -155,7 +166,7 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
     command = unranked_command(status)
     hint: dict[str, Any] = {"status": status, **({"command": command} if command else {})}
     if status == "not_ranked":
-        note = await newest_unranked_note(session, repo_id)
+        note = await newest_unranked_note(session, repo_id, lead_only=True)
         if note:
             hint["note"] = note
     return hint

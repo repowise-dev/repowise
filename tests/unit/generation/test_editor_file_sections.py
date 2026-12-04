@@ -478,10 +478,13 @@ def test_how_to_work_points_at_settings_in_one_line(gen, sections):
 
 
 # ---------------------------------------------------------------------------
-# Speed-work line: only where stored runtime evidence ranks a function
+# Speed-work line: only where get_answer leads a speed question with stored evidence
 # ---------------------------------------------------------------------------
 
-_SPEED = "stored runtime evidence ranks functions here. Ask `get_answer` what is slow and it leads with them."
+_SPEED = (
+    "runtime evidence is stored here. Ask `get_answer` what is slow and it leads with what "
+    "that evidence measured."
+)
 
 
 @pytest.mark.parametrize("sections", [None, frozenset({"how_to_work_full"})], ids=["lean", "full"])

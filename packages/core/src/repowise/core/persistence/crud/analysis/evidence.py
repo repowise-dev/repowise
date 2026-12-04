@@ -1426,21 +1426,31 @@ async def _top_samples(session: AsyncSession, runs: Mapping[str, Any]) -> dict[s
     return out
 
 
-async def newest_unranked_note(session: AsyncSession, repository_id: str) -> str | None:
+async def newest_unranked_note(
+    session: AsyncSession, repository_id: str, *, lead_only: bool = False
+) -> str | None:
     """Why the newest profile run that may rank (not a benchmark, not partly
     mapped) ranks nothing, prefixed with its workload (:func:`unranked_notes`,
     against the repository's ``evidence.rank_min_samples``); ``None`` when it
     ranks something or no reason holds. Read where nothing is ranked
-    (``not_ranked``), so a reader says why instead of nothing."""
-    from ....evidence.hotness import BENCHMARK_CLASS, _age_key, rank_floor
+    (``not_ranked``), so a reader says why instead of nothing. *lead_only*
+    reads only runs of a class that may lead a speed answer
+    (``evidence.hotness.LEAD_CLASSES``): a newer unit-test run does not speak
+    for the program's runs."""
+    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
     from ...models import Repository
 
+    which = (
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES))
+        if lead_only
+        else EvidenceRun.workload_class != BENCHMARK_CLASS
+    )
     runs = (
         await session.execute(
             select(EvidenceRun).where(
                 EvidenceRun.repository_id == repository_id,
                 EvidenceRun.kind == "profile",
-                EvidenceRun.workload_class != BENCHMARK_CLASS,
+                which,
                 EvidenceRun.mapping_partial.is_not(True),
             )
         )

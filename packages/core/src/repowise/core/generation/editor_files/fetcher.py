@@ -164,9 +164,12 @@ class EditorFileDataFetcher:
         )
 
     async def _has_measured_evidence(self) -> bool:
-        """Whether a stored run ranks any function (``crud.measured_costs``).
+        """Whether ``get_answer`` leads a speed question with stored evidence:
+        a run ranks a function (``crud.measured_costs``), or the newest run of
+        a leading class ranks none for a reason it states (its time is outside
+        repo code, or it was too short: ``crud.newest_unranked_note``).
 
-        Only the pointer to the rows is written, never the rows: they change
+        Only the pointer is written, never the rows or the note: they change
         with every run, and the file is read on every turn.
         """
         from repowise.core.evidence.payloads import view_leads
@@ -176,10 +179,18 @@ class EditorFileDataFetcher:
         try:
             async with self._session.begin_nested():
                 view = await crud.measured_costs(self._session, self._repo_id, limit=1)
+                # The rows get_answer leads with, not benchmarks or unit-test runs alone.
+                if view_leads(view):
+                    return True
+                # The same test get_answer's no-rows reply makes before it leads with the note.
+                if await crud.unranked_reason(self._session, self._repo_id) != "not_ranked":
+                    return False
+                note = await crud.newest_unranked_note(
+                    self._session, self._repo_id, lead_only=True
+                )
         except Exception:  # an index from before the evidence tables
             return False
-        # The rows get_answer leads with, not benchmarks or unit-test runs alone.
-        return view_leads(view)
+        return note is not None
 
     def _get_index_scope(self) -> dict:
         return load_index_scope(self._repo_path) or resolve_index_scope({})

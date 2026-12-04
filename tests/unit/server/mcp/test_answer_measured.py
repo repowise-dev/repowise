@@ -146,7 +146,9 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
     async def reason(_s, _r):
         return stored["reason"]
 
-    async def note(_s, _r):
+    async def note(_s, _r, **kw):
+        # A newer unit-test run does not speak for the program's runs.
+        assert kw == {"lead_only": True}
         return stored["note"]
 
     for name, fn in (
@@ -170,6 +172,43 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
     assert await measured._no_lead_hint(None, "r") == {"status": "not_ranked", "note": stored["note"]}
     stored["reason"] = "measured"
     assert await measured._no_lead_hint(None, "r") is None
+
+
+@pytest.mark.asyncio
+async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
+    setup_mcp, session, materialized
+):
+    from repowise.core.persistence.models import EvidenceRun
+
+    await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
+    other_before = await _ask(OTHER)
+    speed_before = await _ask(SPEED)
+    assert speed_before["measured"] == {"status": "not_ranked"}
+    # The newest program run (``r2``, a load test) held its time in libraries; the
+    # newer unit-test run (``r3``) ranks nothing either but does not speak for it.
+    run = await session.get(EvidenceRun, "r2")
+    run.repo_self_value, run.library_value = 0.0, 900.0
+    await session.commit()
+
+    reply = await _ask(SPEED)
+    note = (
+        "w-r2: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
+        "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
+        "queries) moves it"
+    )
+    assert reply["measured"] == {"status": "not_ranked", "note": note}
+    assert list(reply)[list(reply).index("answer") + 1] == "measured"
+    lead = f"Stored runtime evidence for {note}."
+    assert reply["answer"] == f"{lead} {speed_before['answer']}"
+    # Only the lead and the note are added (``_meta`` says the second read was cached).
+    kept = ("answer", "measured", "_meta")
+    assert {k: v for k, v in reply.items() if k not in kept} == {
+        k: v for k, v in speed_before.items() if k not in kept
+    }
+    other = await _ask(OTHER)
+    assert {k: v for k, v in other.items() if k != "_meta"} == {
+        k: v for k, v in other_before.items() if k != "_meta"
+    }
 
 
 async def _seed_tests_only(session, repo_id: str) -> None:
