@@ -741,7 +741,8 @@ is counted there as `unplaced`.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
   `unsupported_language`, `bad_line`, `dirty`, `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
-  `second_signal_mismatch`.
+  `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
+  its file's end and whose method no name singles out).
 - **Nested code.** Lambdas, generator expressions and nested functions with no
   symbol of their own are charged to the enclosing function when the frame's
   qualified name shows it, and a Pascal nested routine when the enclosing
@@ -1017,7 +1018,11 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   and class checked; without a line, by name only when one method fits.
   Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
   and charge their caller, and a Kotlin class is found only in a file named
-  after it, under its package directories. TypeScript and bundled code join
+  after it, under its package directories. Code a Kotlin inline function
+  (`forEach`, `let`) puts in its caller carries a line past the file's end;
+  that frame joins its method by name, as a frame with no line does. Nested
+  lambdas, `internal` members (`check$module`) and companion objects join
+  their source function. TypeScript and bundled code join
   their original source through a local external source map; a frame that
   names a TypeScript file directly is refused, and so is a Go binary built
   with `-trimpath`.
