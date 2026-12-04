@@ -142,6 +142,10 @@ _FS_METADATA = frozenset(
         "os.Lstat",
     }
 )
+# A metadata call that answers only the file's type, and one that returns its stat.
+_TYPE_CHECKS = frozenset({"is_file", "is_dir", "isfile", "isdir"})
+# Symlink-following only: an lstat describes the link, which a type check does not.
+_STATS = frozenset({"stat", "statSync", "getsize", "getmtime"})
 _DIR_WALK = frozenset(
     {
         "rglob",
@@ -161,9 +165,6 @@ _DIR_WALK = frozenset(
 )
 # Names other libraries spell too (``ast.walk``, ``Redis.exists``): filesystem only
 # when the module says so or the stacks end in the filesystem.
-# A metadata call that answers only the file's type, and one that returns its stat.
-_TYPE_CHECKS = frozenset({"is_file", "is_dir", "isfile", "isdir"})
-_STATS = frozenset({"stat", "lstat", "statSync", "lstatSync", "getsize", "getmtime"})
 _FS_AMBIGUOUS = frozenset({"walk", "glob", "iglob", "readdir", "exists", "access"})
 _FS_QUALIFIED = frozenset(
     {
@@ -247,10 +248,15 @@ _RESPONSE_WRITE = frozenset(
         "(*response).Write",
         "(*response).Flush",
         "(*conn).Write",
+        "ServerResponse.end",
+        "ServerResponse.write",
+        "OutgoingMessage.end",
+        "OutgoingMessage.write",
     }
 )
 # ``end`` and ``write`` also name file and archive writers (a JSON store's
 # ``write``): a response write only when its time ends in a socket write.
+# Ceiling: Node's native ``writev`` also ends a corked file stream's write.
 _WRITE_AMBIGUOUS = frozenset({"end", "write"})
 _SOCKET_WRITE = frozenset(
     {"writev", "writevGeneric", "writeGeneric", "writeUtf8String", "writeLatin1String", "sendall"}
@@ -566,9 +572,9 @@ _SILENT = frozenset(
         "wait",
         "spine",
         "response_write",
-        # The engine checks each include's path on disk at every render, cache or
-        # not: no setting of the app removes it, and the includes live in the
-        # templates, not in the measured function.
+        # The engine stats template files at each render (an include's path, or
+        # a cached template's freshness): the frames do not say which, so no
+        # lever is named.
         "template_include",
         "db_write",
         "db_grouped",
@@ -1852,19 +1858,11 @@ def _stat_twice(ctx: _Ctx) -> tuple[str, str]:
     check = next(n for n in held if n in _TYPE_CHECKS)
     stat = next(n for n in held if n in _STATS)
     step = {
-        "python": f"stat each path once and read its type from the result "
-        f"(stat.S_ISREG(st.st_mode); a missing path raises OSError) instead of {check} then "
-        f"{stat}; when the paths come from a directory walk, walk with os.scandir: each entry's "
-        "is_file() comes from the directory read, so at most its stat() remains per file",
-    }.get(
-        ctx.lang,
-        f"stat each path once and read its type from the result instead of {check} then {stat}",
-    )
-    return (
-        f"{ctx.pct} of it asks the filesystem twice about each path ({ctx.split}): "
-        "a file type check, then a stat",
-        step,
-    )
+        "python": f"where a path gets {check} then {stat}, stat it once and read its type from "
+        "st_mode (stat.S_ISREG; a missing path raises OSError); for paths from a directory "
+        "walk, os.scandir entries answer is_file() from the listing",
+    }.get(ctx.lang, f"where a path gets {check} then {stat}, stat it once and read its type")
+    return f"{ctx.pct} of it is a file type check and a stat ({ctx.split})", step
 
 
 def _import(ctx: _Ctx) -> tuple[str, str]:

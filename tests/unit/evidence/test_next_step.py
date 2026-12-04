@@ -121,12 +121,31 @@ def test_a_type_check_then_a_stat_per_path_asks_for_one_stat() -> None:
         klass="entry_point",
     )
     step = next_step(row, "python")
-    assert step.rule == "filesystem" and "twice about each path" in step.why
-    assert "stat each path once" in step.next and "os.scandir" in step.next
+    assert step.rule == "filesystem" and "a file type check and a stat" in step.why
+    assert "where a path gets is_file then stat, stat it once" in step.next
+    assert "os.scandir" in step.next
     assert "cache the answer" not in step.next
     # One kind of metadata call per path keeps the per-call step.
     one = _row("app.py::load", [_c("is_file", "library", 0.9, ("stat", "native", 0.9))])
     assert "cache the answer" in next_step(one, "python").next
+    # An lstat describes the link itself: one stat cannot answer both.
+    link = _row(
+        "app.py::links",
+        [_c("is_file", "library", 0.5, ("stat", "native", 0.5)), _c("lstat", "library", 0.4)],
+    )
+    assert "cache the answer" in next_step(link, "python").next
+
+
+def test_a_bare_write_is_a_response_write_only_over_a_socket() -> None:
+    socket = _row("lib/response.js::send", [_c("end", "library", 0.735, ("writev", "native", 0.4))])
+    assert explain(socket, "javascript").reason == "response_write"
+    # A JSON file store's ``write``: no rule reads it, and no wait is claimed.
+    store = _row("src/db.ts::save", [_c("write", "library", 0.99, ("stringify", "native", 0.98))])
+    found = explain(store, "javascript")
+    assert (found.reason, found.callee) == ("unnamed", "write")
+    # Node's own response classes need no leaf.
+    named = _row("lib/send.js::finish", [_c("ServerResponse.end", "library", 0.9)])
+    assert explain(named, "javascript").reason == "response_write"
 
 
 def test_etag_hash_per_response() -> None:

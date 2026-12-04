@@ -201,8 +201,8 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     ),
     "template_include": (
         INVESTIGATE,
-        "{pct} of its time is the template engine ({callee}) checking include paths on disk at "
-        "each render, which its template cache does not remove",
+        "{pct} of its time is the template engine ({callee}) checking template files on disk "
+        "at each render",
     ),
     "spine": (
         EXPECTED,

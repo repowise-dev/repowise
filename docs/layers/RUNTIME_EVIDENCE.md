@@ -895,8 +895,8 @@ is counted there as `unplaced`.
   on). It is null when the profile does not say: no dominant callee, its own
   code, a wait, the framework spine, a response write (a bare `end` or `write`
   counts only when its time ends in a socket write, since file and archive
-  writers share the names), a template engine checking include paths on disk
-  (no app setting removes it), a database write per request, or
+  writers share the names), a template engine statting template files on
+  disk at each render (an include's path or a cached template's freshness), a database write per request, or
   `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
   driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
@@ -1250,7 +1250,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule, a template engine's include path checks). `investigate` never claims nothing can be done.
+    rule, a template engine statting its files at each render). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.

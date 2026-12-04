@@ -116,7 +116,7 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
         lang="javascript",
     )
     shown = run_verdicts([render], "load_test")["lib/view.js::View::render"]
-    assert shown.kind == "investigate" and "checking include paths" in shown.reason
+    assert shown.kind == "investigate" and "checking template files" in shown.reason
 
 
 def test_a_caller_inherits_the_wait_of_the_helper_holding_its_time() -> None:
