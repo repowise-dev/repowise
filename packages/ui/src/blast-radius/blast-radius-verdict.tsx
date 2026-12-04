@@ -574,6 +574,29 @@ export interface BlastRadiusVerdictProps {
   reachPanel?: ReactNode;
 }
 
+/** The tests figure while the review is read: no count is claimed yet. */
+const PENDING_TESTS = { figure: "...", runAll: false, total: 0 };
+
+const PROMPT_DESCRIPTION = {
+  ready: "Every fact on this page, with full paths, for your coding agent to review the change.",
+  pending: "The prompt is written once the change's score and tests are read, in a few seconds.",
+};
+
+/** "Run these tests": a placeholder while the review is read, its selection once it lands, else the blast radius's tests. */
+function testsBlock(
+  pending: boolean,
+  plan: TestsPlan | null,
+  total: number,
+  result: Result,
+): { title: string; hint?: string | undefined; body: ReactNode } {
+  if (pending) return { title: "Run these tests", body: <ReviewPending /> };
+  return {
+    title: "Run these tests",
+    hint: total > 0 ? formatNumber(total) : undefined,
+    body: plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
+  };
+}
+
 /** The tests block while the change is scored and its tests selected: a labelled placeholder. */
 function ReviewPending() {
   const label = "Scoring the change and selecting its tests...";
@@ -657,11 +680,7 @@ export function BlastRadiusVerdict({
   });
   const blocks: Record<StepKey, { title: string; hint?: string | undefined; body: ReactNode } | null> = {
     look: riskySpots(reach).length > 0 ? { title: "Look at first", body: <LookFirst reach={reach} fileHref={fileHref} /> } : null,
-    tests: {
-      title: "Run these tests",
-      hint: !reviewPending && tests.total > 0 ? formatNumber(tests.total) : undefined,
-      body: reviewPending ? <ReviewPending /> : plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
-    },
+    tests: testsBlock(reviewPending, plan, tests.total, result),
     partners: partners > 0 ? { title: "Usually change with these", body: <MissingPartners result={result} fileHref={fileHref} /> } : null,
     ask: { title: "Who to ask", body: <Owners result={result} changed={changedFiles.length} /> },
   };
@@ -679,7 +698,7 @@ export function BlastRadiusVerdict({
             reach={reach}
             total={total}
             analyzed={changedFiles.length}
-            tests={reviewPending ? { ...tests, figure: "...", runAll: false } : tests}
+            tests={reviewPending ? PENDING_TESTS : tests}
             healthCheck={healthCheck}
           />
         </div>
@@ -725,18 +744,14 @@ export function BlastRadiusVerdict({
           reviewPending
             ? null
             : (flavor) =>
-          buildBlastRadiusPrompt({
-            input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
-            flavor,
-          })
+                buildBlastRadiusPrompt({
+                  input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
+                  flavor,
+                })
         }
         filePath={change?.label ?? null}
         title="Review prompt"
-        description={
-          reviewPending
-            ? "The prompt is written once the change's score and tests are read, in a few seconds."
-            : "Every fact on this page, with full paths, for your coding agent to review the change."
-        }
+        description={PROMPT_DESCRIPTION[reviewPending ? "pending" : "ready"]}
       />
     </div>
   );
