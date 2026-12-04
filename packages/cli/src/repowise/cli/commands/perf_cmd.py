@@ -191,6 +191,9 @@ def perf_measure_command(
         cannot_evaluate(fmt, "baseline", str(exc))
     except OSError as exc:
         cannot_evaluate(fmt, "io_error", f"could not run or store the measurement: {exc}")
+    except ValueError as exc:
+        # A run the clock timed at 0 s has no ratio; never let it read as exit 1 (slower).
+        cannot_evaluate(fmt, "unmeasurable", f"the run times cannot be compared: {exc}")
     except KeyboardInterrupt:
         cannot_evaluate(fmt, "interrupted", "interrupted; nothing was measured or saved")
 

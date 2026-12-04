@@ -215,7 +215,13 @@ def _spawn(
         creationflags=meter.creationflags if meter is not None else 0,
     )
     if meter is not None:
-        meter.adopt(proc)
+        try:
+            meter.adopt(proc)
+        except BaseException:
+            # The process may still be suspended: never leave it behind.
+            proc.kill()
+            proc.wait()
+            raise
     return proc
 
 
@@ -274,8 +280,8 @@ class _TreeCpu:
         if not assigned:
             self.close()
         if not resumed:
-            # A process left suspended would hang the run until its timeout.
-            proc.kill()
+            # A process left suspended would hang the run until its timeout;
+            # the caller kills it.
             self.close()
             raise OSError("could not resume the command after starting it")
 
