@@ -533,7 +533,13 @@ def _production_window(summary: dict[str, Any]) -> str:
 
 
 def _report_staleness(notices: Any, summary: dict[str, Any], index_commit: str | None) -> None:
-    if summary["stale"]:
+    if summary["stale"] and summary.get("commit_checked"):
+        notices.print(
+            "[yellow]Measured at another commit than HEAD: only functions whose code reads "
+            "the same at the indexed commit were joined, and read as unchanged; frames in code "
+            "changed since are counted as changed_since_profile.[/yellow]"
+        )
+    elif summary["stale"]:
         notices.print(
             "[yellow]Measured at another commit than HEAD: it is kept with its own "
             "commit and reads as stale.[/yellow]"

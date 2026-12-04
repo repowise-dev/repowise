@@ -676,14 +676,15 @@ async def store_evidence(
     root = prepared.checkout_root
     index_commit = getattr(repo, "head_commit", None)
     head_sha = live_head_commit(repo_path, repo)
-    changed, dirty = _tree_state(root, prepared.commit, prepared.dirty)
+    code, dirty = _code_state(root, prepared.commit, index_commit, prepared.dirty)
+    changed = code.changed
 
     text, doc, conversion = prepared.text, prepared.doc, None
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
         conversion, changed = await _convert(
-            session, repo.id, prepared.run, root, changed, prepared.value_kind
+            session, repo.id, prepared.run, root, code, prepared.value_kind
         )
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
@@ -703,6 +704,9 @@ async def store_evidence(
         await _statement_sites(session, repo.id, doc),
         await _stored_routes(session, repo.id, doc),
     )
+    if code.reason is not None and joined.skipped.get("dirty_file"):
+        # A v1 profile's entries in a file that differs at the indexed commit.
+        joined.skipped[code.reason] += joined.skipped.pop("dirty_file")
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
@@ -722,6 +726,10 @@ async def store_evidence(
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
     warnings: list[dict[str, Any]] = []
+    if doc.kind == "profile" and code.checked is not None:
+        summary["commit_checked"] = code.checked
+        if not code.checked:
+            warnings.append(_COMMIT_UNCHECKED)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
         warning = _unprofiled_children(summary["conversion"], prepared.profiles)
@@ -743,7 +751,11 @@ async def store_evidence(
             session,
             repo.id,
             rows,
-            index_at_measured_commit=index_commit is not None and index_commit == prepared.commit,
+            # Checked against another commit, every row joined a body that
+            # reads the same at both, so the indexed digest is the measured one.
+            index_at_measured_commit=(
+                index_commit is not None and index_commit == prepared.commit
+            ) or bool(code.checked),
         )
     fields = run_fields(
         doc,
@@ -921,6 +933,21 @@ _DEPLOYED_COMMIT_UNKNOWN = {
     "remedy": (
         "Pass --commit with the deployed commit, or set commit_sha (the newest "
         "deployed) and base_commit_sha (the oldest) in the file."
+    ),
+}
+
+
+#: The warning a profile gets when its commit could not be checked against the index.
+_COMMIT_UNCHECKED = {
+    "code": "profile_commit_unchecked",
+    "message": (
+        "The profile's commit could not be compared with the indexed commit (one of "
+        "them is unknown, or git cannot read the profiled commit here), so its frames "
+        "joined by name and line without checking that the code is the same."
+    ),
+    "remedy": (
+        "Pass --commit with the commit the profile ran, fetch it into this checkout, "
+        "or run `repowise update` at that commit and add the profile again."
     ),
 }
 
@@ -1173,12 +1200,12 @@ async def _convert(
     repo_id: str,
     run: Any,
     root: Path,
-    changed: frozenset[str] | None,
+    code: _CodeState,
     value_kind: str | None,
 ) -> tuple[Any, frozenset[str]]:
     """*run*'s frames joined to the index at *root*, as a v1 document (or a
-    refusal), and *changed* less the files the resolver checked against their
-    on-disk parse (:func:`_working_tree_files`)."""
+    refusal), and *code*'s changed files less those the resolver checked
+    function by function (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1194,7 +1221,8 @@ async def _convert(
     from .profile_convert import convert_profile
     from .source_maps import remap_profile
 
-    reader = checkout_reader(root)
+    changed = code.changed
+    reader = checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at)
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
@@ -1229,7 +1257,7 @@ async def _convert(
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
-        working_tree = _working_tree_files(root, symbols, changed)
+        working_tree = _working_tree_files(root, symbols, code)
         conversion = convert_profile(
             mapped,
             root=str(root),
@@ -1240,6 +1268,7 @@ async def _convert(
             value_kind=value_kind,
             map_sources=False,
             working_tree=working_tree,
+            changed_reason=code.reason,
         )
         return conversion, (changed - working_tree.keys() if changed is not None else None)
     except EvidenceFormatError as exc:
@@ -1249,53 +1278,53 @@ async def _convert(
 def _working_tree_files(
     root: Path,
     symbols: Mapping[str, Sequence[Any]],
-    changed: frozenset[str] | None,
+    code: _CodeState,
 ) -> dict[str, Any]:
-    """Each indexed file in *symbols* that differs from HEAD, parsed as it is
-    on disk, with the functions whose source is still HEAD's.
+    """Each indexed file in *symbols* that *code* says differs from the indexed
+    code, parsed as the profiled code had it, with the functions whose source
+    still reads as at *code*'s ``base``.
 
-    *changed* is known only when the measured commit is HEAD
-    (:func:`_tree_state`), so HEAD is the commit measured. A function is
-    unchanged when its lines read the same on disk as at HEAD, character for
-    character, wherever they moved; an id the file declares twice never
-    counts. A file that cannot be read, read at HEAD or parsed is left out:
-    its frames stay skipped as ``dirty``.
+    A function is unchanged when its lines read the same in the profiled code
+    as at the base, character for character, wherever they moved; an id the
+    file declares twice never counts. A file that cannot be read at either
+    revision, or parsed, is left out: its frames stay skipped whole.
     """
     from repowise.core.frame_resolver import dirty_path_checker
     from repowise.core.ingestion.change_detector import ChangeDetector
 
-    if not changed:
+    if not code.changed:
         return {}
-    is_dirty = dirty_path_checker(str(root), changed)
+    is_dirty = dirty_path_checker(str(root), code.changed)
     detector = ChangeDetector(root)
     out: dict[str, Any] = {}
     # Ceiling: two reads and two parses per changed file the profile ran in,
     # which is what an edit touches; a tree with thousands pays for each.
     for path in sorted(p for p in symbols if is_dirty(p)):
-        on_disk = _on_disk_file(detector, root, path, symbols[path])
+        on_disk = _on_disk_file(detector, root, path, symbols[path], code)
         if on_disk is not None:
             out[path] = on_disk
     return out
 
 
-def _on_disk_file(detector: Any, root: Path, path: str, indexed_symbols: Sequence[Any]) -> Any:
-    """*path* parsed as it is on disk (``frame_resolver.WorkingTreeFile``), or None."""
+def _on_disk_file(
+    detector: Any, root: Path, path: str, indexed_symbols: Sequence[Any], code: _CodeState
+) -> Any:
+    """*path* parsed as the profiled code had it (``frame_resolver.WorkingTreeFile``), or None."""
     from repowise.core.analysis.git_cli import run_git
     from repowise.core.frame_resolver import WorkingTreeFile
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     try:
-        disk = (root / path).read_bytes()
-        head = run_git(["show", f"HEAD:{path}"], root, text=False)
-        disk_parse = detector.parse_bytes(disk, path)
+        disk = _read_at(root, path, code.ran_at)
+        head = run_git(["show", f"{code.base}:./{path}"], root, text=False)
+        disk_parse = detector.parse_bytes(disk, path) if disk is not None else None
         head_parse = detector.parse_bytes(head.stdout, path) if head.returncode == 0 else None
     except Exception:  # Any read or parser failure leaves the file skipped whole, never the add failed.
-        _log.debug("evidence add: no on-disk parse of %s", path, exc_info=True)
+        _log.debug("evidence add: no parse of %s as profiled", path, exc_info=True)
         return None
-    if disk_parse is None or head_parse is None:
+    if disk is None or disk_parse is None or head_parse is None:
         return None
-    disk_text = _source_by_id(disk_parse.symbols, disk)
-    head_text = _source_by_id(head_parse.symbols, head.stdout)
+    same = _same_bodies(path, disk_parse.symbols, disk, head_parse.symbols, head.stdout)
     indexed = {s.symbol_id: s for s in indexed_symbols}
     return WorkingTreeFile(
         symbols=[
@@ -1306,12 +1335,50 @@ def _on_disk_file(detector: Any, root: Path, path: str, indexed_symbols: Sequenc
             )
             for s in disk_parse.symbols
         ],
-        unchanged={
-            sid: indexed[sid]
-            for sid, text in disk_text.items()
-            if sid in indexed and head_text.get(sid) == text
-        },
+        unchanged={sid: indexed[sid] for sid in same if sid in indexed},
     )
+
+
+def _same_bodies(
+    path: str, ran: Sequence[Any], ran_raw: bytes, base: Sequence[Any], base_raw: bytes
+) -> set[str]:
+    """Ids whose function reads the same in *ran_raw* as in *base_raw*: the
+    same lines character for character, or the same normalized body
+    (``analysis.symbol_body``: comments and layout aside, the digest that
+    reads a stored row as ``body_unchanged``). An id either side declares
+    twice names no one body and never counts."""
+    ran_text, base_text = _source_by_id(ran, ran_raw), _source_by_id(base, base_raw)
+    candidates = ran_text.keys() & base_text.keys()
+    same = {sid for sid in candidates if ran_text[sid] == base_text[sid]}
+    if same == candidates:
+        return same
+    ran_digest = _digest_by_id(path, ran, ran_raw)
+    base_digest = _digest_by_id(path, base, base_raw)
+    return same | {
+        sid for sid in candidates - same
+        if ran_digest.get(sid) is not None and ran_digest.get(sid) == base_digest.get(sid)
+    }
+
+
+def _digest_by_id(path: str, symbols: Sequence[Any], raw: bytes) -> dict[str, str]:
+    """Each symbol's normalized body digest by id; empty when *raw* does not parse."""
+    from repowise.core.analysis.change_health.analyzer import language_of
+    from repowise.core.analysis.symbol_body import (
+        body_digest,
+        body_parts,
+        file_body_rows,
+        rows_between,
+    )
+
+    language = language_of(path)
+    rows = file_body_rows(language, raw, path) if language else []
+    starts = [row[0] for row in rows]
+    out: dict[str, str] = {}
+    for s in symbols:
+        span = rows_between(rows, starts, s.start_line, s.end_line)
+        if span:
+            out[s.id] = body_digest(body_parts(span, raw, s.name))
+    return out
 
 
 def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
@@ -1326,26 +1393,131 @@ def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
     return {sid: text for sid, text in out.items() if sid not in twice}
 
 
-def _tree_state(
-    root: Path | None, commit: str | None, dirty: bool | None
-) -> tuple[Any, bool | None]:
-    """Files that differ from *commit*, and *dirty* filled in from them.
+@dataclass(frozen=True)
+class _CodeState:
+    """How the profiled code compares with the indexed code, file by file.
 
-    Files that differ from the commit are skipped: their lines are not the
-    ones measured. Known only when the commit is the checkout's HEAD and git
-    can say; otherwise (and with no checkout) the tree's state stays unknown.
+    *changed* holds the repo-relative files whose text differs between them
+    (None when unknown: nothing is checked); *base* is the revision the
+    indexed text is read at, *ran_at* the one the profiled text is read at
+    (None: the files on disk). *reason* counts the frames a change keeps out
+    (None: ``dirty`` and ``edited``, a profile of uncommitted edits).
+    *checked* is None when the run measured the indexed commit, True when
+    another commit's files were compared with it, False when they could not be.
+    """
+
+    changed: frozenset[str] | None
+    base: str = "HEAD"
+    ran_at: str | None = None
+    reason: str | None = None
+    checked: bool | None = None
+
+
+def _code_state(
+    root: Path | None, commit: str | None, index_commit: str | None, dirty: bool | None
+) -> tuple[_CodeState, bool | None]:
+    """What the run's code is checked against, and *dirty* filled in.
+
+    At the indexed commit, files that differ from HEAD are the uncommitted
+    edits, known when the commit is the checkout's HEAD and git can say (a
+    profile of those edits, :func:`_working_tree_files`). At another commit,
+    every file whose text differs between the indexed commit and the code
+    profiled (that commit's files, or the files on disk when it is HEAD) is
+    checked function by function, so a frame joins only a function whose
+    source reads the same at both. A commit git cannot read here, or a run
+    with no commit against an index that has one, leaves the frames
+    unchecked as before (``checked`` False); an index with no commit has
+    nothing to check against.
     """
     from repowise.core.analysis.health.coverage import live_head_commit
 
     from .ingest import uncommitted_paths
 
     if root is None:
-        return None, dirty
+        unchecked = index_commit is not None and commit != index_commit
+        return _CodeState(None, checked=False if unchecked else None), dirty
     at_head = commit is not None and live_head_commit(root, None) == commit
-    changed = uncommitted_paths(root) if at_head else None
-    if dirty is None and changed is not None:
-        dirty = bool(changed)
-    return changed, dirty
+    uncommitted = uncommitted_paths(root) if at_head else None
+    if dirty is None and uncommitted is not None:
+        dirty = bool(uncommitted)
+    if index_commit is None or commit == index_commit:
+        # An index with no commit (no git) has nothing to check against. At the
+        # indexed commit behind HEAD, its lines are read from git, not disk.
+        behind = index_commit is not None and not at_head
+        return _CodeState(uncommitted, ran_at=commit if behind else None), dirty
+    changed = (
+        _paths_between(root, index_commit, None if at_head else commit)
+        if commit is not None
+        else None
+    )
+    if changed is None:
+        return _CodeState(uncommitted, checked=False), dirty
+    state = _CodeState(
+        changed,
+        base=index_commit,
+        ran_at=None if at_head else commit,
+        reason="changed_since_profile",
+        checked=True,
+    )
+    return state, dirty
+
+
+def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] | None:
+    """Repo-relative files whose text differs between *base* and *ran_at* (the
+    files on disk when None), or None when git cannot say (a commit this
+    checkout does not hold)."""
+    from repowise.core.analysis.git_cli import run_git
+
+    target = [] if ran_at is None else [ran_at]
+    try:
+        proc = run_git(
+            ["diff", "--name-only", "-z", "--relative", "--no-renames", base, *target, "--"],
+            root,
+        )
+    except (OSError, ValueError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return frozenset(p for p in proc.stdout.split("\0") if p)
+
+
+def _read_at(root: Path, path: str, rev: str | None) -> bytes | None:
+    """*path*'s bytes at *rev*, or on disk when *rev* is None; None when unreadable."""
+    from repowise.core.analysis.git_cli import run_git
+
+    if rev is None:
+        try:
+            return (root / path).read_bytes()
+        except OSError:
+            return None
+    proc = run_git(["show", f"{rev}:./{path}"], root, text=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _commit_reader(root: Path, rev: str) -> Any:
+    """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
+
+    A file git does not hold at *rev* (an untracked bundle or source map) is
+    read from disk; a tracked file that differs at the indexed commit is
+    skipped before its lines matter. Ceiling: one ``git show`` per file read,
+    cached; a profile spread over thousands of files pays for each.
+    """
+    from repowise.core.frame_resolver import checkout_reader
+
+    on_disk = checkout_reader(root)
+    cache: dict[str, list[str] | None] = {}
+
+    def read_lines(rel: str) -> list[str] | None:
+        if rel not in cache:
+            try:
+                raw = _read_at(root, rel, rev)
+            except (OSError, ValueError):
+                raw = None
+            text = raw.decode("utf-8", errors="replace") if raw is not None else None
+            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+        return cache[rel]
+
+    return read_lines
 
 
 def _summary(
