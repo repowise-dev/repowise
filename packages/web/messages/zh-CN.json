@@ -3326,10 +3326,10 @@
         "title": "性能证据",
         "statusFound": "已找到",
         "statusOn": "已开启",
-        "statusOff": "未找到",
+        "statusOff": "未接入",
         "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，Repowise 会按实测时间排序慢路径，而不只看代码形态。",
         "detailOn": "已存储运行时证据，慢路径按实测时间排序。",
-        "detailNone": "未找到性能剖析或基准测试结果。有了它们，慢路径会按实测时间排序。"
+        "detailNone": "尚未存储真实运行的性能剖析。有了它，慢路径会按实测时间排序，速度相关的回答也会以它为先。"
       },
       "depth": {
         "statusSuggested": "建议"

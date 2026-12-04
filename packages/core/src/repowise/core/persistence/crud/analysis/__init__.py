@@ -88,6 +88,7 @@ from .evidence import (
     save_evidence_run,
     statement_costs,
     step_findings,
+    stores_lead_run,
     unranked_command,
     unranked_reason,
 )
@@ -283,6 +284,7 @@ __all__ = [
     "step_findings",
     "store_plan_ranks",
     "stored_bodies",
+    "stores_lead_run",
     "summarize_confidence_rows",
     "summarize_open_plans",
     "tests_covering",

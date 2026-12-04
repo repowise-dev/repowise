@@ -137,6 +137,9 @@ class RuntimeInputs:
     #: ``(workload, commit)`` of every stored run, so a workload measured at
     #: HEAD is not asked for again.
     measured: frozenset[tuple[str, str]] = frozenset()
+    #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
+    #: an entry point, a load test or production) is stored, at any commit.
+    leads: bool = False
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -169,6 +172,7 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     from ..generation.entry_points import rank_entry_point_paths
     from ..persistence.crud import list_evidence_runs
     from ..persistence.models import GraphNode
+    from .hotness import LEAD_CLASSES
     from .ingest import load_origins
 
     files = await session.execute(
@@ -185,16 +189,15 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     origins = await load_origins(session, repository_id, [*entries, *tests, *(p for p, _ in benchmarks)])
     # A copied library's or a generator's tests and benchmarks measure code nobody here maintains.
     ours = {p for p, origin in origins.items() if origin not in _NOT_OURS}
+    runs = await list_evidence_runs(session, repository_id)
     return RuntimeInputs(
         entry_files=tuple(
             rank_entry_point_paths(p for p in entries if origins.get(p) == "production")
         ),
         benchmarks=tuple(sorted(b for b in benchmarks if b[0] in ours)),
         test_files=tuple(sorted(p for p in tests if p in ours)),
-        measured=frozenset(
-            (run.workload_name, run.commit_sha)
-            for run in await list_evidence_runs(session, repository_id)
-        ),
+        measured=frozenset((run.workload_name, run.commit_sha) for run in runs),
+        leads=any(run.workload_class in LEAD_CLASSES for run in runs),
     )
 
 
