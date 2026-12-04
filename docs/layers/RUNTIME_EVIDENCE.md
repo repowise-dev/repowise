@@ -230,6 +230,29 @@ the workload `app <args>`: the agent fills both, so an `app build` run and an
 `app serve` run keep separate histories. A unit that runs under `uv` gets `uv
 run --with pyinstrument python -c ...` and no install step.
 
+pyinstrument's in-process hook runs on every Python call and return, so a run
+under the recipe takes longer than the program alone, and a function that makes
+many small calls takes more of that extra time than the rest. Measured on
+`repowise health` (8 to 10 s unprofiled, three runs of each), the recipe ran 1.3
+to 1.9 times longer than the unprofiled program on an idle machine and 3.2
+times longer in one paired run on a loaded one. As an inclusive share of the
+run, `with_package_inits` (one call doing thousands of path operations) read
+5.7% under the recipe against 3.4% of the unprofiled wall time, measured by
+timing the call itself, and a function filling one dictionary read 1.9%
+against 2.3%. When two rows sit close, or a share decides whether a change is
+worth making, profile with py-spy, which samples from outside the process with
+no per-call hook (3.3% and 2.5% on the same two functions):
+
+```bash
+py-spy record --format speedscope -o app.speedscope.json -- <command>
+repowise evidence add app.speedscope.json --workload "app <args>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
+```
+
+py-spy keeps samples only from the threads it judges busy, every such thread
+counted, so its shares approximate on-CPU time and a wait shows only where a
+thread stays busy. Add `--subprocesses` when the command starts Python through
+a launcher, such as a uv virtual environment's `python` on Windows.
+
 ### Go example
 
 On a module with a benchmark in `work/work_test.go` and a `package main` in
