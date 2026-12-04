@@ -150,9 +150,19 @@ def test_a_slot_that_runs_slower_favours_neither_side(
 
 
 def test_a_failing_control_run_names_its_round(tmp_path: Path) -> None:
-    results = iter([_ok(1.0), CommandRun(3, 0.1, False, "")])
+    order = round_orders(1, random.Random(0))[0]
+    results = iter(
+        [CommandRun(3, 0.1, False, "") if side == "control" else _ok(1.0) for side in order]
+    )
     with pytest.raises(CommandFailedError, match="control run 1 exited 3"):
-        collect_rounds(lambda _cwd: next(results), tmp_path, tmp_path / "h", rounds=1, warmup=0)
+        collect_rounds(
+            lambda _cwd: next(results),
+            tmp_path,
+            tmp_path / "h",
+            rounds=1,
+            warmup=0,
+            rng=random.Random(0),
+        )
 
 
 def _paired(base: list[float], control: list[float], head: list[float], **kw):
