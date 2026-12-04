@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.ingestion.cobol import code_view, copy_statements, exec_blocks
+from repowise.core.ingestion.cobol import (
+    code_view,
+    copy_statements,
+    exec_blocks,
+    prepare_cobol_source,
+)
 from repowise.core.ingestion.cobol.fragments import is_procedure_fragment
+from repowise.core.ingestion.cobol.grammar_gaps import rewrite_gaps
 from repowise.core.ingestion.parser import ASTParser
 
 from ._helpers import _make_file_info
 
-grammar_pack = pytest.importorskip("tree_sitter_language_pack")
-try:
-    grammar_pack.get_language("cobol")
-except Exception as exc:  # pragma: no cover - depends on first-use grammar cache/network
-    pytest.skip(f"COBOL grammar unavailable: {exc}", allow_module_level=True)
+# A fixture, not a module-level skip: every xdist worker collects the same tests.
+pytestmark = pytest.mark.usefixtures("cobol_grammar")
 
 
 def _program(data: str = "", procedure: str = "", header: str = "") -> bytes:
@@ -55,7 +58,10 @@ def _names(parsed) -> dict[str, int]:
         _program(data="       COPY CVACT01Y."),
         _program(data="       01 GROUP-A.\n       COPY CVACT01Y."),
         _program(procedure="           IF WS-A NOT= WS-B CONTINUE END-IF."),
+        _program(procedure='           MOVE "SAY ""HI""" TO WS-A.'),
         _program(procedure="           INSPECT WS-A REPLACING ALL x'00' BY x'40'."),
+        _program(procedure="           MOVE Z'regular mail' TO WS-A."),
+        _program(procedure='           MOVE z"regular mail" TO WS-A.'),
         _program(procedure="           MOVE FUNCTION CURRENT-DATE(1:4) TO WS-A."),
         _program(procedure="           ENTRY 'DLITCBL' USING WS-A."),
         _program(header="       AUTHOR. ME.\n       DATE-COMPILED."),
@@ -71,7 +77,10 @@ def _names(parsed) -> dict[str, int]:
         "copy",
         "copy-under-group",
         "not-equal",
+        "doubled-quote",
         "hex-lowercase",
+        "null-terminated-apostrophe",
+        "null-terminated-quote",
         "function-refmod",
         "entry",
         "comment-entries",
@@ -87,6 +96,65 @@ def test_constructs_the_grammar_rejects_parse_with_every_paragraph(case: bytes) 
     lines = case.decode().split("\n")
     for paragraph in ("MAIN-PARA", "LAST-PARA"):
         assert lines[names[paragraph] - 1].strip() == f"{paragraph}."
+
+
+def test_listing_directives_are_blanked_and_paragraphs_after_them_kept() -> None:
+    # The issue's program: EJECT between two paragraphs used to swallow the rest.
+    source = (
+        b"       IDENTIFICATION DIVISION.\n"
+        b"       PROGRAM-ID. DEMO.\n"
+        b"       DATA DIVISION.\n"
+        b"       WORKING-STORAGE SECTION.\n"
+        b"       01 WS-MSG PIC X(20).\n"
+        b"       PROCEDURE DIVISION.\n"
+        b"       MAIN-PARA.\n"
+        b"           MOVE 1 TO WS-MSG.\n"
+        b"       EJECT\n"
+        b"       FIRST-PARA.\n"
+        b"           STOP RUN.\n"
+        b"       SECOND-PARA.\n"
+        b"           DISPLAY 'X'.\n"
+    )
+
+    parsed = _parse(source)
+
+    assert parsed.parse_errors == []
+    names = _names(parsed)
+    assert {p: names.get(p) for p in ("MAIN-PARA", "FIRST-PARA", "SECOND-PARA")} == {
+        "MAIN-PARA": 7,
+        "FIRST-PARA": 10,
+        "SECOND-PARA": 12,
+    }
+
+
+def test_names_that_only_start_like_a_listing_directive_are_kept() -> None:
+    source = _program(
+        data="       01 EJECT-FLAG PIC X.\n       01 TITLE-LINE PIC X(20).",
+        procedure="           MOVE 'Y' TO EJECT-FLAG.\n"
+        "           MOVE 'TITLE' TO TITLE-LINE.\n"
+        "           PERFORM SKIP1-PARA.\n"
+        "       SKIP1-PARA.\n"
+        "           CONTINUE.",
+    )
+
+    parsed = _parse(source)
+
+    assert parsed.parse_errors == []
+    names = _names(parsed)
+    assert {"EJECT-FLAG", "TITLE-LINE", "SKIP1-PARA", "MAIN-PARA", "LAST-PARA"} <= set(names)
+
+
+def test_a_null_terminated_prefix_is_blanked_and_a_name_ending_in_z_is_kept() -> None:
+    line = "           MOVE Z'A' TO BUZ. MOVE z\"B\" TO BUZ. MOVE 'PLAN Z' TO BUZ."
+
+    assert rewrite_gaps(line) == "           MOVE  'A' TO BUZ. MOVE  \"B\" TO BUZ. MOVE 'PLAN Z' TO BUZ."
+
+
+def test_doubled_quotes_in_an_apostrophe_literal_are_left_alone() -> None:
+    source = _program(procedure="""           MOVE 'A""B' TO WS-A.""")
+
+    assert prepare_cobol_source(source) == source
+    assert _parse(source).parse_errors == []
 
 
 def test_sequence_numbers_and_comment_lines_are_ignored() -> None:
@@ -230,7 +298,7 @@ def test_floating_comments_hide_statements_and_keep_literals() -> None:
     assert copy_statements(code) == []
     assert [block.line for block in exec_blocks(code)] == [9]
     assert "'*> kept'" in code
-    assert len(code) == len(source)
+    assert len(code.splitlines()) == len(source.splitlines())
 
 
 def test_copy_statements_are_found_in_code_and_not_in_comments() -> None:
@@ -261,3 +329,126 @@ def test_copy_statements_are_found_in_code_and_not_in_comments() -> None:
         ("MEMBER1", "MYLIB", 10, False, False),
         ("DCLTRTYP", None, 12, False, True),
     ]
+
+
+def _centry_program(after_linkage: str) -> bytes:
+    lines = [
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. DEMO.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01 WS-AREA.",
+        "       COPY CAREA.",
+        "       01 WS-A PIC X(10).",
+        "       LINKAGE SECTION.",
+        "       01 DFHCOMMAREA PIC X(10).",
+        after_linkage,
+    ]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_a_copybook_supplying_the_procedure_header_opens_the_procedure() -> None:
+    # The CICS idiom: ``CENTRY`` holds only ``PROCEDURE DIVISION.``.
+    source = _centry_program(
+        "       COPY CENTRY.\n"
+        "           MOVE DFHCOMMAREA TO WS-A.\n"
+        "           CALL 'SSECURE' USING WS-A.\n"
+        "           PERFORM WORK-PARA.\n"
+        "       COPY CRETURN.\n"
+        "       WORK-PARA.\n"
+        "           MOVE SPACES TO WS-A.\n"
+    )
+
+    parsed = _parse(source)
+
+    assert parsed.parse_errors == []
+    assert _names(parsed)["WORK-PARA"] == 15
+    assert {"SSECURE", "WORK-PARA"} <= {call.target_name for call in parsed.calls}
+    assert [i.module_path for i in parsed.imports] == ["CAREA", "CENTRY", "CRETURN"]
+
+
+def test_a_header_copybook_followed_by_a_paragraph_opens_the_procedure() -> None:
+    parsed = _parse(_centry_program("       COPY CENTRY.\n       MAIN-PARA.\n           GOBACK.\n"))
+
+    assert parsed.parse_errors == []
+    assert _names(parsed)["MAIN-PARA"] == 11
+
+
+@pytest.mark.parametrize(
+    "after_linkage",
+    [
+        # A LINKAGE copybook, then more data.
+        "       COPY CLINK.\n       01 LK-B PIC X.\n",
+        # A copybook that ends the data division with nothing after it.
+        "       COPY CLINK.\n",
+        # A copybook followed by another data section.
+        "       COPY CLINK.\n       LOCAL-STORAGE SECTION.\n       01 LS-A PIC X.\n",
+        # Copybooks in a row: the next one is not statement text.
+        "       COPY CLINK.\n       COPY CLINK2.\n",
+        # Listing directives with a period are no paragraph headers.
+        "       COPY CLINK.\n       EJECT.\n",
+        "       COPY CLINK.\n       SKIP1.\n",
+    ],
+    ids=["more-data", "nothing-after", "data-section", "copy-after-copy", "eject", "skip1"],
+)
+def test_a_data_division_copybook_never_opens_the_procedure(after_linkage: str) -> None:
+    from repowise.core.ingestion.cobol import prepare_cobol_source
+
+    prepared = prepare_cobol_source(_centry_program(after_linkage)).decode()
+
+    assert "PROCEDURE" not in prepared
+    assert prepared.count("01 FILLER PIC X.") == after_linkage.count("COPY") + 1
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        "       INPUT-OUTPUT SECTION.\n       COPY CFC.\n       FILE-CONTROL.\n",
+        "       CONFIGURATION SECTION.\n       COPY CSRC.\n       SPECIAL-NAMES.\n",
+        "       CONFIGURATION SECTION.\n       COPY CSRC.\n       OBJECT-COMPUTER.\n",
+        "       INPUT-OUTPUT SECTION.\n       COPY CSEL.\n       I-O-CONTROL.\n",
+    ],
+    ids=["file-control", "special-names", "object-computer", "i-o-control"],
+)
+@pytest.mark.parametrize("data", [True, False], ids=["with-data", "no-data"])
+def test_an_environment_division_copybook_never_opens_the_procedure(
+    environment: str, data: bool
+) -> None:
+    from repowise.core.ingestion.cobol import prepare_cobol_source
+
+    data_division = "       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       01 A PIC X.\n"
+    source = (
+        "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. DEMO.\n"
+        "       ENVIRONMENT DIVISION.\n" + environment + (data_division if data else "")
+    )
+
+    assert "PROCEDURE" not in prepare_cobol_source(source.encode()).decode()
+
+
+def test_a_program_with_its_procedure_header_prepares_as_before() -> None:
+    from repowise.core.ingestion.cobol import prepare_cobol_source
+
+    source = (
+        b"       IDENTIFICATION DIVISION.\n"
+        b"       PROGRAM-ID. DEMO.\n"
+        b"       DATA DIVISION.\n"
+        b"       WORKING-STORAGE SECTION.\n"
+        b"       COPY CAREA.\n"
+        b"       PROCEDURE DIVISION.\n"
+        b"       COPY CENTRY.\n"
+        b"           MOVE 1 TO A.\n"
+        b"           EXEC CICS RETURN END-EXEC.\n"
+    )
+
+    # The data COPY becomes a placeholder entry; the procedure COPY is blanked.
+    assert prepare_cobol_source(source) == (
+        b"       IDENTIFICATION DIVISION.\n"
+        b"       PROGRAM-ID. DEMO.\n"
+        b"       DATA DIVISION.\n"
+        b"       WORKING-STORAGE SECTION.\n"
+        b"       01 FILLER PIC X.\n"
+        b"       PROCEDURE DIVISION.\n"
+        b"       \n"
+        b"           MOVE 1 TO A.\n"
+        b"           CONTINUE                 .\n"
+    )

@@ -20,11 +20,19 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from ...changelist import without_changelist_number
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
 from ..changed_lines import untracked_diffs
 
 # All but path_filter are re-exported: callers across the package import them from here.
-from ..git_cli import GIT_TIMEOUT_SECONDS, _git, path_filter, split_revspec  # noqa: F401
+from ..git_cli import (  # noqa: F401
+    GIT_TIMEOUT_SECONDS,
+    _git,
+    generated_worktree_paths,
+    path_filter,
+    run_git,
+    split_revspec,
+)
 
 #: ``ChangeFeatures.ref`` for a score of the uncommitted change. Not a revspec —
 #: it names the unit scored, in the same slot a sha or ``base..head`` occupies.
@@ -215,11 +223,53 @@ def change_features_from_stored(
 
 
 def working_tree_is_dirty(repo_path: str) -> bool:
-    """Whether the checkout holds staged, unstaged or untracked changes."""
+    """Whether the checkout holds staged, unstaged or untracked changes.
+
+    The repo's own ``.repowise/`` does not count: it is repowise's state, never
+    a change to the code, and a fresh ``init`` leaves it untracked. Nor does a
+    managed file (CLAUDE.md, ``.vscode/mcp.json``) whose change is only
+    repowise's block or entry: ``init`` writes those too.
+    """
+    return dirty_worktree(repo_path) is not None
+
+
+def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
+    """:func:`working_tree_is_dirty`, answered with the managed files it left out.
+
+    ``None`` for a clean tree, else the :func:`generated_worktree_paths`
+    patterns, which a caller scoring the tree excludes too, so it need not
+    read them again.
+    """
     # check=False so a non-repo path answers "not dirty" rather than raising:
     # the caller falls back to scoring a committed ref, which then reports the
     # real git error with its own revspec in the message.
-    return bool(_git(["status", "--porcelain"], repo_path, check=False).strip())
+    # The exclude pathspec is relative to repo_path, so a package's .repowise/
+    # inside a larger git repo is the one left out.
+    if not _holds_changes(repo_path, (":(exclude).repowise",)):
+        return None
+    generated = generated_worktree_paths(repo_path)
+    ours = [f":(top,exclude,literal){p.lstrip('/')}" for p in generated]
+    if not ours:
+        return generated
+    return generated if _holds_changes(repo_path, (":(exclude).repowise", *ours)) else None
+
+
+def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
+    """Whether *pathspecs* hold a change the uncommitted-change score would read.
+
+    ``git status`` alone is not the answer: it lists a file whose only
+    difference is line endings ``core.autocrlf`` normalises away, which
+    ``git diff HEAD`` (what the score reads) shows as no change at all. Status
+    stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
+    """
+    status = _git(["status", "--porcelain", "--", *pathspecs], repo_path, check=False)
+    if not status.strip():
+        return False
+    if any(line.startswith("??") for line in status.splitlines()):
+        return True
+    # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
+    # status's word standing.
+    return run_git(["diff", "HEAD", "--quiet", "--", *pathspecs], repo_path).returncode != 0
 
 
 def extract_worktree_features(
@@ -283,6 +333,7 @@ def extract_commit_features(
     """
     meta = _git(["show", "-s", "--format=%an%x00%s", sha], repo_path).strip("\n")
     author, _, subject = meta.partition("\x00")
+    subject = without_changelist_number(subject)
     # -m --first-parent: on a merge, score the diff the merge brought onto the
     # first parent — the PR's content. Without it the answer depends on git's
     # combined-diff defaults, which can drop every file that matches a parent.
@@ -332,6 +383,7 @@ def extract_range_features(
     )
     meta = _git(["show", "-s", "--format=%an%x00%s", head], repo_path).strip("\n")
     author, _, subject = meta.partition("\x00")
+    subject = without_changelist_number(subject)
     # Any fix commit in the range marks the change as a fix (informational).
     range_subjects = _git(["log", "--format=%s", f"{base}..{head}"], repo_path)
     is_fix = any(is_typed_fix_commit(s) for s in range_subjects.split("\n") if s)

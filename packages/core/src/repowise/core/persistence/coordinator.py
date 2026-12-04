@@ -15,7 +15,7 @@ Usage:
 
 Vector store notes
 ------------------
-All three stores (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore) share
+All three stores (InMemoryVectorStore, NumpyVectorStore, PgVectorStore) share
 the same async API:
   - upsert:  embed_and_upsert(page_id: str, text: str, metadata: dict) -> None
   - delete:  delete(page_id: str) -> None
@@ -30,6 +30,7 @@ The NetworkX DiGraph is stored as ``GraphBuilder._graph`` (private attribute).
 This coordinator accesses it directly via ``getattr(builder, "_graph", None)``
 to avoid triggering a full ``build()`` call.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -146,7 +147,7 @@ class AtomicStorageCoordinator:
                             log.error("vector_rollback_failed", id=vid, error=str(e2))
                 raise
 
-    async def health_check(self) -> dict:
+    async def health_check(self, *, repository_id: str | None = None) -> dict:
         """Compare counts across stores, *per population*. Returns a drift report.
 
         The page vector store is shared: it holds wiki-page vectors **and**
@@ -156,14 +157,25 @@ class AtomicStorageCoordinator:
         page drift even though nothing is wrong with the pages (issue #374).
 
         This compares like with like:
-          * ``wiki_pages``        <-> page vectors  -> ``page_drift``
+          * non-tombstoned ``wiki_pages`` <-> page vectors -> ``page_drift``
           * ``decision_records``  <-> decision vectors -> ``decision_drift``
+
+        Tombstoned pages are excluded from the page population: a retired file
+        keeps its row but loses its vector, because the pipeline drops
+        tombstoned page ids from the store. Counting them reported permanent
+        drift on any repo that ever retires a file. Reader-facing counts
+        exclude them for the same reason (``crud/pages.py``).
+
+        When ``repository_id`` is provided, SQL counts are scoped to that
+        repository so a shared workspace database does not count other
+        repositories' pages against a single repository's vector store.
 
         ``drift`` is kept as an alias of ``page_drift`` for backwards
         compatibility. ``vector_count`` remains the total (page + decision) so
         existing callers that only display it are unaffected.
         """
         from sqlalchemy import text
+
         report: dict = {
             "sql_pages": None,
             "sql_decisions": None,
@@ -175,13 +187,28 @@ class AtomicStorageCoordinator:
             "page_drift": None,
             "decision_drift": None,
         }
+        params = {"repo_id": repository_id} if repository_id is not None else {}
+        repo_and = " AND repository_id = :repo_id" if repository_id is not None else ""
+        repo_where = " WHERE repository_id = :repo_id" if repository_id is not None else ""
         try:
-            res = await self._session.execute(text("SELECT COUNT(*) FROM wiki_pages"))
+            # Tombstoned pages keep their row but lose their vector (the
+            # pipeline drops tombstoned ids from the store), so counting them
+            # would report drift that no repair can clear.
+            res = await self._session.execute(
+                text(
+                    "SELECT COUNT(*) FROM wiki_pages "
+                    f"WHERE freshness_status != 'tombstone'{repo_and}"
+                ),
+                params,
+            )
             report["sql_pages"] = int(res.scalar() or 0)
         except Exception as e:
             report["sql_pages_error"] = str(e)
         try:
-            res = await self._session.execute(text("SELECT COUNT(*) FROM decision_records"))
+            res = await self._session.execute(
+                text(f"SELECT COUNT(*) FROM decision_records{repo_where}"),
+                params,
+            )
             report["sql_decisions"] = int(res.scalar() or 0)
         except Exception as e:
             report["sql_decisions_error"] = str(e)
@@ -191,7 +218,10 @@ class AtomicStorageCoordinator:
                 report["graph_nodes"] = g.number_of_nodes()
         if report["graph_nodes"] is None:
             try:
-                res = await self._session.execute(text("SELECT COUNT(*) FROM graph_nodes"))
+                res = await self._session.execute(
+                    text(f"SELECT COUNT(*) FROM graph_nodes{repo_where}"),
+                    params,
+                )
                 report["graph_nodes"] = int(res.scalar() or 0)
             except Exception as e:
                 report["graph_nodes_error"] = str(e)
@@ -222,12 +252,13 @@ class AtomicStorageCoordinator:
 # ---------------------------------------------------------------------------
 # Vector store adapter helpers
 #
-# All three stores (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore)
+# All three stores (InMemoryVectorStore, NumpyVectorStore, PgVectorStore)
 # share the same method names:
 #   upsert: embed_and_upsert(page_id: str, text: str, metadata: dict) -> None  (async)
 #   delete: delete(page_id: str) -> None  (async)
 #   count:  __len__() (sync, InMemoryVectorStore only; others return -1)
 # ---------------------------------------------------------------------------
+
 
 async def _vector_upsert(store, vid: str, record: dict) -> None:
     """Call embed_and_upsert on the store.
@@ -253,17 +284,18 @@ async def _vector_delete(store, vid: str) -> None:
 async def _vector_count(store) -> int:
     """Return the number of vectors in the store.
 
-    InMemoryVectorStore exposes __len__; LanceDB and PgVector are counted by
-    listing page IDs (cheap on small/medium repos and avoids backend-specific SQL).
-    Returns -1 if no count method is available.
+    Counted by listing page IDs (cheap on small/medium repos and avoids
+    backend-specific SQL), which also loads a store that reads lazily: a
+    store's ``__len__`` before its first read is 0, not its size. ``__len__``
+    is the fallback for a store that cannot list. Returns -1 if neither exists.
     """
-    fn = getattr(store, "__len__", None)
-    if fn is not None:
-        return int(fn())
     list_ids = getattr(store, "list_page_ids", None)
     if list_ids is not None:
         ids = await list_ids()
         return len(ids)
+    fn = getattr(store, "__len__", None)
+    if fn is not None:
+        return int(fn())
     return -1
 
 

@@ -832,3 +832,234 @@ def test_fix_is_advisory_and_not_batchable():
     fix = assess_fix(_KIND, (_KIND,), "db", [{}], cross_function=False).fix
     assert (fix.strategy, fix.safety) == ("eager_load_relationship", "advisory")
     assert _KIND not in BATCHABLE_MARKERS
+
+
+# -- Django: how the per-row read queries, and one-row parents ------------------
+
+_DJANGO_ORDER_MODELS = """
+    # django
+    class Event(models.Model):
+        order = models.ForeignKey(Order, related_name="events")
+
+    class Order(models.Model):
+        pass
+    """
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        'o.events.filter(kind="x").first()',
+        'o.events.exclude(kind="x").count()',
+        'o.events.all().order_by("pk")',
+        # A keyword or attribute spelled like the row is not a read of the row.
+        "o.events.filter(o=other.o)",
+    ],
+)
+def test_django_refined_manager_read_says_prefetch_with_to_attr(tmp_path: Path, read: str):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f(other):
+            for o in Order.objects.all():
+                print({read})
+        """,
+    )
+    assert len(hits) == 1
+    subject, fix, _orm = hits[0].path
+    assert subject == "Order.events"
+    assert fix.startswith('prefetch_related(Prefetch("events", queryset=')
+    assert 'to_attr="<name>"' in fix and fix.endswith("then read that list in the loop")
+
+
+def test_django_manager_read_filtered_by_the_row_itself_no_hit(tmp_path: Path):
+    # Each row filters by its own value: no one eager load replaces the queries.
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        """
+        def f():
+            for o in Order.objects.all():
+                print(o.events.filter(created__gte=o.created).count())
+        """,
+    )
+    assert hits == []
+
+
+@pytest.mark.parametrize("piece", [":1", "0:1", "0 : 1"])
+def test_django_one_row_slice_no_hit(tmp_path: Path, piece: str):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        f"""
+        def f():
+            for i in Issue.objects.all()[{piece}]:
+                print(i.project.name)
+        """,
+    )
+    assert hits == []
+
+
+def test_django_slice_of_many_rows_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.all()[:20]:
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        # The parent is one row from ``get``: its related rows are one query.
+        "order = Order.objects.get(pk=1)\n    for e in order.events.all():\n        print(e.order.id)",
+        # A page of a paginator is not typed to the model.
+        "for o in Paginator(Order.objects.all(), 10).page(2):\n        print(o.events.count())",
+    ],
+    ids=["parent_from_get", "paginate"],
+)
+def test_django_untyped_parent_no_hit(tmp_path: Path, loop: str):
+    hits = _hits(tmp_path, _DJANGO_ORDER_MODELS, f"def f():\n    {loop}\n")
+    assert hits == []
+
+
+def test_django_get_per_row_says_take_the_row_from_the_list(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        """
+        def f():
+            for o in Order.objects.all():
+                print(o.events.get(kind="x"))
+        """,
+    )
+    assert len(hits) == 1
+    fix = hits[0].path[1]
+    assert "queryset=<a filter with the get() arguments>" in fix
+    assert fix.endswith("then take the row from that list in the loop")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # An alias of the row's value is still the row.
+        "cutoff = o.created\n        print(o.events.filter(created__gte=cutoff).count())",
+        # No prefetch serves values rows or iterator().
+        'print(list(o.events.filter(kind="x").values("id")))',
+        "print(list(o.events.values_list(\"id\")))",
+        "print(list(o.events.iterator()))",
+    ],
+    ids=["alias", "values", "values_list", "manager_iterator"],
+)
+def test_django_manager_read_no_prefetch_serves_no_hit(tmp_path: Path, body: str):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f():
+            for o in Order.objects.all():
+                {body}
+        """,
+    )
+    assert hits == []
+
+
+@pytest.mark.parametrize(
+    "producer",
+    [
+        "Issue.objects.all()[4:5]",
+        "Issue.objects.filter(pk=pk)",
+        "Issue.objects.filter(id=pk)",
+        "Issue.objects.filter(pk__exact=pk)",
+        'Issue.objects.only("title")',
+        'Issue.objects.defer("title")',
+    ],
+)
+def test_django_one_row_or_unsafe_parent_no_hit(tmp_path: Path, producer: str):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        f"""
+        def f(pk):
+            for i in {producer}:
+                print(i.project.name)
+        """,
+    )
+    assert hits == []
+
+
+def test_django_iterator_with_chunk_size_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.all().iterator(chunk_size=500):
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    ("producer", "read", "hit"),
+    [
+        # select_related works with iterator(); prefetch_related needs a chunk_size.
+        ("Order.objects.iterator()", "o.events.count()", False),
+        ("Order.objects.iterator(chunk_size=500)", "o.events.count()", True),
+        # A deferred column does not stop a prefetch of the rows' reverse key.
+        ('Order.objects.only("id")', "o.events.count()", True),
+    ],
+)
+def test_django_unsafe_parent_depends_on_the_eager_load(
+    tmp_path: Path, producer: str, read: str, hit: bool
+):
+    hits = _hits(
+        tmp_path,
+        _DJANGO_ORDER_MODELS,
+        f"""
+        def f():
+            for o in {producer}:
+                print({read})
+        """,
+    )
+    assert bool(hits) is hit
+
+
+def test_django_foreign_key_read_on_iterator_rows_still_hits(tmp_path: Path):
+    hits = _hits(
+        tmp_path,
+        """
+        # django
+        class Issue(models.Model):
+            project = models.ForeignKey(Project)
+        """,
+        """
+        def f():
+            for i in Issue.objects.filter(open=True).iterator():
+                print(i.project.name)
+        """,
+    )
+    assert len(hits) == 1

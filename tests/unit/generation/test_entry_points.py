@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from repowise.core.entry_candidacy import (
     GLUE_STEMS,
+    boots_application,
     conventional_entry_stems,
+    declares_java_main,
     entry_point_depth,
     is_glue_leaf,
     not_an_execution_start,
 )
 from repowise.core.generation.entry_points import (
     entry_point_rank_key,
+    rank_entry_point_paths,
     rank_entry_points,
 )
 
@@ -160,14 +163,74 @@ def test_manifest_tier_outranks_stem():
 def test_entry_stem_not_conventional():
     # ``entry`` names a keyring's ``class Entry`` as often as a front door: it
     # ranks neutral. ``run`` is a flag stem (dead-code exempt), never a
-    # ranking stem. Both keep the traverser flag.
-    from repowise.core.ingestion.traverser import _ENTRY_POINT_STEMS
+    # ranking stem. ``run`` flags in every language, ``entry`` only where
+    # bundlers name their entries so: tokio's timer ``entry.rs`` and aeron's
+    # annotation ``Entry.java`` are types.
+    from repowise.core.ingestion.traverser import _entry_point_stems
 
     assert "entry" not in conventional_entry_stems()
     assert "run" not in conventional_entry_stems()
-    assert {"entry", "run"} <= _ENTRY_POINT_STEMS
+    assert {"entry", "run"} <= _entry_point_stems("typescript")
+    assert {"entry", "run"} <= _entry_point_stems("javascript")
+    for language in ("rust", "java", "python"):
+        assert "run" in _entry_point_stems(language)
+        assert "entry" not in _entry_point_stems(language)
     stems = conventional_entry_stems()
     ranked = rank_entry_points([("src/entry.ts", 0.9, 0.9), ("src/main.ts", 0.0, 0.0)], stems)
     assert ranked == ["src/main.ts", "src/entry.ts"]
     key = entry_point_rank_key("src/entry.ts", conventional_stems=stems)
     assert key[1] == 1  # neutral name bucket
+
+
+def test_boots_application_reads_every_spring_boot_start():
+    assert boots_application("java", "SpringApplication.run(PetClinicApplication.class, args);")
+    # Fineract's ServerApplication starts through the builder.
+    assert boots_application(
+        "java", "configure(new SpringApplicationBuilder(ServerApplication.class)).run(args);"
+    )
+    assert boots_application("kotlin", "fun main(args: Array<String>) { runApplication<App>(*args) }")
+    assert boots_application("java", "@SpringBootApplication\npublic class App {}")
+
+
+def test_boots_application_ignores_mentions_and_other_languages():
+    # A comment naming the method, a Javadoc link, and a servlet initializer's
+    # ``configure(SpringApplicationBuilder builder)`` start nothing.
+    assert not boots_application("java", "// SpringApplication.run(String...) does a System.exit")
+    assert not boots_application("java", "/** See {@link SpringBootApplication}. */")
+    assert not boots_application("java", "SpringApplicationBuilder configure(SpringApplicationBuilder b)")
+    assert not boots_application("python", "SpringApplication.run(App.class, args)")
+
+
+def test_declares_java_main_reads_a_program_start():
+    assert declares_java_main("java", "public static void main(final String[] args)")
+    assert declares_java_main("java", "static public void main(String... args) {")
+    assert declares_java_main("java", "public static void main(String args[])")
+    # Another method named main, another language, or a mention in a comment
+    # that is not a declaration.
+    assert not declares_java_main("java", "public static void main(int depth)")
+    assert not declares_java_main("java", "private static void mainLoop(String[] args)")
+    assert not declares_java_main("kotlin", "public static void main(String[] args)")
+
+
+def test_declared_entry_outranks_a_conventional_stem():
+    paths = ["lib/misc/Main.java", "provider/src/main/java/org/acme/ServerApplication.java"]
+    declared = frozenset({"provider/src/main/java/org/acme/ServerApplication.java"})
+    assert rank_entry_point_paths(paths, declared) == [
+        "provider/src/main/java/org/acme/ServerApplication.java",
+        "lib/misc/Main.java",
+    ]
+
+
+def test_example_entries_rank_after_the_systems_own():
+    # ``main`` is a conventional stem and ``ServerApplication`` is not, but a
+    # sample demonstrates the system rather than starting it.
+    paths = ["generator/examples/Main.java", "src/org/acme/ServerApplication.java"]
+    assert rank_entry_point_paths(paths) == [
+        "src/org/acme/ServerApplication.java",
+        "generator/examples/Main.java",
+    ]
+    declared = frozenset({"samples/app/App.java"})
+    assert rank_entry_point_paths(["samples/app/App.java", "src/cli.py"], declared) == [
+        "src/cli.py",
+        "samples/app/App.java",
+    ]

@@ -24,7 +24,6 @@ from ._parts import (
     MAX_FACTS,
     SIZE_BREAK_UP,
     Validate,
-    _num,
     _one_of,
     _risk,
     _tail,
@@ -60,7 +59,7 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
         ),
         cloned=sized and files.cloned(path, shape),
         low=low_priority(marker, shape, error_kind=detail_map(finding).get("kind")),
-        gain=_num(field(finding, "health_impact")),
+        gain=files.gain(finding),
         # Breaking up the whole function takes out its whole CCN.
         ccn_removed=shape.get("ccn", 0) if sized else 0,
         dependents=deps,
@@ -68,7 +67,9 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
     )
 
 
-def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate | None) -> _Unit:
+def _finding_unit(
+    lead: Any, files: _Files, first: FixStep | None, validate: Validate | None
+) -> _Unit:
     path = field(lead, "file_path")
     marker = field(lead, "biomarker_type") or ""
     function = field(lead, "function_name")
@@ -78,6 +79,9 @@ def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate |
     after = _plan_after(led, rank.shape, function) if led is not None else None
     if after is None or not _lowers_worst(after, rank.shape):
         led = None
+    if led is None and marker in SIZE_MARKERS:
+        # A size finding's step is only ever its leading plan's lift.
+        first = None
 
     def fields() -> dict[str, Any]:
         where = function or text.basename(path)
@@ -101,7 +105,9 @@ def _finding_unit(lead: Any, files: _Files, first: FixStep, validate: Validate |
                     *files.common_facts(path, function=function is not None),
                 ][:MAX_FACTS]
             ),
-            "action": _action(text.first_sentence(suggestion_for(marker)), (first,), False),
+            "action": _action(
+                text.first_sentence(suggestion_for(marker)), (first,) if first else (), False
+            ),
             "gain": _health_gain(rank.gain, ceiling=True),
             "risk": _risk(1, files.dependents(path), function=function is not None),
             "verify": _verify(
