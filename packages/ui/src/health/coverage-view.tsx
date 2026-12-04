@@ -29,7 +29,7 @@ import type {
   ReachedFileRow,
 } from "@repowise-dev/types/health";
 
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { EmptyState } from "../shared/empty-state";
 import { CleanState } from "../shared/clean-state";
 import { formatNumber } from "../lib/format";
@@ -83,6 +83,8 @@ export interface CoverageViewCopy {
   /** Shown when the server could not compute which files tests reach. */
   unavailableTitle?: string;
   unavailableBody?: string;
+  /** Printed over the skeleton while the coverage read runs. */
+  loading?: string;
 }
 
 /** The prompt input for one file row. */
@@ -143,7 +145,7 @@ export function CoverageView({
   return (
     <div className="flex flex-col gap-6 sm:gap-8">
       {isLoading ? (
-        <CoverageSkeleton />
+        <CoverageSkeleton label={copy?.loading ?? "Reading which code your tests reach…"} />
       ) : error ? (
         <ApiError
           title="Couldn't load coverage data"
@@ -734,10 +736,14 @@ function NoCoverageState({
   );
 }
 
-/** Shapes and widths match the real layout, so nothing reflows when data lands. */
-function CoverageSkeleton() {
+/**
+ * Shapes and widths match the real layout, so nothing reflows when data lands.
+ * The label is printed too: on a large index this read is long enough that
+ * still shapes alone look like a page that stopped.
+ */
+function CoverageSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-6 sm:gap-8">
+    <SkeletonRegion className="flex flex-col gap-6 sm:gap-8" label={label} showLabel>
       <div className="flex flex-col gap-5 lg:flex-row lg:gap-12">
         <Skeleton className="h-[92px] w-full rounded-lg lg:w-[220px]" />
         <Skeleton className="h-[92px] w-full max-w-[62ch] rounded-lg" />
@@ -745,6 +751,6 @@ function CoverageSkeleton() {
       <Skeleton className="h-[74px] w-full" />
       <Skeleton className="h-[340px] w-full rounded-lg" />
       <Skeleton className="h-48 w-full rounded-lg" />
-    </div>
+    </SkeletonRegion>
   );
 }

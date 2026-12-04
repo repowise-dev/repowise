@@ -30,7 +30,9 @@ export default async function CoveragePage({
   try {
     // Auto-paginate past the 500-item API cap so the counts, donut, and the
     // freshness table see every page, not just the first page of results.
-    pages = await listAllPages(id);
+    // The pages the wiki holds, as the Docs tree and Overview count them: a
+    // tombstone kept for a deleted file is not a page and is no share of one.
+    pages = (await listAllPages(id)).filter((p) => p.freshness_status !== "tombstone");
   } catch {
     failed = true;
   }

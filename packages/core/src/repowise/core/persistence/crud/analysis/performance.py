@@ -1771,7 +1771,7 @@ async def measured_in_change(
         )
         ranked += [(sid, Ranked(name, cls, rank)) for sid, name, cls, rank in result.tuples()]
     sources = await _callers_of(session, repository_id, edited)
-    reach, _ = await _benchmark_reach(session, repository_id, edited, spans, sources)
+    reach, ran = await _benchmark_reach(session, repository_id, edited, spans, sources)
     # Measured means a stored result: a benchmark nobody ran measured nothing yet.
     stored = await _stored_benchmarks(session, repository_id, set().union(*reach.values()))
     benchmarks = {
@@ -1779,7 +1779,39 @@ async def measured_in_change(
         for sid, found in reach.items()
         if (command := benchmark_command(b for b in found if b in stored))
     }
-    return measured_changes(edited, ranked, benchmarks)
+    tests = await _rerun_tests(session, repository_id, ranked, benchmarks, ran, stored)
+    return measured_changes(edited, ranked, benchmarks, tests)
+
+
+async def _rerun_tests(
+    session: AsyncSession,
+    repository_id: str,
+    ranked: list[tuple[str, Any]],
+    benchmarks: dict[str, str],
+    ran: dict[str, Any],
+    stored: set[str],
+) -> dict[str, list[str]]:
+    """The tests of each function an entry point ranks and no benchmark
+    measures, as its measured row names them (``evidence.function_tests.row_tests``):
+    the ones its ``perf measure`` verify runs as the behaviour check."""
+    from ....evidence.function_tests import row_tests
+    from .function_facts import tests_for_functions
+
+    wanted = sorted(
+        {sid for sid, row in ranked if row.workload_class == "entry_point"} - set(benchmarks)
+    )
+    if not wanted:
+        return {}
+    near = await tests_for_functions(session, repository_id, wanted)
+    # As the row does: a stored benchmark among the nearest tests is never a test.
+    listed = {t.selector for found in near.values() for t in found}
+    stored = stored | await _stored_benchmarks(session, repository_id, listed)
+    out: dict[str, list[str]] = {}
+    for sid in wanted:
+        found = row_tests(ran.get(sid), near.get(sid), k=_MEASURED_TESTS, benchmarks=stored)
+        if found.tests:
+            out[sid] = found.tests
+    return out
 
 
 def _holds_a_line(span: Any, lines: list[int]) -> bool:

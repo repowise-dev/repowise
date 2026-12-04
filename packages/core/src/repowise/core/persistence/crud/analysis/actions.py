@@ -92,7 +92,7 @@ from ...read_snapshots import (
     snapshot_key,
 )
 from ._notes import KEEP, next_note
-from .fix_first import load_fix_first, write_fix_first_snapshot
+from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -667,11 +667,12 @@ async def write_read_snapshots(
     the core log level hides.
     """
     failed: list[tuple[str, Exception]] = []
-    for kind, write in (
+    writers = (
         ("fix_first", write_fix_first_snapshot),
         (SNAPSHOT_KIND, write_actions_snapshot),
         ("test_masks", write_test_masks_snapshot),
-    ):
+    )
+    for kind, write in writers:
         try:
             async with session.begin_nested():
                 await write(session, repo_id)
@@ -682,7 +683,8 @@ async def write_read_snapshots(
     # Built after this session's own writes, so its commit may keep them; a
     # kind that failed may have left an older row, which the commit drops.
     if written:
-        await mark_current(session)
+        # ``fix_first`` writes its counts row beside it.
+        await mark_current(session, frozenset({kind for kind, _ in writers} | {COUNTS_KIND}))
     # The run's component snapshot and its events read the same final stores.
     try:
         from repowise.core.events.store import record_snapshot
