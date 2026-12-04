@@ -137,7 +137,14 @@ def prepare_apex_source(source: bytes) -> bytes:
     return _blank_matches(source, _APEX_NAMESPACE_TOKEN_RE)
 
 
-_KOTLIN_CATCH_RE = re.compile(rb"\bcatch[ \t\r\n]*\(")
+# Strings and comments match as whole tokens so a ``catch (`` inside one is
+# never read as code. Ceiling: a string template holding a quote
+# (``"${f("x")}"``) or a nested block comment can end a token early; the
+# ``catch (`` that follows must still end in a trailing comma to be touched.
+_KOTLIN_CATCH_RE = re.compile(
+    rb'"""[\s\S]*?"""+|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\''
+    rb"|//[^\r\n]*|/\*[\s\S]*?\*/|(?P<catch>\bcatch[ \t\r\n]*\()"
+)
 # A comma with only whitespace and line comments between it and the end.
 _KOTLIN_TRAILING_COMMA_RE = re.compile(rb",(?=(?:\s|//[^\r\n]*)*\Z)")
 
@@ -155,6 +162,8 @@ def prepare_kotlin_source(source: bytes) -> bytes:
         return source
     spans: list[tuple[int, int]] = []
     for match in _KOTLIN_CATCH_RE.finditer(source):
+        if match["catch"] is None:
+            continue  # a string or comment
         close = _close_paren_of(source, match.end() - 1)
         if close < 0:
             continue

@@ -29,6 +29,11 @@ def test_only_the_trailing_comma_is_blanked(source: bytes, expected: bytes) -> N
         b'catch (@Suppress("A", "B") e: E) {}',
         b"fun f(a: Int, b: Int,) = listOf(a, b,)",
         b"val catchAll = f(x,)",
+        b'val s = "catch (x,)"',
+        b"// catch (a,)",
+        b"/* catch (a,) */",
+        b'val r = """catch (e: E,)"""',
+        b"val c = '\"'; val s = \"catch (x,)\"",
         b"",
     ],
 )
