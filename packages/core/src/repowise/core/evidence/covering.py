@@ -1,0 +1,314 @@
+"""The function that holds a run's time through one shared helper: act there first.
+
+Rows rank by self time (``evidence.hotness``), so a caller whose time is all
+in what it calls never ranks, and the agent is pointed at a leaf. This fold
+finds, per run, the production function that pushes a large share of the run
+through one helper other repo callers share too (``run_async``, a serializer,
+a loader). Its own use of that helper is the lever: whether it should ask for
+that work at all, how often, or in what shape decides more than any leaf
+under it.
+
+Read from what the run already stores per function (``evidence_symbol_costs``:
+inclusive and self time, and ``drivers``: the nearest repo frame above, with
+the share of the function's time it drove), so nothing new is stored and older
+runs read the same way. A library between a caller and its callee never hides
+the edge.
+
+Precision guards, calibrated on the frozen perf corpus (30 profiles, dev and
+held-out kept apart; ``PREREG_L13``), never to name an entry, a dispatcher or
+a wrapper:
+
+- it holds at least :data:`MIN_SHARE` of the run and less than
+  :data:`WHOLE_RUN` (a function holding nearly the whole run is the workload's
+  entry), and repo functions drive at least :data:`ENTRY` of it (one the
+  runtime, a CLI framework or a console script calls is an entry too);
+- its own self time is at most :data:`MAX_SELF` of its inclusive time (else
+  its own row already says it);
+- one child holds :data:`ONE_PATH` of its time (a dispatcher whose time is
+  spread over several children is never named), and the function drives less
+  than :data:`ONE_PATH` of that child: a child that is the function's alone is
+  the next link of the same path, judged on its own;
+- its body has at least :data:`MIN_BODY_TOKENS` tokens (a wrapper of a line or
+  two makes no decision of its own);
+- it ranks no row of the run, and no other such function reaches it down its
+  dominant path (the outermost is kept).
+
+A ranked row that no rule gives a step and that the function drives at least
+:data:`COVERS` of, directly or through functions only one caller drives,
+reads covered by it
+(``evidence.verdict.covered_by``). Ceiling: a driver the index does not hold
+(a nested coroutine such as ``_do``, an anonymous callback) has no symbol, so
+that walk stops there and the row keeps its own verdict.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from .format_v1 import is_import_row
+
+#: Least share of the run a covering function holds.
+MIN_SHARE = 0.2
+#: A function holding this share of the run or more is the workload's entry.
+WHOLE_RUN = 0.9
+#: Most of its own inclusive time a covering function may spend itself.
+MAX_SELF = 0.25
+#: Share of a function's time one child must hold, and of the child's time the
+#: function must drive for the child to be the function's own.
+ONE_PATH = 0.9
+#: Fewest body tokens (``function_facts.body_tokens``) a covering function has:
+#: a wrapper of a line or two makes no decision of its own.
+MIN_BODY_TOKENS = 60
+#: Share of a function's time repo callers must drive, else it is the run's entry.
+ENTRY = 0.5
+#: Share of a ranked row's time the covering function must drive, hop by hop.
+COVERS = 0.9
+#: A driver share that reads as the whole of a function's time (stored rounded).
+_WHOLE = 0.999
+#: Hops the walk from a ranked row up to its covering function takes at most.
+_MAX_HOPS = 24
+
+
+@dataclass(frozen=True)
+class CostRow:
+    """One function's stored costs in one run, as shares of the run's time."""
+
+    symbol_id: str
+    inclusive: float
+    self_share: float
+    inside: Sequence[Mapping[str, Any]] = ()
+    drivers: Sequence[Mapping[str, Any]] = ()
+
+
+@dataclass(frozen=True)
+class Covering:
+    """A function that holds ``inclusive`` of its run through ``through``
+    (``through_share`` of its time), and the ranked rows it covers
+    (``covers``: symbol id -> the share of that row's time it drives)."""
+
+    symbol_id: str
+    inclusive: float
+    self_share: float
+    through: str
+    through_share: float
+    covers: Mapping[str, float]
+
+    def reason(self) -> str:
+        """``holds 77% of the run, 0% in its own code and 98% through run_async, ...``."""
+        return (
+            f"holds {_pct(self.inclusive)} of the run, {_pct(self.self_share / self.inclusive)} "
+            f"in its own code and {_pct(self.through_share)} through {_fn(self.through)}, a "
+            "helper other callers share: act here before the rows under it, then measure the "
+            "run again"
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        """The run's ``covering`` item: shares rounded as rows round theirs."""
+        return {
+            "symbol_id": self.symbol_id,
+            "share": round(self.inclusive, 4),
+            "through": self.through,
+            "reason": self.reason(),
+        }
+
+
+def covering_callers(
+    costs: Iterable[CostRow],
+    *,
+    eligible: Collection[str],
+    ranked: Collection[str],
+    bodies: Mapping[str, int | None],
+) -> list[Covering]:
+    """The covering functions of one run, largest first (module docstring).
+
+    *eligible* are the functions that may be named (current production code
+    whose body is the one the run measured); *ranked* the run's ranked rows,
+    which are never named and are the rows a covering function may cover
+    (function rows only); *bodies* each function's body tokens (a function
+    with none known is never named)."""
+    by_id = {c.symbol_id: c for c in costs}
+    kids = _children(by_id.values())
+    dominant = {sid: _dominant(row, kids.get(sid, ()), by_id) for sid, row in by_id.items()}
+    found = [
+        row
+        for row in by_id.values()
+        if row.symbol_id in eligible
+        and row.symbol_id not in ranked
+        and (bodies.get(row.symbol_id) or 0) >= MIN_BODY_TOKENS
+        and _holds(row, dominant[row.symbol_id], by_id)
+    ]
+    named = {row.symbol_id for row in found}
+    kept = [row for row in found if not _below_another(row.symbol_id, named, dominant)]
+    kept.sort(key=lambda r: (-r.inclusive, r.symbol_id))
+    return [_covering(row, dominant[row.symbol_id], ranked, by_id) for row in kept]
+
+
+def _covering(
+    row: CostRow, dominant: tuple[str, float], ranked: Collection[str], by_id: Mapping[str, CostRow]
+) -> Covering:
+    """*row* as a :class:`Covering`, with the ranked function rows it drives
+    :data:`COVERS` of. A module body runs once per process: how often its
+    importer runs does not move it, so it is never covered."""
+    held = {
+        sid: drive
+        for sid in sorted(ranked)
+        if sid in by_id
+        and not is_import_row(sid)
+        and (drive := _drives_up(sid, row.symbol_id, by_id)) >= COVERS
+    }
+    child, share = dominant
+    return Covering(row.symbol_id, row.inclusive, row.self_share, child, share, held)
+
+
+def _children(rows: Iterable[CostRow]) -> dict[str, list[tuple[str, float]]]:
+    """``{caller: [(child, share of the child's time the caller drove)]}``."""
+    out: dict[str, list[tuple[str, float]]] = {}
+    for row in rows:
+        for driver in row.drivers:
+            caller = driver.get("symbol")
+            if caller and caller != row.symbol_id:
+                out.setdefault(str(caller), []).append((row.symbol_id, _num(driver.get("share"))))
+    return out
+
+
+def _dominant(
+    row: CostRow, kids: Sequence[tuple[str, float]], by_id: Mapping[str, CostRow]
+) -> tuple[str, float]:
+    """The child holding most of *row*'s time and that share of it (``("", 0)`` for none)."""
+    best, flow = "", 0.0
+    for child, drive in kids:
+        held = by_id[child].inclusive * drive
+        if held > flow or (held == flow and child < best):
+            best, flow = child, held
+    if not best or row.inclusive <= 0:
+        return "", 0.0
+    return best, min(flow / row.inclusive, 1.0)
+
+
+def _holds(
+    row: CostRow,
+    dominant: tuple[str, float],
+    by_id: Mapping[str, CostRow],
+) -> bool:
+    child, share = dominant
+    return (
+        not is_import_row(row.symbol_id)
+        and MIN_SHARE <= row.inclusive < WHOLE_RUN
+        and row.self_share <= MAX_SELF * row.inclusive
+        and share >= ONE_PATH
+        and _called_by_repo(row)
+        and _shared(by_id[child], row.symbol_id)
+    )
+
+
+def _called_by_repo(row: CostRow) -> bool:
+    """Whether repo functions drive at least half of *row*'s time. A function
+    the runtime, a CLI framework or a console script calls is the run's entry
+    (``launch_new_instance``, a click option wrapper): its time is the work the
+    workload asked for, never a cause."""
+    callers = (d for d in row.drivers if d.get("symbol") not in (None, "", row.symbol_id))
+    return sum(_num(d.get("share")) for d in callers) >= ENTRY
+
+
+def _shared(child: CostRow, caller: str) -> bool:
+    """Whether *child* is a helper other repo callers share: *caller* drives
+    less than :data:`ONE_PATH` of what repo functions drive of it, so the
+    caller's own use of it is the lever, not the helper.
+
+    A driver with no symbol (``processTicksAndRejections``, a runtime frame) is
+    not another caller: an async function resumed from the job queue is the
+    same caller's work, so it is left out of the share. A wait alone (a run
+    loop, a join) is not a mechanism: the profile cannot tell whether the work
+    under it is written in the caller (a nested coroutine) or in a function of
+    its own that the walk would reach with a symbol."""
+    by_repo = [d for d in child.drivers if d.get("symbol")]
+    whole = sum(_num(d.get("share")) for d in by_repo)
+    drive = next((_num(d.get("share")) for d in by_repo if d.get("symbol") == caller), 0.0)
+    return whole <= 0 or drive / whole < ONE_PATH
+
+
+def _below_another(
+    symbol_id: str,
+    named: Collection[str],
+    dominant: Mapping[str, tuple[str, float]],
+) -> bool:
+    """Whether another named function reaches *symbol_id* down its dominant path."""
+    for start in named:
+        if start == symbol_id:
+            continue
+        seen, at = {start}, start
+        while True:
+            child, share = dominant.get(at, ("", 0.0))
+            if not child or share < ONE_PATH or child in seen:
+                break
+            if child == symbol_id:
+                return True
+            seen.add(child)
+            at = child
+    return False
+
+
+def _drives_up(symbol_id: str, caller: str, by_id: Mapping[str, CostRow]) -> float:
+    """The share of *symbol_id*'s time *caller* drives: its top driver's share,
+    when that driver is *caller* or reaches it through functions each driven
+    whole by one caller (:data:`_WHOLE`). 0 otherwise.
+
+    Only the first hop may be partial: aggregate shares cannot say which of an
+    intermediate's callers drove the part that reached this row, so a product
+    of partial hops could claim a caller that drove far less of it."""
+    row = by_id.get(symbol_id)
+    first = _top_driver(row) if row else None
+    if first is None:
+        return 0.0
+    up, share = first
+    seen = {symbol_id}
+    for _ in range(_MAX_HOPS):
+        if up == caller:
+            return share
+        if up in seen or up not in by_id:
+            return 0.0
+        seen.add(up)
+        nxt = _top_driver(by_id[up])
+        if nxt is None or nxt[1] < _WHOLE:
+            return 0.0
+        up = nxt[0]
+    return 0.0
+
+
+def _top_driver(row: CostRow) -> tuple[str, float] | None:
+    """A row's heaviest driver as ``(symbol, share)``; ``None`` when it has no symbol."""
+    top = max(row.drivers, key=lambda d: _num(d.get("share")), default=None)
+    symbol = str(top.get("symbol") or "") if top else ""
+    return (symbol, _num(top.get("share"))) if symbol else None
+
+
+def _fn(symbol: str) -> str:
+    """``console.py::run_async`` -> ``run_async``; a method keeps its class."""
+    return symbol.rsplit("/", 1)[-1].split("::", 1)[-1].replace("::", ".")
+
+
+def _pct(share: float) -> str:
+    return f"{round(share * 100)}%"
+
+
+def _num(value: Any) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+__all__ = [
+    "COVERS",
+    "ENTRY",
+    "MAX_SELF",
+    "MIN_BODY_TOKENS",
+    "MIN_SHARE",
+    "ONE_PATH",
+    "WHOLE_RUN",
+    "CostRow",
+    "Covering",
+    "covering_callers",
+]
