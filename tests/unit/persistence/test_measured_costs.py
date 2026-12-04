@@ -22,6 +22,7 @@ from repowise.core.persistence.models import (
     EvidenceRouteLatency,
     EvidenceRun,
     EvidenceStatementStats,
+    StatementSiteRow,
     EvidenceSymbolCost,
     FunctionFact,
     GitCommit,
@@ -1169,6 +1170,18 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
     loop = _finding(repo.id, 10, None)
     loop.details_json = json.dumps({"boundary_kind": "db"})
     async_session.add(loop)
+    await async_session.flush()
+    # The index has no site of serve on line 10 now (the code moved since the
+    # window): the stored line never lands in a loop it did not come from.
+    moved = await measured_costs(async_session, repo.id, now=NOW)
+    assert moved["statements"]["rows"][0]["next_step"] is None
+    async_session.add(
+        StatementSiteRow(
+            repository_id=repo.id, ordinal=0, file_path=APP, line=10, channel="postgrest",
+            target="table", name="orders", verb="update", via="literal",
+            symbol_id=f"{APP}::serve",
+        )
+    )
     await async_session.flush()
 
     after = await measured_costs(async_session, repo.id, now=NOW)

@@ -75,6 +75,13 @@ def test_each_statement_names_its_function_or_says_why_not() -> None:
     # The one site that sends it, and whether a call can carry many items.
     assert (by_fp["1" * 16]["site_line"], by_fp["1" * 16]["batched"]) == (1, False)
     assert (by_fp["2" * 16]["site_line"], by_fp["2" * 16]["batched"]) == (None, False)
+    # Two sites of one function could send it: which line is unknown.
+    twice = [*SITES, StatementSite(
+        "src/app.py", 5, "postgrest", "rpc", "search_repos", "call", "literal",
+        symbol_id="src/app.py::build",
+    )]  # fmt: skip
+    again = {r["statement_fp"]: r for r in join_entries(doc, {}, {}, frozenset(), twice).rows}
+    assert (again["1" * 16]["issuer"], again["1" * 16]["site_line"]) == ("function", None)
     assert joined.matched == 4 and not joined.skipped
     assert joined.unlinked == {"database_schedule": 1, "no_statement_site": 2}
     assert "shape_text" not in by_fp["1" * 16]

@@ -918,6 +918,14 @@ async def statement_steps(
     from ....ingestion.symbol_identity import file_of_symbol
 
     held = await _statement_facts(session, {(r.run_id, r.symbol_id) for r in rows})
+    # A stored line speaks only while the current index still has a site of the
+    # function on it: code edited since the window moves it, and a moved line
+    # must never land in an unrelated loop.
+    current = await _current_sites(session, repository_id, {s for _, s in held})
+    held = {
+        key: [f if (key[1], f.site_line) in current else f._replace(site_line=None) for f in facts]
+        for key, facts in held.items()
+    }
     loops = await _database_loops(session, repository_id, {file_of_symbol(s) for _, s in held})
     out = {}
     for (run_id, symbol_id), statements in held.items():
@@ -957,6 +965,25 @@ async def _statement_facts(
         if (run_id, symbol_id) in pairs:
             held.setdefault((run_id, symbol_id), []).append(StatementFacts(*facts))
     return held
+
+
+async def _current_sites(
+    session: AsyncSession, repository_id: str, symbol_ids: set[str]
+) -> set[tuple[str, int]]:
+    """``(symbol_id, line)`` of every statement site the index holds now in *symbol_ids*."""
+    from ...models import StatementSiteRow
+
+    ordered = sorted(symbol_ids)
+    out: set[tuple[str, int]] = set()
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(StatementSiteRow.symbol_id, StatementSiteRow.line).where(
+                StatementSiteRow.repository_id == repository_id,
+                StatementSiteRow.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        out.update((sid, line) for sid, line in result)
+    return out
 
 
 async def _database_loops(

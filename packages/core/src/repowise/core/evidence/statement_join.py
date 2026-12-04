@@ -329,11 +329,15 @@ def _filters(text: str) -> frozenset[str] | None:
     return frozenset(out)
 
 
-#: A statement that carries a set: PostgREST's payload as a row list
-#: (``json_to_recordset``), an ``= ANY ($1)`` or ``IN (...)`` filter, or a
-#: ``VALUES`` list of more than one row.
+#: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
+#: ``jsonb_to_recordset``, ``json_array_elements``, ``unnest``), an ``= ANY ($1)``
+#: or ``IN (...)`` filter, or a ``VALUES`` list of more than one row. Matching
+#: too much only silences a step; matching too little would call a chunked loop
+#: an N+1.
 _BATCHED_RE = re.compile(
-    r"json_to_recordset\s*\(|=\s*ANY\s*\(|\bIN\s*\(|\bVALUES\s*\([^()]*\)\s*,\s*\(", re.I
+    r"\bjsonb?_to_recordset\s*\(|\bjsonb?_array_elements\s*\(|\bunnest\s*\("
+    r"|=\s*ANY\s*\(|\bIN\s*\(|\bVALUES\b.*\)\s*,\s*\(",
+    re.I | re.S,
 )
 
 
