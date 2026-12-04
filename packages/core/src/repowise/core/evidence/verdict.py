@@ -5,10 +5,11 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
 - ``act``: a rule names the next step (:func:`.next_step.next_step`); the row's
   ``next_step`` says what and why.
 - ``covered``: no step of its own, and a caller in the same run that drives at
-  least :data:`COVERS` of its time has a step that removes the call into it.
-  The agent fixes once, at the caller. Only an import qualifies so far: a
-  module body's import time whose importer's step moves that import off the
-  path. A caller's step about another callee leaves the helper's time where
+  least :data:`COVERS` of its time has a step about that call, so the agent
+  acts at the caller first and measures this row again. Only an import
+  qualifies so far: a module body's import time whose importer's step is the
+  import rule. The step names the imports the importer runs, not this one, so
+  the reason never claims the fix removes it. A caller's step about another callee leaves the helper's time where
   it is, so it covers nothing. Ceiling: a rule whose step removes a call to a
   helper (cache its result per key) would cover that helper too; none names
   one yet.
@@ -114,7 +115,8 @@ def run_verdicts(rows: Iterable[RunRow], workload_class: str | None = None) -> d
             verdicts[row.symbol_id] = Verdict(
                 COVERED,
                 f"{_fn(caller.symbol_id)} drives {_pct(_drives(row, caller.symbol_id))} of it, "
-                "and its next step keeps the imports it runs off this path: act there",
+                "and its own next step is about the imports it runs: act there first, then measure "
+                "this again",
                 caller.symbol_id,
             )
     # Up the chain one row at a time: each pass settles at least one caller or stops.

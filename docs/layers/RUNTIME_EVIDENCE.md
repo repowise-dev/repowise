@@ -1066,10 +1066,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     production run whose profile recorded what is inside its functions.
     `act` when a rule names its next step. Otherwise a `reason` in plain words
     and one of: `covered` (a caller in the run drives at least 90% of it and
-    that caller's step removes the call into it, so the fix happens once, there;
-    today an import that its importer's step keeps off the path), `waits` (its
-    time is blocked waiting or, in a load-test or production run, writes the
-    response to the connection; a caller whose time is mostly in such a helper
+    has its own next step about that call: act there first, then measure this
+    row again; today an import row whose importer has the import step), `waits` (its
+    time is blocked waiting or, in a load-test or production run, finishes and
+    sends the response; a caller whose time is mostly in such a helper
     inherits it, naming the helper, when its name names that one helper and
     the caller drives at least 90% of the helper's time), `expected` (the time is the work:
     the framework's request chain, decoding the run's input once, a matcher's
