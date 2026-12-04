@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Any, NoReturn
 
 import click
 from rich.markup import escape
@@ -121,6 +122,15 @@ def perf_group() -> None:
     show_default=True,
     help="Seconds one run may take before it is killed.",
 )
+@click.option(
+    "--check",
+    "check",
+    metavar="CMD",
+    help=(
+        "A behaviour check (the tests covering the change) run once on each side "
+        "before timing. A side whose check fails gets no speed verdict."
+    ),
+)
 @format_option()
 @click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
 def perf_measure_command(
@@ -130,6 +140,7 @@ def perf_measure_command(
     runs: int,
     warmup: int,
     timeout: float,
+    check: str | None,
     fmt: str,
     command: tuple[str, ...],
 ) -> None:
@@ -137,6 +148,7 @@ def perf_measure_command(
 
     \b
         repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
+        repowise perf measure --base-dir ../main --check "pytest tests/test_x.py" -- mypkg run
         repowise perf measure --save base -- pytest tests/test_parse.py
         <edit the code>
         repowise perf measure --against base -- pytest tests/test_parse.py
@@ -158,9 +170,15 @@ def perf_measure_command(
     takes to start it is Too cheap to time, with no speed verdict. CPU time
     (user + system, child processes included) is shown next to wall time.
 
-    Exit codes: 0 saved, faster, noise or too cheap; 1 slower; 2 nothing
-    could be measured (a run failed or timed out, a bad baseline, another
-    machine). Every run must exit 0: a failing command is an error, never a
+    --check runs a behaviour check once on each side before timing: when it
+    fails on head twice the verdict is Behaviour changed and nothing is timed.
+    A base that fails its check, or a head check that times out or passes on
+    its second run (flaky), is refused. --save stores the check and
+    --against reruns the check the baseline passed and refuses any other.
+
+    Exit codes: 0 saved, faster, noise or too cheap; 1 slower or behaviour
+    changed; 2 nothing could be measured (a run failed or timed out, a bad
+    baseline, another machine, a base that fails its check). Every run must exit 0: a failing command is an error, never a
     timing. Wall time is noisy, so the exit code is informational: do not
     gate CI on it.
     """
@@ -179,6 +197,8 @@ def perf_measure_command(
         shown=" ".join(command),
         runner=partial(_run_once, command_str, timeout),
         noop=partial(_run_once, NOOP_COMMAND, timeout),
+        check=check,
+        timeout=timeout,
         here=here,
         runs=runs,
         warmup=warmup,
@@ -214,6 +234,9 @@ class _Job:
     runner: Callable[[Path], CommandRun]
     #: The same runner bound to an empty command, for the start-up cost.
     noop: Callable[[Path], CommandRun]
+    #: The behaviour check typed with ``--check``.
+    check: str | None
+    timeout: float
     here: Path
     runs: int
     warmup: int
@@ -231,6 +254,53 @@ class _Job:
     def spawn(self) -> float | None:
         return spawn_cost(self.noop, self.here)
 
+    def run_check(self, check: str, cwd: Path) -> CommandRun:
+        notice_console(self.fmt).print(f"[dim]Checking behaviour in {escape(str(cwd))}[/dim]")
+        return run_command(check, cwd=cwd, timeout=self.timeout, measure_cpu=False)
+
+    def refuse_failing_base(self, check: str, cwd: Path) -> None:
+        """Run *check* on the base; a base that fails it has nothing to compare against."""
+        run = self.run_check(check, cwd)
+        if not run.ok:
+            cannot_evaluate(
+                self.fmt,
+                "check_failed",
+                _with_tail(
+                    f"the check `{check}` fails on the base ({_how(run)}); fix it "
+                    "before timing, or the comparison has no behaviour to keep",
+                    run,
+                ),
+            )
+
+    def check_head(self, check: str, base: str | None, *, baseline: str | None) -> dict[str, Any]:
+        """Run *check* on head; exit with ``behaviour_changed`` when it fails twice.
+
+        A check that does not finish, or fails once and then passes, cannot
+        say whether behaviour changed: nothing is measured (exit 2).
+        """
+        run = self.run_check(check, self.here)
+        if run.ok:
+            return _check_doc(check, base)
+        if run.timed_out:
+            cannot_evaluate(
+                self.fmt,
+                "check_timed_out",
+                f"the check `{check}` did not finish on head within {self.timeout:g} s; "
+                "nothing was timed. Raise --timeout",
+            )
+        again = self.run_check(check, self.here)
+        if again.ok:
+            cannot_evaluate(
+                self.fmt,
+                "check_flaky",
+                _with_tail(
+                    f"the check `{check}` failed on head, then passed when run again: a "
+                    "flaky check cannot say whether behaviour changed; nothing was timed",
+                    run,
+                ),
+            )
+        _emit_behaviour_changed(self, check, again, base, baseline=baseline)
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -240,6 +310,8 @@ def _save(job: _Job, name: str) -> None:
     root = _repo_root(job.here)
     baseline_path(get_repowise_dir(root), name)  # refuse a bad name before any run
     repowise_dir = ensure_repowise_dir(root)
+    if job.check:
+        job.refuse_failing_base(job.check, job.here)
     job.announce(paired=False)
     side = job.collect(side="base")
     baseline = Baseline(
@@ -250,6 +322,7 @@ def _save(job: _Job, name: str) -> None:
         side=side,
         environment=machine_scope(),
         spawn_s=job.spawn(),
+        check=job.check,
     )
     path = save_baseline(repowise_dir, baseline)
     _emit_saved(baseline, path, job.fmt)
@@ -266,6 +339,10 @@ def _against(job: _Job, name: str) -> None:
         )
     machine = machine_scope()
     _check_machine(job.fmt, baseline.environment, machine)
+    check = _against_check(job, baseline)
+    checked = None
+    if check:
+        checked = job.check_head(check, "passed", baseline=baseline.name)
     job.announce(paired=False)
     head = job.collect()
     if _same_code(baseline.side, head):
@@ -277,7 +354,26 @@ def _against(job: _Job, name: str) -> None:
     # either is too cheap to compare.
     spawns = [s for s in (baseline.spawn_s, job.spawn()) if s is not None]
     result = compare(baseline.side, head, spawn_s=max(spawns, default=None))
-    _emit_comparison(result, job, baseline=baseline, machine=machine)
+    _emit_comparison(result, job, baseline=baseline, machine=machine, check=checked)
+
+
+def _against_check(job: _Job, baseline: Baseline) -> str | None:
+    """The check to run on head: the one the baseline passed. A different one,
+    or one the baseline was never checked with, is refused: a head failing it
+    would say nothing about whether behaviour changed."""
+    if job.check and job.check != baseline.check:
+        saved = (
+            f"was checked with `{baseline.check}`"
+            if baseline.check
+            else "was saved without a check"
+        )
+        cannot_evaluate(
+            job.fmt,
+            "check_mismatch",
+            f"baseline {baseline.name!r} {saved}, not `{job.check}`; drop --check to "
+            "reuse its check, or save the baseline again with this one",
+        )
+    return baseline.check
 
 
 def _check_machine(fmt: str, saved: dict[str, str], current: dict[str, str]) -> None:
@@ -309,6 +405,10 @@ def _interleaved(job: _Job, base_root: Path) -> None:
         cannot_evaluate(
             job.fmt, "usage", "--base-dir is the current directory; name another checkout"
         )
+    checked = None
+    if job.check:
+        job.refuse_failing_base(job.check, base_root)
+        checked = job.check_head(job.check, "passed", baseline=None)
     job.announce(paired=True)
     rng = random.Random()
     runs = collect_rounds(
@@ -324,7 +424,7 @@ def _interleaved(job: _Job, base_root: Path) -> None:
         )
         runs = extend_rounds(job.runner, base_root, job.here, runs, rounds=most, rng=rng)
         result = _paired(runs, base_root, job, spawn_s)
-    _emit_comparison(result, job, baseline=None, machine=machine_scope())
+    _emit_comparison(result, job, baseline=None, machine=machine_scope(), check=checked)
 
 
 def _paired(
@@ -345,9 +445,52 @@ def _same_code(base: Side, head: Side) -> bool:
 
 
 def _failure_message(exc: CommandFailedError) -> str:
-    message = f"{exc}; nothing was measured. Fix the command first."
-    tail = exc.run.output_tail.strip()
+    return _with_tail(f"{exc}; nothing was measured. Fix the command first.", exc.run)
+
+
+def _with_tail(message: str, run: CommandRun) -> str:
+    tail = run.output_tail.strip()
     return f"{message}\nLast output:\n{tail}" if tail else message
+
+
+def _how(run: CommandRun) -> str:
+    return "timed out" if run.timed_out else f"exit {run.exit_code}"
+
+
+def _check_doc(check: str, base: str | None, head: str = "passed") -> dict[str, Any]:
+    """The ``check`` part of the JSON: the command and how each side did
+    (``passed``, ``failed``, or ``None`` when that side was not checked)."""
+    return {"command": check, "base": base, "head": head}
+
+
+def _emit_behaviour_changed(
+    job: _Job, check: str, run: CommandRun, base: str | None, *, baseline: str | None
+) -> NoReturn:
+    """Head fails the check: no speed verdict, exit 1."""
+    if job.fmt == "json":
+        emit_json(
+            {
+                "mode": "before_after" if baseline else "interleaved",
+                "verdict": "behaviour_changed",
+                "command": job.command,
+                "baseline": baseline,
+                "check": {
+                    **_check_doc(check, base, "failed"),
+                    "exit_code": run.exit_code,
+                    "timed_out": run.timed_out,
+                    "output_tail": run.output_tail,
+                },
+            }
+        )
+    else:
+        click.echo(
+            _with_tail(
+                f"Behaviour changed: the check `{check}` fails on head ({_how(run)}), "
+                "so there is no speed verdict. Fix the behaviour, then time it.",
+                run,
+            )
+        )
+    raise click.exceptions.Exit(_EXIT_SLOWER)
 
 
 def _run_once(command: str, timeout: float, cwd: Path) -> CommandRun:
@@ -455,13 +598,19 @@ def _emit_saved(baseline: Baseline, path: Path, fmt: str) -> None:
 
 
 def _emit_comparison(
-    result: Comparison, job: _Job, *, baseline: Baseline | None, machine: dict[str, str]
+    result: Comparison,
+    job: _Job,
+    *,
+    baseline: Baseline | None,
+    machine: dict[str, str],
+    check: dict[str, Any] | None = None,
 ) -> None:
     measured_at = _now()
     if job.fmt == "json":
         emit_json(
             {
                 **result.to_json(),
+                "check": check,
                 "command": job.command,
                 "baseline": baseline.name if baseline else None,
                 "machine": machine,
@@ -471,14 +620,30 @@ def _emit_comparison(
             }
         )
     else:
-        for line in _comparison_lines(result):
+        for line in _comparison_lines(result) + _context_lines(
+            check, machine, measured_at, baseline
+        ):
             click.echo(line)
-        click.echo(_machine_line(machine, measured_at))
-        if baseline is not None and baseline.measured_at:
-            click.echo(f"  baseline measured {baseline.measured_at}")
     # Informational: a slower verdict exits 1 so an agent can branch on it.
     if result.verdict == "slower":
         raise click.exceptions.Exit(_EXIT_SLOWER)
+
+
+def _context_lines(
+    check: dict[str, Any] | None,
+    machine: dict[str, str],
+    measured_at: str,
+    baseline: Baseline | None,
+) -> list[str]:
+    """What the comparison ran under: the check it passed, the machine, the baseline's date."""
+    lines = []
+    if check is not None:
+        sides = "base and head" if check["base"] else "head"
+        lines.append(f"  check   `{check['command']}` passed on {sides}")
+    lines.append(_machine_line(machine, measured_at))
+    if baseline is not None and baseline.measured_at:
+        lines.append(f"  baseline measured {baseline.measured_at}")
+    return lines
 
 
 def _comparison_lines(result: Comparison) -> list[str]:
