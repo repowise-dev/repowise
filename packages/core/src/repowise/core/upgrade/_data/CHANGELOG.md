@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- `repowise evidence add` reads `jfr print` text up to four times `evidence.max_file_mb` (80 MB by default). The text repeats every frame of every sample, so a 12-second JVM run printed with the documented command reached 25 MB and was refused at the 20 MB cap. A refusal names the `repowise config set evidence.max_file_mb` value that admits the file.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.
