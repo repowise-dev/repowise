@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **A JVM Matcher built per call gets its own next step** · A measured JVM function whose regex time is mostly `Pattern.matcher` is told to keep one Matcher with its input and move it with `region`, even in a lexer. The regex lexicon also reads `Pattern.split`, Kotlin `Regex.replaceFirst`, `matchAt` and `matchesAt`, Go regexp internals that show when the exported call is inlined, and Python `Pattern.findall` and `split`.
+
+### Fixed
+
+- **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.
