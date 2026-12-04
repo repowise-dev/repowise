@@ -13,6 +13,7 @@ import pytest
 
 from repowise.core.evidence.next_step import (
     eager_default_fact,
+    explain,
     grouped_read_fact,
     next_step,
     static_finding,
@@ -93,8 +94,9 @@ def test_template_engine_reading_files_per_render_turns_on_the_view_cache() -> N
     assert "app.enable('view cache')" in step.next
 
 
-def test_template_include_checks_never_say_turn_on_the_cache() -> None:
-    # The view cache is on: ejs still checks each include path with existsSync.
+def test_template_include_checks_stay_silent() -> None:
+    # The view cache is on: ejs still checks each include path with existsSync,
+    # inside the engine, where no setting of the app removes it.
     row = _row(
         "lib/view.js::View::render",
         [
@@ -102,10 +104,29 @@ def test_template_include_checks_never_say_turn_on_the_cache() -> None:
             _c("lib/response.js::render", "repo", 0.441),
         ],
     )
-    step = next_step(row, "javascript")
-    assert step.rule == "template_include" and step.leaf == "existsSync"
-    assert "include" in step.why
-    assert "turn on" not in step.next
+    assert next_step(row, "javascript") is None
+    found = explain(row, "javascript")
+    assert (found.reason, found.callee) == ("template_include", "exports.renderFile")
+
+
+def test_a_type_check_then_a_stat_per_path_asks_for_one_stat() -> None:
+    # A short run sampled no walk frame: is_file and stat per path, one walk unseen.
+    row = _row(
+        "cli/status_cmd.py::_index_storage_bytes",
+        [
+            _c("is_file", "library", 0.4996, ("stat", "native", 0.4996)),
+            _c("stat", "library", 0.3749, ("stat", "native", 0.3124)),
+            _c("(own code)", "own", 0.0628),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "python")
+    assert step.rule == "filesystem" and "twice about each path" in step.why
+    assert "stat each path once" in step.next and "os.scandir" in step.next
+    assert "cache the answer" not in step.next
+    # One kind of metadata call per path keeps the per-call step.
+    one = _row("app.py::load", [_c("is_file", "library", 0.9, ("stat", "native", 0.9))])
+    assert "cache the answer" in next_step(one, "python").next
 
 
 def test_etag_hash_per_response() -> None:

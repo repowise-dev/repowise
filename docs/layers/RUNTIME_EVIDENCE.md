@@ -889,12 +889,15 @@ is counted there as `unplaced`.
   `functions` route also gives each function a `next_step`: what its time is
   (`why`), what to do (`next`) and how to check a change for that workload
   (`verify`), read from the callee family holding at least half of its time and
-  that callee's leaf (a stat per entry in a directory walk, an import inside the
-  function, templates read and compiled per render, an ETag hash per response,
-  an ORM read per call, and so on). It is null when the profile does not say:
-  no dominant callee, its own code, a wait, the framework spine, a response
-  write, a database write per request, or `runtime.cgocall` time with no
-  database call above it. A database step says "N+1" only when a static
+  that callee's leaf (a stat per entry in a directory walk, a file type check
+  then a stat per path, an import inside the function, templates read and
+  compiled per render, an ETag hash per response, an ORM read per call, and so
+  on). It is null when the profile does not say: no dominant callee, its own
+  code, a wait, the framework spine, a response write (a bare `end` or `write`
+  counts only when its time ends in a socket write, since file and archive
+  writers share the names), a template engine checking include paths on disk
+  (no app setting removes it), a database write per request, or
+  `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
   driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
@@ -1247,7 +1250,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule). `investigate` never claims nothing can be done.
+    rule, a template engine's include path checks). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.

@@ -34,6 +34,9 @@ STAT_WALK = [
 ]
 
 
+SOCKET = {"name": "writev", "kind": "native", "share": 0.35}
+
+
 def test_a_row_with_a_step_acts_and_one_without_says_why_not() -> None:
     rows = [
         _row(f"{APP}::walk", STAT_WALK),
@@ -58,7 +61,7 @@ def test_a_row_with_a_step_acts_and_one_without_says_why_not() -> None:
 def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     write = _row(
         "lib/response.js::send",
-        [{"name": "end", "kind": "library", "share": 0.72}],
+        [{"name": "end", "kind": "library", "share": 0.72, "leaf": SOCKET}],
         lang="javascript",
     )
     spine = _row(f"{APP}::route", [{"name": "dispatch_request", "kind": "library", "share": 0.8}])
@@ -84,6 +87,36 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
     cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
     assert cli.kind == "investigate" and "a write no rule reads here" in cli.reason
+    # A ``write`` whose time is no socket write (a JSON file store) never waits on a response.
+    store = _row(
+        "src/store.ts::save",
+        [
+            {
+                "name": "write",
+                "kind": "library",
+                "share": 0.99,
+                "leaf": {"name": "stringify", "kind": "native", "share": 0.98},
+            }
+        ],
+        lang="javascript",
+    )
+    saved = run_verdicts([store], "load_test")["src/store.ts::save"]
+    assert saved.kind == "investigate" and "no rule reads yet" in saved.reason
+    # Engine include checks: no step, and no claim that nothing can be done.
+    render = _row(
+        "lib/view.js::View::render",
+        [
+            {
+                "name": "exports.renderFile",
+                "kind": "library",
+                "share": 0.55,
+                "leaf": {"name": "existsSync", "kind": "native", "share": 0.4},
+            }
+        ],
+        lang="javascript",
+    )
+    shown = run_verdicts([render], "load_test")["lib/view.js::View::render"]
+    assert shown.kind == "investigate" and "checking include paths" in shown.reason
 
 
 def test_a_caller_inherits_the_wait_of_the_helper_holding_its_time() -> None:
@@ -138,7 +171,11 @@ def test_a_chain_of_callers_inherits_the_wait_from_the_bottom() -> None:
     rows = [
         _row(top, [{"name": "app.mid", "kind": "repo", "share": 0.7}]),
         _row(mid, [{"name": "app.low", "kind": "repo", "share": 0.9}], [_driver(top, 1.0)]),
-        _row(low, [{"name": "end", "kind": "library", "share": 0.95}], [_driver(mid, 1.0)]),
+        _row(
+            low,
+            [{"name": "end", "kind": "library", "share": 0.95, "leaf": SOCKET}],
+            [_driver(mid, 1.0)],
+        ),
     ]
     v = run_verdicts(rows, "load_test")
     assert (v[top].kind, v[top].symbol) == ("waits", mid)

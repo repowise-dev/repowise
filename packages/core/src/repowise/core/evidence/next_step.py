@@ -161,6 +161,9 @@ _DIR_WALK = frozenset(
 )
 # Names other libraries spell too (``ast.walk``, ``Redis.exists``): filesystem only
 # when the module says so or the stacks end in the filesystem.
+# A metadata call that answers only the file's type, and one that returns its stat.
+_TYPE_CHECKS = frozenset({"is_file", "is_dir", "isfile", "isdir"})
+_STATS = frozenset({"stat", "lstat", "statSync", "lstatSync", "getsize", "getmtime"})
 _FS_AMBIGUOUS = frozenset({"walk", "glob", "iglob", "readdir", "exists", "access"})
 _FS_QUALIFIED = frozenset(
     {
@@ -235,8 +238,6 @@ _SPINE = frozenset(
 )
 _RESPONSE_WRITE = frozenset(
     {
-        "end",
-        "write",
         "writev",
         "writeHead",
         "_send",
@@ -247,6 +248,12 @@ _RESPONSE_WRITE = frozenset(
         "(*response).Flush",
         "(*conn).Write",
     }
+)
+# ``end`` and ``write`` also name file and archive writers (a JSON store's
+# ``write``): a response write only when its time ends in a socket write.
+_WRITE_AMBIGUOUS = frozenset({"end", "write"})
+_SOCKET_WRITE = frozenset(
+    {"writev", "writevGeneric", "writeGeneric", "writeUtf8String", "writeLatin1String", "sendall"}
 )
 _SLEEP = frozenset({"sleep", "Sleep", "time.Sleep", "setTimeout"})
 # Calls that run or wait on a child process (``subprocess.run`` reads as a wait).
@@ -544,7 +551,7 @@ _MIDDLEWARE = re.compile(r"(?i)middleware")
 
 # Static finding boundaries that agree with a callee family (S2).
 _AGREES = {
-    "filesystem": frozenset({"filesystem", "template_reread", "template_include"}),
+    "filesystem": frozenset({"filesystem", "template_reread"}),
     "subprocess": frozenset({"subprocess"}),
     "db": frozenset({"db_read", "db_write_loop"}),
 }
@@ -559,6 +566,10 @@ _SILENT = frozenset(
         "wait",
         "spine",
         "response_write",
+        # The engine checks each include's path on disk at every render, cache or
+        # not: no setting of the app removes it, and the includes live in the
+        # templates, not in the measured function.
+        "template_include",
         "db_write",
         "db_grouped",
         "unknown_native",
@@ -1395,6 +1406,12 @@ def _filesystem_callee(c: _Callee) -> bool:
     return fs_leaf and (c.leaf_leads or bool(c.names & _FS_AMBIGUOUS))
 
 
+def _response_write_callee(c: _Callee) -> bool:
+    if c.names & _RESPONSE_WRITE:
+        return True
+    return bool(c.names & _WRITE_AMBIGUOUS and c.leaf_names & _SOCKET_WRITE)
+
+
 def _regex_callee(c: _Callee) -> bool:
     if c.names & _REGEX_COMPILE:
         return True
@@ -1505,7 +1522,7 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     # Before the name sets: a V8 pattern's source can end in any word (``\/end``).
     ("regex_match", _regex_match_callee),
     ("spine", lambda c: bool(c.names & _SPINE)),
-    ("response_write", lambda c: bool(c.names & _RESPONSE_WRITE)),
+    ("response_write", _response_write_callee),
     ("database", lambda c: _database(c.name, c.lang)),
     # A lazy related read counts only where a typed loop over model rows makes it.
     ("database", lambda c: c.lazy_rows and _django_related(c.name) is not None),
@@ -1806,10 +1823,47 @@ def _filesystem(ctx: _Ctx) -> tuple[str, str]:
             f"{ctx.pct} of it walks a directory tree ({ctx.split})",
             "walk once and reuse the listing, or narrow the walk to the directories that matter",
         )
+    if _type_check_then_stat(ctx.callees):
+        return _stat_twice(ctx)
     leaf = f", {ctx.leaf} below it" if ctx.leaf and ctx.leaf != ctx.callee else ""
     return (
         f"{ctx.pct} of it asks the filesystem about a path on every call ({ctx.split}{leaf})",
         "cache the answer for paths that do not change during the run, or check once up front instead of per call",
+    )
+
+
+def _type_check_then_stat(callees: Sequence[Mapping[str, Any]]) -> bool:
+    """A file type check and a stat as two callees, each holding :data:`ALSO` of
+    the time: two metadata calls per path, the shape of a loop over a listing
+    (``if p.is_file(): p.stat()``). A walk frame a short run did not sample
+    leaves only this shape, so "cache the answer" would miss it."""
+    held = set(_held(callees))
+    return bool(held & _TYPE_CHECKS) and bool(held & _STATS)
+
+
+def _held(callees: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The callees holding :data:`ALSO` of the time, heaviest first, by last name."""
+    ranked = sorted(callees, key=lambda c: -(c.get("share") or 0.0))
+    return [_last(str(c.get("name"))) for c in ranked if (c.get("share") or 0.0) >= ALSO]
+
+
+def _stat_twice(ctx: _Ctx) -> tuple[str, str]:
+    held = _held(ctx.callees)
+    check = next(n for n in held if n in _TYPE_CHECKS)
+    stat = next(n for n in held if n in _STATS)
+    step = {
+        "python": f"stat each path once and read its type from the result "
+        f"(stat.S_ISREG(st.st_mode); a missing path raises OSError) instead of {check} then "
+        f"{stat}; when the paths come from a directory walk, walk with os.scandir: each entry's "
+        "is_file() comes from the directory read, so at most its stat() remains per file",
+    }.get(
+        ctx.lang,
+        f"stat each path once and read its type from the result instead of {check} then {stat}",
+    )
+    return (
+        f"{ctx.pct} of it asks the filesystem twice about each path ({ctx.split}): "
+        "a file type check, then a stat",
+        step,
     )
 
 
@@ -1831,15 +1885,6 @@ def _template_reread(ctx: _Ctx) -> tuple[str, str]:
     return (
         f"{ctx.pct} of it is the template engine reading and compiling template files per render ({ctx.callee}{leaf})",
         step,
-    )
-
-
-def _template_include(ctx: _Ctx) -> tuple[str, str]:
-    return (
-        f"{ctx.pct} of it is the template engine ({ctx.callee}) checking include paths on disk "
-        f"({ctx.leaf}) at every render, even with compiled templates cached",
-        "fewer includes on the hot pages, or a cached path lookup in front of the engine's include "
-        "resolution; the template cache does not remove these checks",
     )
 
 
@@ -1991,7 +2036,6 @@ _WORDS = {
     "filesystem": _filesystem,
     "import": _import,
     "template_reread": _template_reread,
-    "template_include": _template_include,
     "etag": _etag,
     "hash": _hash,
     "db_read": _db_read,
@@ -2029,7 +2073,7 @@ _WORDS = {
 }
 
 #: Rules whose callee's leaf is part of what the row says.
-_LEAF_RULES = frozenset({"filesystem", "template_reread", "template_include", "etag", "db_read"})
+_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read"})
 
 
 __all__ = [
