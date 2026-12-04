@@ -637,6 +637,8 @@ class _Tally:
         """The Python packages *frames* run as a call, and the module rows they reach
         through an import.
 
+        A module row is reached through an import when the frame directly above
+        its module body is import machinery (a script ``runpy`` runs is not).
         A package's frame is a call when its own module body is not above it (with
         no repo frame in between) and
         the frame that entered the package (the one above its topmost frame in a
@@ -651,10 +653,7 @@ class _Tally:
         """
         loading: set[str] = set()
         above: int | None = None
-        machinery: int | None = None
-        for k, i in enumerate(frames):
-            if machinery is None and self._import[i]:
-                machinery = k
+        for i in frames:
             if not self._unmaintained[i]:
                 # Repo code running under a package's import and calling back into
                 # it is use, not that package loading itself.
@@ -666,10 +665,11 @@ class _Tally:
                 elif package not in loading and self._enters_as_call(package, above):
                     self._called.add(package)
             above = i
-        if machinery is not None:
-            self._imported_rows.update(
-                sid for sid, at in first.items() if at > machinery and self._symbols[sid][1] is None
-            )
+        self._imported_rows.update(
+            sid
+            for sid, at in first.items()
+            if at > 0 and self._import[frames[at - 1]] and self._symbols[sid][1] is None
+        )
 
     def _enters_as_call(self, package: str, above: int | None) -> bool:
         """Whether the frame *above* a frame of *package* enters it as a call: it
@@ -739,14 +739,17 @@ class _Tally:
         imports by path, a library by top-level package, a repo function, a wait
         or a built-in called from top-level code); else the module's own code when
         the stack ends in it, or the import machinery it ends in."""
+        own = self._resolved[frames[k]].path
         machinery: int | None = None
         for i in frames[k + 1 :]:
             if not self._unmaintained[i]:
                 hit = self._resolved.get(i)
                 if hit is None or hit.symbol is not None:
                     return self._repo_key(i, callee=True)
-                if hit.folded:
-                    machinery = None  # a module-level lambda: the module's own code
+                if hit.folded or not self._python[i] or hit.path == own:
+                    # A module-level lambda, a non-Python initializer (no row) or this
+                    # module again (a reload): the module's own code.
+                    machinery = None
                     continue
                 child: tuple[Any, ...] = ("imports", hit.path)
                 self._named.setdefault(child, {"name": hit.path})

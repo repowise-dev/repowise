@@ -837,8 +837,12 @@ def _unused_import(
     findings: Iterable[Mapping[str, Any]],
 ) -> NextStep | None:
     """An import row's step: its heaviest item is a library the run never ran,
-    which the repo calls only from inside functions (module docstring)."""
-    lead = _lead(inside)
+    which the repo calls only from inside functions (module docstring). A repo
+    module the import loads is that module's own row, so it never leads here."""
+    own = [c for c in inside if not _is_module_import(c)]
+    if not own:
+        return None
+    lead = _lead(own)
     share = float(lead.get("share") or 0.0)
     package = str(lead.get("name") or "")
     if share < IMPORT_LEADS or package not in never_called([lead]):
@@ -871,6 +875,12 @@ def _unused_import(
         callee=package,
         share=round(share, 4),
     )
+
+
+def _is_module_import(item: Mapping[str, Any]) -> bool:
+    """An import row's item naming a repo module it imports (``profile_convert``
+    names those by path, kind ``import``), not the machinery or a library."""
+    return item.get("kind") == "import" and str(item.get("name") or "").endswith(".py")
 
 
 def _eager_facts(findings: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
