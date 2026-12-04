@@ -93,6 +93,44 @@ def split_words(shares: Mapping[str, float | None]) -> str | None:
     return ", ".join(parts)
 
 
+#: Under this share of a run's time in repo code itself, faster repo code
+#: moves the run little. Set on fourteen real profiles: runs bound by a
+#: database, a framework or imports sat at 0.01% to 5.7% repo code, and the
+#: lowest run whose own code held its hot functions sat at 16.7%.
+REPO_BOUND = 0.10
+#: The share waits or libraries must hold for the note to name them as where the time is.
+HOLDS = 0.25
+
+
+def run_note(shares: Mapping[str, float | None], *, window_evidence: bool = False) -> str | None:
+    """Why fixing repo code moves a run little, and where to look instead, for a
+    run under :data:`REPO_BOUND` repo code itself; ``None`` otherwise or when
+    the run did not record its split. The share itself is on the run already,
+    so the note does not repeat it. Waits or libraries are named only when they
+    hold :data:`HOLDS` of the run; otherwise the time is in what no bucket
+    names (start-up, imports, frames outside indexed code). *window_evidence*:
+    production statement or route rows are listed beside this production run."""
+    repo = shares.get("repo_self_share")
+    if repo is None or repo >= REPO_BOUND:
+        return None
+    wait, library = shares.get("wait_share") or 0.0, shares.get("library_share") or 0.0
+    if max(wait, library) < HOLDS:
+        return (
+            "faster code of its own moves this run little: most of its time is outside "
+            "repo code and its libraries (start-up, imports, frames outside indexed code)"
+        )
+    if wait >= library:
+        where = f"waits hold {wait:.0%}: fewer round-trips and queries, batched or cached, move it"
+        if window_evidence:
+            where += " (see the production statements and routes listed)"
+    else:
+        where = (
+            f"libraries hold {library:.0%}: calling them less (caching, batching, fewer "
+            "queries) moves it"
+        )
+    return f"faster code of its own moves this run little: {where}"
+
+
 def window_claim(
     start: datetime | None, end: datetime | None, commit: str | None, base_commit: str | None
 ) -> str:
@@ -279,11 +317,14 @@ async def load_evidence_freshness(
 
 __all__ = [
     "ABSENT",
+    "HOLDS",
     "LOW_SIGNAL_FIX",
+    "REPO_BOUND",
     "evidence_status",
     "freshness_entry",
     "load_evidence_freshness",
     "low_signal",
+    "run_note",
     "run_share",
     "run_status",
     "split_words",

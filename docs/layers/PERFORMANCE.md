@@ -208,7 +208,9 @@ of the "repowise status" run`), its facts name the callers that drove the time,
 and its verify block holds the row's tests and its one verify command. The lead
 bar is a share of the run that clears the `evidence.lead_min_share` and
 `evidence.lead_min_lower_bound` settings, or a rank in `evidence.lead_min_runs`
-runs. A module body's import-time row never becomes an item.
+runs, each the run of its workload that decides its measured line (the newest
+run that ranks any function, unless that run had uncommitted changes or was
+capped and does not hold the function). A module body's import-time row never becomes an item.
 
 **2. A measured hotspot with a next step leads Fix first.** Of several, the one
 with the largest self share leads; every other item keeps its place. Without a
@@ -311,7 +313,9 @@ ranked by self time (waits excluded), each with the next step its profile names
 (and its own verify command when a benchmark measures it) or, without one, its
 verdict and why (covered by a caller, waits, expected, investigate), beside its run's
 workload class, age, sample size, the workload rerun that verifies a fix, and
-where the run's time went (repo code itself, waits, libraries)
+where the run's time went (repo code itself, waits, libraries), with a `note`
+when repo code itself holds under 10% of it and the functions it measured whose
+code changed since (`changed_since`)
 ([fields](../reference/MCP_RESPONSE_FIELDS.md#performance)). Benchmarks are listed
 apart under `benchmarks`: each result with the production function it measures
 and its time and allocations per operation. A benchmark profile ranks nothing.

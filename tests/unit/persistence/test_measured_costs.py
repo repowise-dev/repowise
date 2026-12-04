@@ -41,13 +41,15 @@ APP = "src/app.py"
 NOW = datetime(2026, 11, 18, tzinfo=UTC)
 
 
-def _run(repo_id: str, run_id: str, *, cls: str = "entry_point", day: int = 15) -> EvidenceRun:
+def _run(
+    repo_id: str, run_id: str, *, cls: str = "entry_point", day: int = 15, repo_self: float = 470.0
+) -> EvidenceRun:
     return EvidenceRun(
         id=run_id, repository_id=repo_id, run_key=run_id, kind="profile",
         format="repowise-evidence-v1", source="cli", workload_name=f"w-{run_id}",
         workload_class=cls, value_kind="wall", unit="samples", commit_sha="c" * 40,
         measured_at=datetime(2026, 11, day, tzinfo=UTC), total_value=1000.0,
-        explained_value=950.0, repo_self_value=470.0, wait_value=300.0, library_value=120.0,
+        explained_value=950.0, repo_self_value=repo_self, wait_value=300.0, library_value=120.0,
         unlisted_symbols=4,
     )
 
@@ -217,8 +219,11 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # No per-test map: the nearest test by call graph, labelled so.
     # No benchmark measures it: the one verify command reruns its workload.
     assert (serve["tests_basis"], serve["verify_basis"]) == ("call_graph", "workload")
+    # Its test runs on each side as the behaviour check.
     assert serve["verify"] == (
-        "repowise perf measure --save before -- w-r1 before the change, "
+        "repowise perf measure --save before "
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
+        "before the change, "
         "then --against before after it"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
@@ -1099,7 +1104,10 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
     assert lead.title == "Speed up serve"
     assert "os.scandir" in lead.action.steps[0].text
     assert lead.gain.text == 'up to 10% of the "w-r1" run'
-    assert lead.verify.command.startswith("repowise perf measure --save before -- w-r1")
+    assert lead.verify.command.startswith(
+        "repowise perf measure --save before "
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>'
+    )
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
     assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
@@ -1400,3 +1408,72 @@ async def test_a_view_without_route_runs_has_no_routes_key(async_session) -> Non
     assert "routes" not in view
     assert "routes" not in measured_payload(view, "measured")
     assert "routes" not in measured_payload(None, "no_runtime_data")
+
+
+async def test_a_run_repo_code_barely_explains_carries_a_note(async_session) -> None:
+    """Only a run that may lead and that repo code barely explains grows ``note``."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add_all(
+        [
+            _run(repo.id, "r1", cls="load_test", repo_self=40.0),
+            _run(repo.id, "r2", cls="unit_test", repo_self=40.0),
+            _run(repo.id, "r3"),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session,
+        repo.id,
+        [_hot("serve"), _hot("load", run="r2"), _hot("helper", run="r3")],
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    runs = {r["run_id"]: r for r in view["measured"]["runs"]}
+    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
+    assert "waits hold 30%" in runs["r1"]["note"]
+    # A run repo code explains, and a unit-test run, carry no key at all.
+    assert "note" not in runs["r3"]
+    assert "note" not in view["measured_in_tests"]["runs"][0]
+
+
+async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
+    async_session,
+) -> None:
+    """A stale function leaves the ranked rows; the run names it instead of
+    dropping it without a word. One cheaper than every ranked row is not named."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add_all([_run(repo.id, "r1"), _run(repo.id, "r3", cls="unit_test")])
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session,
+        repo.id,
+        [
+            _hot("serve", self_share=0.1),
+            _hot("load", rank=2, self_share=0.05),
+            _hot("inner", run="r3", self_share=0.01),
+        ],
+    )
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {**_hot("serve", self_share=0.1)},
+            {**_hot("load", rank=2, self_share=0.05)},
+            {**_hot("helper", rank=None, self_share=0.2, freshness="stale")},
+            {**_hot("thin", rank=None, self_share=0.01, freshness="stale")},
+            {**_hot("gone", run="r3", rank=None, self_share=0.3, freshness="stale")},
+        ],
+    )
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    (run,) = view["measured"]["runs"]
+    # A unit-test run never leads, and its run does not grow.
+    assert "changed_since" not in view["measured_in_tests"]["runs"][0]
+    assert run["changed_since"] == [{"symbol_id": f"{APP}::helper", "share": 0.2}]
+    # Asked for one function, the run still names what changed in it.
+    one = await measured_costs(async_session, repo.id, now=NOW, symbol_ids={f"{APP}::serve"})
+    assert one["measured"]["runs"][0]["changed_since"] == run["changed_since"]
+
+    await replace_symbol_hotness(async_session, repo.id, [_hot("serve", self_share=0.1)])
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    assert "changed_since" not in view["measured"]["runs"][0]

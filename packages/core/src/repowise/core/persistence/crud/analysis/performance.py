@@ -1329,14 +1329,18 @@ async def measured_costs(
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
     # A verdict reads its whole run (a caller or helper may sit past the cut).
     whole = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    changed = await _changed_since(session, repository_id, whole)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
     # where its time went (``unattributed``) shows; a hotspot's rows do not.
-    statements = _window_runs(
-        await statement_costs(session, repository_id), run_id, symbol_ids, keep_unjoined=True
-    )
-    routes = _window_runs(await route_costs(session, repository_id), run_id, symbol_ids)
+    all_statements = await statement_costs(session, repository_id)
+    all_routes = await route_costs(session, repository_id)
+    # Whether production windows name the calls, read before any filter so a
+    # run's note does not move with one.
+    windows = bool(all_statements or all_routes)
+    statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
+    routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
     groups: dict[str, list[tuple[Any, list[Any]]]] = {"measured": [], "measured_in_tests": []}
     for run, rows in ranked:
@@ -1386,7 +1390,15 @@ async def measured_costs(
         if runs:
             view[key] = {
                 "runs": [
-                    _measured_run(run, rows, at, newer.get(run.id)) for run, rows in groups[key]
+                    _measured_run(
+                        run,
+                        rows,
+                        at,
+                        newer.get(run.id),
+                        changed.get(run.id),
+                        windows=_names_calls(run, windows) if key == "measured" else None,
+                    )
+                    for run, rows in groups[key]
                 ],
                 "rows": [
                     _measured_row(
@@ -1759,7 +1771,7 @@ async def measured_in_change(
         )
         ranked += [(sid, Ranked(name, cls, rank)) for sid, name, cls, rank in result.tuples()]
     sources = await _callers_of(session, repository_id, edited)
-    reach, _ = await _benchmark_reach(session, repository_id, edited, spans, sources)
+    reach, ran = await _benchmark_reach(session, repository_id, edited, spans, sources)
     # Measured means a stored result: a benchmark nobody ran measured nothing yet.
     stored = await _stored_benchmarks(session, repository_id, set().union(*reach.values()))
     benchmarks = {
@@ -1767,7 +1779,39 @@ async def measured_in_change(
         for sid, found in reach.items()
         if (command := benchmark_command(b for b in found if b in stored))
     }
-    return measured_changes(edited, ranked, benchmarks)
+    tests = await _rerun_tests(session, repository_id, ranked, benchmarks, ran, stored)
+    return measured_changes(edited, ranked, benchmarks, tests)
+
+
+async def _rerun_tests(
+    session: AsyncSession,
+    repository_id: str,
+    ranked: list[tuple[str, Any]],
+    benchmarks: dict[str, str],
+    ran: dict[str, Any],
+    stored: set[str],
+) -> dict[str, list[str]]:
+    """The tests of each function an entry point ranks and no benchmark
+    measures, as its measured row names them (``evidence.function_tests.row_tests``):
+    the ones its ``perf measure`` verify runs as the behaviour check."""
+    from ....evidence.function_tests import row_tests
+    from .function_facts import tests_for_functions
+
+    wanted = sorted(
+        {sid for sid, row in ranked if row.workload_class == "entry_point"} - set(benchmarks)
+    )
+    if not wanted:
+        return {}
+    near = await tests_for_functions(session, repository_id, wanted)
+    # As the row does: a stored benchmark among the nearest tests is never a test.
+    listed = {t.selector for found in near.values() for t in found}
+    stored = stored | await _stored_benchmarks(session, repository_id, listed)
+    out: dict[str, list[str]] = {}
+    for sid in wanted:
+        found = row_tests(ran.get(sid), near.get(sid), k=_MEASURED_TESTS, benchmarks=stored)
+        if found.tests:
+            out[sid] = found.tests
+    return out
 
 
 def _holds_a_line(span: Any, lines: list[int]) -> bool:
@@ -1879,16 +1923,27 @@ async def _run_costs(
 
 
 def _measured_run(
-    run: Any, rows: list[Any], at: datetime, newer: dict[str, Any] | None
+    run: Any,
+    rows: list[Any],
+    at: datetime,
+    newer: dict[str, Any] | None,
+    changed: list[dict[str, Any]] | None = None,
+    *,
+    windows: bool | None = None,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
     *rows* are all the run's ranked functions, not the ones a limit kept;
     *newer* is the workload's newer run this one is listed in place of. A
     production run also names its ``window`` (``evidence.status.production_window``).
+    A run that may lead (*windows* not ``None``: whether production statement
+    or route rows are listed) under ``evidence.status.REPO_BOUND`` repo code
+    itself says why in ``note``; *changed* (:func:`_changed_since`) names the
+    functions it measured whose code changed since, as ``changed_since``. Both
+    keys only when they hold something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, time_split, unattributed_share
+    from ....evidence.status import production_window, run_note, time_split, unattributed_share
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1912,7 +1967,63 @@ def _measured_run(
     window = production_window(run)
     if window is not None:
         out["window"] = window
+    note = run_note(out, window_evidence=windows) if windows is not None else None
+    if note:
+        out["note"] = note
+    if changed:
+        out["changed_since"] = changed
     return out
+
+
+def _names_calls(run: Any, windows: bool) -> bool:
+    """Whether production statement or route windows name the calls a production
+    run waits on; another class's run is not the production traffic they saw."""
+    return windows and run.workload_class == "production"
+
+
+#: Functions ``changed_since`` names per run, costliest first.
+_CHANGED_CAP = 3
+
+
+async def _changed_since(
+    session: AsyncSession, repository_id: str, ranked: list[tuple[Any, list[Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """``{run id: [{symbol_id, share}]}``: functions each run measured at a cost
+    its ranked rows reach (its smallest ranked self share or more) whose body
+    changed since, so the run no longer ranks them (``evidence.hotness``
+    freshness ``stale``). Costliest first, :data:`_CHANGED_CAP` per run.
+    Ceilings: read from ``symbol_hotness``, one row per function from its
+    basis run, so a function another run measured fresh is not named here; and
+    a run none of whose functions still rank is not listed at all (the block's
+    ``stale`` status or ``newer_run`` says so instead). ``stale`` also covers a
+    function moved or deleted with no lineage, so surfaces say "changed"."""
+    from ...models import SymbolHotness
+
+    floor = {
+        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        for run, rows in ranked
+    }
+    if not floor:
+        return {}
+    found = (
+        await session.execute(
+            select(SymbolHotness.run_id, SymbolHotness.symbol_id, SymbolHotness.self_share)
+            .where(
+                SymbolHotness.repository_id == repository_id,
+                SymbolHotness.run_id.in_(sorted(floor)),
+                SymbolHotness.freshness == "stale",
+                SymbolHotness.self_share.is_not(None),
+            )
+            .order_by(SymbolHotness.self_share.desc(), SymbolHotness.symbol_id)
+        )
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for run_id, symbol_id, share in found:
+        least = floor.get(run_id)
+        kept = out.setdefault(run_id, [])
+        if least is not None and share >= least and len(kept) < _CHANGED_CAP:
+            kept.append({"symbol_id": symbol_id, "share": round(share, 4)})
+    return {k: v for k, v in out.items() if v}
 
 
 def _measured_row(

@@ -55,7 +55,10 @@ async def test_a_changed_function_a_leading_workload_ranks_gets_its_rerun(async_
     assert found.as_dict() == {
         "fn": f"{APP}::serve",
         "measured": 'rank 2 in entry_point "w-r1"',
-        "verify": "repowise perf measure --save before -- w-r1 before the change, "
+        # Its nearest test by call graph runs on each side as the behaviour check.
+        "verify": "repowise perf measure --save before "
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
+        "before the change, "
         "then --against before after it",
     }
     assert found.verify_basis == "workload"

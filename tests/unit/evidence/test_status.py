@@ -9,6 +9,7 @@ from repowise.cli.commands.evidence_cmd import _status_line
 from repowise.core.evidence.status import (
     evidence_status,
     low_signal,
+    run_note,
     run_share,
     run_status,
     split_words,
@@ -185,3 +186,24 @@ def test_only_a_production_run_carries_a_window() -> None:
         run = run_status(_run("r1", "w", "a" * 40, workload_class=workload_class), None)
         assert "window" not in run
         assert "in production" not in _status_line(run)
+
+
+def test_a_run_repo_code_barely_explains_says_where_to_look_instead() -> None:
+    # A database-bound run: waits lead, so the note names round-trips and queries.
+    db = run_note({"repo_self_share": 0.0025, "wait_share": 0.7, "library_share": 0.2})
+    assert db == (
+        "faster code of its own moves this run little: waits hold 70%: fewer round-trips "
+        "and queries, batched or cached, move it"
+    )
+    # A framework-bound run: libraries lead.
+    lib = run_note({"repo_self_share": 0.057, "wait_share": 0.0, "library_share": 0.8})
+    assert "libraries hold 80%: calling them less (caching, batching" in lib
+    assert run_note(
+        {"repo_self_share": 0.04, "wait_share": 0.5, "library_share": 0.1}, window_evidence=True
+    ).endswith("(see the production statements and routes listed)")
+    # Neither waits nor libraries hold much: no advice the split does not support.
+    rest = run_note({"repo_self_share": 0.04, "wait_share": 0.01, "library_share": 0.02})
+    assert "queries" not in rest and "outside repo code and its libraries" in rest
+    # At or over the bound, or with no split recorded: nothing to say.
+    assert run_note({"repo_self_share": 0.10, "wait_share": 0.6, "library_share": 0.2}) is None
+    assert run_note({"repo_self_share": None}) is None
