@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.
