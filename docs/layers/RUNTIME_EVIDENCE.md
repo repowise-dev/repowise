@@ -829,7 +829,14 @@ is counted there as `unplaced`.
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names
-  that eager load; a lone foreign key read with no such loop stays silent. A
+  that eager load; a lone foreign key read with no such loop stays silent. So
+  does one grouped or `IN` read that no loop repeats: the run sampled its
+  GROUP BY or `IN` builder, or, in Go, the function's source in the checkout
+  builds it (a `GROUP BY <column>` or `<column> IN ?` string passed to the
+  function's one query or builder call). A JVM regular expression
+  step whose time is mostly `Pattern.matcher` (a Matcher built per call) says
+  to keep one Matcher with its input, never a shared static, and move it with
+  `region`; every other regex row keeps the matching step. A
   static finding on the function itself becomes the `why` when its boundary
   agrees with the callee. In Python, a value built as a `setdefault`
   default (`d.setdefault(key, Tracker())` builds one on every call, even when

@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every measured row of an entry-point, load-test or production run says whether to act: `act` with its next step, or why not (`covered` by a caller whose step removes the call, `waits` on a blocking helper, `expected` work, `investigate`), on `repowise health`, `get_health` and the Performance tab.
 
+### Changed
+
+- **A JVM Matcher built per call gets its own next step** · A measured JVM function whose regex time is mostly `Pattern.matcher` is told to keep one Matcher with its input and move it with `region`, even in a lexer. The regex lexicon also reads `Pattern.split`, Kotlin `Regex.replaceFirst`, `matchAt` and `matchesAt`, Go regexp internals that show when the exported call is inlined, and Python `Pattern.findall` and `split`.
+
 ### Fixed
 
 - A wheel built straight from a source copy, without `MANIFEST.in`, ships the templates in `templates/stub/` and `templates/onboarding/`. Without them `repowise init --no-prose` failed every module, flow and overview page and exited 2 with "Finished with gaps".
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A profile of uncommitted edits (`evidence add` at HEAD with a dirty tree) joins every function of an edited file whose source on disk still reads as it does at HEAD, wherever its lines moved. Before, every frame in the file was skipped. Frames in an edited function are counted as `edited`, and the command says to commit, run `repowise update` and add the profile again to rank them.
 - `repowise evidence add` reads `jfr print` text up to four times `evidence.max_file_mb` (80 MB by default). The text repeats every frame of every sample, so a 12-second JVM run printed with the documented command reached 25 MB and was refused at the 20 MB cap. A refusal names the `repowise config set evidence.max_file_mb` value that admits the file.
 - A Python import-time row ranks by the module's own import, not the whole import beneath it. `health/engine.py <module>` led `repowise status` at 8.5% to 20% self, while skipping that import saves about 1% of the run; it reads 0.2% to 1.2% self instead, with the whole import as its inclusive share and the repo modules it loads named by path in `inside`. Each module those imports load is a row of its own, so a library one of them loads and the run never runs carries `called: false` on that module's row, where the import-it-inside-its-callers step can name it.
+- **No N+1 step on a Go grouped read** · A Go function whose source builds one grouped or `IN` query no longer gets "count the queries" when the profile did not sample the query builder.
 
 ## [0.63.0] - 2026-12-01
 
