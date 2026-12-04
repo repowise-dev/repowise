@@ -90,6 +90,14 @@ def _vector_refresh_required(run: Any) -> bool:
     )
 
 
+def _embedder_pinned_to_mock(cfg: dict) -> bool:
+    """Whether the run's embedder is mock by choice (env or config), which no key changes."""
+    import os
+
+    pinned = os.environ.get("REPOWISE_EMBEDDER", "").strip() or cfg.get("embedder") or ""
+    return str(pinned).strip().lower() == "mock"
+
+
 def _refuse_unsafe_vector_refresh(run: Any, *, can_prompt: bool) -> None:
     """Stop before the index rebuild when the vector write later in this run would be refused.
 
@@ -102,8 +110,6 @@ def _refuse_unsafe_vector_refresh(run: Any, *, can_prompt: bool) -> None:
     to the late check unless the embedder is pinned to mock, which no key
     changes.
     """
-    import os
-
     from repowise.cli.errors import reasoned_error
     from repowise.cli.providers import build_embedder, resolve_embedder
     from repowise.cli.providers.vector_store import (
@@ -116,8 +122,7 @@ def _refuse_unsafe_vector_refresh(run: Any, *, can_prompt: bool) -> None:
 
     if not _vector_refresh_required(run):
         return
-    pinned = os.environ.get("REPOWISE_EMBEDDER", "").strip() or run.cfg.get("embedder") or ""
-    pinned_mock = str(pinned).strip().lower() == "mock"
+    pinned_mock = _embedder_pinned_to_mock(run.cfg)
     if can_prompt and not pinned_mock:
         return
     store_dir = vectors_dir(run.repo_path)
