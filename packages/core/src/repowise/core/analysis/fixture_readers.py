@@ -234,11 +234,14 @@ def _naming_texts(
     name or stem, writing one of its directory names beside a quote or a slash
     (:func:`_writes_dir`), or listing a directory from under a helper's own.
     Stripping drops comments and spaces tokens apart, so it cannot make any of
-    those appear in a text without them.
+    those appear in a text without them. Python's dotted names are joined again
+    after it (``main . py`` reads ``main.py``), so a name's first dotted part,
+    which the raw text then holds, stands for the name.
     """
-    words = {
+    named = {
         w for h, (found, _) in names.items() for w in (*(n.lower() for n in found), *_named_by(h)[2])
     }
+    words = {next((part for part in w.split(".") if part), w) for w in named}
     dirs = {d.lower() for _, found in names.values() for d in found}
     written = [w for d in dirs for e in _PATH_EDGES for w in (e + d, d + e)]
     under = tuple(f"{_helper_dirs(h)[0]}/" for h in names)
@@ -669,10 +672,16 @@ def code_text(path: str, text: str) -> str:
     with _CODE_TEXTS_LOCK:
         if key not in _CODE_TEXTS:
             _CODE_TEXTS[key] = code
-            _code_texts_held += len(code)
+            _code_texts_held += _held(key, code)
         while _code_texts_held > _CODE_TEXTS_BUDGET and len(_CODE_TEXTS) > 1:
-            _code_texts_held -= len(_CODE_TEXTS.popitem(last=False)[1])
+            _code_texts_held -= _held(*_CODE_TEXTS.popitem(last=False))
     return code
+
+
+def _held(key: tuple[str, bytes], code: str) -> int:
+    """What one kept answer counts against the budget: its text and its key, so
+    empty answers are bounded too."""
+    return len(code) + len(key[0]) + len(key[1])
 
 
 def _strip(path: str, text: str) -> str:

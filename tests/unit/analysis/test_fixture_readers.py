@@ -563,3 +563,16 @@ def test_a_stripped_text_is_reused_until_the_text_changes() -> None:
     assert "tools" in fr.code_text("tests/a.py", "x = 'tools'\n")
     # The path picks the dialect: the same text in another language is stripped on its own.
     assert fr.code_text("tests/a.ts", "x = 1  # tools\n") != first
+
+
+def test_a_python_test_naming_an_entry_helper_through_spaced_dots_reads_it() -> None:
+    """``main . py`` is joined back to ``main.py`` after stripping, so the file is read."""
+    from repowise.core.analysis.fixture_readers import helper_readers
+
+    sources = {
+        "pkg/tests/helpers/main.py": "x = 1\n",
+        "suite/test_run.py": "import pkg\npkg . tests . helpers . main . py ( )\n",
+    }
+    readers = helper_readers(["pkg/tests/helpers/main.py"], list(sources), sources.get)
+
+    assert readers == {"pkg/tests/helpers/main.py": ["suite/test_run.py"]}
