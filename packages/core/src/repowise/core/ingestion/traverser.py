@@ -2122,6 +2122,32 @@ def is_repowise_output(
     return only_repowise_differs(rel_str, committed() if committed else "", text)
 
 
+def _last_part(posix: str) -> str:
+    """``Path(posix).parts[-1]``, or ``""`` when there are no parts, from the string.
+
+    A last segment that is neither empty nor ``.`` is what pathlib would name.
+    A trailing slash or dot, a bare root, and the shapes Windows reads as a
+    drive or a share (a colon, a leading ``//``) are left to pathlib.
+    """
+    name = posix.rpartition("/")[2]
+    if name and name != "." and ":" not in posix and not posix.startswith("//"):
+        return name
+    parts = Path(posix).parts
+    return parts[-1] if parts else ""
+
+
+def _name_suffix(name: str) -> str:
+    """``Path(name).suffix`` for one path segment, from the string.
+
+    A name that starts or ends with a dot is left to pathlib, whose answer
+    for both changed in Python 3.14.
+    """
+    if name.startswith(".") or name.endswith("."):
+        return Path(name).suffix
+    dot = name.rfind(".")
+    return name[dot:] if dot > 0 else ""
+
+
 def is_candidate_source_path(
     rel_path: str,
     repo_root: Path | None = None,
@@ -2146,8 +2172,8 @@ def is_candidate_source_path(
     have a supported shebang would require reading them.
     """
     posix = rel_path.replace("\\", "/")
-    parts = Path(posix).parts
-    if not parts:
+    name = _last_part(posix)
+    if not name:
         return False
     if in_blocked_dir(
         posix,
@@ -2158,11 +2184,10 @@ def is_candidate_source_path(
     ):
         return False
 
-    name = parts[-1]
     if name in SPECIAL_FILENAMES or _language_from_name_suffix(name) or is_legacy_flow_path(posix):
         return True
 
-    suffix = Path(name).suffix.lower()
+    suffix = _name_suffix(name).lower()
     if suffix in _BLOCKED_EXTENSIONS:
         return False
     if _BLOCKED_FILENAME_SPEC.match_file(name):
