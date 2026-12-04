@@ -1359,6 +1359,8 @@ async def measured_costs(
     covered = await _static_causes_on(session, repository_id, set(ids), spans)
     context = await _function_context(session, repository_id, ids, spans)
     pairs = {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows}
+    # Every ranked row of a leading run, so a verdict never moves with the limit.
+    # Bounded: a run ranks at most ``evidence.rank_top_n`` functions (10 by default).
     pairs |= {(r.run_id, r.symbol_id) for _, rows in whole for r in rows}
     costs = await _run_costs(session, repository_id, pairs)
     # The static findings a next step reads, for the rows whose run measured inside them.
@@ -1980,7 +1982,7 @@ def _run_verdicts(
             )
             for r in rows
         ]
-        for symbol_id, verdict in run_verdicts(facts).items():
+        for symbol_id, verdict in run_verdicts(facts, run.workload_class).items():
             out[(run.id, symbol_id)] = verdict
     return out
 

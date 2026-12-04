@@ -74,13 +74,16 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
         ],
         lang="go",
     )
-    v = run_verdicts([write, spine, save])
+    v = run_verdicts([write, spine, save], "load_test")
     assert v["lib/response.js::send"].kind == "waits"
     assert "writes the response" in v["lib/response.js::send"].reason
     assert v[f"{APP}::route"].kind == "expected"
-    # A write per call no loop repeats: never "nothing to do", only no rule.
+    # A database write with no rule: never "nothing to do", only no rule.
     assert v["m.go::SaveOne"].kind == "investigate"
-    assert "no loop repeats" in v["m.go::SaveOne"].reason
+    assert "no rule names a batch" in v["m.go::SaveOne"].reason
+    # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
+    cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
+    assert cli.kind == "investigate" and "a write no rule reads here" in cli.reason
 
 
 def test_a_caller_inherits_the_wait_of_the_helper_holding_its_time() -> None:
@@ -92,12 +95,28 @@ def test_a_caller_inherits_the_wait_of_the_helper_holding_its_time() -> None:
             helper, [{"name": "sendall", "kind": "library", "share": 0.9}], [_driver(caller, 1.0)]
         ),
     ]
-    v = run_verdicts(rows)
+    v = run_verdicts(rows, "production")
     assert v[helper].kind == "waits"
     assert v[caller].kind == "waits" and v[caller].symbol == helper
-    assert v[caller].reason.startswith(
-        "80% of its time is in Writer.flush_all: 90% of its time writes"
-    )
+    # The helper's reason stays on its own row.
+    assert v[caller].reason == "80% of its time is in Writer.flush_all, which waits"
+
+
+def test_a_wait_is_not_inherited_when_the_name_or_the_helper_time_is_ambiguous() -> None:
+    caller = f"{APP}::render_page"
+    sendall = [{"name": "sendall", "kind": "library", "share": 0.9}]
+    calls_flush = _row(caller, [{"name": "app.flush", "kind": "repo", "share": 0.8}])
+    # Two helpers the frame name ``app.flush`` cannot tell apart.
+    twins = [
+        calls_flush,
+        _row(f"{APP}::Socket::flush", sendall, [_driver(caller, 1.0)]),
+        _row(f"{APP}::flush", sendall, [_driver(caller, 1.0)]),
+        _row("lib/app.py::flush", sendall, [_driver(caller, 1.0)]),
+    ]
+    assert run_verdicts(twins, "production")[caller].kind == "investigate"
+    # The caller drives too little of the helper's time to own its wait.
+    shared = [calls_flush, _row(f"{APP}::flush", sendall, [_driver(caller, 0.4)])]
+    assert run_verdicts(shared, "production")[caller].kind == "investigate"
 
 
 def test_a_wait_is_only_inherited_from_a_helper_its_run_saw_it_call() -> None:
@@ -111,7 +130,7 @@ def test_a_wait_is_only_inherited_from_a_helper_its_run_saw_it_call() -> None:
             [_driver(f"{APP}::other", 1.0)],
         ),
     ]
-    assert run_verdicts(rows)[caller].kind == "investigate"
+    assert run_verdicts(rows, "production")[caller].kind == "investigate"
 
 
 def test_a_chain_of_callers_inherits_the_wait_from_the_bottom() -> None:
@@ -121,7 +140,7 @@ def test_a_chain_of_callers_inherits_the_wait_from_the_bottom() -> None:
         _row(mid, [{"name": "app.low", "kind": "repo", "share": 0.9}], [_driver(top, 1.0)]),
         _row(low, [{"name": "end", "kind": "library", "share": 0.95}], [_driver(mid, 1.0)]),
     ]
-    v = run_verdicts(rows)
+    v = run_verdicts(rows, "load_test")
     assert (v[top].kind, v[top].symbol) == ("waits", mid)
     assert (v[mid].kind, v[mid].symbol) == ("waits", low)
 

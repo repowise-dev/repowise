@@ -991,7 +991,7 @@ async def test_each_row_says_whether_to_act_from_its_whole_run(async_session) ->
         "helper": [{"name": "sendall", "kind": "library", "share": 0.9}],
     }
     drivers = {"helper": [{"symbol": f"{APP}::load", "name": "load", "share": 1.0}]}
-    async_session.add(_run(repo.id, "r1"))
+    async_session.add(_run(repo.id, "r1", cls="load_test"))
     await async_session.flush()
     async_session.add_all(
         EvidenceSymbolCost(
@@ -1016,6 +1016,11 @@ async def test_each_row_says_whether_to_act_from_its_whole_run(async_session) ->
     assert rows[f"{APP}::load"]["verdict"]["symbol"] == f"{APP}::helper"
     assert rows[f"{APP}::load"]["sources"]["verdict"] == "run_inside"
     assert [r["verdict"] for r in cut] == [rows[f"{APP}::serve"]["verdict"], rows[f"{APP}::load"]["verdict"]]
+    # Asked for one function, its verdict still reads its whole run.
+    (one,) = (
+        await measured_costs(async_session, repo.id, now=NOW, symbol_ids=[f"{APP}::load"])
+    )["measured"]["rows"]
+    assert one["verdict"] == rows[f"{APP}::load"]["verdict"]
 
 
 async def test_a_unit_test_row_takes_no_verdict(async_session) -> None:

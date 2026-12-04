@@ -13,11 +13,12 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
   helper (cache its result per key) would cover that helper too; none names
   one yet.
 - ``waits``: most of its time is blocked (a wait the converter saw: a lock,
-  a queue, an event loop, a child process) or writes the response to the
-  connection, so faster code of its own moves little. A caller whose time is
-  mostly in a repo helper that waits inherits it, naming the helper
-  (``symbol``), up the measured call chain: the helper must list the caller
-  among the drivers its run measured, and its name must be the callee's.
+  a queue, an event loop, a child process) or, in a run that serves requests,
+  writes the response to the connection, so faster code of its own moves
+  little. A caller whose time is mostly in a repo helper that waits inherits
+  it, naming the helper (``symbol``), up the measured call chain: the callee's
+  qualified name names that one helper, and the caller drives at least
+  :data:`COVERS` of the helper's time, so the helper's wait is the caller's.
 - ``expected``: the time is the work itself: the framework's request chain,
   decoding the run's input once, a matcher's own regular expression, a
   package metadata scan once per process.
@@ -63,6 +64,8 @@ INVESTIGATE = "investigate"
 
 #: Share of a helper's time one caller must drive to cover it.
 COVERS = 0.9
+#: Workload classes whose runs answer requests, where a write is the response's.
+SERVES = frozenset({"load_test", "production"})
 #: Step rules whose fix removes the call into the helper the caller drives.
 _REMOVES_CALL = frozenset({"import"})
 
@@ -96,10 +99,14 @@ class RunRow:
     drivers: Sequence[Mapping[str, Any]] = ()
 
 
-def run_verdicts(rows: Iterable[RunRow]) -> dict[str, Verdict]:
-    """The verdict of each row of one run that takes one, by symbol id."""
+def run_verdicts(rows: Iterable[RunRow], workload_class: str | None = None) -> dict[str, Verdict]:
+    """The verdict of each row of one run that takes one, by symbol id.
+
+    *workload_class* is the run's: a response write only reads as one in a run
+    that serves requests (:data:`SERVES`)."""
     rows = [r for r in rows if _speaks(r.found)]
-    verdicts = {r.symbol_id: _own(r.found) for r in rows}
+    serves = workload_class in SERVES
+    verdicts = {r.symbol_id: _own(r.found, serves) for r in rows}
     by_id = {r.symbol_id: r for r in rows}
     for row in rows:
         caller = _covering_caller(row, by_id, verdicts)
@@ -107,7 +114,7 @@ def run_verdicts(rows: Iterable[RunRow]) -> dict[str, Verdict]:
             verdicts[row.symbol_id] = Verdict(
                 COVERED,
                 f"{_fn(caller.symbol_id)} drives {_pct(_drives(row, caller.symbol_id))} of it, "
-                "and its next step moves this import off the path: act there",
+                "and its next step keeps the imports it runs off this path: act there",
                 caller.symbol_id,
             )
     # Up the chain one row at a time: each pass settles at least one caller or stops.
@@ -124,10 +131,9 @@ def _inherit_waits(rows: Sequence[RunRow], verdicts: dict[str, Verdict]) -> bool
         if helper is None:
             continue
         share = row.found.share if isinstance(row.found, Silence) else None
+        # The helper's own reason stays on its row (``via``): a chain never grows the text.
         verdicts[row.symbol_id] = Verdict(
-            WAITS,
-            f"{_pct(share)} of its time is in {_fn(helper)}: {verdicts[helper].reason}",
-            helper,
+            WAITS, f"{_pct(share)} of its time is in {_fn(helper)}, which waits", helper
         )
         changed = True
     return changed
@@ -139,11 +145,15 @@ def _speaks(found: NextStep | Silence | None) -> bool:
     return found is not None and not (isinstance(found, Silence) and found.reason == NO_INSIDE)
 
 
-def _own(found: NextStep | Silence) -> Verdict:
+def _own(found: NextStep | Silence, serves: bool) -> Verdict:
     """A row's verdict from its own step or silence, before its callers and helpers."""
     if isinstance(found, NextStep):
         return Verdict(ACT)
     pct, callee = _pct(found.share), _name(found.callee)
+    if found.reason == "response_write" and not serves:
+        # ``write`` and ``end`` also name a file or archive writer: outside a
+        # server run nothing says the bytes go to a connection.
+        return Verdict(INVESTIGATE, f"{pct} of its time is in {callee}, a write no rule reads here")
     words = _SILENCE_WORDS.get(found.reason)
     if words is None:
         return Verdict(INVESTIGATE, f"no rule names what its time is ({pct} {callee})")
@@ -172,8 +182,7 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     ),
     "db_write": (
         INVESTIGATE,
-        "{pct} of its time is a database write per call ({callee}) that no loop repeats, "
-        "so batching does not apply",
+        "{pct} of its time is a database write ({callee}), and no rule names a batch for it",
     ),
     "db_grouped": (
         INVESTIGATE,
@@ -227,16 +236,22 @@ def _waiting_helper(
     found = row.found
     if verdicts[row.symbol_id].kind != INVESTIGATE or not _in_repo_helper(found):
         return None
-    name = _last(found.callee)
-    for helper in rows:
-        if (
-            helper.symbol_id != row.symbol_id
-            and verdicts[helper.symbol_id].kind == WAITS
-            and _last(base_symbol_id(helper.symbol_id)) == name
-            and any(d.get("symbol") == row.symbol_id for d in helper.drivers)
-        ):
-            return helper.symbol_id
+    named = [h for h in rows if h.symbol_id != row.symbol_id and _names(found.callee, h.symbol_id)]
+    if len(named) != 1:
+        return None  # none, or two helpers the callee name cannot tell apart
+    (helper,) = named
+    drives = _drives(helper, row.symbol_id) or 0.0
+    # The helper's time must be this caller's, or its wait may be another caller's.
+    if verdicts[helper.symbol_id].kind == WAITS and drives >= COVERS:
+        return helper.symbol_id
     return None
+
+
+def _names(callee: str, symbol: str) -> bool:
+    """Whether the frame name *callee* is the function *symbol*, by its qualified
+    name: ``app.Writer.flush_all`` names ``src/app.py::Writer::flush_all``."""
+    qual = base_symbol_id(symbol).split("::", 1)[-1].replace("::", ".")
+    return callee == qual or callee.endswith("." + qual)
 
 
 def _in_repo_helper(found: NextStep | Silence | None) -> bool:
@@ -251,11 +266,6 @@ def _in_repo_helper(found: NextStep | Silence | None) -> bool:
 
 def _drives(row: RunRow, caller: str) -> float | None:
     return next((d.get("share") for d in row.drivers if d.get("symbol") == caller), None)
-
-
-def _last(name: str) -> str:
-    """The last segment of a frame or symbol name: ``lib.view.View.render`` -> ``render``."""
-    return name.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("/", 1)[-1]
 
 
 def _name(callee: str) -> str:
@@ -281,6 +291,7 @@ __all__ = [
     "COVERS",
     "EXPECTED",
     "INVESTIGATE",
+    "SERVES",
     "WAITS",
     "RunRow",
     "Verdict",

@@ -1067,15 +1067,16 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `act` when a rule names its next step. Otherwise a `reason` in plain words
     and one of: `covered` (a caller in the run drives at least 90% of it and
     that caller's step removes the call into it, so the fix happens once, there;
-    today an import that its importer's step moves off the path), `waits` (its
-    time is blocked waiting or writes the response to the connection; a caller
-    whose time is mostly in such a helper inherits it, naming the helper, when
-    the helper's run measured that caller), `expected` (the time is the work:
+    today an import that its importer's step keeps off the path), `waits` (its
+    time is blocked waiting or, in a load-test or production run, writes the
+    response to the connection; a caller whose time is mostly in such a helper
+    inherits it, naming the helper, when its name names that one helper and
+    the caller drives at least 90% of the helper's time), `expected` (the time is the work:
     the framework's request chain, decoding the run's input once, a matcher's
     own regular expression, a package metadata scan once per process) or
     `investigate` (no rule names what the time is: its own code, no callee
-    holding half of it, a callee no rule reads, a database write per call that
-    no loop repeats). `investigate` never claims nothing can be done.
+    holding half of it, a callee no rule reads, a database write with no batch
+    rule). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time writes the response to the connection (end)`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.
