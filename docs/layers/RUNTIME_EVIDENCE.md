@@ -48,7 +48,10 @@ a Fix first item ("Speed up `_index_storage_bytes`", gain `up to 9% of the
 An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
 measures the function), and `get_context` on the function adds the `why` and
-`driven by` parts to its `measured` line. The rules for each field are under
+`driven by` parts to its `measured` line. That line reads each workload's newest
+run, so after a fix the next run closes the loop: a function it no longer
+measures reads `dropped:` with the older numbers as history, never the older
+rank. The rules for each field are under
 [Where it shows up](#where-it-shows-up).
 
 ### When a change touches measured code

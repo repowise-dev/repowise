@@ -3316,7 +3316,7 @@ export interface MeasuredFunction {
   workload_class: string | null;
   value_kind: string | null;
   ordering_only: boolean | null;
-  freshness: "current" | "body_unchanged" | "stale" | null;
+  freshness: "current" | "body_unchanged" | "stale" | "superseded" | null;
   evidence_commit_sha: string | null;
   measured_at: string | null;
   repo_self_share: number | null;
