@@ -319,7 +319,8 @@ def _interleaved(job: _Job, base_root: Path) -> None:
     if straddles(result):
         most = EXTEND_FACTOR * job.runs
         notice_console(job.fmt).print(
-            f"The interval reaches past the band: running up to {most} rounds in all"
+            f"The estimate is past the band but its interval is not: running up to {most} "
+            "rounds in all"
         )
         runs = extend_rounds(job.runner, base_root, job.here, runs, rounds=most, rng=rng)
         result = _paired(runs, base_root, job, spawn_s)
@@ -514,7 +515,7 @@ def _speed_line(result: Comparison) -> str:
     cpu = result.cpu_json()
     cpu_part = f"; cpu head/base {cpu['ratio']:.3f}" if cpu and cpu["ratio"] else ""
     return (
-        f"  speed   head/base {iv.estimate:.3f}{rounds}, {iv.confidence:.0%} interval "
+        f"  speed   head/base {iv.estimate:.3f}{rounds}, {iv.confidence * 100:g}% interval "
         f"{iv.low:.3f} to {iv.high:.3f}{cpu_part}"
     )
 

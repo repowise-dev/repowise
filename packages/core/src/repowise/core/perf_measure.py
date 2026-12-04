@@ -73,12 +73,14 @@ CONFIDENCE = 0.95
 #: A paired result whose interval reaches past the band grows to this many
 #: times ``--runs`` rounds, then is decided once more (:func:`straddles`).
 EXTEND_FACTOR = 2
-#: Wall seconds the extra rounds may take. Ceiling: checked before each pair of
-#: rounds, so the last pair can run past it; a slow command stops short of
-#: :data:`EXTEND_FACTOR` and the result says how many rounds ran.
+#: Wall seconds the extra rounds may take. A pair starts only when a pair at
+#: the rounds' median pace still fits; a slow command stops short of
+#: :data:`EXTEND_FACTOR` and the result says how many rounds ran. Ceiling: one
+#: run that hangs can still take up to ``--timeout``.
 EXTEND_BUDGET_S = 300.0
-#: The interval's confidence on that second look. Two looks at one session
-#: share the 5% error between them, so the second is held to 97.5%.
+#: The interval's confidence on that second look. The first look already
+#: spends the usual 5%, so the second is held to 97.5% to keep what it adds
+#: small: about 1 false verdict in 200 sessions of unchanged code, simulated.
 EXTENDED_CONFIDENCE = 0.975
 #: A base run under this many times an empty shell's start-up is too cheap to time.
 TOO_CHEAP_MULTIPLE = 2.0
@@ -206,10 +208,13 @@ def extend_rounds(
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[RoundSide, list[CommandRun]]:
     """*runs* with pairs of rounds added until it holds *rounds* rounds, or the
-    added rounds have taken *budget_s* seconds. Pairs keep each order next to its
-    head-and-base swap (:func:`round_orders`)."""
+    next pair would not fit in *budget_s* seconds at the median pace of the
+    rounds so far. Pairs keep each order next to its head-and-base swap
+    (:func:`round_orders`). Ceiling: an odd count of rounds before the first
+    pair leaves its last order without its swap."""
+    pair_s = 2 * sum(statistics.median(r.seconds for r in runs[side]) for side in ROUND_SIDES)
     started = clock()
-    while len(runs["base"]) + 2 <= rounds and clock() - started < budget_s:
+    while len(runs["base"]) + 2 <= rounds and clock() - started + pair_s <= budget_s:
         more = collect_rounds(
             runner, base_cwd, head_cwd, rounds=2, warmup=0, rng=rng, first=len(runs["base"])
         )

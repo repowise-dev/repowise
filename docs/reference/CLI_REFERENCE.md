@@ -1624,9 +1624,10 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   session lands on all three runs of a round, so the per-round ratios cancel it.
 - A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
   rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
-  first, and is decided once more over every round. That second look uses a 97.5% interval, since
-  two looks share the 5% error. A noise whose estimate sits inside the band, and any clear verdict,
-  stop at `--runs`. The output says how many rounds ran.
+  first (a pair starts only when it fits at the pace so far), and is decided once more over every
+  round. That second look uses a 97.5% interval, so it adds about one false verdict in 200 sessions
+  of unchanged code. A noise whose estimate sits inside the band, and any clear verdict, stop at
+  `--runs`. The output says how many rounds ran.
 - `--save` then `--against` (unpaired): the two sides run in separate sessions. The speed is the ratio
   of the two medians, each side resampled on its own, and the band is twice the larger split-half
   noise (each side's later half of runs against its earlier half), at least 5%. A baseline whose OS,

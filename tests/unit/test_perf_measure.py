@@ -193,14 +193,25 @@ def test_extend_rounds_stops_when_its_time_budget_is_spent(tmp_path: Path) -> No
     assert len(runs["base"]) == 14
 
 
-def test_only_a_noise_whose_interval_reaches_past_the_band_straddles() -> None:
+def test_extend_rounds_starts_no_pair_that_would_not_fit_its_budget(tmp_path: Path) -> None:
+    def runner(_cwd: Path) -> CommandRun:
+        return _ok(100.0)  # a pair of three-run rounds takes 600 s
+
+    rng = random.Random(0)
+    runs = collect_rounds(runner, tmp_path / "b", tmp_path / "h", rounds=4, warmup=0, rng=rng)
+    runs = extend_rounds(runner, tmp_path / "b", tmp_path / "h", runs, rounds=8, rng=rng)
+    assert len(runs["base"]) == 4
+
+
+def test_only_a_noise_whose_estimate_sits_past_the_band_straddles() -> None:
     control = [
         b if control_repeats(r) == "base" else h
         for r, (b, h) in enumerate(zip(_STEADY, _STEADY, strict=True))
     ]
     clean = _paired(_STEADY, control, _STEADY)
     assert clean.verdict == "noise" and not straddles(clean)
-    # Half the rounds 6% slower: the interval runs from 1 to 1.06 across a 2% band.
+    # Half the rounds 6% slower: the estimate (1.03) sits past the 2% band and the
+    # interval (1 to 1.06) does not clear it.
     head = [b * (1.06 if r % 4 < 2 else 1.0) for r, b in enumerate(_STEADY)]
     control = [
         b if control_repeats(r) == "base" else h
