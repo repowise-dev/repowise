@@ -1175,6 +1175,10 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
         ('log.Print("missing GROUP BY"); db.Find(&rows)', False),
         # The grouping must be the one query's: a second query may be the plain read.
         ('db.Where("id IN ?", ids).Find(&a); db.Where("x = ?", x).First(&b)', False),
+        # SQL text in a log string is no query's.
+        ('log.Print("expected GROUP BY category"); db.First(&a, id)', False),
+        # database/sql: Scan reads the one query's row.
+        ("db.QueryRowContext(ctx, `SELECT a, count(*) FROM t GROUP BY a`).Scan(&a, &n)", True),
     ],
 )
 def test_grouped_read_fact_reads_sql_in_strings_of_one_query(source: str, grouped: bool) -> None:

@@ -400,17 +400,24 @@ _PY_GROUPED = frozenset(
 _GO_MAP = re.compile(r"^(?:runtime\.(?:mapassign|makemap|mapiter|mapIter)|internal/runtime/maps\.)")
 _GO_CGO = "runtime.cgocall"
 
-# A Go function's source that builds one grouped or ``IN`` read: a string literal
+# A Go function's source that builds one grouped or ``IN`` read: a SQL literal
 # holding ``GROUP BY <column>`` or ``<column> IN ?`` / ``IN (`` (SQL keywords as
-# SQL writes them), and exactly one query call in the code, so the grouping is
-# that query's. Comments and rune literals are read as such, never as strings;
-# a ``.Group(`` call alone does not count (gin and echo route groups share it).
+# SQL writes them) passed straight to a query or builder call, in a function
+# with exactly one query, so the grouping is that query's. Comments and rune
+# literals are read as such; a ``.Group(`` call alone does not count (gin and
+# echo route groups share it), nor does SQL text in a log or error string.
 _GO_TOKEN = re.compile(
-    r'"(?:[^"\\\n]|\\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\\n]|\\.)*\'', re.DOTALL
+    r'"(?:[^"\\n]|\.)*"|`[^`]*`|//[^\n]*|/\*.*?\*/|\'(?:[^\'\\n]|\.)*\'', re.DOTALL
+)
+_GO_SQL_ARG = re.compile(
+    r"\.\s*(?:Where|Or|Not|Having|Joins|Raw|Query|QueryRow|QueryContext|QueryRowContext)"
+    r'\(\s*(?:\w+\s*,\s*)?("(?:[^"\\n]|\.)*"|`[^`]*`)'
 )
 _SQL_GROUPED = re.compile(r"(?i:\bgroup\s+by\s+\w)|\w\s+IN\s*(?:\?|\()")
+# One query each: gorm's finishers and ``Raw``, database/sql's ``Query*`` (a
+# ``Scan`` or ``Rows`` reads that query's result, so it is no second query).
 _GO_QUERY_CALL = re.compile(
-    r"\.\s*(?:Find|First|Take|Last|Scan|Pluck|Count|Rows|Row|Query|QueryRow|QueryContext"
+    r"\.\s*(?:Find|First|Take|Last|Pluck|Count|Raw|Query|QueryRow|QueryContext"
     r"|QueryRowContext)\("
 )
 
@@ -637,10 +644,12 @@ def grouped_read_fact(symbol_id: str, source: str) -> dict[str, Any] | None:
     grouped read."""
     if not file_of_symbol(symbol_id).endswith(".go"):
         return None
-    tokens = [m.group(0) for m in _GO_TOKEN.finditer(source)]
-    strings = " ".join(t for t in tokens if t[0] in '"`')
+    # Comments out, strings kept: the SQL must sit in a call's own argument.
+    keep = _GO_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] in "\"`'" else " ", source)
     code = _GO_TOKEN.sub(" ", source)
-    if not _SQL_GROUPED.search(strings) or len(_GO_QUERY_CALL.findall(code)) != 1:
+    if len(_GO_QUERY_CALL.findall(code)) != 1 or not any(
+        _SQL_GROUPED.search(m.group(1)) for m in _GO_SQL_ARG.finditer(keep)
+    ):
         return None
     return {"kind": GROUPED_READ, "symbol": symbol_id}
 
@@ -1753,9 +1762,10 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
             f"{ctx.pct} of it is regular expression work, most of it building a Matcher ({split})",
             "Pattern.matcher builds a new Matcher on every call: when the calls run patterns "
             "over one input (a lexer or scanner walking a string), keep one Matcher per pattern "
-            "for that input and move it with region(start, end) instead of calling "
-            "pattern.matcher each time; a Matcher is not thread-safe, so keep it with the input, "
-            "never in a shared static",
+            "for that input and reposition it on each call (region(start, end), keeping the "
+            "anchoring and bounds the code relies on now) instead of calling pattern.matcher "
+            "each time; a Matcher is not thread-safe, so keep it with the input, never in a "
+            "shared static",
         )
     methods = {
         "javascript": "startsWith or includes",

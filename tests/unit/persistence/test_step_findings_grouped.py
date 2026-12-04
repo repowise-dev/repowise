@@ -82,3 +82,34 @@ async def test_a_span_moved_by_an_edit_since_the_index_reads_nothing(
         for f in await step_findings(async_session, repo_id, rows)
         if f.get("kind") == "grouped_read"
     ]
+
+
+SHORTENED = """package articles
+
+func Load(id uint) Article {
+	return cache[id]
+}
+
+func LoadBatch(ids []uint) {
+	db.Where("id IN ?", ids).Find(&rows)
+}
+"""
+
+
+async def test_a_shortened_function_does_not_read_the_next_ones_query(
+    async_session, tmp_path
+) -> None:
+    # Load shrank since the index: its old span (3-9) now reaches into LoadBatch.
+    (tmp_path / "articles").mkdir()
+    (tmp_path / "articles" / "models.go").write_text(SHORTENED, encoding="utf-8")
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    async_session.add(
+        make_wiki_symbol(repo.id, "articles/models.go", "Load", start_line=3, end_line=9)
+    )
+    await async_session.flush()
+    rows = [_row("articles/models.go::Load")]
+    assert not [
+        f
+        for f in await step_findings(async_session, repo.id, rows)
+        if f.get("kind") == "grouped_read"
+    ]

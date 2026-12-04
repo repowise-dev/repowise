@@ -659,6 +659,8 @@ async def _grouped_reads(
             name = sid.rsplit("::", 1)[-1]
             if not body or not body[0].lstrip().startswith("func") or name not in body[0]:
                 continue
+            if any(line.startswith("func ") for line in body[1:]):
+                continue  # a shortened function: the old span reaches the next one
             fact = grouped_read_fact(sid, "\n".join(body))
             if fact:
                 out.append(fact)
