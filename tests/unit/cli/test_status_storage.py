@@ -1,4 +1,4 @@
-"""Tests for index storage helpers used by ``repowise status``."""
+"""Tests for the helpers behind ``repowise status``."""
 
 from __future__ import annotations
 
