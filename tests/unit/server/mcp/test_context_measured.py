@@ -134,6 +134,27 @@ def test_file_line_all_stale():
     assert file_line(rows, NOW) == "stale: 2 functions measured before their bodies changed"
 
 
+def test_a_function_the_newest_run_dropped_never_reads_its_old_rank():
+    row = _row(freshness="superseded", tier="measured", rank=None,
+               measured_at=NOW - timedelta(days=8))
+    line = symbol_line(row, NOW)
+    assert line == (
+        'dropped: the newest run in entry_point "cli build" does not measure it; '
+        "an earlier one did (12% self, 10-14%), 8d old"
+    )
+    assert "rank" not in line
+
+
+def test_file_line_counts_dropped_functions_apart():
+    rows = [_row(f"{FILE}::a", rank=1), _row(f"{FILE}::gone", freshness="superseded", rank=None)]
+    assert file_line(rows, NOW).endswith("a rank 1 (12% self, 10-14%); 1 dropped from newer runs")
+    rows = [_row(freshness="stale", rank=None), _row(f"{FILE}::gone", freshness="superseded")]
+    assert file_line(rows, NOW) == (
+        "stale: 1 function measured before its body changed; "
+        "dropped: 1 function the newest runs do not measure"
+    )
+
+
 # -- end to end ----------------------------------------------------------------
 
 

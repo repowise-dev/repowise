@@ -36,6 +36,9 @@ EvidenceStatusToken = Literal[
 #: ``current`` at the indexed commit; ``body_unchanged`` from an older commit
 #: whose function body is the same; ``stale`` otherwise (never ranked).
 MeasuredFreshness = Literal["current", "body_unchanged", "stale"]
+#: A function's basis row adds ``superseded``: only older runs of its
+#: workloads measured it, so its numbers are history (no rank, no step).
+FunctionFreshness = Literal["current", "body_unchanged", "stale", "superseded"]
 
 
 class _Strict(BaseModel):
@@ -582,7 +585,7 @@ class MeasuredFunction(_Strict):
     workload_class: str | None
     value_kind: str | None
     ordering_only: bool | None
-    freshness: MeasuredFreshness | None
+    freshness: FunctionFreshness | None
     evidence_commit_sha: str | None
     measured_at: UTCDateTime | None
     repo_self_share: float | None

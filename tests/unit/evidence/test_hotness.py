@@ -23,10 +23,12 @@ RULES = HotnessRules(top_n=10, min_samples=30, lead_min_share=0.025, lead_min_lo
 
 def _run(run_id: str = "r1", *, cls: str = "entry_point", commit: str = HEAD, total: float | None = 1000,
          samples: int | None = None, unit: str = "samples", explained: float | None = 400,
-         day: int = 1, split: tuple[float, float, float] | None = None) -> RunFacts:
+         day: int = 1, split: tuple[float, float, float] | None = None,
+         workload: str | None = None, dirty: bool | None = None) -> RunFacts:
     repo_self, waits, libraries = split or (None, None, None)
     return RunFacts(
-        id=run_id, workload_name=f"w-{run_id}", workload_class=cls, value_kind="wall", unit=unit,
+        id=run_id, workload_name=workload or f"w-{run_id}", workload_class=cls, value_kind="wall",
+        unit=unit, dirty=dirty,
         commit_sha=commit, measured_at=datetime(2026, 11, day, tzinfo=UTC), total_value=total,
         explained_value=explained, total_samples=samples, repo_self_value=repo_self,
         wait_value=waits, library_value=libraries,
@@ -399,3 +401,66 @@ def test_inside_comes_from_the_basis_run_and_a_caller_gone_from_the_index_keeps_
         {"name": "main", "share": 0.6, "symbol": "src/app.py::main"},
         {"name": "old", "path": "src/gone.py", "share": 0.4},
     ]
+
+
+# -- Each workload's newest run decides (F-L3-1) ---------------------------------
+
+
+def _status_runs(*, dirty: bool | None = None) -> list[RunFacts]:
+    """An older and a newer run of one workload, both ranking something."""
+    return [_run("old", day=1, workload="status"), _run("new", day=8, workload="status", dirty=dirty)]
+
+
+def test_a_newer_run_of_the_workload_replaces_an_older_rank() -> None:
+    # The older run ranked f first; the newer one measured it under the sample floor.
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150), _cost("f", 20)]}
+    f = _derive(_status_runs(), costs)["src/m.py::f"]
+    assert (f["run_id"], f["tier"], f["rank"], f["samples"]) == ("new", "measured", None, 20)
+    assert f["freshness"] == "current"
+    assert f["run_count"] == 2
+
+
+def test_a_function_the_newest_run_does_not_hold_is_superseded_history() -> None:
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)]}
+    rows = _derive(_status_runs(), costs)
+    f = rows["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["tier"], f["rank"]) == ("old", "superseded", "measured",
+                                                                   None)
+    # The older run's numbers stay as history; nothing to act on.
+    assert f["self_share"] == 0.2
+    assert (f["inside_json"], f["drivers_json"]) == (None, None)
+    assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
+
+
+def test_a_dirty_newest_run_decides_only_for_what_it_holds() -> None:
+    # Frames in uncommitted edits are not joined, so a dirty run's silence is no evidence.
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150), _cost("h", 90)]}
+    rows = _derive(_status_runs(dirty=True), costs)
+    f = rows["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "current", 1)
+    assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
+
+
+def test_another_workload_still_ranks_a_function_one_workload_dropped() -> None:
+    runs = [*_status_runs(), _run("t", cls="unit_test", day=2, workload="tests")]
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)],
+             "t": [_cost("f", 50)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("t", "current", 1)
+
+
+def test_a_newer_run_that_ranks_nothing_never_decides() -> None:
+    # Measured ahead of the index: every row stale, nothing ranked; the run before decides.
+    runs = [_run("old", day=1, workload="status"),
+            _run("ahead", day=9, workload="status", commit=OLD)]
+    costs = {"old": [_cost("f", 200)], "ahead": [_cost("f", 300, digest="other")]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["rank"], f["freshness"]) == ("old", 1, "current")
+
+
+def test_one_run_per_workload_keeps_the_basis_it_had() -> None:
+    # Runs of different workloads: none supersedes another (rows byte-identical to before).
+    costs = {"r1": [_cost("f", 200)], "r2": [_cost("f", 100)]}
+    f = _derive([_run("r1"), _run("r2", day=2)], costs)["src/m.py::f"]
+    # Both rank it first: the newer run is the basis, as before.
+    assert (f["run_id"], f["rank"], f["tier"]) == ("r2", 1, "lead_candidate")

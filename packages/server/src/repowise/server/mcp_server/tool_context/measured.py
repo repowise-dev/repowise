@@ -17,7 +17,10 @@ its thresholds are calibrated: it reads as ranked.
 
 Stale evidence (the body changed since the run) is flagged, never ranked: the
 line says the measurement predates the body, so the agent knows to measure
-again rather than trust an old rank.
+again rather than trust an old rank. The line reads each workload's newest run:
+a function that run no longer measures reads ``dropped: the newest run in
+entry_point "cli build" does not measure it; an earlier one did (12% self,
+9-15%), 8d old``, never the earlier run's rank.
 
 A function's line then adds what its action row (``evidence.action_row``)
 holds: ``why:`` when its next step fired on what the run measured inside it,
@@ -38,6 +41,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.evidence.action_row import action_row, row_step, row_why_drivers
+from repowise.core.evidence.hotness import SUPERSEDED
 from repowise.core.evidence.next_step import STEP_CLASSES
 from repowise.core.evidence.payloads import json_list
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -58,6 +62,8 @@ MEASURED_TARGET = "_measured_target"
 MAX_NAMED_IN_FILE = 3
 
 _RANKED = ("ranked", "lead_candidate")
+
+_NOT_FRESH = ("stale", SUPERSEDED)
 
 #: No production window known: every line reads as it did before windows.
 _NO_WINDOWS: Mapping[str, str] = MappingProxyType({})
@@ -129,7 +135,7 @@ async def _why_and_drivers(
     reads run after the line's own, as the call's last; a failed statement
     here leaves the session unusable for any read added after this one.
     """
-    fresh = [r for r in rows if r.freshness != "stale" and (r.inside_json or r.drivers_json)]
+    fresh = [r for r in rows if r.freshness not in _NOT_FRESH and (r.inside_json or r.drivers_json)]
     if not fresh:
         return {}
     try:
@@ -209,6 +215,10 @@ def symbol_line(
     basis = _basis(row, windows)
     if row.freshness == "stale":
         return f"stale: measured {basis} before the body changed, {_age(row, now)}"
+    if row.freshness == SUPERSEDED:
+        share = _share(row)
+        earlier = f"an earlier one did ({share})" if share else "an earlier one did"
+        return f"dropped: the newest run {basis} does not measure it; {earlier}, {_age(row, now)}"
     details = "; ".join(d for d in (_share(row), _repo_self(row)) if d)
     paren = f" ({details})" if details else ""
     line = f"{_place(row)} {basis}{paren}, {_age(row, now)}{_earlier(row)}"
@@ -222,11 +232,10 @@ def file_line(
     its functions from that run, strongest first; the rest are counted."""
     if not rows:
         return None
-    fresh = sorted((r for r in rows if r.freshness != "stale"), key=_strongest)
+    fresh = sorted((r for r in rows if r.freshness not in _NOT_FRESH), key=_strongest)
+    dropped = sum(r.freshness == SUPERSEDED for r in rows)
     if not fresh:
-        if len(rows) == 1:
-            return "stale: 1 function measured before its body changed"
-        return f"stale: {len(rows)} functions measured before their bodies changed"
+        return _unranked_file(len(rows) - dropped, dropped)
     lead = fresh[0]
     in_lead = [r for r in fresh if r.run_id == lead.run_id]
     named = in_lead[:MAX_NAMED_IN_FILE]
@@ -238,11 +247,25 @@ def file_line(
     for count, label in (
         (len(in_lead) - len(named), "more measured"),
         (len(fresh) - len(in_lead), "in other runs"),
-        (len(rows) - len(fresh), "stale"),
+        (len(rows) - len(fresh) - dropped, "stale"),
+        (dropped, "dropped from newer runs"),
     ):
         if count:
             line += f"; {count} {label}"
     return line
+
+
+def _unranked_file(stale: int, dropped: int) -> str:
+    """A file none of whose measured functions is fresh: what each count is."""
+    parts = []
+    if stale == 1:
+        parts.append("stale: 1 function measured before its body changed")
+    elif stale:
+        parts.append(f"stale: {stale} functions measured before their bodies changed")
+    if dropped:
+        noun = "function" if dropped == 1 else "functions"
+        parts.append(f"dropped: {dropped} {noun} the newest runs do not measure")
+    return "; ".join(parts)
 
 
 def _strongest(row: Any) -> tuple[Any, ...]:
