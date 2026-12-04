@@ -17,7 +17,7 @@
 
 import { useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import { GraphFlow, type GraphFlowProps } from "@repowise-dev/ui/graph/graph-flow";
-import { GraphTruncationBanner } from "@repowise-dev/ui/graph/graph-truncation-banner";
+import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
   GraphNarrowingSelect,
   GraphScopeSwitcher,
@@ -182,8 +182,7 @@ function MapTruncation({ map, graph }: { map: MapState; graph: ArchitectureData[
   if (!usesFullGraph || !payload?.truncated || payload.total_node_count == null) return null;
   return (
     <GraphTruncationBanner
-      shown={payload.nodes.length}
-      total={payload.total_node_count}
+      {...truncationFigures(payload)}
       limit={map.graphLimit ?? payload.nodes.length}
       onLoadMore={map.setGraphLimit}
       {...(map.tree ? {} : { onSwitchToArchitecture: () => map.handleScopeChange("communities") })}

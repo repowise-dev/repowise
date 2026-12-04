@@ -121,6 +121,39 @@ describe("CodeGraphTreeView", () => {
     );
   });
 
+  it("counts files in the sentence and nodes in the load step", () => {
+    // Third-party packages ride in the payload as nodes; the sentence counts
+    // only the files, and the step can still ask for every node.
+    mocks.useGraph.mockReturnValue(
+      hookResult({
+        graph: {
+          ...payload,
+          truncated: true,
+          total_node_count: 1200,
+          total_file_count: 1000,
+          files_in_view: 1,
+        },
+      }),
+    );
+    render(<CodeGraphTreeView repoId="r1" scope="tree" onScopeChange={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Showing the 1 most-connected files of 1,000.",
+    );
+    // A step capped at the file count would stop 200 nodes short of the graph.
+    fireEvent.click(screen.getByRole("button", { name: /Load .* more/ }));
+    expect(mocks.useGraph).toHaveBeenLastCalledWith("r1", 1200);
+  });
+
+  it("offers no load once every file is in view", () => {
+    mocks.useGraph.mockReturnValue(
+      hookResult({
+        graph: { ...payload, truncated: true, total_node_count: 1200, total_file_count: 1, files_in_view: 1 },
+      }),
+    );
+    render(<CodeGraphTreeView repoId="r1" scope="tree" onScopeChange={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /Load .* more/ })).toBeNull();
+  });
+
   it("drops the banner once the payload is whole", () => {
     mocks.useGraph.mockReturnValue(
       hookResult({ graph: { ...payload, truncated: false, total_node_count: 2 } }),

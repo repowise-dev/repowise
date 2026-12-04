@@ -2789,6 +2789,8 @@ export interface GraphExportResponse {
   links: GraphEdgeResponse[];
   truncated?: boolean;
   total_node_count?: number | null;
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   dead_total?: number | null;
   dead_in_view?: number | null;
   hot_total?: number | null;

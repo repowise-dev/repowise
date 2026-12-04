@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.exclusion import build_exclude_spec, node_is_excluded
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -140,8 +141,10 @@ async def export_graph(
     circles, labelled ``path/file.py::Symbol`` and carrying a ``fullPath`` that
     is not a path. Nothing downstream reads ``node_type`` (checked: packages/ui
     and the VS Code webview), so the client cannot tell them apart. Excluding
-    them buys back those 1,500 slots for real files and makes
-    ``total_node_count`` a count of files, which is what every caller labels it.
+    them buys back those 1,500 slots for real files. ``total_node_count`` is
+    the cap's unit and still counts the third-party and import-target nodes
+    the payload carries; ``total_file_count`` and ``files_in_view`` are the
+    files among them, the figures a "files" label reads.
 
     Large repos are capped with ``truncated=True``. Selection reserves slots
     for dead-code files, hotspots, and execution-flow members (up to
@@ -245,6 +248,11 @@ async def export_graph(
         kept_ids = {n.node_id for n in nodes}
 
     node_responses = [to_graph_node(n, _sig(n)) for n in nodes]
+    # The cap counts nodes, but a banner counts files: a third-party package or
+    # an import target the index never read is a node, not a file
+    # (``crud.indexed_file``, the population the Overview's file count uses).
+    total_file_count = sum(1 for n in all_nodes if n.language not in IMPORT_TARGET_LANGUAGES)
+    files_in_view = sum(1 for n in nodes if n.language not in IMPORT_TARGET_LANGUAGES)
 
     link_responses = [
         edge_response(e)
@@ -257,6 +265,8 @@ async def export_graph(
         links=link_responses,
         truncated=truncated,
         total_node_count=total_node_count,
+        total_file_count=total_file_count,
+        files_in_view=files_in_view,
         dead_total=dead_total,
         dead_in_view=sum(1 for n in nodes if _sig(n).is_dead),
         hot_total=hot_total,
