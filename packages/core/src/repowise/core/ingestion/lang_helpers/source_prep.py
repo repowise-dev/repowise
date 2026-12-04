@@ -137,6 +137,35 @@ def prepare_apex_source(source: bytes) -> bytes:
     return _blank_matches(source, _APEX_NAMESPACE_TOKEN_RE)
 
 
+_KOTLIN_CATCH_RE = re.compile(rb"\bcatch[ \t\r\n]*\(")
+# A comma with only whitespace and line comments between it and the end.
+_KOTLIN_TRAILING_COMMA_RE = re.compile(rb",(?=(?:\s|//[^\r\n]*)*\Z)")
+
+
+def prepare_kotlin_source(source: bytes) -> bytes:
+    """Blank the trailing comma of a ``catch (e: E,)`` parameter in place.
+
+    Kotlin allows it, and ktlint's official style writes it on every
+    multi-line catch. tree-sitter-kotlin 1.x has no rule for it: the ERROR
+    node closes the enclosing class early, so every later method is indexed
+    as a top-level function and loses its class. Only the comma is blanked;
+    the parameter, its annotations and every offset stay as they are.
+    """
+    if b"catch" not in source:
+        return source
+    spans: list[tuple[int, int]] = []
+    for match in _KOTLIN_CATCH_RE.finditer(source):
+        close = _close_paren_of(source, match.end() - 1)
+        if close < 0:
+            continue
+        # The lookahead's \Z must see the paren's inside only, so search a slice.
+        inner = source[match.end() : close]
+        comma = _KOTLIN_TRAILING_COMMA_RE.search(inner)
+        if comma is not None:
+            spans.append((match.end() + comma.start(), match.end() + comma.end()))
+    return _blank_spans(source, spans)
+
+
 # ``class LEVELDB_EXPORT DB {``: tree-sitter-cpp reads the ALL-CAPS export
 # macro as the class name and ``DB`` as a declarator, so the class node is
 # lost and its first method is dropped. Group 1 is the macro run; it must be

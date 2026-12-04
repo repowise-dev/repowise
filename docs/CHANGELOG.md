@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A Kotlin `catch` whose parameter ends in a trailing comma (`catch (e: E,)`, ktlint's own style) no longer ends its class early, so the methods after it keep their class in the index.
+- Kotlin profile frames join through inlined calls, nested lambdas (`run$lambda$2$0`), `internal` names (`check$module`) and companion objects. A frame whose line lies past its file's end (code an inline function put there) joins its method by name, or is counted as `inlined_line`. On a ktlint profile the repo frame time skipped drops from 77% to 4%.
+
 ## [0.63.0] - 2026-12-01
 
 repowise 0.63 makes change review faster and clearer, ranks package advisories by how close your production code comes to them, and turns runtime evidence into a next step for every measured function.

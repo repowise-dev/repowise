@@ -512,3 +512,105 @@ def test_a_kotlin_frame_on_a_neighbouring_overload_is_a_mismatch() -> None:
     res = resolve_frames(frames, root=ROOT, symbols_by_file=symbols)
     assert res.reasons[0] == "second_signal_mismatch"
     assert _local(res.resolved[0].symbol.symbol_id) == "twice#1(Int)"
+
+
+# ktlint's own shape: a multi-line catch with a trailing comma, a companion
+# object, an ``internal`` member and lambdas that run through inline functions.
+KOTLIN_ENGINE = b"""package com.acme
+
+class Engine(val rules: List<String>) {
+    fun run(nodes: List<String>) {
+        nodes.forEach { node ->
+            rules.forEach { rule -> visit(node, rule) }
+        }
+    }
+
+    private fun visit(node: String, rule: String) {
+        try {
+            check(node, rule)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") t: Throwable,
+        ) {
+            throw IllegalStateException(t)
+        }
+    }
+
+    internal fun check(node: String, rule: String) = node.length + rule.length
+
+    companion object {
+        fun create(rules: List<String>): Engine = Engine(rules)
+    }
+}
+"""
+KOTLIN_ENGINE_REL = "src/main/kotlin/com/acme/Engine.kt"
+
+
+def _kotlin_symbols(rel: str, source: bytes) -> dict[str, list[IndexedSymbol]]:
+    parsed = ASTParser().parse_file(_make_file_info(rel, "kotlin"), source)
+    return {
+        rel: [
+            IndexedSymbol(
+                symbol_id=s.id,
+                name=s.name,
+                qualified_name=s.qualified_name,
+                kind=s.kind,
+                signature="",
+                file_path=rel,
+                start_line=s.start_line,
+                end_line=s.end_line,
+                visibility="public",
+            )
+            for s in parsed.symbols
+        ]
+    }
+
+
+def test_a_catch_with_a_trailing_comma_keeps_the_later_methods_in_their_class() -> None:
+    symbols = _kotlin_symbols(KOTLIN_ENGINE_REL, KOTLIN_ENGINE)[KOTLIN_ENGINE_REL]
+    ids = {_local(s.symbol_id) for s in symbols if s.kind in ("method", "function")}
+    assert {"Engine::run", "Engine::visit", "Engine::check", "Engine::create"} <= ids
+    assert next(s for s in symbols if s.name == "Engine" and s.kind == "class").end_line == 25
+
+
+def test_kotlin_inlined_lines_nested_lambdas_internal_names_and_companions_join() -> None:
+    rel = KOTLIN_ENGINE_REL
+    symbols = _kotlin_symbols(rel, KOTLIN_ENGINE)
+    lines = KOTLIN_ENGINE.decode().splitlines()
+    assert len(lines) == 25
+    frames = [
+        # forEach inlined into run: kotlinc maps its body to lines past the file's end.
+        ProfileFrame("", 31, "java", "com.acme.Engine.run(List)"),
+        # A lambda there: only a real line tells which one, so it is not joined.
+        ProfileFrame("", 33, "java", "com.acme.Engine.run$lambda$0(String)"),
+        # A lambda nested in a lambda folds into the function it is written in.
+        ProfileFrame("", 6, "java", "com.acme.Engine.run$lambda$1$0(Engine, String, String)"),
+        # An internal member carries its module's name.
+        ProfileFrame("", 20, "java", "com.acme.Engine.check$acme_core(String, String)"),
+        ProfileFrame("", 23, "java", "com.acme.Engine$Companion.create(List)"),
+        ProfileFrame("", 12, "java", "com.acme.Engine.visit(String, String)"),
+        # Past the end with a name no method has: counted, never guessed.
+        ProfileFrame("", 40, "java", "com.acme.Engine.gone(String)"),
+    ]
+    placed = place_jvm_frames(frames, root=ROOT, files=[rel])
+    res = resolve_frames(
+        placed, root=ROOT, symbols_by_file=symbols, read_lines=lambda r: lines if r == rel else None
+    )
+    joined = {r.index: (_local(r.symbol.symbol_id), r.folded) for r in res.resolved}
+    assert joined == {
+        0: ("Engine::run", False),
+        2: ("Engine::run", True),
+        3: ("Engine::check", False),
+        4: ("Engine::create", False),
+        5: ("Engine::visit", False),
+    }
+    assert res.reasons[1] == "inlined_line"
+    assert res.reasons[6] == "inlined_line"
+
+
+def test_a_line_past_the_end_is_read_as_inlined_only_for_kotlin() -> None:
+    # javac writes no such lines: a Java frame past its file's end stays unjoined as before.
+    frames = [ProfileFrame("", 999, "java", "calc.Calc.main(String[])")]
+    placed = place_jvm_frames(frames, root=ROOT, files=list(_symbols()))
+    src = (FIXTURE / REL).read_text().splitlines()
+    res = resolve_frames(placed, root=ROOT, symbols_by_file=_symbols(), read_lines=lambda r: src)
+    assert res.reasons == ("no_span",)

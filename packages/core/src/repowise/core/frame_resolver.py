@@ -58,6 +58,7 @@ SkipReason = Literal[
     "no_second_signal",  # the frame lacks the field its language is checked on
     "no_source",  # JavaScript and Pascal: the source needed to check the frame could not be read
     "second_signal_mismatch",
+    "inlined_line",  # Kotlin: a line past the file's end (inlined code) whose method no name singles out
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
@@ -354,7 +355,7 @@ def _resolve(
     elif frame.language == "go":
         outcome = _go(frame, symbols)
     elif frame.language in _JVM:
-        outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"))
+        outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
         outcome = _csharp(frame, symbols)
     elif frame.language == "rust":
@@ -674,8 +675,12 @@ _JVM_PRIMITIVES = {
     "I": "int", "J": "long", "S": "short", "Z": "boolean", "V": "void",
 }
 _JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;]+;)")
-# javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``).
-_JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda[$-]\d+")
+# javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``), and
+# Kotlin's lambda nested in a lambda, ``name$lambda$2$0``.
+_JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda(?:[$-]\d+)+")
+# Kotlin compiles an ``internal`` member as ``name$module_name``, the module's
+# name with every non-identifier character turned into ``_``.
+_KOTLIN_INTERNAL_RE = re.compile(r"(?P<name>[A-Za-z_]\w*?)\$[a-z_][a-z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -832,7 +837,13 @@ class _JvmCall:
         return self.name.method == "<init>"
 
 
-def _jvm(frame: ProfileFrame, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _Hit | SkipReason:
+def _jvm(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    *,
+    kotlin: bool,
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
     name = parse_jvm_frame(frame.function)
     if name is None:
         return "no_second_signal"
@@ -849,10 +860,35 @@ def _jvm(frame: ProfileFrame, symbols: Sequence[IndexedSymbol], *, kotlin: bool)
         return _name_join(callables, owner=call.owner, name=call.wanted, params=name.params, by_count=call.by_count)
     symbol = symbol_at(callables, frame.line)
     if symbol is None:
+        if kotlin and _past_end(frame.line, lines):
+            return _kotlin_inlined(call, callables)
         return _jvm_off_method(call, frame.line, symbols, callables)
     if call.enclosing is None and not call.anonymous:
         return _jvm_method(call, symbol, callables)
     return _jvm_nested(call, symbol)
+
+
+def _past_end(line: int, lines: Callable[[], list[str] | None]) -> bool:
+    """Whether *line* lies past the end of the frame's file (False when it cannot be read)."""
+    source = lines()
+    return source is not None and line > len(source)
+
+
+def _kotlin_inlined(call: _JvmCall, callables: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A Kotlin frame whose line lies past its file's end: code an inline function put there.
+
+    kotlinc gives the body of an inlined call (``forEach``, ``let``, a repo
+    ``inline fun``) line numbers after the caller file's last line, mapped back
+    only through the class file's SMAP, which no profile carries. The frame's
+    method still ran that code, so a named method joins by name, as a frame
+    with no line does. A lambda or anonymous class, which only a real line
+    tells apart, and a name that fits no single method are ``inlined_line``.
+    """
+    if call.enclosing is None and not call.anonymous:
+        hit = _name_join(callables, owner=call.owner, name=call.wanted, params=call.name.params, by_count=call.by_count)
+        if isinstance(hit, tuple):
+            return hit
+    return "inlined_line"
 
 
 def _jvm_method(call: _JvmCall, symbol: IndexedSymbol, callables: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
@@ -879,9 +915,18 @@ def _jvm_synthetic(name: JvmFrameName) -> bool:
     )
 
 
+def _declares(symbols: Sequence[IndexedSymbol], name: str) -> bool:
+    """Whether the file declares a type (class, interface, object) called *name*."""
+    return any(s.name == name and s.kind not in _CALLABLE_KINDS for s in symbols)
+
+
 def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: bool) -> _JvmCall:
     # A local class is ``Outer$1Local``: the index names it ``Local``.
     segments = tuple(s if s.isdigit() else s.lstrip("0123456789") for s in name.cls.split("$"))
+    if kotlin and len(segments) > 1 and segments[-1] == "Companion" and not _declares(symbols, "Companion"):
+        # An unnamed ``companion object`` compiles to ``Outer$Companion``; the index
+        # holds its members under ``Outer``.
+        segments = segments[:-1]
     named = tuple(s for s in segments if not s.isdigit())
     lam = _JVM_LAMBDA_RE.fullmatch(name.method)
     owner = segments[-1]
@@ -889,6 +934,8 @@ def _jvm_call(name: JvmFrameName, symbols: Sequence[IndexedSymbol], *, kotlin: b
         owner = ""  # a top-level function: the index nests it in no class
     init = name.method == "<init>"
     wanted = named[-1] if init and named else name.method
+    if kotlin and lam is None and (internal := _KOTLIN_INTERNAL_RE.fullmatch(wanted)):
+        wanted = internal["name"]
     # A compiled parameter count is the source's for a Java method, and for a
     # top-level class's constructor; not for a nested class's (its outer
     # instance), an enum's (name and ordinal) or Kotlin's (an extension's receiver).
