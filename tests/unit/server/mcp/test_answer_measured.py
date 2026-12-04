@@ -101,22 +101,32 @@ async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session,
 
 
 @pytest.mark.asyncio
-async def test_other_questions_and_unmeasured_repos_do_not_move(
+async def test_other_questions_do_not_move_and_unmeasured_repos_get_a_hint(
     setup_mcp, session, materialized, monkeypatch
 ):
     # Every call computed afresh, so the replies compare whole.
     monkeypatch.setenv("REPOWISE_ANSWER_DISABLE_CACHE", "1")
     speed_before = await _ask(SPEED)
     other_before = await _ask(OTHER)
-    assert "measured" not in speed_before
+    assert "measured" not in other_before
+    # No run stored: the speed answer says so and names the command that sets one up,
+    # right after the answer, and the answer text itself does not move.
+    hint = {"status": "no_runtime_data", "command": "repowise evidence setup --format json"}
+    assert speed_before["measured"] == hint
+    keys = list(speed_before)
+    assert keys.index("measured") == keys.index("answer") + 1
+    without = {k: v for k, v in speed_before.items() if k != "measured"}
 
     await _seed(session, materialized, [_hot(LOGIN), _hot("src/app.py::t", run="r3")])
     assert await _ask(OTHER) == other_before
-    assert "measured" in await _ask(SPEED)
+    assert "rows" in (await _ask(SPEED))["measured"]
 
-    # Only a unit-test run ranks: nothing an answer leads with, so no change.
+    # Only a unit-test run ranks: nothing an answer leads with, so the hint says a run of
+    # the program is missing, and nothing else moves.
     await _seed_tests_only(session, materialized)
-    assert await _ask(SPEED) == speed_before
+    tests_only = await _ask(SPEED)
+    assert tests_only["measured"] == {**hint, "status": "no_program_run"}
+    assert {k: v for k, v in tests_only.items() if k != "measured"} == without
 
 
 async def _seed_tests_only(session, repo_id: str) -> None:
