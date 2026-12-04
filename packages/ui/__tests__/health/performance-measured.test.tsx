@@ -280,6 +280,38 @@ describe("PerformanceView runtime evidence", () => {
     expect(screen.getByText("render_page")).toBeTruthy();
   });
 
+  it("says on each row whether to act, and why not when not", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              next_step: { rule: "filesystem", why: "stat calls", next: "walk with os.scandir", callee: "is_file", share: 0.9 },
+              verdict: { kind: "act" as const },
+            }
+          : i === 1
+            ? {
+                ...row,
+                verdict: {
+                  kind: "waits" as const,
+                  reason: "72% of its time is in end, which finishes and sends the response",
+                },
+              }
+            : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("Act: walk with os.scandir")).toBeTruthy();
+    expect(
+      within(rows[1]!).getByText("Waits: 72% of its time is in end, which finishes and sends the response"),
+    ).toBeTruthy();
+    // A row with no verdict adds no line.
+    expect(within(rows[2]!).queryByText(/^(Act|Waits|Covered|Expected|Investigate):/)).toBeNull();
+  });
+
   it("opens the static cause a measured function carries", async () => {
     const getPerformanceOpportunity = vi.fn(async () => resolvedDetail());
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getPerformanceOpportunity })} />);
@@ -543,6 +575,18 @@ describe("buildMeasuredFunctionsPrompt", () => {
       rows: [measuredRow({ verify: "compare this row in the next prod window", verify_basis: "workload" })],
     });
     expect(production).toContain("How to check a fix: compare this row in the next prod window");
+  });
+
+  it("gives a row without a next step its verdict and reason", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [
+        measuredRow({
+          verdict: { kind: "covered", reason: "state.py drives 100% of it: act there", symbol: "src/state.py::read" },
+        }),
+      ],
+    });
+    expect(prompt).toContain("Verdict: covered, state.py drives 100% of it: act there");
   });
 
   it("names production callers, with the share each measured caller drove", () => {

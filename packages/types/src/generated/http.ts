@@ -3410,6 +3410,7 @@ export interface MeasuredRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
 }
 
@@ -3445,6 +3446,13 @@ export interface MeasuredRun {
   window?: ProductionWindow | null;
   note?: string | null;
   changed_since?: MeasuredChanged[] | null;
+}
+
+/** Whether to act on a measured row, and why not when not (``evidence.verdict``). */
+export interface MeasuredVerdict {
+  kind: "act" | "covered" | "waits" | "expected" | "investigate";
+  reason?: string | null;
+  symbol?: string | null;
 }
 
 export interface ModuleEdgeResponse {
@@ -4788,6 +4796,7 @@ export interface RouteRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   routes: RouteFacts;
 }
@@ -5382,6 +5391,7 @@ export interface StatementRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
 }

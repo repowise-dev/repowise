@@ -58,6 +58,9 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   if (row.next_step) {
     lines.push(`   - Next step: ${row.next_step.next}`);
     lines.push(`   - Why: ${row.next_step.why}`);
+  } else if (row.verdict?.reason) {
+    // No step: whether to act here at all, and why not.
+    lines.push(`   - Verdict: ${row.verdict.kind}, ${row.verdict.reason}`);
   }
   if (!orderingOnly && row.inclusive != null) {
     lines.push(`   - Total time, with what it calls: ${shareText(row.inclusive)} of the run`);

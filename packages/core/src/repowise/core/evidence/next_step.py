@@ -4,7 +4,9 @@
 to, each with its heaviest ``leaf``; ``profile_convert``) and ``drivers`` and
 names what the time is and what to do, from a small per-language lexicon keyed
 on the callee and its leaf. :func:`verify_command` says how to check a change
-for the row's workload. Nothing here reads a store: the host passes the row,
+for the row's workload. :func:`explain` returns the step or, when there is
+none, the :class:`Silence` that says why (the verdict fold in :mod:`.verdict`
+reads it). Nothing here reads a store: the host passes the row,
 the language and the static performance findings it holds
 (:func:`static_finding` turns a stored ``health_findings`` row into one).
 
@@ -748,6 +750,35 @@ def package_calls(
     }
 
 
+@dataclass(frozen=True)
+class Silence:
+    """Why a leading row has no next step (:func:`explain`).
+
+    *reason* is the silent lexicon family that holds the time (``wait``,
+    ``spine``, ``response_write``, ``db_write`` ...), or why no family does:
+    :data:`NO_INSIDE`, :data:`IMPORT_TIME`, :data:`NO_LEXICON`, :data:`OWN`,
+    :data:`SPREAD`, :data:`WRAPPER`, or :data:`UNNAMED` (a callee no rule
+    reads). *callee* is the heaviest callee behind it, *share* that callee's
+    family's share of the function's time and *kind* the callee's ``inside``
+    kind (``repo``, ``library`` ...).
+    """
+
+    reason: str
+    callee: str = ""
+    share: float | None = None
+    kind: str | None = None
+
+
+#: :class:`Silence` reasons when no lexicon family names the time.
+NO_INSIDE = "no_inside"
+IMPORT_TIME = "import_time"
+NO_LEXICON = "no_lexicon"
+OWN = "own"
+SPREAD = "spread"
+WRAPPER = "wrapper"
+UNNAMED = "unnamed"
+
+
 def next_step(
     row: Mapping[str, Any],
     language: str,
@@ -762,34 +793,68 @@ def next_step(
     function or naming it or its drivers in a loop are read, the rest ignored;
     and :func:`package_calls` facts, which an import row reads.
     """
+    found = explain(row, language, findings)
+    return found if isinstance(found, NextStep) else None
+
+
+def explain(
+    row: Mapping[str, Any],
+    language: str,
+    findings: Iterable[Mapping[str, Any]] = (),
+) -> NextStep | Silence | None:
+    """:func:`next_step`, or the :class:`Silence` that says why there is none.
+
+    ``None`` only when the row's workload does not lead (a unit-test or a
+    benchmark run): those rows speak elsewhere and take no verdict.
+    """
     inside = _items(row.get("inside"))
     symbol = row.get("symbol_id") or ""
-    if row.get("workload_class") not in STEP_CLASSES or not inside:
+    if row.get("workload_class") not in STEP_CLASSES:
         return None
+    if not inside:
+        return Silence(NO_INSIDE)
     if is_import_row(symbol):
-        return _unused_import(row, inside, findings)
+        lead = _lead(inside)
+        silent = Silence(IMPORT_TIME, str(lead.get("name") or ""), lead.get("share"))
+        return _unused_import(row, inside, findings) or silent
     lang = _family(language)
     if lang in _NO_LEXICON:
-        return None
-    findings = list(findings)
+        return Silence(NO_LEXICON)
+    return _read_time(row, symbol, inside, lang, list(findings))
+
+
+def _read_time(
+    row: Mapping[str, Any],
+    symbol: str,
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    findings: Sequence[Mapping[str, Any]],
+) -> NextStep | Silence:
+    """:func:`explain` for a leading function row in a language with a lexicon."""
     eager = _eager_default(row, symbol, inside, lang, findings)
     if eager is not None:
         return eager
     own_static = [f for f in findings if _on(f, symbol)]
     picked = _dominant(inside, lang, own_static, symbol)
-    if picked is None:
-        return None
+    if isinstance(picked, Silence):
+        return picked
     family, share, group = picked
     drivers = _items(row.get("drivers"))
     family, loop = _refine(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
-    if family in _SILENT:
-        return None
-    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     lead = _lead(group)
-    why, step = _WORDS[family](_Ctx(lang, family, group, share, lead, drivers, loop, lazy))
-    static = _agreeing(own_static, family)
+    if family in _SILENT:
+        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
+    lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
+    ctx = _Ctx(lang, family, group, share, lead, drivers, loop, lazy)
+    return _step(row, ctx, _agreeing(own_static, family))
+
+
+def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -> NextStep:
+    """The step a rule names for *ctx*, with the static cause that agrees with it."""
+    family, share, lead = ctx.family, ctx.share, ctx.lead
+    why, step = _WORDS[family](ctx)
     leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else None
     return NextStep(
         rule=family,
@@ -837,8 +902,12 @@ def _unused_import(
     findings: Iterable[Mapping[str, Any]],
 ) -> NextStep | None:
     """An import row's step: its heaviest item is a library the run never ran,
-    which the repo calls only from inside functions (module docstring)."""
-    lead = _lead(inside)
+    which the repo calls only from inside functions (module docstring). A repo
+    module the import loads is that module's own row, so it never leads here."""
+    own = [c for c in inside if not _is_module_import(c)]
+    if not own:
+        return None
+    lead = _lead(own)
     share = float(lead.get("share") or 0.0)
     package = str(lead.get("name") or "")
     if share < IMPORT_LEADS or package not in never_called([lead]):
@@ -849,16 +918,7 @@ def _unused_import(
     )
     if fact is None or fact.get("at_import") or not fact.get("callers"):
         return None
-    callers = [str(c) for c in fact["callers"]]
-    total = int(fact.get("callers_total") or len(callers))
-    files = {file_of_symbol(c) for c in callers}
-    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
-    if total == 1:
-        where = f"{named}, the one function that calls it"
-    elif total <= len(callers):
-        where = f"{named}, the functions that call it"
-    else:
-        where = f"the {total} functions that call it"
+    where = _callers_words(fact)
     return NextStep(
         rule="unused_import",
         why=f"{_pct(share)} of this import loads {package}, and no sample of the run ran {package}",
@@ -871,6 +931,25 @@ def _unused_import(
         callee=package,
         share=round(share, 4),
     )
+
+
+def _callers_words(fact: Mapping[str, Any]) -> str:
+    """The functions a :func:`package_calls` fact proves call its package, in words."""
+    callers = [str(c) for c in fact["callers"]]
+    total = int(fact.get("callers_total") or len(callers))
+    files = {file_of_symbol(c) for c in callers}
+    named = _and([_fn(c) for c in callers]) + (f" in {files.pop()}" if len(files) == 1 else "")
+    if total == 1:
+        return f"{named}, the one function that calls it"
+    if total <= len(callers):
+        return f"{named}, the functions that call it"
+    return f"the {total} functions that call it"
+
+
+def _is_module_import(item: Mapping[str, Any]) -> bool:
+    """An import row's item naming a repo module it imports (``profile_convert``
+    names those by path, kind ``import``), not the machinery or a library."""
+    return item.get("kind") == "import" and str(item.get("name") or "").endswith(".py")
 
 
 def _eager_facts(findings: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
@@ -984,9 +1063,10 @@ def _dominant(
     lang: str,
     own_static: Sequence[Mapping[str, Any]],
     symbol: str,
-) -> tuple[str, float, list[Mapping[str, Any]]] | None:
+) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
     """The callee family holding :data:`DOMINANT` of the time, its share and callees;
-    ``None`` for own code, an unknown callee, or a thin wrapper named like its callee."""
+    a :class:`Silence` for own code, an unknown callee, no family that large, or a
+    thin wrapper named like its callee."""
     families: dict[str, float] = {}
     members: dict[str, list[Mapping[str, Any]]] = {}
     for callee in inside:
@@ -994,13 +1074,26 @@ def _dominant(
         families[family] = families.get(family, 0.0) + float(callee.get("share") or 0.0)
         members.setdefault(family, []).append(callee)
     family, share = max(families.items(), key=lambda kv: (kv[1], kv[0]))
-    if share < DOMINANT or family == "own" or family.startswith("other:"):
-        return None
-    lead = str(_lead(members[family]).get("name"))
+    top = _lead(members[family])
+    lead = str(top.get("name"))
+    reason = _unnamed_reason(family, share)
+    if reason is not None:
+        return Silence(reason, "" if reason == OWN else lead, round(share, 4), top.get("kind"))
     # A V8 pattern's source is no call name (``RegExp: ^\/api\/end`` under ``end``).
     if not lead.startswith("RegExp: ") and _last(symbol.rsplit("::", 1)[-1]) == _last(lead):
-        return None  # a thin wrapper: the cost belongs to whoever calls it
+        # A thin wrapper: the cost belongs to whoever calls it.
+        return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
+
+
+def _unnamed_reason(family: str, share: float) -> str | None:
+    """Why no rule reads the largest family: :data:`SPREAD`, :data:`OWN` or
+    :data:`UNNAMED`; ``None`` when a rule does."""
+    if share < DOMINANT:
+        return SPREAD
+    if family == "own":
+        return OWN
+    return UNNAMED if family.startswith("other:") else None
 
 
 def _refine(
@@ -1749,10 +1842,19 @@ __all__ = [
     "DOMINANT",
     "EAGER_DEFAULT",
     "IMPORT_LEADS",
+    "IMPORT_TIME",
+    "NO_INSIDE",
+    "NO_LEXICON",
+    "OWN",
     "PACKAGE_CALLS",
+    "SPREAD",
     "STEP_CLASSES",
+    "UNNAMED",
+    "WRAPPER",
     "NextStep",
+    "Silence",
     "eager_default_fact",
+    "explain",
     "never_called",
     "next_step",
     "package_calls",

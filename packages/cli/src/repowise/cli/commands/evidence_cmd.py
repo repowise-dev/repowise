@@ -12,6 +12,7 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -202,13 +203,13 @@ def evidence_add(
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
     try:
-        sizes = [path.stat().st_size for path in paths]
+        heads = [_size_and_head(path) for path in paths]
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
     try:
         # Checked before reading, so a file too large is never loaded.
-        for path, size in zip(paths, sizes, strict=True):
-            check_file_size(size, max_file_mb, str(path))
+        for path, (size, head) in zip(paths, heads, strict=True):
+            check_file_size(size, max_file_mb, str(path), head)
         prepared = prepare_evidence_files(
             [(path, path.read_bytes()) for path in paths],
             report_dir=evidence_report_dir(paths, root),
@@ -217,6 +218,8 @@ def evidence_add(
             dirty=dirty,
             input_format_name=input_format,
             value_kind=value_kind,
+            # Again on the bytes read, which a file replaced since the check can change.
+            max_file_mb=max_file_mb,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
@@ -247,6 +250,14 @@ def evidence_add(
         emit_json(payload)
     if not payload["stored"]:
         raise click.exceptions.Exit(1)
+
+
+def _size_and_head(path: Path) -> tuple[int, bytes]:
+    """*path*'s size and the first bytes its format is sniffed from."""
+    from repowise.core.evidence.profile_formats import SNIFF_BYTES
+
+    with path.open("rb") as f:
+        return os.fstat(f.fileno()).st_size, f.read(SNIFF_BYTES)
 
 
 def _refuse(exc: EvidenceRefusedError, fmt: str) -> NoReturn:
@@ -312,6 +323,7 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
+    _report_uncommitted(notices, payload["skipped"])
     if payload["stored"]:
         _report_stored(
             notices,
@@ -470,6 +482,20 @@ def _report_stored(
     if summary.get("low_signal"):
         notices.print(_low_signal_note(summary["low_signal"]).strip())
     _report_staleness(notices, summary, index_commit)
+
+
+#: Skip reasons that mean the profiled code had uncommitted edits.
+_UNCOMMITTED_REASONS = ("edited", "dirty", "dirty_file")
+
+
+def _report_uncommitted(notices: Any, skipped: dict[str, int]) -> None:
+    """What to do when frames ran in uncommitted edits, stored or not."""
+    if any(skipped.get(r) for r in _UNCOMMITTED_REASONS):
+        notices.print(
+            "[yellow]Some frames ran in uncommitted edits and were left out. To measure those "
+            "functions, commit, run `repowise update`, then add this profile again with "
+            "--commit at the new HEAD.[/yellow]"
+        )
 
 
 def _production_window(summary: dict[str, Any]) -> str:

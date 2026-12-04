@@ -366,6 +366,62 @@ def test_entries_in_files_edited_since_the_commit_are_skipped(indexed) -> None:
     assert payload["skipped"]["dirty_file"] == 1
 
 
+def _frames_profile(root: Path, frames: list[tuple[str, str, int]]) -> Path:
+    """A pyinstrument speedscope profile with one 4 s sample per (function, file, line)."""
+    profile = root / "edits.speedscope.json"
+    profile.write_text(json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "pyinstrument@5.1.3",
+        "shared": {"frames": [{"name": name, "file": str(root / "src" / file), "line": line}
+                              for name, file, line in frames]},
+        "profiles": [{"type": "sampled", "unit": "seconds",
+                      "samples": [[i] for i in range(len(frames))],
+                      "weights": [4.0] * len(frames)}],
+    }))
+    return profile
+
+
+def test_a_profile_of_uncommitted_edits_joins_only_the_unchanged_functions(indexed) -> None:
+    root, head = indexed
+    # `f` moved down three lines, unchanged; `g` is new; `build`'s body was edited.
+    edited = "import os\n\n\ndef f():\n    pass\n\n\ndef g():\n    return 1\n"
+    (root / "src" / "edited.py").write_text(edited)
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    profile = _frames_profile(root, [("f", "edited.py", 5), ("g", "edited.py", 9),
+                                     ("build", "app.py", 2)])
+
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+
+    assert result.exit_code == 0, result.output
+    assert "uncommitted edits" in result.output
+    assert "repowise update" in result.output
+    (run,), costs = _stored(root)
+    assert run.dirty is True
+    assert [c.symbol_id for c in costs] == ["src/edited.py::f"]
+    assert json.loads(run.skipped_json)["edited"] == 2
+
+
+def test_a_redefined_function_on_disk_never_joins_the_indexed_one(indexed) -> None:
+    root, head = indexed
+    # A second `def f` below the unchanged one: its frames are not the indexed f's.
+    (root / "src" / "edited.py").write_text("def f():\n    pass\n\n\ndef f():\n    return 2\n")
+    profile = _frames_profile(root, [("build", "app.py", 1), ("f", "edited.py", 6)])
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head,
+                  "--format", "json")
+    assert _json(result)["skipped"].get("edited") == 1
+    _, costs = _stored(root)
+    assert [c.symbol_id for c in costs] == ["src/app.py::build"]
+
+
+def test_a_profile_of_only_edited_functions_still_says_what_to_do(indexed) -> None:
+    root, head = indexed
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    result = _add(str(_frames_profile(root, [("build", "app.py", 2)])), "--workload", "app",
+                  "--class", "entry_point", "--commit", head)
+    assert "nothing was stored" in result.output
+    assert "repowise update" in result.output
+
+
 def test_another_commit_is_kept_and_reads_stale(indexed) -> None:
     root, _head = indexed
     other = "d" * 40
@@ -406,6 +462,33 @@ def test_a_file_over_the_size_cap_is_refused_before_it_is_read(indexed) -> None:
     refusal = _json(result)
     assert refusal["error"] == "file_too_large"
     assert "repowise config set evidence.max_file_mb 1" in refusal["remedy"]
+
+
+def test_jfr_print_text_is_read_up_to_four_times_the_size_cap(indexed) -> None:
+    root, head = indexed
+    event = "jdk.ExecutionSample {\n  stackTrace = [\n    app.Main.run() line: 3\n  ]\n}\n"
+    path = root / "run.txt"
+    path.write_bytes(event.encode() * 2000)
+    mb = path.stat().st_size / 1048576
+    config = root / ".repowise" / "config.yaml"
+    args = (str(path), "--workload", "w", "--class", "entry_point", "--commit", head, "--format", "json")
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    # Read as a profile, not refused for its size.
+    assert _json(_add(*args))["kind"] == "profile"
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 5}\n")
+    refused = _add(*args)
+    assert refused.exit_code == 1
+    assert _json(refused)["error"] == "file_too_large"
+    assert "4 times evidence.max_file_mb" in _json(refused)["message"]
+
+    # Naming the format does not lift the cap on a file whose content is not jfr text.
+    other = root / "other.txt"
+    other.write_bytes(b"x" * path.stat().st_size)
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    named = _add(str(other), *args[1:], "--input-format", "jfr")
+    assert _json(named)["error"] == "file_too_large"
 
 
 def _status(*args: str):

@@ -1325,8 +1325,9 @@ async def measured_costs(
     ranked = await ranked_by_workload(session, repository_id)
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
-    leading = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
-    changed = await _changed_since(session, repository_id, leading)
+    # A verdict reads its whole run (a caller or helper may sit past the cut).
+    whole = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    changed = await _changed_since(session, repository_id, whole)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
@@ -1362,6 +1363,9 @@ async def measured_costs(
     covered = await _static_causes_on(session, repository_id, set(ids), spans)
     context = await _function_context(session, repository_id, ids, spans)
     pairs = {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows}
+    # Every ranked row of a leading run, so a verdict never moves with the limit.
+    # Bounded: a run ranks at most ``evidence.rank_top_n`` functions (10 by default).
+    pairs |= {(r.run_id, r.symbol_id) for _, rows in whole for r in rows}
     costs = await _run_costs(session, repository_id, pairs)
     # The static findings a next step reads, for the rows whose run measured inside them.
     findings = await step_findings(
@@ -1369,6 +1373,12 @@ async def measured_costs(
         repository_id,
         [_Costed(sid, drivers, inside) for (_, sid), (inside, drivers) in costs.items() if inside],
     )
+    by_run = {run.id: run for run, _ in ranked}
+    found = {
+        pair: _explain(pair[1], by_run[pair[0]], costs.get(pair, (None, None)), findings)
+        for pair in pairs
+    }
+    verdicts = _run_verdicts(whole, found, costs)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1396,7 +1406,8 @@ async def measured_costs(
                         context,
                         covered,
                         costs.get((r.run_id, r.symbol_id), (None, None)),
-                        findings,
+                        found[(r.run_id, r.symbol_id)],
+                        verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
                     )
                     for run, rows in runs
@@ -1976,27 +1987,23 @@ def _measured_row(
     context: _FunctionContext,
     covered: dict[str, set[str]],
     costs: tuple[str | None, str | None],
-    findings: list[dict[str, Any]],
+    found: Any,
+    verdict: Any,
     comparisons: list[Any],
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
-    are what its run measured inside the function and calling it."""
-    from ....evidence.action_row import action_row, row_step
-    from ....evidence.payloads import json_list
+    are what its run measured inside the function and calling it, *found*
+    its next step or why it has none (:func:`_explain`) and *verdict* its
+    run's verdict on it (:func:`_run_verdicts`)."""
+    from ....evidence.action_row import action_row
+    from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
 
     symbol_id = row.symbol_id
     held = spans.get(file_of_symbol(symbol_id), ())
     span = next((s for s in held if s.symbol_id == symbol_id), None)
-    inside_json, drivers_json = costs
-    step = row_step(
-        symbol_id,
-        json_list(inside_json),
-        json_list(drivers_json),
-        run.workload_name,
-        run.workload_class,
-        findings,
-    )
+    _, drivers_json = costs
+    step = found if isinstance(found, NextStep) else None
     return action_row(
         row,
         lines=(span.start_line, span.end_line) if span is not None else None,
@@ -2011,7 +2018,52 @@ def _measured_row(
         benchmark=context.benchmark.get(symbol_id),
         compare=comparisons,
         static_causes=covered.get(symbol_id, ()),
+        verdict=verdict,
     ).as_dict()
+
+
+def _explain(
+    symbol_id: str, run: Any, costs: tuple[str | None, str | None], findings: list[dict[str, Any]]
+) -> Any:
+    """A ranked row's next step, or why it has none (``evidence.action_row.row_explain``)."""
+    from ....evidence.action_row import row_explain
+    from ....evidence.payloads import json_list
+
+    inside_json, drivers_json = costs
+    return row_explain(
+        symbol_id,
+        json_list(inside_json),
+        json_list(drivers_json),
+        run.workload_name,
+        run.workload_class,
+        findings,
+    )
+
+
+def _run_verdicts(
+    whole: list[tuple[Any, list[Any]]],
+    found: dict[tuple[str, str], Any],
+    costs: dict[tuple[str, str], tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """``{(run id, symbol id): Verdict}`` over each leading run's whole ranked
+    list (``evidence.verdict.run_verdicts``), so a row's verdict does not move
+    with the limit that shows it."""
+    from ....evidence.payloads import json_list
+    from ....evidence.verdict import RunRow, run_verdicts
+
+    out: dict[tuple[str, str], Any] = {}
+    for run, rows in whole:
+        facts = [
+            RunRow(
+                r.symbol_id,
+                found[(run.id, r.symbol_id)],
+                json_list(costs.get((run.id, r.symbol_id), (None, None))[1]) or (),
+            )
+            for r in rows
+        ]
+        for symbol_id, verdict in run_verdicts(facts, run.workload_class).items():
+            out[(run.id, symbol_id)] = verdict
+    return out
 
 
 def _statement_run(found: Any, at: datetime) -> dict[str, Any]:
