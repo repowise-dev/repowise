@@ -261,6 +261,25 @@ def test_code_outside_production_is_counted_before_the_cap(indexed) -> None:
     assert (hot.symbol_id, hot.run_unlisted) == ("src/app.py::build", 1)
 
 
+def test_a_stored_run_refreshes_the_agent_files_only(indexed, monkeypatch) -> None:
+    """The speed-work line needs CLAUDE.md / AGENTS.md re-rendered; editor
+    config and hooks are left alone."""
+    from repowise.cli import editor_setup
+
+    calls = []
+    monkeypatch.setattr(
+        editor_setup, "refresh_editor_project_files", lambda *a, **kw: calls.append(kw)
+    )
+    root, head = indexed
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["stored"] is True
+    (kw,) = calls
+    assert kw["heal_hooks"] is False
+    assert [type(i).__name__ for i in kw["integrations"]] == ["ClaudeCodeSetup", "CodexSetup"]
+
+
 def test_an_uppercase_commit_is_stored_lowercase(indexed) -> None:
     root, head = indexed
     result = _add(str(_write(root)), "--workload", "w", "--class", "entry_point",
