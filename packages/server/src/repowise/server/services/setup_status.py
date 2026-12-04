@@ -116,27 +116,31 @@ def invalidate(repo_id: str | None = None) -> None:
     the next full run replaces them, so a failing row does not blink out for
     the tens of seconds that run takes; they are only marked due.
     """
-    global _generation, _all_writes
+    global _generation
     _generation += 1
-    if repo_id is None:
-        _all_writes += 1
-    else:
-        _repo_writes[repo_id] = _repo_writes.get(repo_id, 0) + 1
-    if repo_id is None:
-        _probes.clear()
-        _checkouts.clear()
-        _discovered.clear()
-    else:
-        _probes.pop(repo_id, None)
-        _checkouts.pop(repo_id, None)
-        # list() copies without letting a walk's worker thread insert midway.
-        for key in [k for k in list(_discovered) if k[0] == repo_id]:
-            _discovered.pop(key, None)
+    _drop_answers(repo_id)
     for key, (_at, rows) in list(_full_checks.items()):
         if repo_id is None or key == repo_id:
             _full_checks[key] = (float("-inf"), rows)
     for key in [k for k in _inflight if repo_id is None or k[1] == repo_id]:
         del _inflight[key]
+
+
+def _drop_answers(repo_id: str | None) -> None:
+    """Forget the probes, checkout reads and walks of *repo_id* (``None``: all)."""
+    global _all_writes
+    if repo_id is None:
+        _all_writes += 1
+        _probes.clear()
+        _checkouts.clear()
+        _discovered.clear()
+        return
+    _repo_writes[repo_id] = _repo_writes.get(repo_id, 0) + 1
+    _probes.pop(repo_id, None)
+    _checkouts.pop(repo_id, None)
+    # list() copies without letting a walk's worker thread insert midway.
+    for key in [k for k in list(_discovered) if k[0] == repo_id]:
+        _discovered.pop(key, None)
 
 
 async def setup_payload(session: AsyncSession, repo: Repository) -> dict[str, Any]:
