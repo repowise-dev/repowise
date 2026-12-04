@@ -662,11 +662,9 @@ async def store_evidence(
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        conversion, reparsed = await _convert(
+        conversion, changed = await _convert(
             session, repo.id, prepared.run, root, changed, prepared.value_kind
         )
-        # The resolver checked those files against their on-disk parse.
-        changed = changed - reparsed if changed is not None else None
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
@@ -1037,8 +1035,8 @@ async def _convert(
     value_kind: str | None,
 ) -> tuple[Any, frozenset[str]]:
     """*run*'s frames joined to the index at *root*, as a v1 document (or a
-    refusal), and the changed files parsed as they are on disk
-    (:func:`_working_tree_files`)."""
+    refusal), and *changed* less the files the resolver checked against their
+    on-disk parse (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1101,7 +1099,7 @@ async def _convert(
             map_sources=False,
             working_tree=working_tree,
         )
-        return conversion, frozenset(working_tree)
+        return conversion, (changed - working_tree.keys() if changed is not None else None)
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
 
@@ -1121,11 +1119,9 @@ async def _working_tree_files(
     it. A file that cannot be read or parsed is left out: its frames stay
     skipped as ``dirty``.
     """
-    from repowise.core.analysis.change_health.moves import body_digests
-    from repowise.core.frame_resolver import WorkingTreeFile, dirty_path_checker
+    from repowise.core.frame_resolver import dirty_path_checker
     from repowise.core.ingestion.change_detector import ChangeDetector
     from repowise.core.persistence.crud import stored_bodies
-    from repowise.core.workspace.repo_index import IndexedSymbol
 
     if not changed:
         return {}
@@ -1136,33 +1132,52 @@ async def _working_tree_files(
     indexed_digest = {b.symbol_id: b.digest for b in await stored_bodies(session, repo_id, paths)}
     detector = ChangeDetector(root)
     out: dict[str, Any] = {}
+    # Ceiling: one read and parse per changed file the profile ran, which is
+    # what an edit touches; a tree with thousands of changed files pays for each.
     for path in paths:
-        try:
-            raw = (root / path).read_bytes()
-            parsed = detector.parse_bytes(raw, path)
-            digests = body_digests(path, raw, parsed.symbols) if parsed is not None else None
-        except Exception:  # An unreadable or unparsable file stays skipped whole.
-            _log.debug("evidence add: no on-disk parse of %s", path, exc_info=True)
-            continue
-        if digests is None:
-            continue
-        indexed = {s.symbol_id: s for s in symbols[path]}
-        out[path] = WorkingTreeFile(
-            symbols=[
-                IndexedSymbol(
-                    symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
-                    signature="", file_path=path, start_line=s.start_line,
-                    end_line=s.end_line, visibility="",
-                )
-                for s in parsed.symbols
-            ],
-            unchanged={
-                sid: indexed[sid]
-                for sid, digest in digests.items()
-                if sid in indexed and indexed_digest.get(sid) == digest
-            },
-        )
+        on_disk = _on_disk_file(detector, root, path, symbols[path], indexed_digest)
+        if on_disk is not None:
+            out[path] = on_disk
     return out
+
+
+def _on_disk_file(
+    detector: Any,
+    root: Path,
+    path: str,
+    indexed_symbols: Sequence[Any],
+    indexed_digest: Mapping[str, str | None],
+) -> Any:
+    """*path* parsed as it is on disk (``frame_resolver.WorkingTreeFile``), or None."""
+    from repowise.core.analysis.change_health.moves import body_digests
+    from repowise.core.frame_resolver import WorkingTreeFile
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    try:
+        raw = (root / path).read_bytes()
+        parsed = detector.parse_bytes(raw, path)
+        digests = body_digests(path, raw, parsed.symbols) if parsed is not None else None
+    except Exception:  # Any parser failure leaves the file skipped whole, never the add failed.
+        _log.debug("evidence add: no on-disk parse of %s", path, exc_info=True)
+        return None
+    if digests is None:
+        return None
+    indexed = {s.symbol_id: s for s in indexed_symbols}
+    return WorkingTreeFile(
+        symbols=[
+            IndexedSymbol(
+                symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
+                signature="", file_path=path, start_line=s.start_line, end_line=s.end_line,
+                visibility="",
+            )
+            for s in parsed.symbols
+        ],
+        unchanged={
+            sid: indexed[sid]
+            for sid, digest in digests.items()
+            if sid in indexed and indexed_digest.get(sid) == digest
+        },
+    )
 
 
 def _tree_state(
