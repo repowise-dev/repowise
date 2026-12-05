@@ -15,6 +15,7 @@ import shutil
 import subprocess
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NoReturn
 
 import click
@@ -119,14 +120,18 @@ def perf_profile_command(
         repowise perf profile --check "pytest tests/test_build.py" -- mytool build
         repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
         repowise perf profile -- node bin/cli.js build
+        repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
+        repowise perf profile -- cargo run --release -- build
         <fix the code>
         repowise perf measure --against before -- mytool build
 
     The profiler follows the command: pyinstrument in process for python
     script.py, python -m and this repository's console scripts, py-spy for any
     other Python command, go test -cpuprofile for go test, node --cpu-prof
-    for node. A missing profiler is named with its install line; nothing is
-    installed. The run must exit 0, or nothing is stored. The profile is
+    for node, async-profiler (when asprof is on PATH) or JDK Flight Recorder
+    for java, and Linux perf for cargo run, cargo test, cargo bench and a
+    binary in the checkout's target directory. A missing profiler is named
+    with its install line; nothing is installed. The run must exit 0, or nothing is stored. The profile is
     stored as evidence add would (the workload, its class, the commit and the
     command without the profiler), then the run's measured rows are printed as
     repowise health prints them: the next step, why, the verdict and the
@@ -357,6 +362,8 @@ class _Profile:
                 f"the command exited {code}; a failed run is never stored. Fix it, then profile again",
                 run,
             )
+        if plan.convert:
+            self._convert(run)
         if not self._wrote_profile():
             self.fail(
                 "no_profile",
@@ -367,6 +374,68 @@ class _Profile:
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         return run.seconds
+
+    def _convert(self, run: Any) -> None:
+        """Write the profile from the run's recording: ``jfr print`` of a JFR
+        recording, or ``perf script`` of ``perf.data`` folded into collapsed stacks.
+        Exit 2 when there is no recording, the tool fails, or no frame names a
+        file of the checkout."""
+        from repowise.core.evidence.perf_script_fold import fold_perf_script
+
+        plan = self.plan
+        recordings = [self.root / rel for rel in plan.scratch]
+        if not any(path.is_file() for path in recordings):
+            self.fail(
+                "no_profile",
+                f"{plan.profiler} wrote no recording at {plan.scratch[0]}: the program may have "
+                "handed its work to another process, or the profiler could not start",
+                run,
+            )
+        out = self.root / plan.profile
+        tool = " ".join(plan.convert[:2])
+        try:
+            # Ceiling: perf script's text is read whole to fold it; a run of many
+            # minutes at 250 Hz is tens of MB.
+            with out.open("wb") as sink:
+                done = subprocess.run(
+                    list(plan.convert),
+                    cwd=self.here,
+                    stdout=sink,
+                    stderr=subprocess.PIPE,
+                    timeout=self.timeout,
+                    check=False,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            out.unlink(missing_ok=True)
+            self.fail("convert_failed", f"`{tool}` could not convert the recording: {exc}")
+        if done.returncode != 0:
+            out.unlink(missing_ok=True)
+            tail = done.stderr.decode("utf-8", "replace")[-2000:]
+            self.fail(
+                "convert_failed",
+                f"`{tool}` exited {done.returncode} converting the recording",
+                SimpleNamespace(output_tail=tail),
+            )
+        if plan.fold_perf_script:
+            fold = fold_perf_script(out.read_text(encoding="utf-8", errors="replace"), str(self.root))
+            out.write_text(fold.collapsed, encoding="utf-8")
+            if fold.dropped:
+                self.notes.append(
+                    "Left out of the profile, as they ran no code of this checkout: "
+                    + ", ".join(fold.dropped)
+                    + "."
+                )
+            if not fold.collapsed:
+                out.unlink(missing_ok=True)
+                self.fail(
+                    "no_profile",
+                    "no frame of the run names a file of this checkout, so the binary was built "
+                    'without line tables. Build with them (debug = "line-tables-only" under '
+                    "[profile.release] in Cargo.toml, or CARGO_PROFILE_RELEASE_DEBUG=line-tables-only "
+                    "in the environment of this run and of the baseline), then profile again",
+                )
+        for path in recordings:
+            path.unlink(missing_ok=True)
 
     def _exit_code(self, run: Any) -> int:
         """The program's exit code: the py-spy wrapper's file when it has one, else the run's.
