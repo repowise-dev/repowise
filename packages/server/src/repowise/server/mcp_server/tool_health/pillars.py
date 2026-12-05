@@ -219,6 +219,8 @@ async def _comparisons(session: Any, repository_id: str) -> list[Any]:
 
 
 def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
+    from repowise.core.evidence.payloads import newer_run_brief
+
     out = {f: run[f] for f in _MEASURED_RUN_FIELDS}
     # How its rows check a fix, once per run: the workload rerun, or the next
     # window for production (a row names its own ``verify`` only when a
@@ -236,11 +238,11 @@ def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
     window = run.get("window")
     if window:
         out["window"] = window["claim"]
-    # Only a run listed in place of a newer one that ranks nothing says so.
+    # Only a run listed in place of a newer one that ranks nothing says so,
+    # with when that run was measured and, when known, why it ranks nothing.
     newer = run.get("newer_run")
     if newer:
-        commit = newer["commit"]
-        out["newer_run"] = {"commit": commit[:12] if commit else None, "reason": newer["reason"]}
+        out["newer_run"] = newer_run_brief(newer)
     # Only a run that repo code barely explains, one whose functions changed
     # since, or one a function holds through a shared helper, says so.
     for key in ("note", "changed_since", "covering"):

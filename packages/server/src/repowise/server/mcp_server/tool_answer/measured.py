@@ -292,8 +292,12 @@ def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
 
 def _run(run: dict[str, Any]) -> dict[str, Any]:
     """The run a row came from: its workload, age, how to check a fix and,
-    when repo code barely explains its time, the run's note saying so."""
+    when repo code barely explains its time, the run's note saying so. A run
+    listed in place of its workload's newer run, which ranks nothing, names
+    that run (``newer_run``: when, why and its note), so the rows read as an
+    older run's."""
     from repowise.core.evidence.action_row import run_verify
+    from repowise.core.evidence.payloads import newer_run_brief
 
     out = {"workload": run.get("workload_name"), "age_days": run.get("age_days")}
     verify = run_verify(run)
@@ -302,6 +306,8 @@ def _run(run: dict[str, Any]) -> dict[str, Any]:
     for key in ("note", "changed_since"):
         if run.get(key):
             out[key] = run[key]
+    if run.get("newer_run"):
+        out["newer_run"] = newer_run_brief(run["newer_run"])
     return out
 
 
