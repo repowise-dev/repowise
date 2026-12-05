@@ -27,6 +27,9 @@ from repowise.core.evidence.format_v1 import masked_statement
 
 #: Marks a cursor this module wrote; another prefix reads as no cursor.
 _PREFIX = "pgss1:"
+#: Far above any real cursor (5,000 statements is about 300 KB): a corrupt one
+#: past it reads as no cursor instead of filling memory.
+_MAX_CURSOR_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -102,15 +105,24 @@ def decode_cursor(cursor: str | None) -> Previous | None:
     if not cursor or not cursor.startswith(_PREFIX):
         return None
     try:
-        doc = json.loads(zlib.decompress(base64.urlsafe_b64decode(cursor[len(_PREFIX) :])))
+        packed = base64.urlsafe_b64decode(cursor[len(_PREFIX) :])
+        inflate = zlib.decompressobj()
+        raw = inflate.decompress(packed, _MAX_CURSOR_BYTES)
+        if inflate.unconsumed_tail:
+            return None
+        doc = json.loads(raw)
         at = datetime.fromisoformat(doc["at"])
+        if at.tzinfo is None:
+            return None
         counters = {
             str(k): (int(v[0]), float(v[1]), None if v[2] is None else int(v[2]))
             for k, v in doc["c"].items()
         }
         return Previous(at=at, database=str(doc["db"]), counters=counters)
-    except (ValueError, KeyError, TypeError, IndexError, zlib.error):
-        return None  # read as a first sync: a fresh baseline, never a wrong difference
+    except Exception:
+        # Any cursor this module cannot read is a first sync: a fresh baseline,
+        # never a wrong difference, and never a sync that fails every time.
+        return None
 
 
 def _when(at: datetime) -> str:

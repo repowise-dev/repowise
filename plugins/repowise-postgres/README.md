@@ -81,6 +81,12 @@ is stored short with every literal value replaced by `?`, the same masking
 `repowise evidence add` applies to a `pg_stat_statements` export. Each
 sync's own few reads show up as statements no function issues.
 
+Before PostgreSQL 17 a statement records no start of its own, so one the
+server dropped and counted again since the last sync, with as many calls as
+before, is read as a smaller difference. Before PostgreSQL 14 a reset is seen
+only when a statement's count goes down. Keep `pg_stat_statements.max` above
+the number of distinct statements to avoid drops.
+
 Point it at one server. A sync that reaches another server or database than
 the last one (a replica behind a load balancer, say) starts a new baseline
 rather than subtract counters of another machine.

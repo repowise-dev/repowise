@@ -137,9 +137,9 @@ def classify(exc: Exception, url: str) -> Exception:
         sqlstate.startswith("28")
         or "password authentication failed" in lowered
         or "no pg_hba.conf entry" in lowered
-        or ("role" in lowered and "does not exist" in lowered)
+        or "does not exist" in lowered  # the role or the database in the URL
     ):
-        return SourceRefused(f"the database refused the login: {text}")
+        return SourceRefused(f"the database refused the login or the database name: {text}")
     if "ssl" in lowered and ("not support" in lowered or "required" in lowered):
         return SourceRefused(
             f"the server does not offer TLS ({text}); turn TLS on for it, or allow plain "
@@ -222,7 +222,9 @@ def read_snapshot(cur: Any, role: str | None) -> Snapshot:
             f"pg_stat_statements hides all {hidden} statements from this role; connect as a "
             f"role that may read them, made by an administrator: {ROLE_SQL}"
         )
-    digest = hashlib.sha256(f"{server}:{database}".encode()).hexdigest()[:16]
+    # The role filter too: a cursor read through another filter holds other
+    # statements, and subtracting it would put old counts in this window.
+    digest = hashlib.sha256(f"{server}:{database}:{role or ''}".encode()).hexdigest()[:16]
     return Snapshot(at=at, database=digest, reset=reset, statements=tuple(statements))
 
 

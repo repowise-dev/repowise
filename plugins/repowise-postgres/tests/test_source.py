@@ -156,10 +156,37 @@ def test_cursor_from_another_database_is_a_new_baseline(db):
     assert "baseline" in second.note and second.entries[0]["calls"] == 100
 
 
-def test_unreadable_cursor_is_a_new_baseline(db):
+def _packed(doc):
+    import base64
+    import json
+    import zlib
+
+    raw = zlib.compress(json.dumps(doc).encode())
+    return "pgss1:" + base64.urlsafe_b64encode(raw).decode()
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "pgss1:not-base64!",
+        "other-cursor",
+        _packed({"at": "2026-12-05T00:00:00+00:00", "db": "x", "c": []}),
+        _packed({"at": "2026-12-05T00:00:00+00:00", "db": "x", "c": {"1:2": [1e999, 0, 0]}}),
+        _packed({"at": "2026-12-05T00:00:00", "db": "x", "c": {}}),
+    ],
+)
+def test_unreadable_cursor_is_a_new_baseline(db, cursor):
     db.rows = [SELECT_USERS]
-    [batch] = _fetch(db, _request(cursor="pgss1:not-base64!"))
+    [batch] = _fetch(db, _request(cursor=cursor))
     assert "baseline" in batch.note
+
+
+def test_a_changed_role_filter_is_a_new_baseline(db):
+    db.rows = [SELECT_USERS, (11, 999, 5, 1.0, 5, "SELECT 1", None, "admin")]
+    [first] = _fetch(db, _request(**{ROLE.key: "app"}))
+    db.at += timedelta(hours=24)
+    [second] = _fetch(db, _request(cursor=first.next_cursor))
+    assert "baseline" in second.note
 
 
 def test_role_setting_narrows_the_read(db):
@@ -229,6 +256,11 @@ class OperationalError(_DriverError):
             "did not answer",
         ),
         (OperationalError("connection refused"), SourceUnavailable, "did not answer"),
+        (
+            OperationalError('connection failed: FATAL: database "ap" does not exist'),
+            SourceRefused,
+            "database name",
+        ),
         (
             OperationalError("server does not support SSL, but SSL was required"),
             SourceRefused,
