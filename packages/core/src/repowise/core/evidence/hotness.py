@@ -571,9 +571,13 @@ def _owned_waits(row: _Row, n: int | None, rules: HotnessRules) -> float:
         return 0.0
     waits = _own_waits(row.cost)
     share = waits / run.total_value if run.total_value else 0.0
-    floor = n is None or run.unit != "samples" or share * n >= rules.min_samples
     held = share >= HOLDS and waits >= WAIT_OWNER_OWN * (row.cost.total_value or 0.0)
-    return waits if held and floor else 0.0
+    return waits if held and _wait_floor(run, share, n, rules.min_samples) else 0.0
+
+
+def _wait_floor(run: RunFacts, share: float, n: int | None, floor: int) -> bool:
+    """A run in ticks (unit ``samples``) holds *floor* of them in the waits."""
+    return n is None or run.unit != "samples" or share * n >= floor
 
 
 def _own_waits(cost: CostFacts) -> float:
