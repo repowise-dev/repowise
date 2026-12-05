@@ -271,3 +271,16 @@ def test_a_check_a_shell_would_change_or_cut_short_is_left_out() -> None:
     assert row_check(["tests/test_fmt.py::test_fmt[hello world]"]) is None
     # A Go test the pytest command would leave out: no check at all.
     assert row_check(["tests/test_a.py::test_x", "pkg/serve_test.go::TestServe"]) is None
+
+
+def test_a_measured_share_under_one_percent_reads_under_1_not_0() -> None:
+    statement = {"share": 0.0006, "statements": {"calls": 1200, "mean_ms": 0.42, "statements": 1}}
+    assert row_text(statement)[-1].startswith("<1% of the window's statement time")
+    route = {
+        "share": 0.004,
+        "routes": {"routes": ["GET /users/{id}"], "requests": 90, "mean_ms": 3.1},
+    }
+    assert "<1% of the window's request time" in row_text(route)[-1]
+    # Exactly 0 and 1% or more read as before.
+    assert row_text({**statement, "share": 0.0})[-1].startswith("0% of the window's")
+    assert row_text({**statement, "share": 0.01})[-1].startswith("1% of the window's")
