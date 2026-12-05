@@ -239,6 +239,8 @@ class _Row:
     lineage_id: str | None = None
     #: Functions the run measured outside production code.
     unlisted: int = 0
+    #: Placed for its waits (:func:`_rank_wait_owners`): never a lead.
+    waits: bool = False
 
 
 @dataclass(frozen=True)
@@ -283,7 +285,7 @@ def derive_hotness(
         kept, dropped = _newest_per_workload(rows, ranking)
         # Only runs that still decide count toward the runs rule: an older run
         # of a workload whose newer run ranks the function differently is history.
-        leading = [r for r in kept if r.tier != "measured" and _may_lead(r)]
+        leading = [r for r in kept if r.tier != "measured" and _may_lead(r) and not r.waits]
         if len({r.run.id for r in leading}) >= rules.lead_min_runs:
             for r in leading:
                 r.tier = "lead_candidate"
@@ -538,7 +540,7 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
     ``inside`` names them (a subprocess, a lock, a sleep, an event loop it
     started): the function issuing the wait, which no self rank can name.
     Each one holding :data:`~.status.HOLDS` of the run is named, so at most
-    four are; two that share a run's waits (a ``git status`` here, an update
+    four are, and two that share a run's waits (a ``git status`` here, an update
     check there) are both named. In a run whose unit is ``samples`` (each
     sample one tick of a rate sampler) its share of the run's samples must
     reach :data:`HotnessRules.min_samples`, as a self rank must. A run in a
@@ -546,8 +548,8 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
     charges each sample the time since the last, so a blocking call is one or
     two samples carrying its measured length, and ``hermes --version`` holds
     22 samples of which 4 time 1.2 s of ``git`` waits. Ceiling: a wait two
-    calls below it, under another repo function, is that function's; a
-    function the per-run cap dropped cannot own one; a time-unit run whose
+    calls below it, under another repo function, is that function's. A
+    function the per-run cap dropped cannot own one. A time-unit run whose
     sampler ticks evenly (a wall-clock pprof) is not held to the floor either.
     """
     run = rows[0].run if rows else None
@@ -568,14 +570,18 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
     owners.sort(key=lambda o: (-o[0], o[1].symbol_id))
     for _waits, row in owners:
         place += 1
-        row.rank = place
+        row.rank, row.waits = place, True
         if place <= rules.top_n:
             row.tier = "ranked"
 
 
 def _own_waits(cost: CostFacts) -> float:
-    """*cost*'s time blocked directly below it: its inclusive time times the
-    share its run's ``inside`` puts in waits."""
+    """*cost*'s time blocked directly below it, at least: its inclusive time
+    times the share of each ``inside`` item of kind ``wait`` whose stacks end
+    in a wait frame (its ``leaf``, the heaviest place the item's stacks end).
+    An item is named by the kind most of its time has, so its whole share may
+    hold active work too, and the leaf's share is the part known to block. An
+    item with no leaf of its own is left out."""
     if not cost.inside_json or not cost.total_value:
         return 0.0
     try:
@@ -584,11 +590,13 @@ def _own_waits(cost: CostFacts) -> float:
         return 0.0
     if not isinstance(inside, list):
         return 0.0
-    share = sum(
-        float(item.get("share") or 0.0)
-        for item in inside
-        if isinstance(item, Mapping) and item.get("kind") == "wait"
-    )
+    share = 0.0
+    for item in inside:
+        if not isinstance(item, Mapping) or item.get("kind") != "wait":
+            continue
+        leaf = item.get("leaf")
+        if isinstance(leaf, Mapping) and leaf.get("kind") == "wait":
+            share += float(leaf.get("share") or 0.0)
     return cost.total_value * min(share, 1.0)
 
 

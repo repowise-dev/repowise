@@ -302,7 +302,7 @@ class MeasuredRow(_Strict):
     caller_shares: dict[str, float] = Field(default_factory=dict)
     #: For a listed caller on one path with this function (it drives 90% or
     #: more of it, and 90% or more of its own time is here), the callers
-    #: driving it in turn, as shares of this function's time; absent otherwise.
+    #: driving it in turn, as shares of this function's time. Absent otherwise.
     driven_through: dict[str, dict[str, float]] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).

@@ -418,7 +418,10 @@ async def _store(
             prepared.value_kind or prepared.run.value_kind,
             conversion,
             min_samples=rank_floor(repo_path),
-            ranks=payload["stored"] and not payload.get("unranked"),
+            # A partly mapped run never ranks, and says so by its mark, not a note.
+            ranks=payload["stored"]
+            and not payload.get("mapping_partial")
+            and not payload.get("unranked"),
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")

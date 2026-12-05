@@ -319,25 +319,30 @@ def pass_through_drivers(
     symbol_id: str, by_id: Mapping[str, CostRow], k: int = 3
 ) -> dict[str, dict[str, float]]:
     """``{caller: {driver: share}}``: for a measured caller of *symbol_id* on
-    one path with it, the callers driving that caller, as shares of
-    *symbol_id*'s time, at most *k*, heaviest first.
+    one path with it, the callers driving that caller, each with the least
+    share of *symbol_id*'s time it can have driven, at most *k*, heaviest
+    first.
 
     A caller is on one path with the function under it when it drives
     :data:`ONE_PATH` of that function's time and that function holds
     :data:`ONE_PATH` of the caller's (a wrapper, ``next`` over
     ``next_event_range``, a loader that only parses): the next link of the
     same path, as :func:`covering_callers` reads a child that is the
-    function's alone. Its own callers then drive *symbol_id* in the same
-    shares, so the walk goes on to them, and past each one on one path in
-    turn, up to :data:`_MAX_HOPS`. The caller stays named first: it may still
-    decide something. A driver with no symbol (the runtime, a framework
-    frame) ends a path, and a driver under half a percent, the function
-    itself or one of its own listed callers is not named.
-    Ceiling: drivers are stored per function, not per path, as
-    :func:`driven_share` says.
+    function's alone. The walk goes on to the caller's own drivers, and past
+    each one on one path in turn, up to :data:`_MAX_HOPS`. The caller stays
+    named first: it may still decide something.
+
+    Drivers are stored per function, not per path, so a driver of the caller
+    may have driven only the caller's other work. Each share is the least the
+    stored shares allow: of the caller's time, all but the part spent off
+    the path could have come from the driver, so a driver whose share of the
+    caller is under that part may have driven none of the function and is
+    not named. A driver with no symbol (the runtime, a framework frame) ends a
+    path, and one under half a percent, the function itself or one of its own
+    listed callers is not named.
     """
     row = by_id.get(symbol_id)
-    if row is None:
+    if row is None or row.inclusive <= 0:
         return {}
     listed = {str(d.get("symbol") or "") for d in row.drivers} | {symbol_id}
     for driver in row.drivers:
@@ -346,8 +351,12 @@ def pass_through_drivers(
         if caller == symbol_id or not _one_path(row, caller, share, by_id):
             continue
         found: dict[str, float] = {}
-        _through(caller, share, by_id, found, {symbol_id, caller})
-        kept = [(sid, part) for sid, part in found.items() if sid not in listed and part >= _NAMED]
+        _through(caller, share * row.inclusive, by_id, found, {symbol_id, caller})
+        kept = [
+            (sid, amount / row.inclusive)
+            for sid, amount in found.items()
+            if sid not in listed and amount / row.inclusive >= _NAMED
+        ]
         top = sorted(kept, key=lambda kv: (-kv[1], kv[0]))[: max(k, 0)]
         return {caller: {sid: round(part, 4) for sid, part in top}} if top else {}
     return {}
@@ -371,23 +380,28 @@ def _one_path(inner: CostRow, caller: str, drives: float, by_id: Mapping[str, Co
 
 def _through(
     caller: str,
-    share: float,
+    amount: float,
     by_id: Mapping[str, CostRow],
     found: dict[str, float],
     seen: set[str],
 ) -> None:
-    """Add to *found* the drivers of *caller* (which drives *share* of the row),
-    walking on past each one on one path with it."""
+    """Add to *found* the least of the row's time each driver of *caller* can
+    have driven, *amount* of the row's time going through *caller*, walking
+    on past each driver on one path with it."""
     held = by_id[caller]
+    off_path = max(held.inclusive - amount, 0.0)
     for driver in held.drivers:
         above = str(driver.get("symbol") or "")
         if not above or above in seen:
             continue
         drives = _num(driver.get("share"))
+        least = max(drives * held.inclusive - off_path, 0.0)
+        if least <= 0:
+            continue
         if len(seen) <= _MAX_HOPS and _one_path(held, above, drives, by_id):
-            _through(above, share * drives, by_id, found, seen | {above})
+            _through(above, least, by_id, found, seen | {above})
         else:
-            found[above] = found.get(above, 0.0) + share * drives
+            found[above] = found.get(above, 0.0) + least
 
 
 def _top_driver(row: CostRow) -> tuple[str, float] | None:

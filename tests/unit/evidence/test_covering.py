@@ -319,11 +319,13 @@ def test_driven_by_walks_past_callers_that_pass_their_time_on() -> None:
     from repowise.core.evidence.covering import pass_through_drivers
 
     by_id = _yaml_chain()
-    # ``parse_manifest_file`` does more than call ``fast_safe_load``: the walk stops there.
+    # ``parse_manifest_file`` does more than call ``fast_safe_load``: the walk
+    # stops there. Each share is the least it can be: the 2% of
+    # ``fast_safe_load`` spent off the path could be either reader's.
     assert pass_through_drivers(f"{Y}::_load", by_id) == {
         f"{Y}::safe_load": {
-            "manifest.py::parse_manifest_file": 0.9,
-            "config.py::_platform_manifests": 0.1,
+            "manifest.py::parse_manifest_file": 0.8982,
+            "config.py::_platform_manifests": 0.0836,
         }
     }
     # A caller with no cost row in the run ends the walk at its name.
@@ -373,3 +375,16 @@ def test_a_caller_driving_part_of_the_function_is_not_one_path_with_it() -> None
     }
     # ``w`` holds all of its time in ``f`` but drives only 85% of it.
     assert pass_through_drivers("a.py::f", by_id) == {}
+
+
+def test_a_driver_of_the_callers_other_work_is_never_named() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # Y -> w -> f takes 90 ticks, X -> w -> other takes 10, and another caller
+    # drives f's last 10: X may have driven none of f, so it is not named, and
+    # Y is named with the least it can have driven (80 of f's 100).
+    by_id = {
+        "a.py::f": _row("a.py::f", 100, 50, [("a.py::w", 0.9), ("a.py::v", 0.1)]),
+        "a.py::w": _row("a.py::w", 100, 0, [("a.py::y", 0.9), ("a.py::x", 0.1)]),
+    }
+    assert pass_through_drivers("a.py::f", by_id) == {"a.py::w": {"a.py::y": 0.8}}

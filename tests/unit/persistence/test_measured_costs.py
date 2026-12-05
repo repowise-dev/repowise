@@ -1978,7 +1978,7 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
 ) -> None:
     """``driven by`` does not stop at a caller whose time is all in the row (a
     wrapper, a loader that only parses): the stored driver chain is read past
-    it, and past any caller above that passes its time on too; a caller doing
+    it, and past any caller above that passes its time on too. A caller doing
     other work as well ends it."""
     repo = await insert_repo(async_session)
     load, wrap, mid, outer = (f"{APP}::{n}" for n in ("load", "wrap", "mid", "outer"))
@@ -2013,4 +2013,5 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
     (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
 
     assert row["caller_shares"] == {wrap: 1.0}
-    assert row["driven_through"] == {wrap: {outer: 0.7, "src/b.py::cli": 0.3}}
+    # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
+    assert row["driven_through"] == {wrap: {outer: 0.68, "src/b.py::cli": 0.2533}}

@@ -553,7 +553,8 @@ def test_a_run_stored_without_a_measurement_time_orders_by_ingest_and_claims_no_
 def _waiter(name: str, *, total: float, wait: float, cost: float = 0.0,
             samples: int | None = None) -> CostFacts:
     """A row blocked *wait* of its *total* directly below it (its ``inside``)."""
-    inside = [{"name": "subprocess.run", "kind": "wait", "share": wait}]
+    inside = [{"name": "subprocess.run", "kind": "wait", "share": wait,
+               "leaf": {"name": "poll.poll", "kind": "wait", "share": wait}}]
     if wait < 1.0:
         inside.append({"name": "(own code)", "kind": "own", "share": round(1.0 - wait, 4)})
     return CostFacts(
@@ -633,3 +634,53 @@ def test_the_wait_owner_needs_the_sample_floor_in_its_share_of_counted_ticks() -
 def test_a_run_without_its_wait_split_ranks_no_wait_owner() -> None:
     run = _run(total=1000, samples=2000)
     assert _workloads([run], {"r1": [_waiter("a", total=900, wait=1.0)]}) == []
+
+
+def test_a_wait_owner_past_the_top_keeps_its_place_but_is_not_ranked() -> None:
+    rules = HotnessRules(top_n=1, min_samples=30, lead_min_share=0.025,
+                         lead_min_lower_bound=0.02, lead_min_runs=2)
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    costs = {"r1": [_cost("hot", 200, samples=400), _waiter("waits", total=400, wait=0.95)]}
+    ids = {c.symbol_id for c in costs["r1"]}
+    hotness = derive_hotness([run], costs, _current(*ids), _origins("src/m.py"),
+                             head_commit=HEAD, rules=rules)
+    rows = {r["symbol_id"]: r for r in hotness.symbols}
+    assert (rows["src/m.py::waits"]["rank"], rows["src/m.py::waits"]["tier"]) == (2, "measured")
+    assert [w["symbol_id"] for w in hotness.workloads] == ["src/m.py::hot"]
+
+
+def test_a_function_ranked_by_its_self_time_is_not_placed_again_as_a_wait_owner() -> None:
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    both = _waiter("both", total=500, wait=0.6, cost=200, samples=400)
+    rows = _workloads([run], {"r1": [both]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [("src/m.py::both", 1)]
+
+
+def test_a_wait_bucket_counts_only_the_time_its_stacks_end_blocked() -> None:
+    # A library call holding 70% of the function, of which 40 points end in a
+    # wait and 30 in active work: 40% of the function is known to block.
+    inside = [{"name": "client.fetch", "kind": "wait", "share": 0.7,
+               "leaf": {"name": "select.select", "kind": "wait", "share": 0.4}},
+              {"name": "(own code)", "kind": "own", "share": 0.3}]
+    cost = CostFacts(symbol_id="src/m.py::fetch", lineage_id=None, body_digest="d",
+                     total_value=1000, self_value=0.0, total_samples=None, call_count=None,
+                     inside_json=json.dumps(inside))
+    run = _run(total=1000, samples=2000, split=(300, 600, 100))
+    assert _workloads([run], {"r1": [cost]}) == []  # 40% < half its own time
+    # An item whose heaviest leaf is not a wait, or that names none, counts nothing.
+    for leaf in ({"name": "parse", "kind": "library", "share": 0.9}, None):
+        item = {"name": "client.fetch", "kind": "wait", "share": 1.0}
+        if leaf:
+            item["leaf"] = leaf
+        quiet = CostFacts(symbol_id="src/m.py::fetch", lineage_id=None, body_digest="d",
+                          total_value=1000, self_value=0.0, total_samples=None,
+                          call_count=None, inside_json=json.dumps([item]))
+        assert _workloads([run], {"r1": [quiet]}) == []
+
+
+def test_a_wait_owner_ranked_in_two_workloads_never_becomes_a_lead() -> None:
+    runs = [_run("r1", total=1000, samples=2000, split=(10, 900, 80)),
+            _run("r2", total=1000, samples=2000, split=(10, 900, 80), day=2)]
+    owner = _waiter("a", total=900, wait=0.99)
+    rows = _derive(runs, {"r1": [owner], "r2": [owner]})
+    assert rows["src/m.py::a"]["tier"] == "ranked"

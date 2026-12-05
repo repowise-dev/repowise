@@ -410,8 +410,8 @@ stored, what was skipped by reason and whether the run reads as stale. An
 `entry_point` profile too short to rank anything is stored with a warning: a
 program that deferred its work or printed its usage measured little. A profile
 that counted its samples is too short when the whole run holds fewer than
-`evidence.rank_min_samples` of them and ranks no function; one that counted
-none, when its wall-clock time is under 3 seconds. A CLI's cold start of a
+`evidence.rank_min_samples` of them and ranks no function. One that counted
+none is too short when its wall-clock time is under 3 seconds. A CLI's cold start of a
 second or two that holds more samples is the workload, and gets no warning. The JSON
 result carries `stored`, `kind`, `workload`, `class`, `commit_sha`, `environment`,
 `index_commit`, `stale`, `dirty`, `entries`, `matched`, `skipped`, `unlinked`,
@@ -1525,20 +1525,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     and its verdict (`waits`) or next step (for a subprocess it starts: run
     one process for many inputs, or cache the output) says the time is a
     wait. In a run counted in samples its share of them must reach
-    `evidence.rank_min_samples`; a run in a time unit (pyinstrument) is not
+    `evidence.rank_min_samples`. A run in a time unit (pyinstrument) is not
     held to it, since that sampler puts a long wait in one or two samples
     carrying its measured length. `hermes --version` (Hermes Agent, 1.8 s,
-    22 samples, 90% waits) ranked nothing; it now ranks
+    22 samples, 90% waits) ranked nothing. It now ranks
     `version_info.py::_run_git`, 64% of the run waiting on `git`, driven by
     `_git_version_info`, with the step to run one process or cache the output.
   - **Driven by, along one path**: when a listed caller drives 90% or more of
     the function and 90% or more of the caller's own time is in it (a
     wrapper, an iterator's `next`, a loader that only parses), the callers
-    driving that caller are named after it, as shares of the function's
-    time, walking on past each caller on one path in turn:
-    `driven by: hermes_yaml.py::safe_load 100% (in turn driven by plugins_manifest.py::parse_manifest_file 99%, config.py::_platform_plugin_manifests 1%)`.
+    driving that caller are named after it, walking on past each caller on
+    one path in turn. Drivers are stored per function, not per path, so each
+    share is the least of the function's time that driver can have driven
+    (a driver of the caller's other work alone is not named):
+    `driven by: hermes_yaml.py::safe_load 100% (in turn driven by plugins_manifest.py::parse_manifest_file 99%)`.
     The JSON row carries them in `driven_through` (`{caller: {driver: share}}`),
-    only on such a row; `get_context`'s `driven by` part reads the same. A
+    only on such a row, and `get_context`'s `driven by` part reads the same. A
     caller that drives part of the function, or spends its time elsewhere
     too, is named alone as before.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,

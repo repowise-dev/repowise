@@ -364,8 +364,8 @@ def action_row(
     handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
     from :func:`.verdict.run_verdicts` over its run. *relationship*
     (:func:`relationship_facts`) makes a statement row a relationship's.
-    *driven_through* is :func:`.covering.pass_through_drivers` over its run;
-    only the listed callers' are kept.
+    *driven_through* is :func:`.covering.pass_through_drivers` over its run,
+    kept for the listed callers only.
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
@@ -612,7 +612,7 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
 
 def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None:
     """``driven by: <caller> 60%, ...``: each caller the run measured with the
-    share of the function's time it drove; a caller on one path with the
+    share of the function's time it drove. A caller on one path with the
     function names the callers driving it in turn (``driven_through``).
     ``None`` without one."""
     shares = row.get("caller_shares") or {}

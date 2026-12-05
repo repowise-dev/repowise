@@ -2119,8 +2119,9 @@ async def _changed_since(
     function moved or deleted with no lineage, so surfaces say "changed"."""
     from ...models import SymbolHotness
 
+    # A wait owner's row holds no self time (``evidence.hotness``): it sets no floor.
     floor = {
-        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        run.id: min((r.self_share for r in rows if r.self_share), default=None)
         for run, rows in ranked
     }
     if not floor:
