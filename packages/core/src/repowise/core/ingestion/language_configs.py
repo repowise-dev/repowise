@@ -422,6 +422,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
                 "namespace_block",
             }
         ),
+        construction_call_node_types=frozenset({"new_expression"}),
     ),
     # Apex reads Java's node names; there are no imports to extract.
     "apex": LanguageConfig(
