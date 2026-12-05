@@ -283,6 +283,7 @@ def test_a_stored_run_refreshes_the_agent_files_only(indexed, monkeypatch) -> No
         editor_setup, "refresh_editor_project_files", lambda *a, **kw: calls.append(kw)
     )
     root, head = indexed
+    _agent_files(root, claude=True, agents=True)
     result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
                   "--commit", head, "--format", "json")
     assert result.exit_code == 0, result.output
@@ -290,6 +291,48 @@ def test_a_stored_run_refreshes_the_agent_files_only(indexed, monkeypatch) -> No
     (kw,) = calls
     assert kw["heal_hooks"] is False
     assert [type(i).__name__ for i in kw["integrations"]] == ["ClaudeCodeSetup", "CodexSetup"]
+
+
+def _agent_files(root: Path, *, claude: bool = False, agents: bool = False) -> None:
+    """The agent files setup wrote, each with repowise's managed section."""
+    from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
+
+    for on, gen, path in (
+        (claude, ClaudeMdGenerator, root / ".claude" / "CLAUDE.md"),
+        (agents, AgentsMdGenerator, root / "AGENTS.md"),
+    ):
+        if on:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            start = gen.MARKER_START_FMT.format(tag=gen.marker_tag)
+            end = gen.MARKER_END_FMT.format(tag=gen.marker_tag)
+            path.write_text(f"# mine\n{start}\nold\n{end}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("no_editor_setup", [True, False])
+def test_a_stored_run_never_creates_an_agent_file(indexed, no_editor_setup) -> None:
+    """Indexed with ``--no-editor-setup`` (or with no agent file chosen), a run writes none."""
+    from repowise.cli.helpers import save_config_partial
+
+    root, head = indexed
+    if no_editor_setup:
+        save_config_partial(root, editor_setup=False)
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["stored"] is True
+    assert not (root / ".claude" / "CLAUDE.md").exists()
+    assert not (root / "AGENTS.md").exists()
+
+
+def test_a_stored_run_refreshes_only_the_agent_files_setup_wrote(indexed) -> None:
+    root, head = indexed
+    _agent_files(root, claude=True)
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    text = (root / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith("# mine\n") and "\nold\n" not in text  # the section was re-rendered
+    assert not (root / "AGENTS.md").exists()
 
 
 def test_an_uppercase_commit_is_stored_lowercase(indexed) -> None:
