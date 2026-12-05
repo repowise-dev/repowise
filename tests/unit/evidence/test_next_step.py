@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from repowise.core.evidence.next_step import (
+    _pct,
     eager_default_fact,
     explain,
     grouped_read_fact,
@@ -1433,3 +1434,10 @@ def test_a_go_map_row_keeps_the_plain_map_step(inside: list[dict[str, Any]]) -> 
     assert step is not None and step.rule == "map_build"
     assert "builds and walks a map per call" in step.why
     assert step.next == "build the map once and reuse it, or look up the keys you need directly"
+
+
+def test_pct_reads_a_share_under_one_percent_as_under_1() -> None:
+    assert _pct(0.003) == "<1%"
+    assert _pct(0.0) == "0%"
+    assert _pct(0.01) == "1%"
+    assert _pct(0.456) == "46%"
