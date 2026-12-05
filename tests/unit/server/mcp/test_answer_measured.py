@@ -743,6 +743,12 @@ def test_what_names_a_workload():
     assert asked("Why is node cli.js slow?") == {"cli"}
     assert asked("Why is cli.js slow?") == set()
     assert asked("Why is w-r1 slow?") == {"w-r1"}
+    # A script's command as its installed program runs it.
+    stored["claw config get"] = {"node claw.mjs config get gateway.port"}
+    stored["claw agents"] = {"node claw.mjs agents --help"}
+    assert asked("why is claw config get slow?") == {"claw config get"}
+    assert asked("Why is claw agents --help slow?") == {"claw agents"}
+    assert asked("Why is claw slow to start?") == set()
     # A plain word, and a script that is not a test, name nothing.
     assert asked("Why is this Python code slow?") == set()
     assert asked("Why is manage.py slow?") == set()

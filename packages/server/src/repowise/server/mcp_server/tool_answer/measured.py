@@ -138,8 +138,9 @@ def _route_key(label: str) -> str:
 def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
     """The stored workloads *question* names, from ``{name: commands}``.
 
-    By its whole name or command (``hermes status``, ``pytest -q tests/x.py``);
-    a plain word (``python``, ``main``) names nothing, and a name inside a
+    By its whole name or command (``hermes status``, ``pytest -q tests/x.py``),
+    or as an installed program runs it (``openclaw config get`` for ``node
+    openclaw.mjs config get``: :func:`_as_program`); a plain word (``python``, ``main``) names nothing, and a name inside a
     longer one the question names (``hermes`` in ``hermes --version``) is not
     named. Failing that, by a test file or directory its name or command runs
     (``tests/agent/test_x.py``, or ``test_x.py`` alone): a script that is not a
@@ -150,7 +151,11 @@ def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) ->
     whole = {
         name
         for name, commands in workloads.items()
-        if any(_mentions(question, k) for k in (name, *commands) if not _PLAIN_WORD.fullmatch(k))
+        if any(
+            _mentions(question, k)
+            for k in _as_program((name, *commands))
+            if not _PLAIN_WORD.fullmatch(k)
+        )
     }
     if whole:
         return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
@@ -159,6 +164,19 @@ def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) ->
         for name, commands in workloads.items()
         if any(_mentions(question, k) for k in _test_paths((name, *commands)))
     )
+
+
+def _as_program(commands: Collection[str]) -> set[str]:
+    """*commands*, and each one that runs a script with arguments (``node
+    openclaw.mjs config get``) as the script's installed name runs it
+    (``openclaw config get``)."""
+    out = set(commands)
+    for command in commands:
+        tokens = command.split()
+        script = tokens[1].rsplit("/", 1)[-1] if len(tokens) > 2 else ""
+        if _FILE.fullmatch(script):
+            out.add(" ".join([script.split(".", 1)[0], *tokens[2:]]))
+    return out
 
 
 def _test_paths(commands: Collection[str]) -> set[str]:
