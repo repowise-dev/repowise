@@ -363,8 +363,18 @@ def test_jfr_is_found_beside_the_java_that_runs_the_command(tmp_path: Path) -> N
     assert isinstance(plan, ProfilePlan) and plan.convert[0] == str((jdk / "jfr").resolve())
 
 
-def test_java_with_no_recorder_names_the_install_line() -> None:
-    refused = _plan("java", "-jar", "app.jar", on_path=("java",))
+def test_java_with_no_recorder_names_the_install_line(tmp_path: Path) -> None:
+    # A JRE: java in a bin directory that holds no jfr, and no asprof on PATH.
+    java = tmp_path / "jre" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.write_text("")
+    refused = plan_profile(
+        ("java", "-jar", "app.jar"),
+        repo_root=ROOT,
+        which=lambda name: str(java) if name == "java" else None,
+        imports=lambda *_: True,
+        platform="linux",
+    )
 
     assert isinstance(refused, ProfileRefusal)
     assert refused.status == "profiler_missing" and refused.language == "jvm"
