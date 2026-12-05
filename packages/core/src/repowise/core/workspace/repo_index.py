@@ -24,12 +24,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.build_units import BuildUnitIndex
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Coroutine, Iterable, Mapping, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
+
 
 _log = logging.getLogger("repowise.workspace.repo_index")
 
@@ -105,6 +107,7 @@ class RepoIndex:
         self._by_file: dict[str, list[IndexedSymbol]] = {}
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
+        self._build_units: BuildUnitIndex | None = None
         self._origins: Mapping[str, str] | None = None
 
     @classmethod
@@ -117,6 +120,7 @@ class RepoIndex:
         session: Any = None,
         names: Mapping[str, Sequence[IndexedSymbol]] | None = None,
         origins: Mapping[str, str] | None = None,
+        build_units: BuildUnitIndex | None = None,
     ) -> RepoIndex:
         """An index over *symbols* the caller already holds, with no database.
 
@@ -127,6 +131,7 @@ class RepoIndex:
         *origins* maps a path to its stored ``code_origin``, for a caller whose
         *session* cannot read the health rows; contract extraction judges an
         end's origin by it in place of the session (see :attr:`origins`).
+        *build_units* are the repo's units, as a caller with no store collects them.
         """
         index = cls(alias, Path(), session, None, repo_id=repo_id)
         index._index(symbols)
@@ -134,6 +139,7 @@ class RepoIndex:
             index._by_name = names  # type: ignore[assignment]
         if origins is not None:
             index._origins = origins
+        index._build_units = build_units
         return index
 
     # -- Loading -----------------------------------------------------------
@@ -151,6 +157,7 @@ class RepoIndex:
     async def _load(self, repo_id: str) -> None:
         from sqlalchemy import select
 
+        from repowise.core.persistence.crud.build_units import load_build_units
         from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
         rows = await self._session.execute(
@@ -210,6 +217,7 @@ class RepoIndex:
                     imported_names=tuple(n for n in names if isinstance(n, str)),
                 )
             )
+        self._build_units = await load_build_units(self._session, repo_id)
 
     # -- Public API --------------------------------------------------------
 
@@ -222,6 +230,12 @@ class RepoIndex:
     def origins(self) -> Mapping[str, str] | None:
         """Stored ``code_origin`` by path the caller handed in, or ``None`` (read the session)."""
         return self._origins
+
+    def build_units(self) -> BuildUnitIndex:
+        """The repo's build units."""
+        if self._build_units is None:
+            self._build_units = BuildUnitIndex()
+        return self._build_units
 
     def files(self) -> Collection[str]:
         """Every file with parsed symbols (POSIX, repo-relative)."""
