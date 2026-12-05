@@ -267,7 +267,11 @@ async def run_pipeline(
         for a host indexing a checkout that has no index yet. Their bug and
         incident links count as fixes in the git walk, and persisting the
         result stores them. Empty by default: the walk reads the links the
-        store already holds.
+        store already holds. One entry per source, since storing a complete
+        fetch drops that source's other links on the commits it covers.
+        Ceiling: a ``resume_controller`` run writes its git rows at the index
+        checkpoint and never stores these links, so pass them only to a run
+        without one, as a host indexing a fresh checkout does.
 
     Returns
     -------
