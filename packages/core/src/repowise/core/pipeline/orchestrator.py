@@ -15,6 +15,7 @@ Callers:
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,11 @@ class PipelineResult:
     on incremental no-KG paths, which preserves degradation honesty (a fallback
     run never wipes curated pages it could not reproduce)."""
 
+    issue_links: tuple[Any, ...] = ()
+    """``FetchedIssueLinks`` passed to ``run_pipeline`` and counted in its git
+    walk; ``persist_pipeline_result`` stores them. Empty for every caller that
+    passed none."""
+
     preserved_page_ids: set[str] = field(default_factory=set)
     """Page ids a ``--resume`` run skipped because a prior run already wrote
     them. They are absent from ``generated_pages`` by design, so the stale-page
@@ -208,6 +214,7 @@ async def run_pipeline(
     resume_controller: ResumeController | None = None,
     coverage_report_paths: list[Path] | None = None,
     derive_environment_facts: bool = False,
+    issue_links: Sequence[Any] = (),
 ) -> PipelineResult:
     """Run the repowise indexing/analysis/generation pipeline.
 
@@ -255,6 +262,13 @@ async def run_pipeline(
         store the answer as a fact about the user's repository. The facts read
         off the walk itself are unconditional and unaffected by this flag.
 
+    issue_links:
+        ``FetchedIssueLinks`` from :func:`repowise.core.issues.sync.fetch_issue_links`,
+        for a host indexing a checkout that has no index yet. Their bug and
+        incident links count as fixes in the git walk, and persisting the
+        result stores them. Empty by default: the walk reads the links the
+        store already holds.
+
     Returns
     -------
     PipelineResult
@@ -296,6 +310,7 @@ async def run_pipeline(
         on_page_ready=on_page_ready,
         resume_controller=resume_controller,
         coverage_report_paths=coverage_report_paths,
+        issue_links=tuple(issue_links),
     )
 
     # The stage modules import this module, so they load here, at the call:
@@ -356,5 +371,6 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         ),
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,
+        issue_links=run.issue_links,
     )
 

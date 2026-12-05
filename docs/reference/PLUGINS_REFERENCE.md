@@ -698,8 +698,12 @@ linked to the change's own commits. Without stored links these outputs do not
 change.
 
 A host with no checkout can fetch links itself and store them with
-`repowise.core.persistence.crud.issue_links.store_issue_links`. Indexing and
-scoring only read stored links. They never fetch.
+`repowise.core.persistence.crud.issue_links.store_issue_links`. A host that
+indexes a checkout with no index yet fetches with
+`repowise.core.issues.sync.fetch_issue_links`, passing the token in
+`credentials` keyed by setting key, and hands the result to
+`run_pipeline(issue_links=...)`. That first index counts the links and stores
+them. Indexing and scoring never fetch on their own.
 
 ### Authenticator and authorizer
 
