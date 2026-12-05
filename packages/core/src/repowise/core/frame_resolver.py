@@ -51,6 +51,7 @@ SkipReason = Literal[
     "bad_line",  # no 1-based line
     "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
     "edited",  # the function's body differs from the indexed one (an uncommitted edit)
+    "changed_since_profile",  # the code profiled differs from the indexed commit's (another commit)
     "generated",
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
@@ -127,11 +128,12 @@ _Hit = tuple["IndexedSymbol | None", bool]
 
 @dataclass(frozen=True)
 class WorkingTreeFile:
-    """A file that differs from the indexed commit, parsed as it is on disk.
+    """A file that differs from the indexed commit, parsed as the profiled code had it.
 
-    A profile of uncommitted code carries the lines on disk, so its frames are
-    checked against *symbols* (the on-disk parse) and join only to a function
-    whose source reads as it does at the commit measured: *unchanged* maps
+    A profile of uncommitted code carries the lines on disk, and one of an
+    older or newer commit that commit's lines, so its frames are checked
+    against *symbols* (that parse) and join only to a function whose source
+    reads as it does at the indexed commit: *unchanged* maps
     such a function's id to its indexed symbol. An edited function, one the
     index lacks, and the file's module body never join; nor does a JavaScript
     frame, which joins by position alone, so a function moved onto the
@@ -151,6 +153,7 @@ def resolve_frames(
     origins: Mapping[str, str] | None = None,
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
+    changed_reason: SkipReason | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -165,7 +168,9 @@ def resolve_frames(
     frames are skipped. A dirty file in *working_tree* (keyed as the index
     spells it) is resolved against its on-disk parse instead and joins only
     its unchanged functions (:class:`WorkingTreeFile`); any other dirty file
-    is skipped whole.
+    is skipped whole. *changed_reason*, when given, counts those skips (a
+    ``dirty`` file, an ``edited`` function) under itself: a profile of
+    another commit than the indexed one (``changed_since_profile``).
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -219,6 +224,8 @@ def resolve_frames(
     reasons: list[SkipReason | None] = []
     for i, frame in enumerate(frames):
         outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
+        if changed_reason is not None and outcome in ("dirty", "edited"):
+            outcome = changed_reason
         if isinstance(outcome, tuple):
             path, (symbol, folded) = outcome
             resolved.append(ResolvedFrame(i, path, symbol, folded))
