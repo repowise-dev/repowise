@@ -68,17 +68,57 @@ def test_stat_per_entry_in_a_directory_walk_names_scandir() -> None:
     assert step.verify.startswith("repowise perf measure --save before -- repowise status")
 
 
-def test_an_import_inside_the_function_is_kept_off_the_path() -> None:
+@pytest.mark.parametrize(
+    ("symbol", "language", "inside", "drivers"),
+    [
+        # A Python import on the function's first call.
+        (
+            "state.py::read_index_synced_at",
+            "python",
+            [
+                _c("_find_and_load", "import", 0.816, ("open_code", "native", 0.162)),
+                _c("state.py::synced_at_iso", "repo", 0.116),
+            ],
+            [],
+        ),
+        # A memoized lazy loader: its whole job is the import, on demand.
+        (
+            "app/clients.py::_load_client_cls",
+            "python",
+            [_c("_find_and_load", "import", 1.0)],
+            [{"name": "_ClientProxy.__call__", "share": 1.0}],
+        ),
+        # A dynamic import whose modules load later in the run anyway.
+        (
+            "src/entry.ts::prepareFailureReporter",
+            "typescript",
+            [_c("importModuleDynamicallyCallback", "import", 1.0)],
+            [{"name": "runMain", "share": 1.0}],
+        ),
+    ],
+)
+def test_an_import_on_the_first_call_takes_no_step(
+    symbol: str, language: str, inside: list[dict[str, Any]], drivers: list[dict[str, Any]]
+) -> None:
+    # The import already waits for the call; a profile cannot show whether
+    # moving it again saves anything or only moves the cost.
+    row = _row(symbol, inside, drivers, klass="entry_point")
+    assert next_step(row, language) is None
+    found = explain(row, language)
+    assert found.reason == "import" and found.share == inside[0]["share"]
+
+
+def test_a_deep_copy_names_no_lever() -> None:
+    # Copies its callers need and a value rebuilt on every call that a cache
+    # should hold look the same in a profile.
     row = _row(
-        "state.py::read_index_synced_at",
-        [
-            _c("_find_and_load", "import", 0.816, ("open_code", "native", 0.162)),
-            _c("state.py::synced_at_iso", "repo", 0.116),
-        ],
+        "app/config.py::_load_config",
+        [_c("deepcopy", "library", 0.69, ("_deepcopy_dict", "library", 0.4))],
         klass="entry_point",
     )
-    step = next_step(row, "python")
-    assert step.rule == "import" and "only moves the cost" in step.next
+    assert next_step(row, "python") is None
+    found = explain(row, "python")
+    assert (found.reason, found.callee, found.share) == ("deep_copy", "deepcopy", 0.69)
 
 
 def test_template_engine_reading_files_per_render_turns_on_the_view_cache() -> None:
@@ -430,7 +470,6 @@ def test_a_static_finding_writes_why_only_when_it_agrees_with_the_callee() -> No
             [_c("loads", "library", 0.8, ("raw_decode", "native", 0.7))],
             "parse",
         ),
-        ("conf.py::snapshot", "python", [_c("deepcopy", "library", 0.8)], "deep_copy"),
         ("poll.py::wait_ready", "python", [_c("sleep", "wait", 0.9)], "sleep"),
         ("run.go::build", "go", [_c("os/exec.(*Cmd).Run", "library", 0.9)], "subprocess"),
         ("app.py::rows", "python", [_c("Session.execute", "library", 0.9)], "db_read"),
@@ -693,7 +732,9 @@ def test_a_stored_command_is_what_the_rerun_runs(name: str) -> None:
 
 def test_a_row_carries_its_runs_command_into_the_step() -> None:
     row = _row(
-        "lib/view.js::tryStat", [_c("statSync", "library", 0.99)], workload="view build",
+        "lib/view.js::tryStat",
+        [_c("statSync", "library", 0.99)],
+        workload="view build",
         klass="entry_point",
     )
     without = next_step(row, "javascript")

@@ -27,6 +27,14 @@ Silence is the default. No step when:
   rows for every item at once);
 - the function is a thin wrapper named like its dominant callee (the cost
   belongs to its drivers);
+- the dominant time is a module import the function runs on its first call
+  (``_find_and_load``, ``importModuleDynamicallyCallback``): the import is
+  already deferred to the call, and moving it again saves time only when
+  nothing later in the run loads the same modules, which a profile cannot show
+  (a later import of a loaded module takes no samples);
+- the dominant time is a deep copy: the profile cannot tell copies a caller
+  needs from a value rebuilt on every call that a cache should hold, so naming
+  either lever is a guess;
 - the dominant time is a regular expression run by a function whose job is
   matching its input (a lexer, tokenizer, parser or router, by its name or its
   file's): the regex is the work;
@@ -582,6 +590,13 @@ _SILENT = frozenset(
         "regex_work",
         "input_decode",
         "package_metadata",
+        # Both name what the time is but not a lever the profile proves (module
+        # docstring). Ceiling: a Python import of a package the run never called
+        # and no production file imports at its top level would prove one;
+        # upgrade path: the converter's ``called`` mark on a function's imports
+        # plus a ``package_calls``-style fact.
+        "import",
+        "deep_copy",
     }
 )
 
@@ -1881,14 +1896,6 @@ def _stat_twice(ctx: _Ctx) -> tuple[str, str]:
     return f"{ctx.pct} of it is a file type check and a stat ({ctx.split})", step
 
 
-def _import(ctx: _Ctx) -> tuple[str, str]:
-    return (
-        f"{ctx.pct} of it is a module import that runs inside the function on its first call ({ctx.callee})",
-        "keep that import off this path: import the module only where it is needed; moving it to the "
-        "top of the file only moves the cost",
-    )
-
-
 def _template_reread(ctx: _Ctx) -> tuple[str, str]:
     step = {
         "javascript": "turn on the view cache: NODE_ENV=production or app.enable('view cache')",
@@ -2048,7 +2055,6 @@ def _simple(why: str, step: str):
 
 _WORDS = {
     "filesystem": _filesystem,
-    "import": _import,
     "template_reread": _template_reread,
     "etag": _etag,
     "hash": _hash,
@@ -2067,10 +2073,6 @@ _WORDS = {
     "parse": _simple(
         "{pct} of it parses serialized data ({split})",
         "parse once and reuse the result, or parse only the part you need",
-    ),
-    "deep_copy": _simple(
-        "{pct} of it deep-copies data ({split})",
-        "copy only what changes, or share an immutable value instead of a deep copy per call",
     ),
     "reflection": _simple(
         "{pct} of it is reflection ({split})",
