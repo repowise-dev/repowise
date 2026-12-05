@@ -3578,7 +3578,8 @@ class StatementSiteRow(Base):
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``
     and ``filters_json`` hold ``Columns`` as JSON, NULL when the code does not
-    say.
+    say; ``clauses_json`` holds ``Clauses`` (a PostgREST chain's ``*``, order,
+    count, upsert and returning), NULL when nothing was read.
     """
 
     __tablename__ = "statement_sites"
@@ -3596,6 +3597,7 @@ class StatementSiteRow(Base):
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     columns_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     filters_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    clauses_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 

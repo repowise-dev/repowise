@@ -21,6 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli.ci import EXIT_GATE_FAILED, cannot_evaluate
+from repowise.cli.commands.perf_profile_cmd import perf_profile_command
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
@@ -85,6 +86,9 @@ _VERDICT_LABEL = {
 @click.group("perf")
 def perf_group() -> None:
     """Compare a command's wall time, or a benchmark's allocations, before and after a change."""
+
+
+perf_group.add_command(perf_profile_command)
 
 
 @perf_group.command(
@@ -320,10 +324,18 @@ def _now() -> str:
 
 
 def _save(job: _Job, name: str) -> None:
+    baseline, path = save_runs(job, name)
+    _emit_saved(baseline, path, job.fmt)
+
+
+def save_runs(job: _Job, name: str, *, checked: bool = False) -> tuple[Baseline, Path]:
+    """Time *job* and store it as baseline *name*. *checked*: its check already
+    passed in this session (``perf profile`` runs it before profiling), so it is
+    stored without running it again."""
     root = _repo_root(job.here)
     baseline_path(get_repowise_dir(root), name)  # refuse a bad name before any run
     repowise_dir = ensure_repowise_dir(root)
-    if job.check:
+    if job.check and not checked:
         job.refuse_failing_base(job.check, job.here)
     job.announce(paired=False)
     side = job.collect(side="base")
@@ -345,7 +357,7 @@ def _save(job: _Job, name: str) -> None:
             "second half, so a comparison against them cannot call a change under that. Save "
             "again when the machine is quieter, or use --base-dir for a paired comparison"
         )
-    _emit_saved(baseline, path, job.fmt)
+    return baseline, path
 
 
 def _against(job: _Job, name: str) -> None:

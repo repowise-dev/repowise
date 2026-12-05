@@ -52,6 +52,14 @@ def test_key_helpers_read_the_common_formats() -> None:
     assert number_refs(text) == [12, 13]
 
 
+def test_named_projects_link_even_when_they_look_like_standards() -> None:
+    text = "ISO-12 and RFC-7: ENG-42, UTF-8, SHA-256, PEP-8, GHSA-1, CVE-2024"
+    assert tracker_keys(text) == ["ENG-42"]
+    assert tracker_keys(text, projects=["iso", "RFC"]) == ["ISO-12", "RFC-7"]
+    assert tracker_keys(text, projects=["ENG"]) == ["ENG-42"]
+    assert tracker_keys(text, projects=[]) == []
+
+
 def test_a_change_number_links_every_commit_that_names_it() -> None:
     links = resolve_links([IssueLink(key="#40", type="Bug", change=7)], _COMMITS)
     assert [(link.sha, link.type) for link in links] == [(B, "bug"), (C, "bug")]

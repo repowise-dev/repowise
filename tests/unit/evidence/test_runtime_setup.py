@@ -162,12 +162,17 @@ def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path:
 
     call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
 
-    # The program first: only its run leads a speed answer. The agent fills the placeholder,
-    # in the command and in the ingest line, which a shell refuses as printed.
+    # The program first: only its run leads a speed answer. It is one perf profile step under
+    # the ingest line's workload and command, after the unit's installs; the agent fills the
+    # placeholder, which a shell refuses as printed.
     assert call["purpose"].startswith("Profile a real run of app first")
-    assert entry["reason"] in call["purpose"]
+    assert "Replace both <args>" in call["purpose"]
     runs = [s["run"] for s in call["steps"]]
-    assert runs[-3:] == [entry["command"], entry["ingest"], "repowise evidence status"]
+    assert runs[:-1] == entry["prerequisites"]
+    assert runs[-1] == (
+        'repowise perf profile --no-baseline --class entry_point --workload "app <args>" '
+        "-- app <args>"
+    )
     # The tests stay, as what to run when the program cannot run here.
     assert call["fallback"]["purpose"].startswith("Profile python tests (unit_test)")
     assert all(ARGS_PLACEHOLDER not in s["run"] for s in call["fallback"]["steps"])
@@ -231,6 +236,19 @@ def test_uv_runs_pyinstrument_without_an_install_step(tmp_path: Path) -> None:
 
     assert entry["command"].startswith("uv run --with pyinstrument python -c")
     assert entry["prerequisites"] == []
+
+
+def test_a_uv_units_entry_point_keeps_the_recipe_steps(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "uv.lock").write_text("")
+    entry = _targets(tmp_path)[0]
+
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
+
+    # Its recipe brings pyinstrument with --with, where perf profile would ask for an install.
+    runs = [s["run"] for s in call["steps"]]
+    assert runs == [entry["command"], entry["ingest"], "repowise evidence status"]
+    assert entry["reason"] in call["purpose"]
 
 
 def test_pytest_benchmark_ranks_above_the_test_suite_and_runs_from_the_root(

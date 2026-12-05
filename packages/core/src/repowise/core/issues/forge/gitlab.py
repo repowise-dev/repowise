@@ -53,7 +53,9 @@ def fetch_links(
     transport: Any = None,
 ) -> Iterator[IssueLink]:
     """Every link GitLab can name for *commits*, each (commit, issue) once."""
-    client = ForgeHttp(LABEL, {"PRIVATE-TOKEN": token}, transport=transport)
+    # A bearer header takes an access token of any kind (personal, project,
+    # group) and an OAuth token; ``PRIVATE-TOKEN`` refuses the OAuth one.
+    client = ForgeHttp(LABEL, {"Authorization": f"Bearer {token}"}, transport=transport)
     path = "/".join((*remote.namespace, remote.repo))
     api = _Api(client, api_url.rstrip("/"), path)
     try:

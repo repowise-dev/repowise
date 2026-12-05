@@ -1286,6 +1286,122 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
     assert load == before["statements"]["rows"][1]
 
 
+async def _statement_led_cause(session, *, per_item: bool = True):
+    """``serve`` loops over items and sends one update per item at line 10:
+    an open database ``io_in_loop`` it owns, plus (when *per_item*) the
+    production window's statement the per-item rule reads. Finalized; the
+    cause and its stored details."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+
+    repo = await insert_repo(session)
+    await _seed_code(session, repo.id)
+    await _seed_statements(session, repo.id)
+    if per_item:
+        stored = await session.get(EvidenceStatementStats, ("s1", "c" * 16))
+        stored.query_text = 'WITH pgrst_source AS (UPDATE "public"."orders" SET "state" = $1'
+        stored.calls, stored.site_line, stored.batched = 400, 10, False
+    session.add(
+        StatementSiteRow(
+            repository_id=repo.id,
+            ordinal=0,
+            file_path=APP,
+            line=10,
+            channel="postgrest",
+            target="table",
+            name="orders",
+            verb="update",
+            via="literal",
+            symbol_id=f"{APP}::serve",
+        )
+    )
+    loop = _finding(repo.id, 10, None)
+    loop.function_name = "serve"
+    loop.reason = "a database call runs once per loop iteration (N+1 query)"
+    loop.details_json = json.dumps(
+        {
+            "boundary_kind": "db",
+            "cross_function": False,
+            "loop_iterates": "parameter",
+            "loop_line": 4,
+            "sink_call": "execute",
+            "symbol_line": 1,
+            "role_owner": f"{APP}::serve",
+            "execution_role": "unknown",
+        }
+    )
+    session.add(loop)
+    await session.flush()
+    await finalize_performance_opportunities(session, repo.id)
+    (cause,) = (await session.execute(select(PerformanceOpportunity))).scalars().all()
+    return repo.id, cause, json.loads(cause.details_json)
+
+
+async def test_a_per_item_statement_row_confirms_its_loop_and_leads_fix_first(
+    async_session,
+) -> None:
+    """Decision a32439c7: the database loop the per-item (N+1) statement step
+    read is confirmed by the window and leads Fix first, naming the function,
+    the statement share, the step on the statement's line and the next window
+    as its verify."""
+    from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+
+    repo_id, cause, details = await _statement_led_cause(async_session)
+    assert cause.intervention_symbol == f"{APP}::serve"
+    assert details["may_lead"] is True and details["measured_step"] == "statement_per_item"
+    assert (details["facets"]["confirmed"], details["facets"]["measured"]) == (
+        "measured",
+        "orders-db",
+    )
+    row = details["measured_row"]
+    assert row["statements"]["calls"] == 410 and row["next_step"]["line"] == 10
+
+    lead = (await load_fix_first(async_session, repo_id, limit=None)).lead
+    assert lead.source.opportunity_id == cause.opportunity_id
+    assert lead.target.symbol == "serve"
+    assert lead.why == (
+        "its update on orders at line 10 runs once per item of a loop: 400 calls in the "
+        "window, 1 ms each."
+    )
+    assert lead.action.steps[0].text.startswith("N+1: send one update for all items")
+    assert lead.action.steps[0].line == 10
+    assert sum("N+1" in s.text for s in lead.action.steps) == 1
+    assert lead.verify.command == "compare this row in the next orders-db window"
+    share = f"{row['share']:.0%} of the window's statement time"
+    assert ("statement time", share) in [(f.label, f.value) for f in lead.facts]
+    assert lead.gain.text == f"up to {share}"
+    assert ("statement time share", f"{row['share']:.0%}") in [
+        (f.factor, f.value) for f in lead.why_ranked
+    ]
+
+
+async def test_a_statement_row_without_the_per_item_step_leaves_the_loop_as_it_was(
+    async_session,
+) -> None:
+    """The same loop and window with no per-item statement: no row, no lead,
+    no confirmation: the cause is the one a repo with no window stores."""
+    _, cause, details = await _statement_led_cause(async_session, per_item=False)
+    assert "measured_row" not in details and "measured_step" not in details
+    assert details["facets"].get("confirmed") is None
+    assert details["facets"].get("measured") is None
+    assert cause.cost_proof == "unproven"
+
+
+async def test_a_failed_statement_read_keeps_the_health_write_and_the_cause(
+    async_session, monkeypatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import performance
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("no rows today")
+
+    monkeypatch.setattr(performance, "measured_costs", broken)
+    _, cause, details = await _statement_led_cause(async_session)
+    assert "measured_row" not in details and details["facets"].get("confirmed") is None
+    assert cause.cost_proof == "unproven"
+
+
 async def test_a_profile_comparison_never_marks_a_statement_row_slower(async_session) -> None:
     """A slower profile of the same workload name measures something else."""
     from repowise.core.evidence.compare import Comparison, Slower

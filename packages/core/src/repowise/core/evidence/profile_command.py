@@ -1,0 +1,737 @@
+"""``perf profile``: which profiler runs a typed command, and how.
+
+:func:`plan_profile` reads the command a user or agent typed (an argv: one
+program and its arguments) and returns a :class:`ProfilePlan`: the argv that
+runs it under its language's profiler, where the profile lands, the clock it
+samples, the workload class and name it is stored under, and the same command
+without the profiler for ``perf measure`` to time. Or a :class:`ProfileRefusal`
+that says why not and what to install or run instead. It runs nothing: what is
+on ``PATH`` and what an interpreter imports come in as callables.
+
+The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
+
+- Python: pyinstrument in process (:func:`~.runtime_setup.pyinstrument_code`),
+  the setup recipe, when the program is ``python script.py``, ``python -m mod``
+  or a console script the repository's ``pyproject.toml`` declares; py-spy for
+  any other Python command (``pytest``, an installed tool), or with
+  ``profiler="py-spy"``. The choice follows the command's shape, never what
+  happens to be installed, so one workload's runs keep one clock.
+- Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
+  profiler flag.
+- JavaScript: ``node --cpu-prof``.
+
+Anything else is refused with the reason: a JVM or .NET program has a recipe in
+``evidence setup`` that the agent finishes, and a launcher (``npm``, ``npx``)
+would profile itself too.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePath
+
+from .runtime_setup import (
+    _LAUNCHERS,
+    _MODULE,
+    PROFILE_DIR,
+    _slug,
+    console_script_run,
+    module_run,
+    pyinstrument_code,
+)
+
+PYSPY = "py-spy"
+PYINSTRUMENT = "pyinstrument"
+#: What ``--profiler`` may name: the two Python profilers. Every other language has one.
+PYTHON_PROFILERS = (PYSPY, PYINSTRUMENT)
+#: py-spy exits 0 whatever the program did, so the program runs under this
+#: one-line wrapper, which writes its exit code to the file named first. Blocked
+#: in ``subprocess.call``, the wrapper is idle, and py-spy samples only busy
+#: threads, so it adds its start-up samples alone (2 of 112 on a 1 s run); ``-I -S`` keeps
+#: that start-up short (no site packages, no user paths).
+EXIT_WRAPPER = (
+    "import subprocess,sys;r=subprocess.call(sys.argv[2:]);"
+    "open(sys.argv[1],'w').write(str(r));sys.exit(r)"
+)
+#: Shell words that make a single quoted command more than one program.
+_SHELL_WORDS = re.compile(r"[|&;<>`]|\$\(")
+_PYTHON = re.compile(r"python(\d+(\.\d+)*)?w?|py")
+#: A word that reads as a subcommand (``build``, ``serve``), kept in the workload name.
+_SUBCOMMAND = re.compile(r"[A-Za-z][\w:-]*")
+#: Subcommand words kept in a default workload name: ``app build`` and
+#: ``app serve`` keep separate histories; paths, flags and values do not split one.
+_NAME_WORDS = 2
+_TEST_RUNNERS = frozenset({"pytest", "py.test"})
+#: Launcher options (``uv run``, ``poetry run``, ``pdm run``, ``hatch run``,
+#: ``pipenv run``) whose value is the next word; every other option is a flag
+#: (``--frozen``, ``--no-sync``). Ceiling: an option missing here reads as a
+#: flag, so its value would read as the program and the command as py-spy's.
+_LAUNCHER_VALUES = frozenset(
+    {
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--project",
+        "--directory",
+        "--python",
+        "-p",
+        "--group",
+        "--only-group",
+        "--no-group",
+        "--extra",
+        "--no-extra",
+        "--package",
+        "--env-file",
+        "--index",
+        "--default-index",
+        "--index-url",
+        "--extra-index-url",
+        "--find-links",
+        "-f",
+        "--config-file",
+        "--cache-dir",
+        "--refresh-package",
+        "--reinstall-package",
+        "--upgrade-package",
+        "-P",
+        "--prerelease",
+        "--resolution",
+        "--exclude-newer",
+        "--link-mode",
+        "--python-platform",
+        "--color",
+        "--allow-insecure-host",
+        "--isolated-group",
+        "-e",
+        "--env",
+    }
+)
+#: Interpreter options whose value is the next word (``python -X importtime``).
+_PYTHON_VALUES = frozenset({"-X", "-W", "--check-hash-based-pycs"})
+_JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "bun", "deno", "tsx", "ts-node"})
+_JVM = frozenset({"java", "mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
+
+
+@dataclass(frozen=True)
+class ProfilePlan:
+    """How to run one command under its profiler, and what to store it as."""
+
+    language: str
+    profiler: str
+    #: The argv of the profiled run.
+    run: tuple[str, ...]
+    #: Repo-relative path the profile is written to (a directory for ``node``).
+    profile: str
+    input_format: str
+    #: ``--value-kind`` for ``evidence add`` when the format does not say (py-spy).
+    value_kind: str | None
+    workload: str
+    workload_class: str
+    #: The command without the profiler: what the baseline times and the run stores.
+    timed: tuple[str, ...]
+    #: Where the py-spy wrapper writes the program's exit code; None otherwise.
+    exit_file: str | None = None
+    notes: tuple[str, ...] = ()
+    #: Files the run writes besides the profile, removed before it (Go's test binary).
+    scratch: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ProfileRefusal:
+    """Why a command cannot be profiled here, and what to do instead."""
+
+    #: ``usage``, ``unsupported`` or ``profiler_missing``.
+    status: str
+    message: str
+    #: Exact lines that install what is missing, when that is the reason.
+    install: tuple[str, ...] = ()
+    language: str | None = None
+
+
+def command_tokens(
+    tokens: Sequence[str], *, platform: str = sys.platform
+) -> tuple[str, ...] | ProfileRefusal:
+    """The argv to profile: *tokens* as typed after ``--``, or one quoted command split.
+
+    One token holding shell syntax (``a | b``, ``a && b``, ``> out``) is
+    refused: a profiler runs one program, and the shell would decide which.
+    """
+    if len(tokens) != 1:
+        return tuple(tokens)
+    if _SHELL_WORDS.search(tokens[0]):
+        return ProfileRefusal(
+            "usage",
+            "the command holds shell syntax (a pipe, a chain or a redirect); a profiler runs one "
+            "program: pass the program and its arguments after --",
+        )
+    try:
+        split = tuple(_split_line(tokens[0], posix=platform != "win32"))
+    except ValueError as exc:
+        return ProfileRefusal("usage", f"could not split the command: {exc}")
+    return split or ProfileRefusal("usage", "name the command to profile after --")
+
+
+def _split_line(line: str, *, posix: bool) -> list[str]:
+    """Words of *line*; on Windows a backslash is a path separator, never an escape."""
+    if posix:
+        return shlex.split(line, posix=True)
+    words = shlex.split(line, posix=False)
+    return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "'\"" else w for w in words]
+
+
+def _split_launcher(tokens: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(uv run --project x, rest)``: a Python environment launcher and its options, then the rest."""
+    if tuple(tokens[:2]) not in _LAUNCHERS:
+        return (), tokens
+    prefix, rest = list(tokens[:2]), list(tokens[2:])
+    while rest and rest[0].startswith("-"):
+        option = rest.pop(0)
+        prefix.append(option)
+        if option in _LAUNCHER_VALUES and rest:
+            prefix.append(rest.pop(0))
+    return tuple(prefix), tuple(rest)
+
+
+def program_name(program: str) -> str:
+    """``python`` for ``C:\\venv\\Scripts\\python.exe``: the program's base name, lower case, no Windows suffix."""
+    name = PurePath(program.replace("\\", "/")).name.lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(suffix)
+    return name
+
+
+def _name_words(args: Sequence[str]) -> list[str]:
+    """The leading subcommand words of *args*, up to :data:`_NAME_WORDS`."""
+    words: list[str] = []
+    for arg in args:
+        if len(words) == _NAME_WORDS or not _SUBCOMMAND.fullmatch(arg):
+            break
+        words.append(arg)
+    return words
+
+
+def _posix(path: str) -> str:
+    return path.replace("\\", "/")
+
+
+def plan_profile(
+    tokens: Sequence[str],
+    *,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    imports: Callable[[Sequence[str], str], bool],
+    console_scripts: Mapping[str, tuple[str, str | None]] = {},
+    profiler: str | None = None,
+    workload: str | None = None,
+    workload_class: str | None = None,
+    platform: str = sys.platform,
+    is_root: bool = False,
+) -> ProfilePlan | ProfileRefusal:
+    """How to profile *tokens* (an argv), or why it cannot be done here.
+
+    *which* resolves a program on ``PATH``; *imports(launcher, module)* says
+    whether ``<launcher> -c "import module"`` works; *console_scripts* are the
+    repository root's own (``name -> (module, function)``). *profiler* forces
+    one of :data:`PYTHON_PROFILERS` for a Python command. *workload* and
+    *workload_class* replace the defaults read off the command.
+    """
+    tokens = tuple(tokens)
+    prefix, rest = _split_launcher(tokens)
+    if not rest:
+        return ProfileRefusal("usage", "name the program to profile after --")
+    name = program_name(rest[0])
+    if profiler is not None and profiler not in PYTHON_PROFILERS:
+        return ProfileRefusal("usage", f"--profiler takes {' or '.join(PYTHON_PROFILERS)}")
+    language = _language(prefix, rest, name, console_scripts, which)
+    if language == "go":
+        plan = _go_plan(rest, repo_root)
+    elif language == "node":
+        plan = _node_plan(rest, repo_root)
+    elif language == "python":
+        plan = _python_plan(
+            prefix,
+            rest,
+            name,
+            repo_root,
+            which=which,
+            imports=imports,
+            console_scripts=console_scripts,
+            profiler=profiler,
+            platform=platform,
+            is_root=is_root,
+        )
+    else:
+        return _unsupported(rest, name)
+    if isinstance(plan, ProfileRefusal):
+        return plan
+    if profiler is not None and plan.language != "python":
+        return ProfileRefusal("usage", "--profiler applies to a Python command only")
+    return _named(plan, workload, workload_class)
+
+
+def _language(
+    prefix: tuple[str, ...],
+    rest: tuple[str, ...],
+    name: str,
+    console_scripts: Mapping[str, tuple[str, str | None]],
+    which: Callable[[str], str | None],
+) -> str | None:
+    """``python``, ``go`` or ``node`` for the program *rest* starts, or None when unknown."""
+    if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
+        return "python"
+    if name == "go":
+        return "go"
+    if name == "node":
+        return "node"
+    if name.endswith(".py"):
+        return "python"
+    return _resolved_language(rest[0], which)
+
+
+def _resolved_language(program: str, which: Callable[[str], str | None]) -> str | None:
+    """``python`` for an installed Python tool: a venv launcher on Windows, a ``python`` shebang elsewhere."""
+    found = which(program)
+    if not found:
+        return None
+    path = Path(found)
+    # A Windows venv's console scripts are .exe launchers beside python.exe.
+    if path.suffix.lower() == ".exe" and (path.parent / "python.exe").is_file():
+        return "python"
+    try:
+        with path.open("rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return None
+    return "python" if first.startswith(b"#!") and b"python" in first else None
+
+
+def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
+    if name in _JS_LAUNCHERS:
+        return ProfileRefusal(
+            "unsupported",
+            f"{name} starts its own process before yours, so its profile would hold the launcher "
+            "too: profile the node command it runs (repowise perf profile -- node <script> ...)",
+            language="node",
+        )
+    if name in _JVM:
+        return ProfileRefusal(
+            "unsupported",
+            "a JVM or .NET program is not profiled by this command yet: `repowise evidence setup` "
+            "prints its recipe (JDK Flight Recorder, dotnet-trace), then `repowise evidence add` "
+            "stores the profile",
+            language="jvm" if name != "dotnet" else "dotnet",
+        )
+    return ProfileRefusal(
+        "unsupported",
+        f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test) and "
+        "node commands; for another program, record a profile with its own profiler and store it "
+        "with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+
+
+def _python_shape(
+    rest: tuple[str, ...],
+    name: str,
+    console_scripts: Mapping[str, tuple[str, str | None]],
+) -> tuple[str | None, list[str], str | None]:
+    """``(run_code, head words, class)``: the in-process code that runs *rest*
+    (None when only py-spy can), the workload name's head, and a class the
+    command implies (tests), else None."""
+    args = list(rest[1:])
+    if _PYTHON.fullmatch(name):
+        return _interpreter_shape(args)
+    if name in _TEST_RUNNERS:
+        return None, [name], _python_test_class("pytest", args)
+    if name in console_scripts:
+        module, function = console_scripts[name]
+        return console_script_run(name, module, function), [name, *_name_words(args)], None
+    return None, [name, *_name_words(args)], None
+
+
+def _interpreter_shape(args: list[str]) -> tuple[str | None, list[str], str | None]:
+    """:func:`_python_shape` for ``python ARGS``: ``-m module`` or a script run in
+    process, anything else (``-c``, interpreter options) by py-spy alone. The
+    class is read past interpreter options, so ``python -I -m pytest`` is a test run."""
+    options = _interpreter_options(args)
+    if options:
+        run, head, cls = _interpreter_shape(args[options:])
+        return None, head, cls
+    if args[:1] == ["-m"] and len(args) > 1 and _MODULE.fullmatch(args[1]):
+        module, after = args[1], args[2:]
+        return (
+            module_run(module),
+            ["python", "-m", module, *_name_words(after)],
+            _python_test_class(module, after),
+        )
+    if not (args and args[0].endswith(".py") and _safe_literal(args[0])):
+        return None, ["python", *_name_words(args)], None
+    script, after = _posix(args[0]), args[1:]
+    tests = PurePath(script).name == "manage.py" and after[:1] == ["test"]
+    run = (
+        f"sys.argv=['{script}']+sys.argv[1:];"
+        f"sys.path[0]=os.path.dirname(os.path.abspath('{script}'));"
+        f"import runpy;runpy.run_path('{script}',run_name='__main__')"
+    )
+    return run, ["python", script, *_name_words(after)], "unit_test" if tests else None
+
+
+def _interpreter_options(args: Sequence[str]) -> int:
+    """How many leading words of *args* are interpreter options (``-I``, ``-X importtime``)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] not in ("-m", "-c", "-"):
+        i += 2 if args[i] in _PYTHON_VALUES else 1
+    return min(i, len(args))
+
+
+def _python_test_class(module: str, args: Sequence[str]) -> str | None:
+    if module == "pytest":
+        return "benchmark" if "--benchmark-only" in args else "unit_test"
+    return "unit_test" if module == "unittest" else None
+
+
+def _safe_literal(text: str) -> bool:
+    """Whether *text* can sit inside the recipe's single-quoted literals as written."""
+    return not re.search(r"['\"\\\n]", _posix(text))
+
+
+def _python_plan(
+    prefix: tuple[str, ...],
+    rest: tuple[str, ...],
+    name: str,
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None],
+    imports: Callable[[Sequence[str], str], bool],
+    console_scripts: Mapping[str, tuple[str, str | None]],
+    profiler: str | None,
+    platform: str,
+    is_root: bool,
+) -> ProfilePlan | ProfileRefusal:
+    run_code, head, cls = _python_shape(rest, name, console_scripts)
+    chosen = profiler or (PYINSTRUMENT if run_code else PYSPY)
+    base = ProfilePlan(
+        language="python",
+        profiler=chosen,
+        run=(),
+        profile="",
+        input_format="speedscope",
+        value_kind=None,
+        workload=" ".join(head),
+        workload_class=cls or "entry_point",
+        timed=(*prefix, *rest),
+    )
+    if chosen == PYINSTRUMENT:
+        return _pyinstrument_plan(base, prefix, rest, name, run_code, repo_root, imports, which)
+    return _pyspy_plan(base, repo_root, which, platform, is_root)
+
+
+def _pyinstrument_plan(
+    base: ProfilePlan,
+    prefix: tuple[str, ...],
+    rest: tuple[str, ...],
+    name: str,
+    run_code: str | None,
+    repo_root: Path,
+    imports: Callable[[Sequence[str], str], bool],
+    which: Callable[[str], str | None],
+) -> ProfilePlan | ProfileRefusal:
+    if run_code is None:
+        return ProfileRefusal(
+            "usage",
+            "pyinstrument runs `python script.py`, `python -m module` or one of this "
+            "repository's console scripts in process; profile this command with py-spy",
+            language="python",
+        )
+    # The interpreter that runs the program: the one typed, else the launcher's
+    # (or PATH's) python, the one `evidence setup` installs pyinstrument into.
+    launcher = (*prefix, rest[0] if _PYTHON.fullmatch(name) else "python")
+    if not imports(launcher, PYINSTRUMENT):
+        python = " ".join(launcher)
+        install = [f"{python} -m pip install {PYINSTRUMENT}"]
+        if prefix[:2] == ("uv", "run"):
+            install = [f"uv pip install {PYINSTRUMENT}"]
+        other = (
+            " (or profile with py-spy, which is on PATH: --profiler py-spy)" if which(PYSPY) else ""
+        )
+        return ProfileRefusal(
+            "profiler_missing",
+            f"pyinstrument is not installed where `{python}` runs; install it there, then run "
+            f"this again{other}",
+            install=tuple(install),
+            language="python",
+        )
+    profile = f"{PROFILE_DIR}/{_slug(base.workload)}.speedscope.json"
+    out = _posix(str(repo_root / profile))
+    if not _safe_literal(out):
+        return ProfileRefusal(
+            "usage",
+            "the checkout's path holds a quote or backslash the pyinstrument recipe cannot "
+            "carry; profile with --profiler py-spy",
+            language="python",
+        )
+    run = (*launcher, "-c", pyinstrument_code(out, run_code), *rest[1 + _code_skip(name, rest) :])
+    return replace(base, run=run, profile=profile)
+
+
+def _code_skip(name: str, rest: tuple[str, ...]) -> int:
+    """How many words after the program the in-process code replaces: ``-m mod`` or the script."""
+    if not _PYTHON.fullmatch(name):
+        return 0
+    return 2 if rest[1:2] == ("-m",) else 1
+
+
+def _pyspy_plan(
+    base: ProfilePlan,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+    is_root: bool,
+) -> ProfilePlan | ProfileRefusal:
+    if not which(PYSPY):
+        return ProfileRefusal(
+            "profiler_missing",
+            "py-spy is not on PATH; install it, then run this again",
+            install=("python -m pip install py-spy",),
+            language="python",
+        )
+    if platform == "darwin" and not is_root:
+        return ProfileRefusal(
+            "profiler_missing",
+            "py-spy needs root on macOS to read another process: run this with sudo, or profile "
+            "in process with --profiler pyinstrument",
+            language="python",
+        )
+    profile = f"{PROFILE_DIR}/{_slug(base.workload)}.speedscope.json"
+    exit_file = str(repo_root / PROFILE_DIR / f"{_slug(base.workload)}.{os.getpid()}.exit")
+    run = (
+        PYSPY,
+        "record",
+        "--format",
+        "speedscope",
+        "--full-filenames",
+        "--subprocesses",
+        "--rate",
+        "100",
+        "-o",
+        str(repo_root / profile),
+        "--",
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        EXIT_WRAPPER,
+        exit_file,
+        which(base.timed[0]) or base.timed[0],
+        *base.timed[1:],
+    )
+    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python example).
+    return replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
+
+
+# ---------------------------------------------------------------------------
+# Go
+# ---------------------------------------------------------------------------
+
+
+def _go_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRefusal:
+    sub = rest[1] if len(rest) > 1 else ""
+    if sub != "test":
+        return ProfileRefusal(
+            "unsupported",
+            f"`go {sub}` takes no profiler flag. Profile the program through a test or benchmark "
+            "that runs its real work (repowise perf profile --class entry_point -- go test -run "
+            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile",
+            language="go",
+        )
+    args = rest[2:]
+    if any("..." in a for a in args):
+        return ProfileRefusal(
+            "usage",
+            "go test writes a CPU profile for one package only: name one package, not ./...",
+            language="go",
+        )
+    if any(re.match(r"-{1,2}(test\.)?(cpuprofile|o)(=|$)", a) for a in args):
+        return ProfileRefusal(
+            "usage", "leave out -cpuprofile and -o: perf profile adds them", language="go"
+        )
+    bench = any(re.match(r"-{1,2}bench(=|$)", a) for a in args)
+    packages = _go_packages(args)
+    if len(packages) > 1:
+        return ProfileRefusal(
+            "usage",
+            "go test writes a CPU profile for one package only: name one package",
+            language="go",
+        )
+    head = f"go {'bench' if bench else 'test'} {packages[0] if packages else '.'}"
+    profile = f"{PROFILE_DIR}/{_slug(head)}.pprof"
+    binary = f"{PROFILE_DIR}/{_slug(head)}.test"
+    run = (*rest[:2], f"-cpuprofile={repo_root / profile}", f"-o={repo_root / binary}", *args)
+    return ProfilePlan(
+        language="go",
+        profiler="go test -cpuprofile",
+        run=run,
+        profile=profile,
+        input_format="pprof",
+        value_kind=None,
+        workload=head,
+        workload_class="benchmark" if bench else "unit_test",
+        timed=(*rest[:2], *_go_timed_flags(args, bench), *args),
+        scratch=(binary,),
+    )
+
+
+#: ``go test`` and test-binary flags whose value is the next word (``-run TestX``).
+_GO_VALUES = frozenset(
+    {
+        "run",
+        "bench",
+        "benchtime",
+        "count",
+        "cpu",
+        "timeout",
+        "tags",
+        "parallel",
+        "skip",
+        "coverprofile",
+        "covermode",
+        "coverpkg",
+        "memprofile",
+        "blockprofile",
+        "mutexprofile",
+        "trace",
+        "outputdir",
+        "exec",
+        "ldflags",
+        "gcflags",
+        "asmflags",
+        "mod",
+        "modfile",
+        "p",
+        "fuzz",
+        "fuzztime",
+        "list",
+        "shuffle",
+        "vet",
+        "C",
+        "pkgdir",
+        "toolexec",
+        "overlay",
+    }
+)
+
+
+def _go_packages(args: Sequence[str]) -> list[str]:
+    """The package arguments of ``go test ARGS``: words that are no flag or flag value, up to ``-args``."""
+    packages: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "-args":
+            break
+        elif arg.startswith("-"):
+            name = arg.lstrip("-")
+            skip = "=" not in name and name.removeprefix("test.") in _GO_VALUES
+        else:
+            packages.append(arg)
+    return packages
+
+
+def _go_timed_flags(args: Sequence[str], bench: bool) -> list[str]:
+    """Flags the timed ``go test`` adds: ``-count=1``, since go's test cache
+    would time a cached result, and ``-benchtime=10x`` for benchmarks, which
+    otherwise run about a second each whatever one call costs (as ``evidence
+    setup``'s timed line)."""
+    flags = []
+    if not any(re.match(r"-{1,2}count(=|$)", a) for a in args):
+        flags.append("-count=1")
+    if bench and not any(re.match(r"-{1,2}benchtime(=|$)", a) for a in args):
+        flags.append("-benchtime=10x")
+    return flags
+
+
+# ---------------------------------------------------------------------------
+# JavaScript
+# ---------------------------------------------------------------------------
+
+
+def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRefusal:
+    args = rest[1:]
+    if any(a.startswith("--cpu-prof") for a in args):
+        return ProfileRefusal(
+            "usage", "leave out --cpu-prof: perf profile adds it", language="node"
+        )
+    script = next((a for a in args if not a.startswith("-")), None)
+    words = [_posix(script), *_name_words(args[args.index(script) + 1 :])] if script else []
+    head = " ".join(["node", *words])
+    # A directory: every process and worker thread writes its own file there,
+    # and ``evidence add`` merges them into one run.
+    profile = f"{PROFILE_DIR}/{_slug(head)}"
+    run = (rest[0], "--cpu-prof", f"--cpu-prof-dir={repo_root / profile}", *args)
+    return ProfilePlan(
+        language="node",
+        profiler="node --cpu-prof",
+        run=run,
+        profile=profile,
+        input_format="cpuprofile",
+        value_kind=None,
+        workload=head,
+        workload_class="unit_test" if "--test" in args else "entry_point",
+        timed=rest,
+    )
+
+
+# ---------------------------------------------------------------------------
+
+
+def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
+    """*plan* under the typed workload and class, when given."""
+    return replace(
+        plan,
+        workload=(workload or plan.workload).strip(),
+        workload_class=workload_class or plan.workload_class,
+    )
+
+
+#: Words every shell passes through unquoted.
+_PLAIN_WORD = re.compile(r"[\w@%+=:,./\\-]+")
+
+
+def shell_word(word: str) -> str:
+    """*word* as one argument in sh and PowerShell: as it is when plain, else single-quoted."""
+    return word if _PLAIN_WORD.fullmatch(word) else shlex.quote(word)
+
+
+def stored_command(timed: Sequence[str]) -> str:
+    """The timed command as one line, each word that is not plain single-quoted,
+    so a line printed for an agent runs the same argv."""
+    return " ".join(shell_word(t) for t in timed)
+
+
+def is_root_user() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+__all__ = [
+    "EXIT_WRAPPER",
+    "PYINSTRUMENT",
+    "PYSPY",
+    "PYTHON_PROFILERS",
+    "ProfilePlan",
+    "ProfileRefusal",
+    "command_tokens",
+    "is_root_user",
+    "plan_profile",
+    "program_name",
+    "stored_command",
+]

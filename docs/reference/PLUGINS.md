@@ -21,7 +21,7 @@ The plugin API is experimental. Read [Stability](#stability) before you publish.
 | Local embedding model | `embedder` | Embeds pages with a model that runs on your machines |
 | LDAP or Okta teams | `team-directory` | Reads team membership from your directory for declared ownership |
 | SSO for `repowise serve` | `authenticator` | Accepts your identity provider's tokens on the HTTP API |
-| Jira or Linear issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
+| Jira or another tracker's issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in, Linear is [`repowise-linear`](#plugins-from-this-repository)), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
 | Internal vulnerability feed | `advisory-source` | Reads advisories from your own feed for `repowise packages import` |
 | Compliance report section or format | `report-section`, `report-renderer` | Adds evidence your auditors ask for, or writes the report in their text format |
 | Internal API as an agent tool | `mcp-tool` | Gives agents a read-only tool that queries an internal service |
@@ -36,8 +36,8 @@ Let repowise write the package for you. It installs, loads and passes the
 contract checks before you change a line:
 
 ```bash
-repowise plugins new issue-source --name linear
-pip install -e repowise-linear
+repowise plugins new issue-source --name mytracker
+pip install -e repowise-mytracker
 repowise plugins check
 ```
 
@@ -55,7 +55,7 @@ registers and prints the rule that broke and how to fix it. See
 ## Install and configure a plugin
 
 Install the package into the environment repowise runs from, then see what
-loaded and what it still needs:
+loaded and what it still needs. Here it is the first-party Linear plugin:
 
 ```bash
 pip install repowise-linear
@@ -69,7 +69,7 @@ each, so you or an agent can finish setup from the listing. Plain settings go in
 and are never written down:
 
 ```bash
-repowise config set plugins.linear.team ENG
+repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
 
@@ -193,6 +193,7 @@ own and tested against every change to repowise:
 
 | Plugin | Uses | What it does |
 |--------|------|--------------|
+| [repowise-linear](../../plugins/repowise-linear/) | `issue-source` | Links commits to Linear issues, by the identifier in the message or the pull request Linear's GitHub or GitLab integration attached, so a commit tied to a Linear bug counts as a fix in prior defects, change risk and health. Labels decide which issues are bugs ([README](../../plugins/repowise-linear/README.md)) |
 | [repowise-postgres](../../plugins/repowise-postgres/) | `evidence-source` | Reads `pg_stat_statements` through a read-only role and stores each window since the last sync as a production `statement_stats` run |
 
 ## Community plugins

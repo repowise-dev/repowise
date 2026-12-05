@@ -218,12 +218,18 @@ next step (no rule names what the time is) the item keeps the generic "find the
 repeated work" step, is listed, and never leads. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do
 next) carry only the measured hotspots that have a next step; the generated
-CLAUDE.md and AGENTS.md list none.
+CLAUDE.md and AGENTS.md list none. With no such hotspot, a database loop cause
+a production statement row confirmed with its N+1 step leads instead, the
+largest share of its window's statement time first (see rule 3 and
+[Runtime evidence](RUNTIME_EVIDENCE.md)).
 
 **3. Evidence confirms a static cause.** A cause carries `confirmed` when
 runtime evidence backs it: `query_count` when its query counts grow with the
 items, or `measured` when a leading run measured its loop owner above the lead
-bar. A function that is only ranked confirms nothing. Query counts are exact,
+bar, or when a production statement window counted the loop's per-item
+statement (the `statement_per_item` step on the cause's own database loop: the
+cause then carries that row, its step first on the statement's line and the
+next window as its verify). A function that is only ranked confirms nothing. Query counts are exact,
 so they can confirm or contradict a database cause. The `queries` facet reads
 the newest complete `query_count` run of each workload at the cause's loop
 owner and along its call path. Sizes are compared only within one run and one

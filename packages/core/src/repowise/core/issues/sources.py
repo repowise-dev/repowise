@@ -137,7 +137,7 @@ issue_sources: SeamRegistry[IssueSource] = SeamRegistry("issue-source")
 _TRACKER_KEY = re.compile(
     r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9_]{1,9})-([1-9][0-9]{0,8})(?![A-Za-z0-9-])"
 )
-# Standards and encodings that look like keys.
+# Standards and encodings that look like keys, skipped when no projects are named.
 _NOT_KEYS = frozenset({"CVE", "GHSA", "ISO", "PEP", "RFC", "SHA", "UTF"})
 _NUMBER_REF = re.compile(r"(?<![\w&/#])#([1-9][0-9]{0,8})(?![\w-])")
 
@@ -147,12 +147,14 @@ def tracker_keys(text: str, projects: Iterable[str] | None = None) -> list[str]:
 
     Pass *projects* (``["ENG", "OPS"]``) to keep only those projects' keys; a
     tracker with known projects should, since ``UTF-8``-like words match too.
+    Without *projects*, standards such as ``RFC-7231`` and ``SHA-256`` are
+    skipped. A named project is never skipped as a standard, so ``ISO-12`` links.
     """
     wanted = {p.upper() for p in projects} if projects is not None else None
     found: dict[str, None] = {}
     for m in _TRACKER_KEY.finditer(text or ""):
         project = m.group(1)
-        if project in _NOT_KEYS or (wanted is not None and project not in wanted):
+        if (project in _NOT_KEYS) if wanted is None else (project not in wanted):
             continue
         found.setdefault(f"{project}-{m.group(2)}", None)
     return list(found)

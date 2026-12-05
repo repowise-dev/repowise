@@ -162,12 +162,12 @@ installed.
 ```python
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-TEAM = plugin_setting("linear", "team", "str", None, "Linear team key to read issues from.")
+TEAMS = plugin_setting("linear", "teams", "list", [], "Linear team keys to read issues from.")
 TOKEN = plugin_setting("linear", "token", "str", None, "Linear API key.", secret=True)
 
 
 def register():
-    register_settings(TEAM, TOKEN)
+    register_settings(TEAMS, TOKEN)
 ```
 
 | Kind | Key | Where its value comes from |
@@ -178,7 +178,7 @@ def register():
 The person using the plugin then sets them like any other setting:
 
 ```bash
-repowise config set plugins.linear.team ENG
+repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
 
@@ -668,6 +668,11 @@ export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
 repowise sources sync
 ```
 
+For a full source to read next, see the first-party
+[`plugins/repowise-linear`](../../plugins/repowise-linear/). It batches its
+lookups, links the issues a pull request closes, and tests against answers
+recorded from Linear.
+
 What a source gets, in `IssueRequest`:
 
 | Field | Meaning |
@@ -694,6 +699,8 @@ What it returns, one `IssueLink` per commit and issue:
 - Each tracker writes keys its own way, so the source finds them.
   `tracker_keys(text, projects=None)` finds `ENG-42` keys (pass your project
   keys to skip look-alikes like `UTF-8`), and `number_refs(text)` finds `#42`.
+  With no project keys it also skips standards such as `RFC-7231` and
+  `ISO-8601`. A project key you pass is never skipped as a standard, so `ISO-12` links for a project named `ISO`.
 - Keep credentials out of links and exception messages. A secret that still
   shows up in a failure message is printed as `***`.
 - Raise `SourceUnavailable` when the tracker is down or rate limits, and
@@ -719,8 +726,14 @@ linked to the change's own commits. Without stored links these outputs do not
 change.
 
 A host with no checkout can fetch links itself and store them with
-`repowise.core.persistence.crud.issue_links.store_issue_links`. Indexing and
-scoring only read stored links. They never fetch.
+`repowise.core.persistence.crud.issue_links.store_issue_links`. A host that
+indexes a checkout with no index yet fetches with
+`repowise.core.issues.sync.fetch_issue_links`, passing the token in
+`credentials` keyed by setting key, and hands the result to
+`run_pipeline(issue_links=...)`. That first index counts the links and stores
+them. Links fetched that way for an index that exists are stored with
+`store_fetched_issue_links`, which re-reads history on the next update as a
+sync does. Indexing and scoring never fetch on their own.
 
 ### Authenticator and authorizer
 
