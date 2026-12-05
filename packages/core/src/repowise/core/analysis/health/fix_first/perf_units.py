@@ -66,12 +66,17 @@ def _perf_unit(
     lead, path = cause.lead, cause.path
     may_lead = cause.details.get("may_lead") is not False
     row = cause.details.get("measured_row") or {}
+    share = float(row["share"]) if row.get("share") is not None else None
+    window = _window_row(row)
     return _finish(
         kind="perf_fix",
         may_lead=may_lead,
-        # Only a measured hotspot carries a row, and it may lead only when its
-        # run leads and a rule fired on it (``opportunities._measured_hotspot``).
-        measured_share=float(row["share"]) if row.get("share") is not None else None,
+        # A measured hotspot carries a profile row, and it may lead only when
+        # its run leads and a rule fired on it (``opportunities._measured_hotspot``);
+        # a database loop cause carries a statement row only with its N+1 step
+        # (``opportunities._statement_led``).
+        measured_share=None if window else share,
+        window_share=share if window and may_lead else None,
         source_id=f"{path}::{cause.symbol or path}",
         value=perf_value(lead, cause.facets),
         ready=perf_ready(lead, cause.plan),
@@ -127,10 +132,25 @@ class _PerfCause:
         return self.plan.get("steps") or []
 
 
+def _window_row(row: Mapping[str, Any]) -> bool:
+    """Whether a measured row is a production statement row (its numbers are
+    the window's statements), not a profile's."""
+    return row.get("statements") is not None
+
+
+def _share_text(share: float, window: bool) -> str:
+    """A share as a whole percent; a statement share too small to round to
+    one (an N+1 is often cheap per window and still the step) says so."""
+    return "under 1%" if window and share < 0.005 else f"{share:.0%}"
+
+
 def _perf_rank_facts(cause: _PerfCause) -> list[FixRankFact]:
     lead = cause.lead
-    share = (cause.details.get("measured_row") or {}).get("share")
-    measured = [FixRankFact("measured self share", f"{share:.0%}")] if share is not None else []
+    row = cause.details.get("measured_row") or {}
+    share = row.get("share")
+    window = _window_row(row)
+    label = "statement time share" if window else "measured self share"
+    measured = [FixRankFact(label, _share_text(share, window))] if share is not None else []
     return [
         *measured,
         FixRankFact("runs in", field(lead, "execution_context") or "unknown"),
@@ -184,7 +204,11 @@ def _perf_fields(cause: _PerfCause) -> dict[str, Any]:
         ),
     }
     if row:
-        fields.update(_row_fields(row, cause.facets.get("measured")))
+        fields.update(
+            _statement_fields(row)
+            if _window_row(row)
+            else _row_fields(row, cause.facets.get("measured"))
+        )
     return fields
 
 
@@ -192,15 +216,27 @@ def _verify_and_steps(
     cause: _PerfCause, row: Mapping[str, Any] | None
 ) -> tuple[FixVerify, tuple[FixStep, ...]]:
     """The item's verify block and steps; a measured hotspot's from its row:
-    its one verify command and tests, and its next step as the first step."""
+    its one verify command and tests, and its next step as the first step.
+    A statement row's step names its site (``line``): the plan's step on that
+    line moves first and says it, the rest keep their order; with no plan step
+    there (past the evidence cap), the step goes first on its own line."""
     verify = _verify(cause.plan.get("validation"))
     if row:
         verify = _row_verify(row, verify)
     steps = _perf_steps(cause, verify.command)
     step = (row or {}).get("next_step")
+    line = (step or {}).get("line")
+    said = step["next"][:1].upper() + step["next"][1:] if step else ""
+    at = next((i for i, s in enumerate(steps) if line is not None and s.line == line), None)
+    if step and at is None and line is not None:
+        # A plan with no step on the line (past the evidence cap, or none at all).
+        steps = (FixStep(0, said, cause.path, line), *steps)
+        return verify, tuple(replace(s, order=i) for i, s in enumerate(steps, 1))
     if step and steps:
+        at = at or 0
         # The row's next step as is: the target already names the function.
-        steps = (replace(steps[0], text=step["next"][:1].upper() + step["next"][1:]), *steps[1:])
+        moved = (replace(steps[at], text=said), *steps[:at], *steps[at + 1 :])
+        steps = tuple(replace(s, order=o.order) for s, o in zip(moved, steps, strict=True))
     return verify, steps
 
 
@@ -230,6 +266,20 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
     }
     if share is not None:
         out["gain"] = FixGain("performance", None, f"up to {cost}")
+    return out
+
+
+def _statement_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A statement-confirmed cause's why, saving and facts, read off the
+    production statement row it carries: the step's reason (its statement,
+    line, calls and mean time) and the function's share of the window's
+    statement time. Its verify is the row's: the next window."""
+    share = row.get("share")
+    out: dict[str, Any] = {"why": f"{row['next_step']['why']}.", "facts": ()}
+    if share is not None:
+        cost = f"{_share_text(share, True)} of the window's statement time"
+        out["facts"] = (FixFact("statement time", cost),)
+        out["gain"] = FixGain("performance", None, cost if share < 0.005 else f"up to {cost}")
     return out
 
 

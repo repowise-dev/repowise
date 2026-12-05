@@ -360,6 +360,32 @@ async def test_runtime_state_reads_the_newest_run_and_what_could_run(async_sessi
     state = (await _runtime(async_session, rid, "head"))["runtime"]
     assert state.targets == ("entry_point", "unit_test")
 
+    # A test run alone leads no speed answer: what could run is still read, so the
+    # evidence step stays open for the entry point.
+    async_session.add(
+        EvidenceRun(
+            id="t1",
+            repository_id=rid,
+            run_key="t1",
+            kind="profile",
+            format="repowise-evidence-v1",
+            source="cli",
+            workload_name="python tests",
+            workload_class="unit_test",
+            commit_sha="head",
+            ingested_at=ANCHOR - timedelta(days=6),
+        )
+    )
+    await async_session.flush()
+    state = (await _runtime(async_session, rid, "head"))["runtime"]
+    assert (state.status, state.leads, state.targets) == (
+        "measured",
+        False,
+        ("entry_point", "unit_test"),
+    )
+    await async_session.delete(await async_session.get(EvidenceRun, "t1"))
+    await async_session.flush()
+
     for run_id, sha, days in (("r1", "older", 5), ("r2", "head", 1)):
         async_session.add(
             EvidenceRun(id=run_id, repository_id=rid, run_key=run_id, kind="profile",
@@ -370,6 +396,8 @@ async def test_runtime_state_reads_the_newest_run_and_what_could_run(async_sessi
     await async_session.flush()
     state = (await _runtime(async_session, rid, "head"))["runtime"]
     assert (state.status, state.commit_sha, state.runs) == ("measured", "head", 2)
+    # A run of the program leads, so nothing more is asked what could run.
+    assert (state.leads, state.targets) == (True, ())
     assert (await _runtime(async_session, rid, "newer"))["runtime"].status == "stale"
 
     # Re-adding an older profile restamps its ingest time; the run at HEAD still decides.

@@ -150,6 +150,14 @@ jobs:
         if: startsWith(matrix.shard, '1/')
         run: uv run pytest tests/providers/ -v --tb=short
 
+      # First-party plugins in plugins/ install on their own; each keeps its
+      # tests (and its pytest settings) in its package. Seconds long.
+      - name: Run first-party plugin tests
+        if: startsWith(matrix.shard, '1/')
+        run: |
+          uv run --with "psycopg[binary]>=3.1,<4" pytest plugins/repowise-postgres -v --tb=short
+          uv run pytest plugins/repowise-linear -v --tb=short
+
       # One worker per core. loadfile keeps each module on one worker, so a
       # module-scoped fixture (an indexed sample repo, say) is built once, not
       # once per worker that draws a test from it.

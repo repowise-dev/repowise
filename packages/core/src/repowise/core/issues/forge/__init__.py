@@ -175,4 +175,5 @@ class ForgeIssues:
             api_url=_checked(api_url, remote) if api_url else forge_api.api_url(remote),
             bug_labels=labels,
             transport=self._transport,
+            deadline=request.deadline,
         )

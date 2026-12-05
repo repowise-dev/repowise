@@ -13,9 +13,12 @@ import pytest
 
 from repowise.core.evidence.next_step import (
     eager_default_fact,
+    explain,
+    grouped_read_fact,
     next_step,
     static_finding,
     verify_command,
+    workload_command,
 )
 
 
@@ -91,8 +94,9 @@ def test_template_engine_reading_files_per_render_turns_on_the_view_cache() -> N
     assert "app.enable('view cache')" in step.next
 
 
-def test_template_include_checks_never_say_turn_on_the_cache() -> None:
-    # The view cache is on: ejs still checks each include path with existsSync.
+def test_template_include_checks_stay_silent() -> None:
+    # The view cache is on: ejs still checks each include path with existsSync,
+    # inside the engine, where no setting of the app removes it.
     row = _row(
         "lib/view.js::View::render",
         [
@@ -100,10 +104,48 @@ def test_template_include_checks_never_say_turn_on_the_cache() -> None:
             _c("lib/response.js::render", "repo", 0.441),
         ],
     )
-    step = next_step(row, "javascript")
-    assert step.rule == "template_include" and step.leaf == "existsSync"
-    assert "include" in step.why
-    assert "turn on" not in step.next
+    assert next_step(row, "javascript") is None
+    found = explain(row, "javascript")
+    assert (found.reason, found.callee) == ("template_include", "exports.renderFile")
+
+
+def test_a_type_check_then_a_stat_per_path_asks_for_one_stat() -> None:
+    # A short run sampled no walk frame: is_file and stat per path, one walk unseen.
+    row = _row(
+        "cli/status_cmd.py::_index_storage_bytes",
+        [
+            _c("is_file", "library", 0.4996, ("stat", "native", 0.4996)),
+            _c("stat", "library", 0.3749, ("stat", "native", 0.3124)),
+            _c("(own code)", "own", 0.0628),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "python")
+    assert step.rule == "filesystem" and "a file type check and a stat" in step.why
+    assert "where a path gets is_file then stat, stat it once" in step.next
+    assert "os.scandir" in step.next
+    assert "cache the answer" not in step.next
+    # One kind of metadata call per path keeps the per-call step.
+    one = _row("app.py::load", [_c("is_file", "library", 0.9, ("stat", "native", 0.9))])
+    assert "cache the answer" in next_step(one, "python").next
+    # An lstat describes the link itself: one stat cannot answer both.
+    link = _row(
+        "app.py::links",
+        [_c("is_file", "library", 0.5, ("stat", "native", 0.5)), _c("lstat", "library", 0.4)],
+    )
+    assert "cache the answer" in next_step(link, "python").next
+
+
+def test_a_bare_write_is_a_response_write_only_over_a_socket() -> None:
+    socket = _row("lib/response.js::send", [_c("end", "library", 0.735, ("writev", "native", 0.4))])
+    assert explain(socket, "javascript").reason == "response_write"
+    # A JSON file store's ``write``: no rule reads it, and no wait is claimed.
+    store = _row("src/db.ts::save", [_c("write", "library", 0.99, ("stringify", "native", 0.98))])
+    found = explain(store, "javascript")
+    assert (found.reason, found.callee) == ("unnamed", "write")
+    # Node's own response classes need no leaf.
+    named = _row("lib/send.js::finish", [_c("ServerResponse.end", "library", 0.9)])
+    assert explain(named, "javascript").reason == "response_write"
 
 
 def test_etag_hash_per_response() -> None:
@@ -576,6 +618,92 @@ def test_verify_command_per_workload_class() -> None:
     assert verify_command(None, "entry_point") is None
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "repowise status",
+        "python -m mypkg build",
+        "python3.12 tools/run.py",
+        "uv run mypkg",
+        "node bin/cli.js",
+        "go run ./cmd/server",
+        "cargo run --release",
+        "./build.sh fast",
+        ".venv/Scripts/python.exe app.py",
+        "bin/run.sh",
+        r"C:\tools\App.EXE serve",
+        "../venv/bin/python app.py",
+        "python manage.py runserver",
+        "python.EXE -X importtime app.py",
+        "pkg insert rows data.csv --csv",
+    ],
+)
+def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
+    assert workload_command(name) == name
+    assert verify_command(name, "entry_point") == (
+        f"repowise perf measure --save before -- {name} before the change, "
+        "then --against before after it"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "wiki compile",
+        "cli build",
+        "w-r1",
+        "wiki - compile",
+        "packages/cli: repowise status --json",
+        "black src",
+        "wiki/compile",
+        "api/v1 login",
+        "checkout -5% discount",
+        "serve app:app",
+        "jvm run",
+        "CPU/IO baseline",
+        "wiki compile -- nightly",
+        "Python startup baseline",
+        "python startup baseline",
+        "node server warm",
+    ],
+)
+def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -> None:
+    assert verify_command(name, "entry_point") == (
+        f"repowise perf measure --save before -- <command that runs {name}> before the change, "
+        "then --against before after it"
+    )
+    # A load test's name is a name there: it stays as written.
+    assert f'--workload "{name}" --class load_test' in verify_command(name, "load_test")
+
+
+@pytest.mark.parametrize("name", ["black src", "wiki compile", "python -m app"])
+def test_a_stored_command_is_what_the_rerun_runs(name: str) -> None:
+    assert workload_command(name, "uv run black src") == "uv run black src"
+    assert verify_command(name, "entry_point", "pytest t.py", command="uv run black src") == (
+        'repowise perf measure --save before --check "pytest t.py" -- uv run black src '
+        "before the change, then --against before after it"
+    )
+    # Load tests and production windows name the workload, never the command.
+    assert verify_command(name, "load_test", command="x") == verify_command(name, "load_test")
+    assert verify_command(name, "production", command="x") == verify_command(name, "production")
+    assert verify_command(name, "unit_test", command="x") is None
+    # No command (None or empty): the name decides, as before.
+    assert verify_command(name, "entry_point", command="") == verify_command(name, "entry_point")
+
+
+def test_a_row_carries_its_runs_command_into_the_step() -> None:
+    row = _row(
+        "lib/view.js::tryStat", [_c("statSync", "library", 0.99)], workload="view build",
+        klass="entry_point",
+    )
+    without = next_step(row, "javascript")
+    assert "<command that runs view build>" in without.verify
+    step = next_step({**row, "workload_command": "node bin/view.js build"}, "javascript")
+    assert step.verify == without.verify.replace(
+        "<command that runs view build>", "node bin/view.js build"
+    )
+
+
 def test_as_dict_drops_empty_fields() -> None:
     step = next_step(
         _row("lib/view.js::tryStat", [_c("statSync", "library", 0.99)], workload=""), "javascript"
@@ -802,11 +930,11 @@ def test_two_patterns_per_call_add_up_and_print_short() -> None:
     ("language", "callee", "kind", "methods"),
     [
         ("go", "regexp.(*Regexp).MatchString", "library", "strings.HasPrefix"),
-        ("go", "regexp.(*Regexp).ReplaceAllString (inline)", "library", "strings.HasPrefix"),
+        ("go", "regexp.(*Regexp).doMatch", "library", "strings.HasPrefix"),
         ("java", "java/util/regex/Matcher.find", "library", "indexOf"),
         ("java", "java/util/regex/Matcher.matches()Z_[j]", "library", "indexOf"),
         ("kotlin", "kotlin.text.Regex.containsMatchIn(CharSequence)", "library", "indexOf"),
-        ("python", "Pattern.search", "native", "str.startswith"),
+        ("python", "Pattern.match", "native", "str.startswith"),
         ("python", "<method 'fullmatch' of 're.Pattern' objects>", "native", "str.startswith"),
         # A pattern source ending in a word another family holds (``end``).
         ("typescript", r"RegExp: ^\/api\/end", "native", "startsWith"),
@@ -1123,3 +1251,185 @@ def test_a_c_or_cpp_row_takes_no_step_from_names_other_languages_mean(language: 
     )
     assert next_step(row, "javascript") is not None
     assert next_step(row, language) is None
+
+
+# --- the source says the read is grouped (F-NSP-1) ---------------------------
+
+_COUNTS_SOURCE = """func BatchGetFavoriteCounts(articleIDs []uint) map[uint]uint {
+	var results []result
+	db.Model(&FavoriteModel{}).
+		Select("favorite_id, COUNT(*) as count").
+		Where("favorite_id IN ?", articleIDs).
+		Group("favorite_id").
+		Find(&results)
+	return countMap
+}"""
+
+
+def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder() -> None:
+    # The mixed profile sampled only (*DB).Find; the body builds one grouped IN read.
+    fact = grouped_read_fact("articles/models.go::BatchGetFavoriteCounts", _COUNTS_SOURCE)
+    assert fact is not None
+    assert next_step(_counts_row([GORM_FIND]), "go", [fact]) is None
+    # A loop in the function itself still repeats it.
+    own = static_finding(
+        "articles/models.go",
+        "BatchGetFavoriteCounts",
+        "io_in_loop",
+        "a database call runs once per loop iteration",
+        {"boundary_kind": "db", "sink_call": "Find"},
+    )
+    assert next_step(_counts_row([GORM_FIND]), "go", [fact, own]).rule == "db_read"
+    # A fact about another function says nothing about this one.
+    other = grouped_read_fact("articles/models.go::Other", _COUNTS_SOURCE)
+    assert next_step(_counts_row([GORM_FIND]), "go", [other]).rule == "db_read"
+
+
+@pytest.mark.parametrize(
+    ("source", "grouped"),
+    [
+        ('db.Where("id IN ?", ids).Find(&rows)', True),
+        # Any letter, a newline escape and an escaped quote inside the literal.
+        ('db.Where("name IN ?", ids).Find(&rows)', True),
+        (r'db.Where("note = \"n\\n\" AND created_on IN ?", ids).Find(&rows)', True),
+        ("db.Raw(`SELECT a, count(*) FROM t GROUP BY a`).Scan(&rows)", True),
+        ('c := \'"\'; db.Where("id IN ?", ids).Find(&rows)', True),
+        # A .Group( call alone is no SQL: gin and echo route groups share the name.
+        ('q.Group("a").Find(&rows)', False),
+        ('api := r.Group("/api"); db.Find(&rows)', False),
+        # Lower-case ``in`` reads as prose; comments are never read as SQL.
+        ('db.Raw("select * from t where id in (?)", ids)', False),
+        ('db.Where("a = ?", a).Find(&rows) // GROUP BY a in a comment', False),
+        ('db.Find(&rows) /* "id IN ?" later */', False),
+        ('log.Printf("failed in (%s)", err)', False),
+        ('log.Print("missing GROUP BY"); db.Find(&rows)', False),
+        # The grouping must be the one query's: a second query may be the plain read.
+        ('db.Where("id IN ?", ids).Find(&a); db.Where("x = ?", x).First(&b)', False),
+        # SQL text in a log string is no query's.
+        ('log.Print("expected GROUP BY category"); db.First(&a, id)', False),
+        # database/sql: Scan reads the one query's row.
+        ("db.QueryRowContext(ctx, `SELECT a, count(*) FROM t GROUP BY a`).Scan(&a, &n)", True),
+    ],
+)
+def test_grouped_read_fact_reads_sql_in_strings_of_one_query(source: str, grouped: bool) -> None:
+    assert (grouped_read_fact("a/b.go::f", source) is not None) is grouped
+
+
+def test_grouped_read_fact_is_go_only() -> None:
+    assert grouped_read_fact("a/b.py::f", 'db.Where("id IN ?").Group("a")') is None
+
+
+# --- regex lexicon and per-op steps -------------------------------------------
+
+_MATCHER = "java.util.regex.Pattern.matcher(CharSequence)"
+_RESET = ("java.util.regex.Matcher.reset()", "library", 0.5)
+
+
+def test_a_matcher_built_per_call_says_reuse_one_even_in_a_lexer() -> None:
+    # A javadoc lexer's tryConsumeRegex: pattern.matcher(input).region(...).lookingAt().
+    row = _row(
+        "javadoc/CharStream.java::CharStream::tryConsumeRegex",
+        [
+            _c(_MATCHER, "library", 0.524, _RESET),
+            _c("java.util.regex.Matcher.lookingAt()", "library", 0.229),
+            _c("java.util.regex.Matcher.region(int, int)", "library", 0.229, _RESET),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "java")
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("75% of it is regular expression work, most of it building")
+    assert "keep one Matcher per pattern" in step.next and "region(start, end)" in step.next
+    assert "never in a shared static" in step.next
+
+
+def test_a_reset_or_region_on_a_kept_matcher_stays_outside_the_lexicon() -> None:
+    # The code already reuses its matcher: no build per call, and no step.
+    for callee in (
+        "java.util.regex.Matcher.reset(CharSequence)",
+        "java.util.regex.Matcher.region(int, int)",
+    ):
+        row = _regex_row("src/Util.java::Util::check", callee, leaf=_RESET)
+        assert next_step(row, "java") is None
+    # Beside matching, a reset leaves the matching row's text as it was.
+    row = _row(
+        "src/Util.java::Util::check",
+        [
+            _c("java.util.regex.Matcher.matches()", "library", 0.7),
+            _c("java.util.regex.Matcher.reset(CharSequence)", "library", 0.2, _RESET),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "java")
+    assert (
+        step.why == "70% of it is regular expression matching (70% java.util.regex.Matcher.matches)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("language", "callee", "kind"),
+    [
+        ("go", "regexp.(*Regexp).ReplaceAllStringFunc", "library"),
+        ("go", "regexp.(*Regexp).replaceAll", "library"),
+        ("go", "regexp.(*Regexp).doMatch", "library"),
+        ("go", "regexp.(*Regexp).allMatches", "library"),
+        ("go", "regexp.(*Regexp).Split", "library"),
+        ("java", "java.util.regex.Matcher.replaceAll(String)", "library"),
+        ("java", "java.util.regex.Pattern.split(CharSequence)", "library"),
+        ("kotlin", "kotlin.text.Regex.replaceFirst(CharSequence, String)", "library"),
+        ("python", "Pattern.sub", "native"),
+        ("python", "<method 'findall' of 're.Pattern' objects>", "native"),
+        ("python", "Pattern.split", "native"),
+    ],
+)
+def test_replace_search_and_split_keep_the_matching_step(
+    language: str, callee: str, kind: str
+) -> None:
+    # Their frames do not say whether the pattern needs a fixed character (a
+    # character class of control characters has none), so no op-specific lever.
+    step = next_step(_regex_row("src/util.x::clean_value", callee, kind=kind), language)
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("90% of it is regular expression matching (")
+    assert step.next.startswith("settle the common inputs without the regex")
+
+
+def test_a_matcher_build_short_of_half_keeps_the_matching_step() -> None:
+    row = _row(
+        "src/StringUtil.java::StringUtil::strip",
+        [
+            _c("java.util.regex.Matcher.replaceAll(String)", "library", 0.91),
+            _c(_MATCHER, "library", 0.09),
+        ],
+        klass="entry_point",
+    )
+    step = next_step(row, "java")
+    assert step.why.startswith("100% of it is regular expression matching (")
+    assert step.next.startswith("settle the common inputs without the regex")
+
+
+@pytest.mark.parametrize("method", ["matchesAt", "matchAt"])
+def test_kotlin_anchored_matches_read_as_matching(method: str) -> None:
+    callee = f"kotlin.text.Regex.{method}(CharSequence, int)"
+    step = next_step(_regex_row("src/a.kt::check", callee), "kotlin")
+    assert step is not None and step.rule == "regex_match"
+    assert step.why.startswith("90% of it is regular expression matching")
+
+
+@pytest.mark.parametrize(
+    "inside",
+    [
+        [
+            _c("runtime.makemap_small", "native", 0.612),
+            _c("(own code)", "own", 0.316),
+            _c("runtime.mapIterStart", "native", 0.061),
+        ],
+        [_c("runtime.mapassign_faststr", "native", 0.6), _c("runtime.mapIterNext", "native", 0.1)],
+    ],
+)
+def test_a_go_map_row_keeps_the_plain_map_step(inside: list[dict[str, Any]]) -> None:
+    # A make- or insert-specific lever was judged wrong on held-out code (the map
+    # was already sized, or held a live index), so every map op keeps one step.
+    step = next_step(_row("ctx.go::childContext", inside, klass="entry_point"), "go")
+    assert step is not None and step.rule == "map_build"
+    assert "builds and walks a map per call" in step.why
+    assert step.next == "build the map once and reuse it, or look up the keys you need directly"

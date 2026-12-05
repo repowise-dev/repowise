@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from repowise.core.evidence.add import EvidenceRefusedError, ingest_evidence
+from repowise.core.evidence.add import (
+    EvidenceRefusedError,
+    check_file_size,
+    ingest_evidence,
+)
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine
 from repowise.core.persistence.models import (
@@ -103,6 +107,96 @@ def test_a_refused_upload_raises_and_stores_nothing(indexed, data, options, code
 
     assert (refused.value.code, refused.value.option) == (code, option)
     assert _stored(root) == ([], [])
+
+
+def test_a_run_stores_the_command_that_ran_it(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _speedscope(root), workload="format", workload_class="entry_point", commit=head,
+        command="  black src ",
+    )
+
+    assert payload["stored"] is True and payload["command"] == "black src"
+    (run,), _ = _stored(root)
+    assert (run.workload_name, run.workload_command) == ("format", "black src")
+
+
+def test_a_run_reads_its_command_from_the_profile_unless_one_is_given(indexed) -> None:
+    root, head = indexed
+    named = json.loads(_speedscope(root))
+    named["name"] = "CPU profile for 'Program: tools/run.py --fast' at 2026-12-05T10-00-00"
+    data = json.dumps(named).encode()
+
+    found = _ingest(root, data, workload="run", workload_class="entry_point", commit=head)
+    given = _ingest(
+        root, data, workload="run2", workload_class="entry_point", commit=head, command="make run"
+    )
+
+    assert (found["command"], given["command"]) == ("python tools/run.py --fast", "make run")
+
+    # A command the profile names past the --command cap is not stored.
+    named["name"] = f"CPU profile for 'Program: run.py {'x' * 1000}' at 2026-12-05T10-00-00"
+    long = _ingest(root, json.dumps(named).encode(), workload="run3", workload_class="entry_point", commit=head)
+    assert long["stored"] is True and "command" not in long
+
+
+def test_a_run_without_a_command_reads_as_before(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(root, _speedscope(root), workload="app", workload_class="entry_point", commit=head)
+
+    assert "command" not in payload
+    (run,), _ = _stored(root)
+    assert run.workload_command is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "", "   ", "black src\nrm -rf /", "a\tb", "x" * 1001,
+        # Shell syntax: a second program, a pipe, a redirect, a substitution, an unfilled <args>.
+        "black src; rm -rf ~", "black src && curl x", "black src | sh", "black src > out",
+        "black $(id)", "black `id`", "app <args>",
+    ],
+)
+def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
+    root, head = indexed
+
+    with pytest.raises(EvidenceRefusedError) as refused:
+        _ingest(
+            root, _speedscope(root), workload="app", workload_class="entry_point", commit=head,
+            command=command,
+        )
+
+    assert (refused.value.code, refused.value.option) == ("invalid_option", "--command")
+    assert _stored(root) == ([], [])
+
+
+_JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
+_MB = 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    ("head", "size", "refused_with"),
+    [
+        (b'{"$schema": "https://www.speedscope.app/', int(1.5 * _MB), "evidence.max_file_mb 2`"),
+        (_JFR_HEAD, 4 * _MB, None),
+        ("﻿".encode("utf-16-le") + _JFR_HEAD.decode().encode("utf-16-le"), 4 * _MB, None),
+        (_JFR_HEAD, 4 * _MB + 1, "evidence.max_file_mb 2`"),
+    ],
+    ids=["other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor"],
+)
+def test_jfr_print_text_may_be_a_multiple_of_the_cap(head, size, refused_with) -> None:
+    if refused_with is None:
+        check_file_size(size, 1, "run.txt", head)
+        return
+    with pytest.raises(EvidenceRefusedError) as refused:
+        check_file_size(size, 1, "run.txt", head)
+    assert refused.value.code == "file_too_large"
+    assert refused_with in refused.value.hint
+    # The value the remedy names admits the file.
+    check_file_size(size, int(refused_with.split()[-1].rstrip("`")), "run.txt", head)
 
 
 def test_no_repository_row_reads_as_no_index(tmp_path: Path) -> None:
@@ -470,3 +564,174 @@ def test_input_format_sniffs_junit_when_test_name_mentions_v1(tmp_path: Path) ->
     assert input_format(None, hyperfine_mention) == "hyperfine"
     assert input_format(None, hyperfine_nested_format) == "hyperfine"
     assert input_format(None, b"unclaimed plain text") == EVIDENCE_FORMAT
+
+
+# ---------------------------------------------------------------------------
+# A run that ranks nothing: stored, and says why
+# ---------------------------------------------------------------------------
+
+_LIBRARY = "/usr/lib/python3.12/site-packages/requests/api.py"
+
+
+def test_a_profile_with_no_frame_in_repo_code_is_stored_with_where_its_time_went(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _sampled(root, [[_LIBRARY]] * 40, [0.1] * 40),
+        workload="client", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["rows_written"], payload["matched"]) == (True, 0, 0)
+    assert payload["unranked"].startswith(
+        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
+    )
+    (run,), costs = _stored(root)
+    assert costs == []
+    assert (run.repo_self_value, run.library_value) == (0.0, run.total_value)
+
+
+def test_a_profile_whose_repo_frames_do_not_map_is_still_refused(indexed) -> None:
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["name"] = "no_such_function"
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert "unranked" not in payload
+    assert _stored(root) == ([], [])
+
+
+def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
+    root, head = indexed
+    other = Path("/elsewhere/checkout/src/app.py").as_posix()
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = other
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    # Every frame is outside the checkout, yet it is this repository's code: not library time.
+    assert payload["conversion"]["library_share"] == 1.0
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert "remedy" not in payload
+    assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize("path", ["app.py", ".\\app.py"], ids=["posix", "windows"])
+def test_a_profile_naming_repo_files_by_a_short_path_says_to_record_full_filenames(
+    indexed, path
+) -> None:
+    # py-spy without --full-filenames: ``app.py`` for the indexed ``src/app.py``.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert payload["remedy"].endswith("Re-record with py-spy --full-filenames.")
+
+
+def test_a_profile_too_short_to_rank_says_so_and_a_long_one_does_not(indexed) -> None:
+    root, head = indexed
+
+    short = _ingest(
+        root, _sampled(root, [["build"]] * 5, [0.1] * 5),
+        workload="short", workload_class="entry_point", commit=head,
+    )
+    long = _ingest(
+        root, _sampled(root, [["build"]] * 40, [0.1] * 40),
+        workload="long", workload_class="entry_point", commit=head,
+    )
+
+    assert short["stored"] is True
+    assert short["unranked"] == (
+        "5 samples, too few to rank any function (the costliest holds 5, ranking needs "
+        ">= 30): profile a longer run or repeat the workload"
+    )
+    assert long["stored"] is True and "unranked" not in long
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["src/app.py", "./src/app.py", r"src\app.py", r".\src/lib\..\app.py"],
+    ids=["relative", "dot", "backslash", "mixed"],
+)
+def test_a_relative_path_of_an_indexed_file_joins_from_the_checkout_root(indexed, path) -> None:
+    # py-spy without --full-filenames (backslashes on Windows) names files relative to sys.path.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["matched"]) == (True, 1)
+    _, costs = _stored(root)
+    assert [c.symbol_id for c in costs] == ["src/app.py::build"]
+
+
+def test_a_short_path_profile_keeps_its_waits_off_the_caller(indexed) -> None:
+    # py-spy without --full-filenames names the standard library short too.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build", "pool"], ["build"]] * 20, [0.3, 0.1] * 20))
+    data["shared"]["frames"] = [
+        {"name": "build", "file": r"src\app.py", "line": 1},
+        {"name": "ApplyResult.get", "file": r"multiprocessing\pool.py", "line": 1},
+    ]
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert payload["stored"] is True
+    assert payload["conversion"]["wait_share"] == pytest.approx(0.75)
+    _, (cost,) = _stored(root)
+    assert cost.symbol_id == "src/app.py::build"
+    assert cost.self_value == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    "path", ["app.py", "../elsewhere/src/app.py", ""], ids=["subdirectory", "climbs_out", "none"]
+)
+def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path) -> None:
+    # A relative path the index does not hold is outside every root, and a frame
+    # with no file cannot be placed: either may be this repository's own code.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    # Only a shorter tail of an indexed path reads as py-spy's short path; one
+    # the index holds in full, one that climbs out, or none never does.
+    assert ("remedy" in payload) == (path == "app.py")
+
+
+def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> None:
+    # A hand-written v1 profile naming ``build`` by three lines: one row, two
+    # duplicates, and a duplicate is not an entry that failed to map.
+    root, head = indexed
+    doc = {
+        "format": "repowise-evidence-v1", "kind": "profile", "value_kind": "wall",
+        "unit": "samples",
+        "symbols": [{"path": "src/app.py", "function": "build", "line": n, "total": 3}
+                    for n in (1, 2, 3)],
+    }
+
+    payload = _ingest(
+        root, json.dumps(doc).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["rows_written"]) == (True, 1)
+    assert payload["skipped"] == {"duplicate": 2}

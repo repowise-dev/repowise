@@ -110,11 +110,14 @@ def test_a_console_script_is_profiled_in_process_before_the_test_suite(tmp_path:
     # The unit's test install brings the project and pytest; the profiler comes on top.
     install = ["python -m pip install -e . pytest pytest-cov", "python -m pip install pyinstrument"]
     assert entry["prerequisites"] == install
+    # The run stores the program without the profiler, which its verify line reruns.
     assert entry["ingest"] == (
         f'repowise evidence add .repowise/app.speedscope.json --workload "app <args>" '
-        f"--class entry_point --commit {SHA}"
+        f'--command "app <args>" --class entry_point --commit {SHA}'
     )
+    assert "--command too, with the full arguments" in entry["reason"]
     assert tests["class"] == "unit_test"
+    assert "--command" not in tests["ingest"]
     assert "pytest.main" in tests["command"]
     assert tests["prerequisites"] == install
 
@@ -144,12 +147,74 @@ def test_an_entry_point_waits_for_its_arguments(tmp_path: Path) -> None:
     assert entry["command"].endswith(f'" {ARGS_PLACEHOLDER}')
     assert ARGS_PLACEHOLDER in entry["reason"] and entry["ingest"]
     assert tests["reason"] is None and not tests["command"].endswith(ARGS_PLACEHOLDER)
-    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+    # Once a run of the program is stored, the tests come next and no step holds the placeholder.
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(leads=True))
     assert plan["next_call"]["purpose"].startswith(
         "Profile python tests (unit_test), then ingest the profile. A subset of the tests is enough"
     )
     assert "outside Windows" in plan["next_call"]["purpose"]
     assert all(ARGS_PLACEHOLDER not in s["run"] for s in plan["next_call"]["steps"])
+
+
+def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path: Path) -> None:
+    _python(tmp_path)
+    entry, _tests = _targets(tmp_path)
+
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
+
+    # The program first: only its run leads a speed answer. It is one perf profile step under
+    # the ingest line's workload and command, after the unit's installs; the agent fills the
+    # placeholder, which a shell refuses as printed.
+    assert call["purpose"].startswith("Profile a real run of app first")
+    assert "Replace both <args>" in call["purpose"]
+    runs = [s["run"] for s in call["steps"]]
+    assert runs[:-1] == entry["prerequisites"]
+    assert runs[-1] == (
+        'repowise perf profile --no-baseline --class entry_point --workload "app <args>" '
+        "-- app <args>"
+    )
+    # The tests stay, as what to run when the program cannot run here.
+    assert call["fallback"]["purpose"].startswith("Profile python tests (unit_test)")
+    assert all(ARGS_PLACEHOLDER not in s["run"] for s in call["fallback"]["steps"])
+    # A test run stored at this commit does not end it: the program is still asked for.
+    tests_run = RuntimeInputs(measured=frozenset({("python tests", SHA)}))
+    again = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=tests_run)["next_call"]
+    assert again["purpose"].startswith("Profile a real run of app first")
+    assert again["fallback"]["purpose"].startswith("Run the python tests")
+    # With the tests and their coverage stored, only the program is left, and its purpose
+    # says to stop when it cannot run here.
+    measured = frozenset({("python tests", SHA), ("pytest tests", SHA)})
+    last = evidence_setup(
+        tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(measured=measured), coverage_commit=SHA
+    )["next_call"]
+    assert "fallback" not in last and last["purpose"].endswith("if the program cannot run here, stop.")
+    # Measured under filled arguments, the program's run leads and the loop moves on.
+    filled = RuntimeInputs(measured=frozenset({("app build", SHA)}), leads=True)
+    moved = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=filled)["next_call"]
+    assert moved["purpose"].startswith("Profile python tests") and "fallback" not in moved
+
+
+def test_a_workload_sharing_the_entry_points_name_is_not_its_run(tmp_path: Path) -> None:
+    _python(tmp_path)
+
+    # `app bench` is a benchmark: with no run of a leading class stored, it did not measure `app`.
+    bench = RuntimeInputs(measured=frozenset({("app bench", SHA)}))
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=bench)["next_call"]
+
+    assert call["purpose"].startswith("Profile a real run of app first")
+    assert "optional" not in call
+
+
+def test_with_no_entry_point_a_test_profile_says_it_will_not_lead(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
+
+    assert call["purpose"].startswith("Profile python tests (unit_test), then ingest the profile.")
+    assert "found no entry point" in call["purpose"] and "fallback" not in call
+    # With a run of the program stored, the tests read as before.
+    led = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(leads=True))
+    assert "found no entry point" not in led["next_call"]["purpose"]
 
 
 def test_a_python_main_module_the_index_flags_is_run_as_a_module(tmp_path: Path) -> None:
@@ -171,6 +236,19 @@ def test_uv_runs_pyinstrument_without_an_install_step(tmp_path: Path) -> None:
 
     assert entry["command"].startswith("uv run --with pyinstrument python -c")
     assert entry["prerequisites"] == []
+
+
+def test_a_uv_units_entry_point_keeps_the_recipe_steps(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "uv.lock").write_text("")
+    entry = _targets(tmp_path)[0]
+
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
+
+    # Its recipe brings pyinstrument with --with, where perf profile would ask for an install.
+    runs = [s["run"] for s in call["steps"]]
+    assert runs == [entry["command"], entry["ingest"], "repowise evidence status"]
+    assert entry["reason"] in call["purpose"]
 
 
 def test_pytest_benchmark_ranks_above_the_test_suite_and_runs_from_the_root(
@@ -246,7 +324,13 @@ def test_this_build_reads_pytest_benchmark_so_its_ingest_line_is_printed(tmp_pat
         f"--class benchmark --commit {SHA}"
     )
     assert bench["reason"] is None
-    assert plan["next_call"]["purpose"] == "Profile pytest bench (benchmark), then ingest the profile."
+    assert plan["next_call"]["purpose"].startswith(
+        "Profile pytest bench (benchmark), then ingest the profile. Repowise found no entry point"
+    )
+    led = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(leads=True))
+    assert (
+        led["next_call"]["purpose"] == "Profile pytest bench (benchmark), then ingest the profile."
+    )
 
 
 def test_a_recipe_whose_output_this_build_cannot_read_prints_no_ingest_line(
@@ -708,7 +792,8 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     assert js["prerequisites"] == ["git clean -fqx -- .repowise/node-bin-fx-js"]
     assert js["ingest"] == (
         "repowise evidence add .repowise/node-bin-fx-js "
-        f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --class entry_point --commit {SHA}'
+        f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --command "node bin/fx.js {ARGS_PLACEHOLDER}" '
+        f"--class entry_point --commit {SHA}"
     )
     assert "cpuprofile" not in js["reason"]
     assert ts["command"] is None and "TypeScript" in ts["reason"]
@@ -717,7 +802,7 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
 def test_next_call_profiles_before_running_tests_with_coverage(tmp_path: Path) -> None:
     _python(tmp_path)
 
-    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs(leads=True))
 
     runs = [s["run"] for s in plan["next_call"]["steps"]]
     assert "pytest.main" in runs[-3]
@@ -746,7 +831,13 @@ def test_coverage_only_leaves_runtime_out(tmp_path: Path) -> None:
 def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     from repowise.core.persistence import create_session_factory, get_session
     from repowise.core.persistence.database import create_engine, init_db
-    from repowise.core.persistence.models import GraphNode, HealthFileMetric, Repository, WikiSymbol
+    from repowise.core.persistence.models import (
+        EvidenceRun,
+        GraphNode,
+        HealthFileMetric,
+        Repository,
+        WikiSymbol,
+    )
 
     async def run() -> RuntimeInputs:
         engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}")
@@ -777,25 +868,46 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
                     session.add(WikiSymbol(repository_id="r1", file_path=path, symbol_id=f"{path}::{name}",
                                            name=name, qualified_name=name, kind="function"))
                 await session.flush()
-                return await load_runtime_inputs(session, "r1")
+                first = await load_runtime_inputs(session, "r1")
+                # A test run is measured but leads no speed answer; a run of the program does.
+                for run_id, cls in (("t", "unit_test"), ("e", "entry_point")):
+                    session.add(
+                        EvidenceRun(
+                            id=run_id,
+                            repository_id="r1",
+                            run_key=run_id,
+                            kind="profile",
+                            format="repowise-evidence-v1",
+                            source="cli",
+                            workload_name=run_id,
+                            workload_class=cls,
+                            commit_sha=SHA,
+                        )
+                    )
+                    await session.flush()
+                    seen.append(await load_runtime_inputs(session, "r1"))
+                return first
         finally:
             await engine.dispose()
 
+    seen: list[RuntimeInputs] = []
     inputs = asyncio.run(run())
 
     assert inputs.entry_files == ("app/__main__.py",)
     assert inputs.benchmarks == (("work/work_test.go", "BenchmarkCrunch"),)
     assert inputs.test_files == ("work/work_test.go",)
+    assert [i.leads for i in (inputs, *seen)] == [False, False, True]
+    assert seen[0].measured == frozenset({("t", SHA)})
 
 
 def test_a_workload_measured_at_head_is_not_asked_for_again(tmp_path: Path) -> None:
     _python(tmp_path)
-    measured = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", "b" * 40)}))
+    measured = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", "b" * 40)}), leads=True)
 
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured)
 
     assert plan["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
-    done = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}))
+    done = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}), leads=True)
     last = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=done, coverage_commit=SHA)
     assert last["next_call"] is None
     assert last["reason"].startswith("Evidence at this commit is ingested")
@@ -886,22 +998,39 @@ def test_entry_points_waiting_for_arguments_are_named_in_next_call(tmp_path: Pat
 
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
 
-    assert plan["next_call"]["optional"]["workloads"] == ["app", "tool"]
+    # The entry point the call leads with is its steps; optional names the other.
+    assert plan["next_call"]["purpose"].startswith("Profile a real run of app first")
+    assert plan["next_call"]["optional"]["workloads"] == ["tool"]
     assert ARGS_PLACEHOLDER in plan["next_call"]["optional"]["purpose"]
     # Measured and covered, only the entry points are left: next_call stays, with no steps,
     # so an agent that stops at null never stops before them.
-    measured = RuntimeInputs(measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}))
+    measured = RuntimeInputs(
+        measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}), leads=True
+    )
     left = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert left["next_call"]["steps"] == [] and left["reason"] is None
-    assert left["next_call"]["optional"] == plan["next_call"]["optional"]
+    assert left["next_call"]["optional"]["workloads"] == ["app", "tool"]
     # Once a run of an entry point is stored at this commit under filled arguments, it is
     # not asked for again; a run stored under the unfilled name does not count.
-    measured = RuntimeInputs(measured=frozenset({
-        ("python tests", SHA), ("pytest tests", SHA), ("app build", SHA), ("tool <args>", SHA),
-    }))
+    measured = RuntimeInputs(
+        measured=frozenset(
+            {
+                ("python tests", SHA),
+                ("pytest tests", SHA),
+                ("app build", SHA),
+                ("tool <args>", SHA),
+            }
+        ),
+        leads=True,
+    )
     left = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert left["next_call"]["optional"]["workloads"] == ["tool"]
-    measured = RuntimeInputs(measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("app build", SHA), ("tool x", SHA)}))
+    measured = RuntimeInputs(
+        measured=frozenset(
+            {("python tests", SHA), ("pytest tests", SHA), ("app build", SHA), ("tool x", SHA)}
+        ),
+        leads=True,
+    )
     done = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert done["next_call"] is None
     assert done["reason"] == "Evidence at this commit is ingested; nothing left to run."
@@ -909,13 +1038,17 @@ def test_entry_points_waiting_for_arguments_are_named_in_next_call(tmp_path: Pat
 
 def test_a_server_waiting_for_requests_is_named_in_next_call_until_measured(tmp_path: Path) -> None:
     _asgi(tmp_path)
-    inputs = RuntimeInputs(entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}))
+    inputs = RuntimeInputs(
+        entry_files=("app/main.py",),
+        measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}),
+        leads=True,
+    )
 
     left = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=inputs, coverage_commit=SHA)
 
     assert left["next_call"]["steps"] == [] and left["next_call"]["optional"]["workloads"] == ["serve app.main:app"]
     inputs = RuntimeInputs(
-        entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)})
+        entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)}), leads=True
     )
     assert evidence_setup(tmp_path, indexed=True, head=SHA, runtime=inputs, coverage_commit=SHA)["next_call"] is None
 
@@ -1016,3 +1149,28 @@ def test_a_maven_unit_is_told_how_to_record_a_jvm_run_but_never_led_to_one(tmp_p
     assert jvm["ingest"] is None and ARGS_PLACEHOLDER not in jvm["command"]
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
     assert all("jfr" not in s["run"] for s in (plan["next_call"] or {}).get("steps", ()))
+
+
+def test_an_entry_points_ingest_line_stores_its_program_without_the_profiler(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "uv.lock").write_text("")
+    inputs = RuntimeInputs(entry_files=("app/__main__.py",))
+
+    (entry, *_) = _targets(tmp_path, inputs)
+
+    # In the unit's environment, as its tests run, with the same arguments.
+    assert entry["workload"] == "python -m app"
+    assert f'--command "uv run python -m app {ARGS_PLACEHOLDER}"' in entry["ingest"]
+
+
+def test_a_nested_units_entry_point_stores_no_command(tmp_path: Path) -> None:
+    for root in ("a", "b"):
+        (tmp_path / root).mkdir()
+        _python(tmp_path / root)
+    (stack, _) = detect_repo_stacks(tmp_path)
+    (entry, *_) = runtime_targets(stack, tmp_path, RuntimeInputs(), SHA, (), {"", "a", "b"})
+
+    # ``perf measure`` runs where its line is typed, not in the unit: the verify keeps the placeholder.
+    assert entry["workload"] == "a: app"
+    assert "--command" not in entry["ingest"]
+    assert "--command" not in entry["reason"]

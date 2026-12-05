@@ -162,12 +162,12 @@ installed.
 ```python
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-TEAM = plugin_setting("linear", "team", "str", None, "Linear team key to read issues from.")
+TEAMS = plugin_setting("linear", "teams", "list", [], "Linear team keys to read issues from.")
 TOKEN = plugin_setting("linear", "token", "str", None, "Linear API key.", secret=True)
 
 
 def register():
-    register_settings(TEAM, TOKEN)
+    register_settings(TEAMS, TOKEN)
 ```
 
 | Kind | Key | Where its value comes from |
@@ -178,9 +178,13 @@ def register():
 The person using the plugin then sets them like any other setting:
 
 ```bash
-repowise config set plugins.linear.team ENG
+repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
+
+The variable can also go in the repository's `.repowise/.env`, and an exported
+one wins over the file. In a workspace each member reads its own `.env`, so a
+token one member sets is never used for another.
 
 A setting with no default (`None`) is required. If a key or variable is
 already in use, `register_settings` raises `ValueError` and the plugin is
@@ -311,8 +315,8 @@ module in the last column and call `.register(name, impl)`, for example
 | `change-outcome` | `change_outcome_providers` | every | when a change record's outcomes are read | `OutcomeUnknownError` marks the outcome unknown; any other exception propagates, and in `repowise report` it marks the outcomes item unavailable | `packages/core/src/repowise/core/changes/outcomes.py` |
 | `change-metadata` | `change_metadata_sources` | one | when change records are stored, and by the `changes` report section | if a plugin source fails, repowise logs `change_metadata_failed` and stores the records with metadata from the built-in `git` source, marked `git`. If no implementation is registered under the configured name, it logs `changes_refresh_failed` and stores no new records. In the report, the `report-section` rule applies | `packages/core/src/repowise/core/changes/source.py` |
 | `profile-format` | `profile_formats` | every, sniffed in registration order (built-in formats first); `evidence add --input-format` picks one | `repowise evidence add` reads a profile or benchmark results that are not `repowise-evidence-v1` | `EvidenceFormatError` refuses the file with its hint, and any other exception (including from `sniff`) propagates; a format gives `read` (a profile run) or `to_v1` (a v1 document of another kind, such as benchmark results, from the bytes; with `needs_checkout=True` it also gets the checkout the run used, for a tool that names packages, not files) | `packages/core/src/repowise/core/evidence/profile_formats/__init__.py` |
-| `evidence-source` | `evidence_sources` | every; repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host calls `run_fetch` | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | `SourceUnavailable` keeps the cursor to retry from; `SourceRefused` returns its message for the user; any other exception fails that fetch. Batches stored before the failure stay, and a failing batch leaves nothing of itself | `packages/core/src/repowise/core/evidence/sources.py` |
-| `issue-source` | `issue_sources` | every (built in: `forge`, see [Issues from GitHub and GitLab](#issues-from-github-and-gitlab)); repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host fetches itself | `repowise sources sync`, the start of `repowise update`, or a host calling `run_issue_fetch` with its own store | `SourceUnavailable` and `SourceRefused` as for `evidence-source`; any other exception, or a link that breaks the contract, fails that fetch. Links read before a failure are stored; only a complete fetch removes links it no longer returns | `packages/core/src/repowise/core/issues/sources.py` |
+| `evidence-source` | `evidence_sources` | every; repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host calls `run_fetch` | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | `SourceNotDue` (nothing to read yet) keeps the cursor with one quiet line, no failure; `SourceUnavailable` keeps the cursor to retry from; `SourceRefused` returns its message for the user; any other exception fails that fetch. Batches stored before the failure stay, and a failing batch leaves nothing of itself | `packages/core/src/repowise/core/evidence/sources.py` |
+| `issue-source` | `issue_sources` | every (built in: `forge`, see [Issues from GitHub and GitLab](#issues-from-github-and-gitlab)); repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host fetches itself | `repowise sources sync`, `repowise init` before its first index, the start of `repowise update`, or a host calling `run_issue_fetch` with its own store | `SourceUnavailable` and `SourceRefused` as for `evidence-source`; any other exception, or a link that breaks the contract, fails that fetch. Links read before a failure are stored; only a complete fetch removes links it no longer returns | `packages/core/src/repowise/core/issues/sources.py` |
 | `suspect-signal` | `suspect_signals` | every | `repowise suspects` ranks candidate changes | that signal does not fire; the others still rank | `packages/core/src/repowise/core/suspects/rank.py` |
 | `advisory-source` | `advisory_sources` | one | `repowise packages import` reads an advisory file | propagates | `packages/core/src/repowise/core/inventory/advisories.py` |
 | `document-extractors` | `document_extractors` | every; later extension claim wins | During traversal and source reads for otherwise unsupported extensions | indexing propagates with plugin name and original path; optional previews omit unavailable content | `packages/core/src/repowise/core/ingestion/document_extractors.py` |
@@ -384,6 +388,7 @@ def register():
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
+| `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
 The rules a source follows, which the contract tests in
 `tests/unit/evidence/test_sources.py` check against a test double:
@@ -406,6 +411,14 @@ The rules a source follows, which the contract tests in
   batches may carry `production` where the kind allows it. A production-only
   kind (`route_latency`, `statement_stats`) needs no class. `evidence add
   --class production` stays refused.
+- **Not due.** Raise `SourceNotDue` when there is nothing to read yet, such
+  as a window shorter than the source's minimum. Pass `due_at` (a
+  timezone-aware `datetime`) and repowise prints when the next window is due
+  (`next window due in 7 h, after 2026-12-05 18:00 UTC`), else your message.
+  The cursor stays, it is no failure (`sources sync --source` exits 0) and
+  `repowise update` prints no warning. Raised after a stored batch, the fetch
+  simply ends there. It subclasses `SourceUnavailable`, so a host that only
+  knows that one keeps the cursor too.
 - **Failure.** Raise `SourceUnavailable` when the far side is down, times out
   or rate limits: the fetch stops, keeps what it stored and returns the
   cursor to retry from. Raise `SourceRefused` when it refuses the credentials
@@ -426,6 +439,10 @@ refused, since its frames are placed on the checkout's source. `fetch` is a plai
 that waits on the network holds the caller's event loop while it reads; a
 server runs `run_fetch` in its own task or worker. `repowise plugins` lists
 each registered source under `evidence-source`.
+
+[`repowise-postgres`](../../plugins/repowise-postgres/) is a complete source
+built this way: it reads cumulative counters, keeps them in its cursor, and
+stores the difference since the last sync as each run's window.
 
 #### Syncing a source
 
@@ -490,7 +507,7 @@ a value. Plain values arrive in `request.settings` and secrets in
 the source declares no secret.
 
 Batches are stored with `ingest_batch`, and each source's cursor is kept in
-`.repowise/state.json`. Each source prints one line saying what it stored,
+its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
 for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
 `--format json` the same numbers are in `counts`. Secrets are read from the environment on every run and
@@ -498,7 +515,15 @@ are never written down. A secret that shows up in a failure message is printed
 as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
-prints one line and the update still succeeds. With no configured source the
+prints one line and the update still succeeds.
+
+Each source syncs under its own lock (`.repowise/sources/`), held from reading
+its cursor to saving the new one. A second sync of the same source at once (a
+cron job and `repowise update`) waits up to 15 seconds and then reads the
+cursor the first one saved, or skips the source as `busy` and writes nothing,
+so a source that stores the difference since its cursor never stores one
+window twice. A host calling `run_fetch` itself keeps its own cursors and
+serialises its own syncs. With no configured source the
 update does exactly what it did before.
 
 A source can also define `not_applicable(repo_path)`, returning
@@ -522,6 +547,11 @@ repository's pull or merge requests and issues:
 export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)   # or a GitLab token with read_api
 repowise sources sync --source forge
 ```
+
+A GitHub App or fine-grained token needs Issues: read and Pull requests: read
+as well as Contents: read. A token that can read the code but not the issues or
+pull requests is refused with a message naming the permission it lacks, and
+the links stored before stay as they are.
 
 For each commit in the defect window it finds the merged pull or merge
 request the commit came from, then the issues that request closes (closing
@@ -647,6 +677,11 @@ export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
 repowise sources sync
 ```
 
+For a full source to read next, see the first-party
+[`plugins/repowise-linear`](../../plugins/repowise-linear/). It batches its
+lookups, links the issues a pull request closes, and tests against answers
+recorded from Linear.
+
 What a source gets, in `IssueRequest`:
 
 | Field | Meaning |
@@ -656,6 +691,7 @@ What a source gets, in `IssueRequest`:
 | `remote` | The repository's remote as a `RemoteRef` (forge, host, namespace, repo), read with `forges.hosts`, or `None` without one |
 | `settings` | Plain setting values, keyed by setting key |
 | `credentials` | Secret values, keyed by setting key. Never printed or stored |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes |
 
 What it returns, one `IssueLink` per commit and issue:
 
@@ -673,6 +709,8 @@ What it returns, one `IssueLink` per commit and issue:
 - Each tracker writes keys its own way, so the source finds them.
   `tracker_keys(text, projects=None)` finds `ENG-42` keys (pass your project
   keys to skip look-alikes like `UTF-8`), and `number_refs(text)` finds `#42`.
+  With no project keys it also skips standards such as `RFC-7231` and
+  `ISO-8601`. A project key you pass is never skipped as a standard, so `ISO-12` links for a project named `ISO`.
 - Keep credentials out of links and exception messages. A secret that still
   shows up in a failure message is printed as `***`.
 - Raise `SourceUnavailable` when the tracker is down or rate limits, and
@@ -685,7 +723,11 @@ What it returns, one `IssueLink` per commit and issue:
   for the same commit, the later sync wins.
 
 `repowise update` syncs issue sources before it reads git history, so a new
-commit is counted with its issue in the same update. When a sync adds or
+commit is counted with its issue in the same update. `repowise init` does the
+same before its first index (not on `--dry-run`), with the same lines and the
+same record in `state.json`, so links from a source configured before init
+count on the first index. A failing source prints one line and init carries
+on. With no configured source init makes no network call. When a sync adds or
 removes a bug link on a commit that is already indexed, the next update
 reads git history again once, so the counts match a fresh index.
 
@@ -698,8 +740,14 @@ linked to the change's own commits. Without stored links these outputs do not
 change.
 
 A host with no checkout can fetch links itself and store them with
-`repowise.core.persistence.crud.issue_links.store_issue_links`. Indexing and
-scoring only read stored links. They never fetch.
+`repowise.core.persistence.crud.issue_links.store_issue_links`. A host that
+indexes a checkout with no index yet fetches with
+`repowise.core.issues.sync.fetch_issue_links`, passing the token in
+`credentials` keyed by setting key, and hands the result to
+`run_pipeline(issue_links=...)`. That first index counts the links and stores
+them. Links fetched that way for an index that exists are stored with
+`store_fetched_issue_links`, which re-reads history on the next update as a
+sync does. Indexing and scoring never fetch on their own.
 
 ### Authenticator and authorizer
 

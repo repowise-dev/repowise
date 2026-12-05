@@ -96,8 +96,7 @@ async def save_evidence_run(
         raise ValueError("history_runs and max_runs must keep at least the new run")
     run_id = _new_uuid()
     filled = [
-        _full_row(table, {**row, "run_id": run_id, "repository_id": repository_id})
-        for row in rows
+        _full_row(table, {**row, "run_id": run_id, "repository_id": repository_id}) for row in rows
     ]
     _refuse_repeated_keys(table, filled)
     at = run.get("ingested_at") or _now_utc()
@@ -181,12 +180,26 @@ async def newest_evidence_run(
             select(EvidenceRun.commit_sha, EvidenceRun.ingested_at)
             .where(EvidenceRun.repository_id == repository_id)
             .order_by(
-                *(c.desc() for c in preferred), EvidenceRun.ingested_at.desc(), EvidenceRun.id.desc()
+                *(c.desc() for c in preferred),
+                EvidenceRun.ingested_at.desc(),
+                EvidenceRun.id.desc(),
             )
             .limit(1)
         )
     ).one()
     return count, newest
+
+
+async def stores_lead_run(session: AsyncSession, repository_id: str) -> bool:
+    """Whether a run that may lead a speed answer is stored, at any commit: one of
+    :data:`~repowise.core.evidence.hotness.LEAD_CLASSES`. One keyed read."""
+    from ....evidence.hotness import LEAD_CLASSES
+
+    found = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
+    )
+    return (await session.execute(found.limit(1))).first() is not None
 
 
 async def prune_evidence_runs(
@@ -335,6 +348,9 @@ async def hotness_inputs(
             wait_value=run.wait_value,
             library_value=run.library_value,
             environment=run.environment,
+            dirty=run.dirty,
+            truncated=run.units_truncated,
+            workload_command=run.workload_command,
         )
         for run in (
             await session.execute(
@@ -375,7 +391,9 @@ async def replace_symbol_hotness(
     ``built_at``, one per symbol id. Returns the rows written.
     """
     at = _now_utc()
-    return await _replace(session, SymbolHotness, repository_id, [{**r, "built_at": at} for r in rows])
+    return await _replace(
+        session, SymbolHotness, repository_id, [{**r, "built_at": at} for r in rows]
+    )
 
 
 async def replace_workload_hotness(
@@ -426,9 +444,7 @@ async def hotness_for_symbols(
         clauses: list[Any] = [sid.in_(ids)] if ids else []
         clauses += ranges
         result = await session.execute(
-            select(SymbolHotness).where(
-                SymbolHotness.repository_id == repository_id, or_(*clauses)
-            )
+            select(SymbolHotness).where(SymbolHotness.repository_id == repository_id, or_(*clauses))
         )
         out.update({row.symbol_id: row for row in result.scalars()})
     return out
@@ -526,6 +542,57 @@ async def _eager_defaults(
     return sorted(out, key=lambda f: f["symbol"])
 
 
+def _loop_owner(finding: dict[str, Any]) -> str | None:
+    """The function an ``io_in_loop`` finding's loop sits in (its call path's head)."""
+    path = finding.get("path") or []
+    return str(path[0]) if path else finding.get("owner")
+
+
+async def _loops_that_ran(
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[SymbolHotness],
+    findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """*findings* without the ``io_in_loop`` ones whose loop owner has no profile
+    row in every run the *rows* come from: a loop that never ran in the window
+    repeats nothing there, so an N+1 step must not name it (F-L29-3), and one
+    run never vouches for another. A finding with no owner is kept."""
+    loops = {o for f in findings if f.get("kind") == "io_in_loop" and (o := _loop_owner(f))}
+    runs = {r.run_id for r in rows if getattr(r, "run_id", None)}
+    if not loops or not runs:
+        return findings
+    ran_in = await _runs_of(session, repository_id, sorted(loops), sorted(runs))
+    ran = {symbol for symbol, seen in ran_in.items() if runs <= seen}
+    return [
+        f
+        for f in findings
+        if f.get("kind") != "io_in_loop" or _loop_owner(f) is None or _loop_owner(f) in ran
+    ]
+
+
+async def _runs_of(
+    session: AsyncSession, repository_id: str, symbols: list[str], runs: list[str]
+) -> dict[str, set[str]]:
+    """``{symbol id: the runs of *runs* that hold a profile row of it}``, one
+    statement per chunk of *symbols*."""
+    from ...models import EvidenceSymbolCost
+
+    out: dict[str, set[str]] = {}
+    step = _BATCH_SIZE // 2
+    for i in range(0, len(symbols), step):
+        result = await session.execute(
+            select(EvidenceSymbolCost.symbol_id, EvidenceSymbolCost.run_id).where(
+                EvidenceSymbolCost.repository_id == repository_id,
+                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.symbol_id.in_(symbols[i : i + step]),
+            )
+        )
+        for symbol_id, run_id in result.all():
+            out.setdefault(symbol_id, set()).add(run_id)
+    return out
+
+
 async def step_findings(
     session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
 ) -> list[dict[str, Any]]:
@@ -538,7 +605,8 @@ async def step_findings(
     files that are not production code (``code_origin``) are left out, so a loop
     in a test never reads as an N+1. An import row that loaded a library the
     run never ran adds that package's production call sites
-    (:func:`_package_calls`)."""
+    (:func:`_package_calls`); a Go row whose source builds a grouped read adds
+    that fact (:func:`_grouped_reads`)."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -586,16 +654,117 @@ async def step_findings(
     origins = await load_origins(session, repository_id, paths)
     out = [
         static_finding(
-            f.file_path, f.function_name, f.biomarker_type, f.reason, json.loads(f.details_json or "{}")
+            f.file_path,
+            f.function_name,
+            f.biomarker_type,
+            f.reason,
+            json.loads(f.details_json or "{}"),
         )
         for f in sorted(found.values(), key=lambda f: (f.file_path, f.line_start or 0, f.id))
         if origins.get(f.file_path) == "production"
     ]
+    out = await _loops_that_ran(session, repository_id, rows, out)
     return (
         out
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
+        + await _grouped_reads(session, repository_id, rows)
     )
+
+
+#: A Go file larger than this (generated code) is not read for grouped reads.
+_GROUPED_READ_MAX_BYTES = 1_000_000
+
+
+async def _grouped_reads(
+    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """The Go rows among *rows* whose body at the indexed commit builds a grouped
+    or ``IN`` read (:func:`~repowise.core.evidence.next_step.grouped_read_fact`).
+
+    The indexed spans are read from the checkout's git at the indexed commit,
+    the code every row joined (a row from another commit joined only a body
+    that reads the same there), so an edit or a checkout moved since never
+    shifts them. With no indexed commit recorded the files on disk are read.
+    An index built from uncommitted edits has spans of the disk text; one that
+    no longer starts at ``func <name>`` at the commit reads nothing (the guard
+    below). None without a checkout (hosted) or for a file
+    git cannot read: the row then reads only what its run sampled."""
+    import asyncio
+    import subprocess
+    from pathlib import Path
+
+    from ....evidence.next_step import grouped_read_fact
+    from ....ingestion.symbol_identity import file_of_symbol
+    from ...models import Repository, WikiSymbol
+    from .refactoring_recommendations import repository_checkout
+
+    symbols = sorted({r.symbol_id for r in rows if file_of_symbol(r.symbol_id).endswith(".go")})
+    if not symbols:
+        return []
+    checkout = await repository_checkout(session, repository_id)
+    if not checkout:
+        return []
+    indexed_commit = await session.scalar(
+        select(Repository.head_commit).where(Repository.id == repository_id)
+    )
+    spans: dict[str, tuple[int, int]] = {}
+    for i in range(0, len(symbols), _BATCH_SIZE):
+        result = await session.execute(
+            select(WikiSymbol.symbol_id, WikiSymbol.start_line, WikiSymbol.end_line).where(
+                WikiSymbol.repository_id == repository_id,
+                WikiSymbol.symbol_id.in_(symbols[i : i + _BATCH_SIZE]),
+            )
+        )
+        spans.update({sid: (start, end) for sid, start, end in result if start and end})
+
+    root = Path(checkout).resolve()
+
+    def lines_of(path: str) -> list[str] | None:
+        try:
+            file = (root / path).resolve()
+            if not file.is_relative_to(root):
+                return None
+            raw = _indexed_bytes(root, path, indexed_commit)
+            if raw is None or len(raw) > _GROUPED_READ_MAX_BYTES:
+                return None
+            # Go breaks lines only at \n (str.splitlines also splits at \f, \x85 ...).
+            return raw.decode("utf-8").split("\n")
+        except (OSError, UnicodeDecodeError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def read() -> list[dict[str, Any]]:
+        files: dict[str, list[str] | None] = {}
+        out = []
+        for sid, (start, end) in sorted(spans.items()):
+            path = file_of_symbol(sid)
+            if path not in files:
+                files[path] = lines_of(path)
+            body = (files[path] or [])[start - 1 : end]
+            # A checkout edited since the index moves spans: read only the function's own.
+            name = sid.rsplit("::", 1)[-1]
+            if not body or not body[0].lstrip().startswith("func") or name not in body[0]:
+                continue
+            if any(line.startswith("func ") for line in body[1:]):
+                continue  # a shortened function: the old span reaches the next one
+            fact = grouped_read_fact(sid, "\n".join(body))
+            if fact:
+                out.append(fact)
+        return out
+
+    return await asyncio.to_thread(read)
+
+
+def _indexed_bytes(root: Any, path: str, commit: str | None) -> bytes | None:
+    """*path* under *root* as the index read it: at *commit* from the checkout's
+    git, or the file on disk when no commit is recorded; None when git cannot
+    read it there."""
+    from ....analysis.git_cli import run_git
+
+    if commit is None:
+        return (root / path).read_bytes()
+    proc = run_git(["show", f"{commit}:./{path}"], root, text=False)
+    return proc.stdout if proc.returncode == 0 else None
 
 
 async def _package_calls(
@@ -903,6 +1072,149 @@ async def statement_costs(session: AsyncSession, repository_id: str) -> list[Sta
     return fold_statements(runs, [tuple(p) for p in points])
 
 
+async def statement_steps(
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[Any],
+    workloads: Mapping[str, tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """The next step (``evidence.statement_step``) of each statement row in
+    *rows* (``StatementCost``: ``run_id``, ``symbol_id``) that has one, keyed by
+    ``(run_id, symbol_id)``. *workloads* maps a run id to its workload name
+    and class. Two reads: the rows' statements, then the open database loop
+    findings in their files."""
+    from ....evidence.statement_step import statement_step
+    from ....ingestion.symbol_identity import file_of_symbol
+
+    held = await _statement_facts(session, {(r.run_id, r.symbol_id) for r in rows})
+    # A stored line speaks only while the current index still has a site of the
+    # function on it: code edited since the window moves it, and a moved line
+    # must never land in an unrelated loop.
+    current = await _current_sites(session, repository_id, {s for _, s in held})
+    held = {
+        key: [f if _still_sent(key[1], f, current) else f._replace(site_line=None) for f in facts]
+        for key, facts in held.items()
+    }
+    loops = await _database_loops(session, repository_id, {file_of_symbol(s) for _, s in held})
+    out = {}
+    for (run_id, symbol_id), statements in held.items():
+        name, klass = workloads.get(run_id, (None, None))
+        step = statement_step(statements, loops.get(file_of_symbol(symbol_id), ()), name, klass)
+        if step is not None:
+            out[(run_id, symbol_id)] = step
+    return out
+
+
+async def _statement_facts(
+    session: AsyncSession, pairs: set[tuple[str, str]]
+) -> dict[tuple[str, str], list[Any]]:
+    """Each ``(run_id, symbol_id)`` pair's statements as ``StatementFacts``."""
+    from ....evidence.statement_step import StatementFacts
+
+    if not pairs:
+        return {}
+    stats = EvidenceStatementStats
+    result = await session.execute(
+        select(
+            stats.run_id,
+            stats.symbol_id,
+            stats.calls,
+            stats.total_ms,
+            stats.query_text,
+            stats.site_line,
+            stats.batched,
+        ).where(
+            stats.run_id.in_(sorted({run for run, _ in pairs})),
+            stats.issuer == "function",
+            stats.symbol_id.in_(sorted({sid for _, sid in pairs})),
+        )
+    )
+    held: dict[tuple[str, str], list[Any]] = {}
+    for run_id, symbol_id, *facts in result:
+        if (run_id, symbol_id) in pairs:
+            held.setdefault((run_id, symbol_id), []).append(StatementFacts(*facts))
+    return held
+
+
+def _still_sent(symbol_id: str, facts: Any, current: Mapping[tuple[str, int], set]) -> bool:
+    """Whether the index still holds, on the stored line, a site of the
+    function with the statement's verb and table or function."""
+    from ....evidence.statement_join import statement_shape
+
+    shape = statement_shape(facts.query_text)
+    sites = current.get((symbol_id, facts.site_line)) or set()
+    return shape is not None and (shape.verb, shape.name) in sites
+
+
+async def _current_sites(
+    session: AsyncSession, repository_id: str, symbol_ids: set[str]
+) -> dict[tuple[str, int], set[tuple[str | None, str | None]]]:
+    """``(verb, name)`` of each statement site the index holds now, by
+    ``(symbol_id, line)``, for *symbol_ids*."""
+    from ...models import StatementSiteRow
+
+    ordered = sorted(symbol_ids)
+    out: dict[tuple[str, int], set[tuple[str | None, str | None]]] = {}
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(
+                StatementSiteRow.symbol_id,
+                StatementSiteRow.line,
+                StatementSiteRow.verb,
+                StatementSiteRow.name,
+            ).where(
+                StatementSiteRow.repository_id == repository_id,
+                StatementSiteRow.symbol_id.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for sid, line, verb, name in result:
+            out.setdefault((sid, line), set()).add((verb, name))
+    return out
+
+
+#: Loop finding details that say the loop is no per-item one.
+_NOT_PER_ITEM = ("chunked_iteration", "loop_not_batchable")
+
+
+async def _database_loops(
+    session: AsyncSession, repository_id: str, files: set[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The open loop findings with a database boundary in *files*, per file."""
+    import json
+
+    from ....evidence.statement_step import LOOP_KINDS
+    from ...models import HealthFinding
+
+    ordered = sorted(files)
+    loops: dict[str, list[dict[str, Any]]] = {}
+    for i in range(0, len(ordered), _BATCH_SIZE):
+        found = await session.execute(
+            select(
+                HealthFinding.file_path,
+                HealthFinding.biomarker_type,
+                HealthFinding.line_start,
+                HealthFinding.line_end,
+                HealthFinding.details_json,
+            ).where(
+                HealthFinding.repository_id == repository_id,
+                HealthFinding.dimension == "performance",
+                HealthFinding.status == "open",
+                HealthFinding.biomarker_type.in_(sorted(LOOP_KINDS)),
+                HealthFinding.file_path.in_(ordered[i : i + _BATCH_SIZE]),
+            )
+        )
+        for path, kind, start, end, details in found:
+            facts = json.loads(details or "{}")
+            # A loop the finding itself calls already chunked, or one with no
+            # set of keys to send at once, is no N+1 (as its fix refuses).
+            if facts.get("boundary_kind") != "db" or any(facts.get(k) for k in _NOT_PER_ITEM):
+                continue
+            loops.setdefault(path, []).append(
+                {"kind": kind, "line_start": start, "line_end": end or start}
+            )
+    return loops
+
+
 async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRun]:
     """Each production route workload's newest run, newest first, with what
     each handler's requests cost in the window
@@ -994,7 +1306,17 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
     nothing (a store from before it existed, until the next update or ingest
     rebuilds both). ``not_ranked``: current evidence that ranks nothing (too
     few samples in production code, or no production frame).
+
+    Per class: when a profile run of a class that may lead a speed answer
+    (``evidence.hotness.LEAD_CLASSES``) is stored, only those runs' functions
+    and runs decide, so stale unit-test rows never read as ``stale`` over a
+    current run of the program. Ceiling: a function is judged by its basis
+    run's class (``symbol_hotness.run_id``), so a leading run's stale
+    row under a fresh unit-test basis is not seen; such a repository reads
+    ``not_ranked``, as before this rule.
     """
+    from ....evidence.hotness import LEAD_CLASSES
+
     has_profile = select(EvidenceRun.id).where(
         EvidenceRun.repository_id == repository_id,
         or_(
@@ -1005,16 +1327,32 @@ async def unranked_reason(session: AsyncSession, repository_id: str) -> str:
     )
     if (await session.execute(has_profile.limit(1))).first() is None:
         return "no_runtime_data"
-    mapped = select(SymbolHotness.symbol_id).where(SymbolHotness.repository_id == repository_id)
+    has_lead = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.kind == "profile",
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
+        # A partly mapped run never ranks by design: it decides nothing.
+        EvidenceRun.mapping_partial.is_not(True),
+    )
+    lead = (await session.execute(has_lead.limit(1))).first() is not None
+    classes = LEAD_CLASSES if lead else None
+    mapped = _basis_of(
+        select(SymbolHotness.symbol_id).where(SymbolHotness.repository_id == repository_id),
+        repository_id,
+        classes,
+    )
     fresh = mapped.where(SymbolHotness.freshness != "stale")
     if (await session.execute(fresh.limit(1))).first() is not None:
-        if await _workload_view_missing(session, repository_id):
+        if await _workload_view_missing(session, repository_id, classes):
             return "needs_update"
         return "not_ranked"
     if (await session.execute(mapped.limit(1))).first() is not None:
-        if await _newest_ahead_of_index(session, repository_id):
+        positions = await _newest_positions(session, repository_id, classes)
+        if "ahead" in positions:
             return "ahead_of_index"
-        return "stale"
+        # A workload's newest run at the indexed commit mapped no function its
+        # older, stale rows hold: current evidence that ranks nothing.
+        return "not_ranked" if "indexed" in positions else "stale"
     return "not_ranked"
 
 
@@ -1032,7 +1370,11 @@ async def newer_unranked(
     frame), else ``stale`` (another commit whose bodies changed since).
     Ceiling: a newer run at another commit is judged by its commit alone; one
     whose rows still match the index but are too thin to rank reads as ahead
-    or stale. Two statements, none of a run's rows.
+    or stale. A ``not_ranked`` run that says why (:func:`unranked_notes`: most
+    of its time outside repo code, or too few samples) carries that as
+    ``note``, so a reader of the older rows learns why the newer run ranks
+    nothing. Two statements, none of a run's rows; three more only when a
+    ``not_ranked`` run is named.
     """
     from ....evidence.hotness import _age_key, commit_position
 
@@ -1060,7 +1402,32 @@ async def newer_unranked(
             "measured_at": _utc_iso(top.measured_at or top.ingested_at),
             "reason": _SKIPPED_REASON.get(position, "stale"),
         }
+    await _note_not_ranked(session, repository_id, out.values())
     return out
+
+
+async def _note_not_ranked(
+    session: AsyncSession, repository_id: str, named: Iterable[dict[str, Any]]
+) -> None:
+    """Add ``note`` (:func:`unranked_notes`, against the repository's
+    ``evidence.rank_min_samples``) to each of *named* (:func:`newer_unranked`'s
+    values) whose ``reason`` is ``not_ranked`` and whose run says why. One
+    statement for the runs and one for the repository, then
+    :func:`unranked_notes`'s two; none when no run is ``not_ranked``."""
+    from ....evidence.hotness import rank_floor
+    from ...models import Repository
+
+    named = [n for n in named if n["reason"] == "not_ranked"]
+    if not named:
+        return
+    ids = sorted({n["run_id"] for n in named})
+    runs = (await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(ids)))).scalars()
+    repository = await session.get(Repository, repository_id)
+    floor = rank_floor(getattr(repository, "local_path", None) or None)
+    notes = await unranked_notes(session, repository_id, list(runs), min_samples=floor)
+    for n in named:
+        if n["run_id"] in notes:
+            n["note"] = notes[n["run_id"]]
 
 
 #: Why a workload's newer run ranks nothing, by where its commit sits.
@@ -1099,15 +1466,28 @@ async def _run_marks(session: AsyncSession, repository_id: str) -> tuple[list[An
 async def _newest_ahead_of_index(session: AsyncSession, repository_id: str) -> bool:
     """A profile workload's newest complete run is ahead of the index (a
     benchmark profile never ranks, so it is not one)."""
+    return "ahead" in await _newest_positions(session, repository_id)
+
+
+async def _newest_positions(
+    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
+) -> set[str]:
+    """Where each profile workload's newest complete run sits against the
+    indexed commit (``evidence.hotness.commit_position``: ``ahead``,
+    ``indexed`` or another); a benchmark profile never ranks, so it is not
+    one, and with *classes* only workloads of one of them count."""
     from ....evidence.hotness import BENCHMARK_CLASS, commit_position, newest_runs
 
     runs, head = await _run_marks(session, repository_id)
     newest = newest_runs(
         r
         for r in runs
-        if r.kind == "profile" and r.workload_class != BENCHMARK_CLASS and not r.mapping_partial
+        if r.kind == "profile"
+        and r.workload_class != BENCHMARK_CLASS
+        and (classes is None or r.workload_class in classes)
+        and not r.mapping_partial
     )
-    return any(commit_position(r, runs, head) == "ahead" for r in runs if r.id in newest)
+    return {commit_position(r, runs, head) for r in runs if r.id in newest}
 
 
 async def measured_status(session: AsyncSession, repository_id: str) -> str:
@@ -1128,6 +1508,120 @@ async def measured_status(session: AsyncSession, repository_id: str) -> str:
     return await unranked_reason(session, repository_id)
 
 
+async def unranked_notes(
+    session: AsyncSession, repository_id: str, runs: Iterable[Any], *, min_samples: int
+) -> dict[str, str]:
+    """``{run id: note}`` for each of *runs* (stored ``EvidenceRun`` rows) that is a
+    profile outside the ``benchmark`` class, ranks no function and says why
+    (``evidence.status.unranked_note``: most of its time outside repo code, or
+    too few samples for *min_samples*). Two statements, none when no run qualifies.
+    """
+    from ....evidence.hotness import BENCHMARK_CLASS
+    from ....evidence.status import unranked_note
+
+    # A partly mapped run never ranks by design: its ``(partial)`` mark says why.
+    asked = {
+        r.id: r
+        for r in runs
+        if r.kind == "profile" and r.workload_class != BENCHMARK_CLASS and not r.mapping_partial
+    }
+    if not asked:
+        return {}
+    ranked = set(
+        (
+            await session.execute(
+                select(WorkloadHotness.run_id)
+                .where(
+                    WorkloadHotness.repository_id == repository_id,
+                    WorkloadHotness.run_id.in_(sorted(asked)),
+                )
+                .distinct()
+            )
+        ).scalars()
+    )
+    unranked = {i: r for i, r in asked.items() if i not in ranked}
+    top = await _top_samples(session, unranked) if unranked else {}
+    out: dict[str, str] = {}
+    for run_id, run in unranked.items():
+        note = unranked_note(run, top_samples=top.get(run_id), min_samples=min_samples)
+        if note is not None:
+            out[run_id] = note
+    return out
+
+
+async def _top_samples(session: AsyncSession, runs: Mapping[str, Any]) -> dict[str, int]:
+    """The most self samples any function holds in each of *runs* (by id), as
+    the ranking counts them (``evidence.hotness._samples``: counted, or the self
+    value when the unit is samples); a run with neither is left out."""
+    from sqlalchemy import case
+
+    out: dict[str, int] = {}
+    uncounted = case(
+        (EvidenceSymbolCost.self_samples.is_(None), EvidenceSymbolCost.self_value), else_=None
+    )
+    result = await session.execute(
+        select(
+            EvidenceSymbolCost.run_id,
+            func.max(EvidenceSymbolCost.self_samples),
+            func.max(uncounted),
+        )
+        .where(EvidenceSymbolCost.run_id.in_(sorted(runs)))
+        .group_by(EvidenceSymbolCost.run_id)
+    )
+    for run_id, counted, value in result:
+        # Per row, as ranking reads it: a row without a count reads its value.
+        found = [counted] if counted is not None else []
+        if runs[run_id].unit == "samples" and value is not None:
+            found.append(round(value))
+        if found:
+            out[run_id] = max(found)
+    return out
+
+
+async def newest_unranked_note(
+    session: AsyncSession, repository_id: str, *, lead_only: bool = False
+) -> str | None:
+    """Why the newest profile run that may rank (not a benchmark, not partly
+    mapped) ranks nothing, prefixed with its workload (:func:`unranked_notes`,
+    against the repository's ``evidence.rank_min_samples``); ``None`` when it
+    ranks something or no reason holds. Read where nothing is ranked
+    (``not_ranked``), so a reader says why instead of nothing. *lead_only*
+    reads only runs of a class that may lead a speed answer
+    (``evidence.hotness.LEAD_CLASSES``): a newer unit-test run does not speak
+    for the program's runs. Without it, the newest run of such a class is
+    read when one is stored, and the newest of any class only when none is,
+    as :func:`unranked_reason` decides."""
+    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
+    from ...models import Repository
+
+    which = (
+        EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES))
+        if lead_only
+        else EvidenceRun.workload_class != BENCHMARK_CLASS
+    )
+    runs = (
+        await session.execute(
+            select(EvidenceRun).where(
+                EvidenceRun.repository_id == repository_id,
+                EvidenceRun.kind == "profile",
+                which,
+                EvidenceRun.mapping_partial.is_not(True),
+            )
+        )
+    ).scalars()
+    runs = list(runs)
+    lead = [r for r in runs if r.workload_class in LEAD_CLASSES]
+    newest = max(lead or runs, key=_age_key, default=None)
+    if newest is None:
+        return None
+    repository = await session.get(Repository, repository_id)
+    floor = rank_floor(getattr(repository, "local_path", None) or None)
+    note = (await unranked_notes(session, repository_id, [newest], min_samples=floor)).get(
+        newest.id
+    )
+    return f"{newest.workload_name}: {note}" if note else None
+
+
 def unranked_command(status: str) -> str | None:
     """The command that moves an :func:`unranked_reason` token on: ``repowise
     update`` builds a per-workload view that was never built, or brings the
@@ -1143,9 +1637,30 @@ def unranked_command(status: str) -> str | None:
     return None
 
 
-async def _workload_view_missing(session: AsyncSession, repository_id: str) -> bool:
-    """A run is the basis of a fresh ranked function, yet ``workload_hotness``
-    is empty: the per-workload view was never built.
+async def unranked_status(session: AsyncSession, repository_id: str) -> dict[str, str]:
+    """Why nothing is ranked: ``status`` (:func:`unranked_reason`), the
+    ``command`` that moves it on (:func:`unranked_command`) and, for
+    ``not_ranked``, the ``note`` of the newest run (:func:`newest_unranked_note`).
+    Keys without a value are left out. Read where :func:`measured_costs` is
+    ``None``, by ``get_health`` and ``repowise health`` alike."""
+    status = await unranked_reason(session, repository_id)
+    out = {"status": status}
+    command = unranked_command(status)
+    if command:
+        out["command"] = command
+    if status == "not_ranked":
+        note = await newest_unranked_note(session, repository_id)
+        if note:
+            out["note"] = note
+    return out
+
+
+async def _workload_view_missing(
+    session: AsyncSession, repository_id: str, classes: frozenset[str] | None = None
+) -> bool:
+    """A run (with *classes*, one of them) is the basis of a fresh ranked
+    function, yet ``workload_hotness`` is empty: the per-workload view was
+    never built.
 
     Built, it lists each workload's newest run that ranks any function, so a
     run that ranked one would have rows there whatever runs came after it.
@@ -1158,7 +1673,22 @@ async def _workload_view_missing(session: AsyncSession, repository_id: str) -> b
         SymbolHotness.tier.in_(("ranked", "lead_candidate")),
         SymbolHotness.freshness != "stale",
     )
+    ranked = _basis_of(ranked, repository_id, classes)
     return (await session.execute(ranked.limit(1))).first() is not None
+
+
+def _basis_of(query: Any, repository_id: str, classes: frozenset[str] | None) -> Any:
+    """*query* over ``symbol_hotness`` kept to functions whose basis run is of
+    one of *classes*, or names no run (a row that cannot say is kept, as
+    before the rule); *query* itself when *classes* is ``None``."""
+    if classes is None:
+        return query
+    runs = select(EvidenceRun.id).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.kind == "profile",
+        EvidenceRun.workload_class.in_(sorted(classes)),
+    )
+    return query.where(or_(SymbolHotness.run_id.is_(None), SymbolHotness.run_id.in_(runs)))
 
 
 def _refuse_repeated_keys(table: Table, rows: list[dict[str, Any]]) -> None:
@@ -1202,6 +1732,7 @@ __all__ = [
     "list_evidence_runs",
     "measured_status",
     "newer_unranked",
+    "newest_unranked_note",
     "production_window_claims",
     "prune_evidence_runs",
     "ranked_by_workload",
@@ -1210,6 +1741,8 @@ __all__ = [
     "route_costs",
     "save_evidence_run",
     "statement_costs",
+    "statement_steps",
     "unranked_command",
+    "unranked_notes",
     "unranked_reason",
 ]

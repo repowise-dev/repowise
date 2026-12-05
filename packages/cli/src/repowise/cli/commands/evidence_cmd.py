@@ -12,6 +12,8 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -65,6 +67,15 @@ def evidence_group() -> None:
 @evidence_group.command("add")
 @click.argument("files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path))
 @click.option("--workload", "workload", required=True, help="What ran, e.g. 'cli build'.")
+@click.option(
+    "--command",
+    "command",
+    default=None,
+    help="The command line that ran it, e.g. 'black src': one program and its arguments, "
+    "no shell syntax. An entry point's verify line "
+    "reruns it under perf measure; without it, a name that does not read as a command "
+    "gets a placeholder. Defaults to the one a pyinstrument speedscope file names.",
+)
 @click.option(
     "--class",
     "workload_class",
@@ -123,6 +134,7 @@ def evidence_group() -> None:
 def evidence_add(
     files: tuple[Path, ...],
     workload: str,
+    command: str | None,
     workload_class: str | None,
     commit: str | None,
     checkout_root: Path | None,
@@ -164,6 +176,7 @@ def evidence_add(
 
         repowise evidence add prof.json --workload "cli build" --class entry_point
         repowise evidence add prof.speedscope.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
+        repowise evidence add prof.speedscope.json --workload "format" --command "black src" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "go bench" --class benchmark --format json
@@ -178,13 +191,63 @@ def evidence_add(
     notices = notice_console(fmt)
     commit = commit.lower() if commit is not None else None
     named_environment = environment
-    environment = environment or detect_environment()
     try:
-        check_options(workload, workload_class, environment, commit)
+        check_options(
+            workload, workload_class, environment or detect_environment(), commit, command=command
+        )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
 
     repo_path = _resolve_repo(repo, notices)
+    try:
+        payload = add_run(
+            files,
+            repo_path=repo_path,
+            workload=workload,
+            command=command,
+            workload_class=workload_class,
+            commit=commit,
+            checkout_root=checkout_root,
+            dirty=dirty,
+            environment=named_environment,
+            input_format=input_format,
+            value_kind=value_kind,
+            allow_partial=allow_partial,
+            notices=notices,
+        )
+    except EvidenceRefusedError as exc:
+        _refuse(exc, fmt)
+    if payload["stored"]:
+        _refresh_agent_files(repo_path, notices)
+    if fmt == "json":
+        emit_json(payload)
+    if not payload["stored"]:
+        raise click.exceptions.Exit(1)
+
+
+def add_run(
+    files: tuple[Path, ...],
+    *,
+    repo_path: Path,
+    workload: str,
+    command: str | None,
+    workload_class: str | None,
+    commit: str | None,
+    checkout_root: Path | None,
+    dirty: bool | None,
+    environment: str | None,
+    input_format: str | None,
+    value_kind: str | None,
+    allow_partial: bool,
+    notices: Any,
+) -> dict[str, Any]:
+    """Read *files* as one run and store it: ``evidence add`` after its options
+    are checked, also run by ``perf profile``. Returns the JSON payload; raises
+    :class:`EvidenceRefusedError` for a file it will not take, and
+    ``click.BadParameter`` for an unreadable file or a class the kind refuses.
+    *environment* is the one named, None for the detected one."""
+    named_environment = environment
+    environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
@@ -195,31 +258,10 @@ def evidence_add(
     max_file_mb, caps, problems = evidence_caps(load_repo_config(repo_path))
     for problem in problems:
         notices.print(f"[yellow]Ignoring {escape(problem)}.[/yellow]")
-    try:
-        paths = evidence_paths(files)
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
-    except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
-    try:
-        sizes = [path.stat().st_size for path in paths]
-    except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
-    try:
-        # Checked before reading, so a file too large is never loaded.
-        for path, size in zip(paths, sizes, strict=True):
-            check_file_size(size, max_file_mb, str(path))
-        prepared = prepare_evidence_files(
-            [(path, path.read_bytes()) for path in paths],
-            report_dir=evidence_report_dir(paths, root),
-            checkout_root=root,
-            commit=commit,
-            dirty=dirty,
-            input_format_name=input_format,
-            value_kind=value_kind,
-        )
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+    prepared = _read_run(
+        files, root, max_file_mb,
+        commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
+    )
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
     stored_class, why = run_class(prepared.doc.kind if prepared.doc else "profile", workload_class)
@@ -228,25 +270,93 @@ def evidence_add(
     if stored_class == "production" and named_environment is None:
         # Production ran where users are, not on the machine adding the file.
         environment = "production"
-    try:
-        payload = run_async(
-            _ingest(
-                repo_path=repo_path,
-                prepared=prepared,
-                workload=workload.strip(),
-                workload_class=workload_class,
-                environment=environment,
-                allow_partial=allow_partial,
-                caps=caps,
-                notices=notices,
-            )
+    return run_async(
+        _ingest(
+            repo_path=repo_path,
+            prepared=prepared,
+            workload=workload.strip(),
+            command=command,
+            workload_class=workload_class,
+            environment=environment,
+            allow_partial=allow_partial,
+            caps=caps,
+            notices=notices,
         )
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
-    if fmt == "json":
-        emit_json(payload)
-    if not payload["stored"]:
-        raise click.exceptions.Exit(1)
+    )
+
+
+def _read_run(
+    files: tuple[Path, ...],
+    root: Path,
+    max_file_mb: float,
+    *,
+    commit: str | None,
+    dirty: bool | None,
+    input_format: str | None,
+    value_kind: str | None,
+) -> PreparedEvidence:
+    """Read and check *files* as one run, each refused by size before it is read."""
+    try:
+        paths = evidence_paths(files)
+    except OSError as exc:
+        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+    try:
+        heads = [_size_and_head(path) for path in paths]
+    except OSError as exc:
+        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+    # Checked before reading, so a file too large is never loaded.
+    for path, (size, head) in zip(paths, heads, strict=True):
+        check_file_size(size, max_file_mb, str(path), head)
+    return prepare_evidence_files(
+        [(path, path.read_bytes()) for path in paths],
+        report_dir=evidence_report_dir(paths, root),
+        checkout_root=root,
+        commit=commit,
+        dirty=dirty,
+        input_format_name=input_format,
+        value_kind=value_kind,
+        # Again on the bytes read, which a file replaced since the check can change.
+        max_file_mb=max_file_mb,
+    )
+
+
+def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
+    """Re-render the managed CLAUDE.md / AGENTS.md sections, best-effort, so
+    their speed-work line appears with the first stored run instead of at the
+    next ``repowise update``.
+
+    Only a file that already carries repowise's section is refreshed: a run is
+    not the place to create one. Setup decides which agent files a repo has
+    (none after ``init --no-editor-setup``), and a new untracked file would
+    also make the tree read dirty for the next measurement.
+    """
+    try:
+        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
+        from repowise.cli.editor_integrations.codex import CodexSetup
+        from repowise.cli.editor_setup import refresh_editor_project_files
+        from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
+
+        written = (
+            (ClaudeCodeSetup(), ClaudeMdGenerator().has_managed_section(repo_path / ".claude")),
+            (CodexSetup(), AgentsMdGenerator().has_managed_section(repo_path)),
+        )
+        integrations = tuple(integration for integration, there in written if there)
+        if not integrations:
+            return
+        # The agent instruction files only: no editor config, no hooks.
+        refresh_editor_project_files(notices, repo_path, integrations=integrations, heal_hooks=False)
+    except Exception:  # the run is stored; a stale agent file never fails the add
+        logging.getLogger(__name__).debug(
+            "evidence add: agent file refresh skipped", exc_info=True
+        )
+
+
+def _size_and_head(path: Path) -> tuple[int, bytes]:
+    """*path*'s size and the first bytes its format is sniffed from."""
+    from repowise.core.evidence.profile_formats import SNIFF_BYTES
+
+    with path.open("rb") as f:
+        return os.fstat(f.fileno()).st_size, f.read(SNIFF_BYTES)
 
 
 def _refuse(exc: EvidenceRefusedError, fmt: str) -> NoReturn:
@@ -277,6 +387,7 @@ async def _store(
     repo_path: Path,
     prepared: PreparedEvidence,
     workload: str,
+    command: str | None,
     workload_class: str | None,
     environment: str,
     allow_partial: bool,
@@ -299,6 +410,7 @@ async def _store(
         environment=environment,
         allow_partial=allow_partial,
         caps=caps,
+        command=command,
     )
     payload = stored.payload
     conversion = payload.get("conversion")
@@ -312,6 +424,7 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
+    _report_uncommitted(notices, payload["skipped"])
     if payload["stored"]:
         _report_stored(
             notices,
@@ -321,6 +434,8 @@ async def _store(
             payload["truncated"],
             payload["index_commit"],
         )
+        if payload.get("unranked"):
+            notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:
             payload["compare"] = compared
@@ -334,6 +449,8 @@ async def _store(
         )
     else:
         notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
+    if not payload["stored"] and payload.get("remedy"):
+        notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")
     return payload
 
 
@@ -472,6 +589,20 @@ def _report_stored(
     _report_staleness(notices, summary, index_commit)
 
 
+#: Skip reasons that mean the profiled code had uncommitted edits.
+_UNCOMMITTED_REASONS = ("edited", "dirty", "dirty_file")
+
+
+def _report_uncommitted(notices: Any, skipped: dict[str, int]) -> None:
+    """What to do when frames ran in uncommitted edits, stored or not."""
+    if any(skipped.get(r) for r in _UNCOMMITTED_REASONS):
+        notices.print(
+            "[yellow]Some frames ran in uncommitted edits and were left out. To measure those "
+            "functions, commit, run `repowise update`, then add this profile again with "
+            "--commit at the new HEAD.[/yellow]"
+        )
+
+
 def _production_window(summary: dict[str, Any]) -> str:
     """`` in production over <start> to <end>`` for a production run; ``""`` otherwise."""
     window = summary.get("window")
@@ -483,7 +614,13 @@ def _production_window(summary: dict[str, Any]) -> str:
 
 
 def _report_staleness(notices: Any, summary: dict[str, Any], index_commit: str | None) -> None:
-    if summary["stale"]:
+    if summary["stale"] and summary.get("commit_checked"):
+        notices.print(
+            "[yellow]Measured at another commit than HEAD: only functions whose code reads "
+            "the same at the indexed commit were joined, and read as unchanged; frames in code "
+            "changed since are counted as changed_since_profile.[/yellow]"
+        )
+    elif summary["stale"]:
         notices.print(
             "[yellow]Measured at another commit than HEAD: it is kept with its own "
             "commit and reads as stale.[/yellow]"
@@ -599,7 +736,14 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
     notices.print(f"[bold]Next[/bold]: {escape(call['purpose'])}")
     for step in call["steps"]:
         env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
-        notices.print(f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]")
+        notices.print(
+            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
+        )
+    if call.get("fallback"):
+        notices.print(
+            f"[bold]If the program cannot run here[/bold]: {escape(call['fallback']['purpose'])} "
+            "[dim](--format json lists its steps)[/dim]"
+        )
     if call.get("optional"):
         optional = call["optional"]
         notices.print(f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
@@ -809,8 +953,8 @@ def evidence_status_command(repo: str | None, compare: bool, fmt: str) -> None:
         return
     if not payload["workloads"]:
         notices.print(
-            "[yellow]No runtime evidence stored.[/yellow] Add a run with "
-            "[cyan]repowise evidence add <file> --workload <name> --class <class>[/cyan]."
+            "[yellow]No runtime evidence stored.[/yellow] "
+            "[cyan]repowise evidence setup[/cyan] prints what to profile here and the line that adds it."
         )
         return
     for run in payload["workloads"]:
@@ -851,6 +995,11 @@ def _status_line(run: dict[str, Any]) -> str:
         + "."
         + (" [red](partial)[/red]" if run["mapping_partial"] else "")
         + _low_signal_note(run.get("low_signal"))
+        + (
+            f"\n  [yellow]Ranks no function: {escape(run['unranked'])}.[/yellow]"
+            if run.get("unranked")
+            else ""
+        )
     )
 
 
@@ -893,12 +1042,24 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
 async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare import comparison_payload
     from repowise.core.evidence.compare_history import load_comparisons
+    from repowise.core.evidence.hotness import rank_floor
     from repowise.core.evidence.status import evidence_status
-    from repowise.core.persistence.crud import list_evidence_runs
+    from repowise.core.persistence.crud import list_evidence_runs, unranked_notes
 
     async def read(session: Any, repo_row: Any) -> dict[str, Any]:
         runs = await list_evidence_runs(session, repo_row.id)
         out = evidence_status(runs, repo_row.head_commit)
+        shown = {w["run_id"] for w in out["workloads"]}
+        notes = await unranked_notes(
+            session,
+            repo_row.id,
+            [r for r in runs if r.id in shown],
+            min_samples=rank_floor(repo_path),
+        )
+        for workload in out["workloads"]:
+            # Only a profile run that ranks nothing, so every other entry is unchanged.
+            if workload["run_id"] in notes:
+                workload["unranked"] = notes[workload["run_id"]]
         if compare:
             found = await load_comparisons(session, repo_row.id, repo_path)
             out["compare"] = [comparison_payload(c) for c in found]

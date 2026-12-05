@@ -26,13 +26,22 @@ same verb, and columns and filter columns that agree as far as each side
 knows them. A site whose table or function the index could not read (a
 name only known at run time) is a candidate for every statement of its verb
 and channel, so it can only make a join ambiguous, never wrong.
+
+When candidates sit in several functions, a PostgREST statement's
+:class:`Clauses` (``*`` or a column list, its ``ORDER BY`` columns, an exact
+count, ``ON CONFLICT``, ``return=minimal``) can settle it: the candidates
+whose builder chain says otherwise drop out, and the statement names a
+function only when every site left sits in that one and says what it reads
+or writes (a site that agrees only by saying nothing may stand in for code
+outside the index). A clause either side does not know rules nothing out,
+and a statement that stays open keeps its candidates as they were.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, astuple, dataclass, field, replace
 
 #: How a statement reached the database.
 CHANNELS = ("postgrest", "sql")
@@ -176,12 +185,81 @@ class Columns:
 
 
 @dataclass(frozen=True)
+class Clauses:
+    """What a PostgREST statement does beyond its verb, table and columns.
+
+    Each field is None when a side does not say (a statement cut short, a
+    builder the code passes on): only a clause both sides know is compared.
+    ``star``: a select reads every column (``*``), so its column list is not
+    spelled out; ``order``: the ``ORDER BY`` column names in order (a select);
+    ``counted``: an exact row count rides along (``count="exact"``);
+    ``upsert``: an insert carries ``ON CONFLICT``; ``returns``: a write sends
+    its rows back (False: ``return=minimal``); ``derived``: a SQL select reads
+    from a subquery (``FROM (SELECT ...) AS a``), not from its table directly;
+    ``computed``: a SQL select's own column list holds a call or expression
+    (``count(*)``, ``CASE ...``), False when it is plain column names;
+    ``width``: how many items a SQL select's own column list has;
+    ``inner``: a derived select's subquery column names (sorted).
+    """
+
+    star: bool | None = None
+    order: tuple[str, ...] | None = None
+    counted: bool | None = None
+    upsert: bool | None = None
+    returns: bool | None = None
+    derived: bool | None = None
+    computed: bool | None = None
+    width: int | None = None
+    inner: tuple[str, ...] | None = None
+
+    def agrees(self, other: Clauses) -> bool:
+        """Whether no clause known to both differs."""
+        return all(
+            mine is None or theirs is None or mine == theirs
+            for mine, theirs in zip(astuple(self), astuple(other), strict=True)
+        )
+
+    def as_json(self) -> dict[str, object]:
+        out = asdict(self)
+        out["order"] = list(self.order) if self.order is not None else None
+        out["inner"] = list(self.inner) if self.inner is not None else None
+        for name in ("derived", "computed", "width", "inner"):
+            if out[name] is None:
+                del out[name]  # rows read before it existed stay as they were
+        return out
+
+    @classmethod
+    def from_json(cls, raw: object) -> Clauses | None:
+        if not isinstance(raw, dict):
+            return None
+        order = raw.get("order")
+        return cls(
+            star=_flag(raw.get("star")),
+            order=tuple(str(c) for c in order) if isinstance(order, list) else None,
+            counted=_flag(raw.get("counted")),
+            upsert=_flag(raw.get("upsert")),
+            returns=_flag(raw.get("returns")),
+            derived=_flag(raw.get("derived")),
+            computed=_flag(raw.get("computed")),
+            width=raw.get("width") if type(raw.get("width")) is int else None,
+            inner=tuple(str(c) for c in raw["inner"])
+            if isinstance(raw.get("inner"), list)
+            else None,
+        )
+
+
+def _flag(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+@dataclass(frozen=True)
 class StatementShape:
     """What one normalized statement does, as far as its text says.
 
     ``columns`` is what it writes (insert, update), reads (select) or passes
     (a call's named arguments); ``filters`` the columns its ``WHERE`` tests.
     None means the text does not say (cut short, or ``SELECT *``).
+    ``clauses``: what a PostgREST statement says beyond those (unknown for SQL).
     """
 
     channel: str
@@ -190,6 +268,7 @@ class StatementShape:
     schema: str | None = None
     columns: frozenset[str] | None = None
     filters: frozenset[str] | None = None
+    clauses: Clauses = field(default_factory=Clauses)
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -207,15 +286,15 @@ def statement_shape(text: str | None) -> StatementShape | None:
     if pgrst is not None:
         inner = _balanced(text, pgrst.end() - 1)
         if inner is None:
-            return _postgrest_shape(text[pgrst.end() :], complete=False)
-        return _postgrest_shape(inner, complete=True)
+            return _postgrest_shape(text[pgrst.end() :], text, complete=False)
+        return _postgrest_shape(inner, text, complete=True)
     lead = _LEAD_RE.match(text)
     if lead is None or lead.group(1).lower() == "with":
         return None
     return _sql_shape(text.lstrip("( "), "sql", complete=text.count("(") == text.count(")"))
 
 
-def _postgrest_shape(inner: str, *, complete: bool) -> StatementShape | None:
+def _postgrest_shape(inner: str, outer: str, *, complete: bool) -> StatementShape | None:
     if "pgrst_call" in inner:
         call = next(
             (
@@ -229,7 +308,88 @@ def _postgrest_shape(inner: str, *, complete: bool) -> StatementShape | None:
             return None  # cut short before the function's name
         schema, name = _split_qualified(call.group(1))
         return StatementShape("postgrest", "call", name, schema, _call_arguments(inner))
-    return _sql_shape(inner.strip(), "postgrest", complete=complete)
+    shape = _sql_shape(inner.strip(), "postgrest", complete=complete)
+    if shape is None:
+        return None
+    return replace(shape, clauses=_postgrest_clauses(shape.verb, inner, outer, complete=complete))
+
+
+#: PostgREST's own wrapper says whether it counted: a ``pgrst_source_count`` CTE
+#: when it did (not a column of that name), a bare ``$n::bigint AS
+#: total_result_set`` when it did not.
+_COUNTED_RE = re.compile(r"\bpgrst_source_count\s+AS\s*\(", re.I)
+_UNCOUNTED_RE = re.compile(r"\$\d+::bigint\s+AS\s+total_result_set\b", re.I)
+_ORDER_RE = re.compile(r"\bORDER\s+BY\b", re.I)
+_ORDER_END_RE = re.compile(r"\b(?:LIMIT|OFFSET|FOR\s+UPDATE)\b", re.I)
+_ORDER_ITEM_RE = re.compile(
+    rf"^({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$",
+    re.I,
+)
+_RETURNING_RE = re.compile(r"\bRETURNING\s+((?:\$\d+|\?|1)\s*$)?", re.I)
+_CONFLICT_RE = re.compile(r"\bON\s+CONFLICT\b", re.I)
+
+
+def _postgrest_clauses(verb: str, inner: str, outer: str, *, complete: bool) -> Clauses:
+    """The clauses a PostgREST statement's text says (*inner*: its ``pgrst_source``
+    body; *outer*: the whole text; *complete*: the body is not cut short)."""
+    if verb == "select":
+        counted = (
+            False if _UNCOUNTED_RE.search(outer) else True if _COUNTED_RE.search(outer) else None
+        )
+        return Clauses(star=_star(inner), order=_order(inner, complete=complete), counted=counted)
+    returning = _RETURNING_RE.search(inner)
+    # PostgREST writes ``RETURNING 1`` (``$n`` or ``?`` masked) for return=minimal;
+    # a body cut short may stop inside the list, so only a whole one says rows.
+    returns = None
+    if returning is not None and returning.group(1) is not None:
+        returns = False
+    elif returning is not None and complete:
+        returns = True
+    if verb == "insert":
+        # One way only: PostgREST leaves ``ON CONFLICT`` out of an upsert on a
+        # table with no key to conflict on, so its absence proves nothing.
+        upsert = True if _CONFLICT_RE.search(inner) else None
+        return Clauses(upsert=upsert, returns=returns)
+    return Clauses(returns=returns)
+
+
+def _star(inner: str) -> bool | None:
+    """Whether the select's own list reads every column (``"t".*``); None when
+    the text is cut short before its ``FROM``."""
+    source = _top_level(_FROM_RE, inner)
+    head = re.match(r"\s*SELECT\s+", inner, re.I)
+    if source is None or head is None or source.group(1) is None:
+        return None
+    table = _split_qualified(source.group(1))[1]
+    # Only the table's own ``*``: an embedded resource's ``"t_b_1".*`` is not it.
+    return any(
+        item.strip() == "*"
+        or (item.strip().endswith(".*") and _split_qualified(item.strip()[:-2])[1] == table)
+        for item in _split_top(inner[head.end() : source.start()])
+    )
+
+
+def _order(inner: str, *, complete: bool) -> tuple[str, ...] | None:
+    """The column names of the select's own ``ORDER BY``, () when it has none,
+    None when the text does not say (cut short, or an expression)."""
+    found = _top_level(_ORDER_RE, inner)
+    if found is None:
+        return () if complete else None
+    end = _top_level(_ORDER_END_RE, inner, found.end())
+    if end is None and not complete:
+        return None  # the list may go on
+    items = [
+        _ORDER_ITEM_RE.match(item.strip())
+        for item in _split_top(inner[found.end() : end.start() if end else len(inner)])
+    ]
+    if not all(items):
+        return None  # an expression (``data->>$1``): not a column the code names
+    return tuple(_split_qualified(m.group(1))[1] for m in items if m) or None
+
+
+def _top_level(pattern: re.Pattern[str], text: str, start: int = 0) -> re.Match[str] | None:
+    """The first match of *pattern* in *text* from *start* outside any parenthesis."""
+    return next((m for m in pattern.finditer(text, start) if _depth(text, m.start()) == 0), None)
 
 
 def _call_arguments(inner: str) -> frozenset[str] | None:
@@ -286,12 +446,78 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
             return None
         return StatementShape(channel, "call", name, schema)
     if source.group(1) is None:
-        return None  # ``FROM (subquery)``: no table of its own
+        return _derived_shape(text, source, channel)
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
         return StatementShape(channel, "call", name, schema)
-    return StatementShape(channel, "select", name, schema, _selected(text, source.start()), filters)
+    columns = _selected(text, source.start())
+    clauses = Clauses()
+    if channel == "sql":
+        clauses = _form(text, source.start(), columns, derived=False)
+    return StatementShape(channel, "select", name, schema, columns, filters, clauses)
+
+
+def select_list(text: str) -> str | None:
+    """The column list of a ``SELECT``'s own (top-level) ``FROM``, as written; None when none."""
+    text = " ".join(text.split())
+    source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
+    head = re.match(r"\s*\(*\s*SELECT\s", text, re.I)
+    return text[head.end() : source.start()] if source is not None and head is not None else None
+
+
+def _form(text: str, from_at: int, columns: frozenset[str] | None, derived: bool) -> Clauses:
+    """What a SQL select's own column list says beyond its names: how many
+    items (``width``), whether one is a call or expression (``computed``, False
+    when every item is a column name), whether one is ``*`` (``star``). None
+    where the text does not say (``DISTINCT ON``)."""
+    head = re.match(r"\s*SELECT\s+(?:DISTINCT\s+)?", text, re.I)
+    if head is None or re.match(r"\s*SELECT\s+DISTINCT\s+ON\b", text, re.I):
+        return Clauses(derived=derived)
+    items = [i.strip() for i in _split_top(text[head.end() : from_at])]
+    if not all(items):
+        return Clauses(derived=derived)
+    return _items_form(items, columns, derived)
+
+
+def _items_form(items: list[str], columns: frozenset[str] | None, derived: bool) -> Clauses:
+    """The form of a column list read into its items (see :func:`_form`)."""
+    star = any(i == "*" or i.endswith(".*") for i in items)
+    computed: bool | None = False if columns is not None else None
+    if not star and columns is None and any("(" in i for i in items):
+        computed = True
+    return Clauses(
+        star=star,
+        derived=derived,
+        computed=None if star else computed,
+        width=None if star else len(items),
+    )
+
+
+def _derived_shape(text: str, source: re.Match[str], channel: str) -> StatementShape | None:
+    """``SELECT ... FROM (SELECT ... FROM t ...) AS a``: a select on ``t``, read
+    through the subquery, with the outer column list; its filters are not read.
+    An ORM writes this for a count (``SELECT count(*) FROM (...)``) and for a
+    query over a subquery. PostgREST's own wrapper is read elsewhere."""
+    if channel != "sql":
+        return None
+    inner = _balanced(text, source.end() - 1)
+    if inner is None or not re.match(r"\s*\(*\s*SELECT\s", inner, re.I):
+        return None
+    shape = _sql_shape(inner.lstrip("( "), channel, complete=True)
+    if shape is None or shape.verb != "select":
+        return None
+    form = _form(text, source.start(), _selected(text, source.start()), derived=True)
+    inner_columns = tuple(sorted(shape.columns)) if shape.columns is not None else None
+    return StatementShape(
+        channel,
+        "select",
+        shape.name,
+        shape.schema,
+        _selected(text, source.start()),
+        None,
+        replace(form, inner=inner_columns),
+    )
 
 
 def _depth(text: str, at: int) -> int:
@@ -329,6 +555,30 @@ def _filters(text: str) -> frozenset[str] | None:
     return frozenset(out)
 
 
+#: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
+#: ``jsonb_to_recordset``, ``json_array_elements``, ``unnest``), an ``= ANY ($1)``
+#: or ``IN (...)`` filter, a range or inequality on a parameter (``id > $1``: a
+#: keyset page), or a ``VALUES`` list of more than one row. Matching too much
+#: only silences a step; matching too little would call a chunked loop an N+1.
+_BATCHED_RE = re.compile(
+    r"\bjsonb?_to_recordset\s*\(|\bjsonb?_array_elements\s*\(|\bunnest\s*\("
+    r"|=\s*ANY\s*\(|\bIN\s*\(|(?<![-#])(?:<>|!=|<=|>=|<|>)\s*\$\d"
+    r"|\bVALUES\b.*\)\s*,\s*\(",
+    re.I | re.S,
+)
+
+
+def batched_statement(text: str | None) -> bool | None:
+    """Whether one call of the statement can carry many items (a row list, an
+    ``IN`` or ``= ANY`` filter, a multi-row ``VALUES``), from its whole masked
+    text; None without text. A statement that only ever names one item is the
+    shape an N+1 loop sends; one that can name many is already batched (or
+    chunked), so a loop around it is never read as N+1."""
+    if not text:
+        return None
+    return _BATCHED_RE.search(text) is not None
+
+
 @dataclass(frozen=True)
 class StatementSite:
     """One place that issues a statement: a code site or a database schedule.
@@ -339,7 +589,9 @@ class StatementSite:
     the site (None at module level, or for a schedule). ``via`` says how the
     name was read: ``literal``, ``constant``, ``wrapper`` (a helper's caller
     passed it), ``data`` (a loop over a constant table), ``model`` (an ORM
-    model), ``sql`` (literal SQL) or ``schedule``.
+    model), ``lazy`` (a relationship's own load, no function), ``open`` (a
+    SQLAlchemy query built here whose send the index could not follow), ``sql``
+    (literal SQL) or ``schedule``.
     """
 
     file_path: str
@@ -353,6 +605,9 @@ class StatementSite:
     schema: str | None = None
     columns: Columns | None = None
     filters: Columns | None = None
+    #: What the builder chain says beyond verb and columns (PostgREST only);
+    #: None: nothing read.
+    clauses: Clauses | None = None
 
     @property
     def scheduled(self) -> bool:
@@ -390,7 +645,27 @@ def _agrees(site: StatementSite, shape: StatementShape) -> bool:
         return False
     if site.name is not None and not _same_relation(site, shape):
         return False
+    if shape.channel == "sql" and not _same_form(site.clauses, shape.clauses):
+        return False
     return _fits(site.columns, shape.columns) and _fits(site.filters, shape.filters)
+
+
+def _same_form(site: Clauses | None, shape: Clauses) -> bool:
+    """Two SQL selects whose column lists differ in form (through a subquery or
+    not, a call or plain columns, how many items, ``*`` or not) never agree,
+    when both sides say."""
+    if site is None:
+        return True
+    return all(
+        mine is None or theirs is None or mine == theirs
+        for mine, theirs in (
+            (site.derived, shape.derived),
+            (site.computed, shape.computed),
+            (site.width, shape.width),
+            (site.star, shape.star),
+            (site.inner, shape.inner),
+        )
+    )
 
 
 def _same_relation(site: StatementSite, shape: StatementShape) -> bool:
@@ -418,19 +693,58 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
         # Only a schedule whose job names this table or function says it runs it.
         named = any(s.name is not None for s in found)
         return StatementMatch("database_schedule" if named else None, sites=found)
-    named = {s.symbol_id for s in code if s.name is not None}
-    # A site with no function, or one whose table the index could not read,
-    # leaves the issuer open.
-    if (
-        len(named) == 1
-        and None not in named
-        and all(s.name is not None for s in code)
-        and not any(s.scheduled for s in found)
-    ):
-        return StatementMatch("function", next(iter(named)), found)
+    issuer = _one_function(found)
+    if issuer is not None and _says_derived(found, shape):
+        return StatementMatch("function", issuer, found)
     # Several functions, or one whose table is only known at run time (alone
-    # too): it may be the issuer, so none is named.
+    # too): it may be the issuer. Drop the sites whose clauses contradict the
+    # statement's; only when what is left names one function, and every site
+    # left says what it reads or writes (not a site that agrees only because
+    # it says nothing), does it count.
+    narrowed = tuple(s for s in found if s.clauses is None or s.clauses.agrees(shape.clauses))
+    issuer = _one_function(narrowed)
+    if (
+        issuer is not None
+        and all(_vouches(s, shape) for s in narrowed)
+        and _says_derived(narrowed, shape)
+    ):
+        return StatementMatch("function", issuer, narrowed)
     return StatementMatch("ambiguous", sites=found)
+
+
+def _says_derived(found: Sequence[StatementSite], shape: StatementShape) -> bool:
+    """A select through a subquery (``FROM (SELECT ...) AS a``) is named only
+    when every candidate says it builds one: the inner text may come from any
+    code (a SQL string spliced into another), so a site that does not say
+    agrees only by saying nothing."""
+    if shape.clauses.derived is not True:
+        return True
+    return all(s.clauses is not None and s.clauses.derived is True for s in found)
+
+
+def _vouches(site: StatementSite, shape: StatementShape) -> bool:
+    """Whether *site* agrees with the statement on something both sides know:
+    the columns it writes or reads (``*`` both ways counts), or for a delete
+    its whole filter. A site that knows neither is a candidate for any
+    statement on its table, even one code outside the index sends."""
+    if shape.verb == "delete":
+        return site.filters is not None and site.filters.closed and shape.filters is not None
+    if site.columns is not None and shape.columns is not None:
+        return True
+    return bool(site.clauses and site.clauses.star and shape.clauses.star)
+
+
+def _one_function(found: Sequence[StatementSite]) -> str | None:
+    """The one function every site sits in, or None: a schedule, a site with no
+    function, one whose table the index could not read, or a query builder whose
+    value went where the index does not follow (``via="open"``: it may be sent
+    from any function) leaves it open."""
+    if not found or any(s.scheduled or s.via == "open" for s in found):
+        return None
+    named = {s.symbol_id for s in found}
+    if len(named) != 1 or any(s.name is None for s in found):
+        return None
+    return next(iter(named))
 
 
 def match_statements(
@@ -444,11 +758,14 @@ __all__ = [
     "CHANNELS",
     "ISSUERS",
     "VERBS",
+    "Clauses",
     "Columns",
     "StatementMatch",
     "StatementShape",
     "StatementSite",
+    "batched_statement",
     "match_statement",
     "match_statements",
+    "select_list",
     "statement_shape",
 ]

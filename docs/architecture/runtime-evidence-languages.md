@@ -141,7 +141,9 @@ ones; a new reason also needs the list in
 | `outside_root` | `_resolve` | not under the checkout root: runtime, dependency, another checkout |
 | `unsupported_language` | `_resolve` | the tag is not in the language check |
 | `bad_line` | `_resolve` | no 1-based line |
-| `dirty` | `_resolve` | the file differs from the indexed commit |
+| `dirty` | `_resolve`, `_unchanged_hit` | the file differs from the indexed commit and has no on-disk parse, the frame is JavaScript, or it is the file's module body |
+| `edited` | `_unchanged_hit`, `_resolve` | in a file parsed on disk (`WorkingTreeFile`), the function's source (for a `nested_def` frame, the enclosing function's) differs from HEAD's, is declared twice, or the index lacks it |
+| `changed_since_profile` | `resolve_frames` | a profile of another commit than the indexed one: what would be `dirty` or `edited` against the code the profile ran (`changed_reason`) |
 | `generated`, `vendored` | `_resolve`, `_jvm` | the file's code origin; a compiler-made JVM frame (`access$000`, `$default`, `$$Lambda`, a bridge on its class's line) |
 | `not_indexed` | `_resolve` | under the root, but the index has no such file |
 | `no_span` | your join | no indexed function holds the line |
@@ -149,6 +151,8 @@ ones; a new reason also needs the list in
 | `no_second_signal` | your join | the frame lacks the field the join checks |
 | `no_source` | `_javascript`, `_pascal` | the source could not be read |
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
+| `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
+| `nested_def` | `_python` | a Python frame named only by its own name (`_do`, a bare `<lambda>`) inside an indexed function's body, where that body holds a `def` of the name; kept in `FrameResolution.nested` with that function, so a caller chain can pass through it |
 
 ### Generated and vendored code
 

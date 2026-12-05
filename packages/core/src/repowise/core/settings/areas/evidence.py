@@ -19,7 +19,8 @@ SETTINGS = (
         "evidence.max_file_mb",
         "float",
         20.0,
-        "Largest evidence file read, in MB; a bigger one is refused before it is read.",
+        "Largest evidence file read, in MB; a bigger one is refused before it is read. "
+        "jfr print text, which repeats every frame of every sample, may be four times this.",
         minimum=0,
         exclusive_minimum=True,
     ),
@@ -102,7 +103,9 @@ SETTINGS = (
         "int",
         2,
         "Independent runs, in workload classes that may lead, in which a function must be "
-        "ranked to become a lead candidate without the share rule.",
+        "ranked to become a lead candidate without the share rule. Only each workload's "
+        "deciding run counts: its newest run that ranks any function, or the run before "
+        "when that one had uncommitted changes or was capped and does not hold the function.",
         minimum=2,
     ),
 )

@@ -187,6 +187,18 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     assert len(_stored(root)[0]) == 1
 
 
+def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:
+    root, head = indexed
+    result = _add(
+        str(_write(root)), "--workload", "cli build", "--command", "uv run cli build --fast",
+        "--class", "entry_point", "--commit", head, "--format", "json",
+    )
+    assert result.exit_code == 0, result.output
+    assert _json(result)["command"] == "uv run cli build --fast"
+    (run,), _ = _stored(root)
+    assert (run.workload_name, run.workload_command) == ("cli build", "uv run cli build --fast")
+
+
 def _db(root: Path, work):
     async def run():
         engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
@@ -261,6 +273,82 @@ def test_code_outside_production_is_counted_before_the_cap(indexed) -> None:
     assert (hot.symbol_id, hot.run_unlisted) == ("src/app.py::build", 1)
 
 
+def test_a_stored_run_refreshes_the_agent_files_only(indexed, monkeypatch) -> None:
+    """The speed-work line needs CLAUDE.md / AGENTS.md re-rendered; editor
+    config and hooks are left alone."""
+    from repowise.cli import editor_setup
+
+    calls = []
+    monkeypatch.setattr(
+        editor_setup, "refresh_editor_project_files", lambda *a, **kw: calls.append(kw)
+    )
+    root, head = indexed
+    _agent_files(root, claude=True, agents=True)
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["stored"] is True
+    (kw,) = calls
+    assert kw["heal_hooks"] is False
+    assert [type(i).__name__ for i in kw["integrations"]] == ["ClaudeCodeSetup", "CodexSetup"]
+
+
+def _agent_files(root: Path, *, claude: bool = False, agents: bool = False) -> None:
+    """The agent files setup wrote, each with repowise's managed section."""
+    from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
+
+    for on, gen, path in (
+        (claude, ClaudeMdGenerator, root / ".claude" / "CLAUDE.md"),
+        (agents, AgentsMdGenerator, root / "AGENTS.md"),
+    ):
+        if on:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            start = gen.MARKER_START_FMT.format(tag=gen.marker_tag)
+            end = gen.MARKER_END_FMT.format(tag=gen.marker_tag)
+            path.write_text(f"# mine\n{start}\nold\n{end}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("no_editor_setup", [True, False])
+def test_a_stored_run_never_creates_an_agent_file(indexed, no_editor_setup) -> None:
+    """Indexed with ``--no-editor-setup`` (or with no agent file chosen), a run writes none."""
+    from repowise.cli.helpers import save_config_partial
+
+    root, head = indexed
+    if no_editor_setup:
+        save_config_partial(root, editor_setup=False)
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["stored"] is True
+    assert not (root / ".claude" / "CLAUDE.md").exists()
+    assert not (root / "AGENTS.md").exists()
+
+
+def test_a_stored_run_refreshes_only_the_agent_files_setup_wrote(indexed) -> None:
+    root, head = indexed
+    _agent_files(root, claude=True)
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    text = (root / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith("# mine\n") and "\nold\n" not in text  # the section was re-rendered
+    assert not (root / "AGENTS.md").exists()
+
+
+def test_a_user_written_claude_md_stays_untouched_when_only_agents_md_is_ours(indexed) -> None:
+    root, head = indexed
+    _agent_files(root, agents=True)
+    mine = root / ".claude" / "CLAUDE.md"
+    mine.parent.mkdir()
+    mine.write_bytes(b"# my own rules\r\n")
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert mine.read_bytes() == b"# my own rules\r\n"
+    text = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# mine\n") and "\nold\n" not in text
+
+
 def test_an_uppercase_commit_is_stored_lowercase(indexed) -> None:
     root, head = indexed
     result = _add(str(_write(root)), "--workload", "w", "--class", "entry_point",
@@ -288,6 +376,7 @@ def test_production_is_never_set_by_a_flag(indexed) -> None:
         (["--class", "smoke"], "is not one of"),
         (["--class", "entry_point", "--commit", "b" * 40, "--environment", "my laptop"],
          "one word"),
+        (["--class", "entry_point", "--commit", "b" * 40, "--command", " "], "name the command"),
     ],
 )
 def test_usage_errors_exit_2(indexed, args, message) -> None:
@@ -366,6 +455,76 @@ def test_entries_in_files_edited_since_the_commit_are_skipped(indexed) -> None:
     assert payload["skipped"]["dirty_file"] == 1
 
 
+def _frames_profile(root: Path, frames: list[tuple[str, str, int]]) -> Path:
+    """A pyinstrument speedscope profile with one 4 s sample per (function, file, line)."""
+    profile = root / "edits.speedscope.json"
+    profile.write_text(json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "pyinstrument@5.1.3",
+        "shared": {"frames": [{"name": name, "file": str(root / "src" / file), "line": line}
+                              for name, file, line in frames]},
+        "profiles": [{"type": "sampled", "unit": "seconds",
+                      "samples": [[i] for i in range(len(frames))],
+                      "weights": [4.0] * len(frames)}],
+    }))
+    return profile
+
+
+def test_a_profile_of_uncommitted_edits_joins_only_the_unchanged_functions(indexed) -> None:
+    root, head = indexed
+    # `f` moved down three lines, unchanged; `g` is new; `build`'s body was edited.
+    edited = "import os\n\n\ndef f():\n    pass\n\n\ndef g():\n    return 1\n"
+    (root / "src" / "edited.py").write_text(edited)
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    profile = _frames_profile(root, [("f", "edited.py", 5), ("g", "edited.py", 9),
+                                     ("build", "app.py", 2)])
+
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+
+    assert result.exit_code == 0, result.output
+    assert "uncommitted edits" in result.output
+    assert "repowise update" in result.output
+    (run,), costs = _stored(root)
+    assert run.dirty is True
+    assert [c.symbol_id for c in costs] == ["src/edited.py::f"]
+    assert json.loads(run.skipped_json)["edited"] == 2
+
+
+def test_a_redefined_function_on_disk_never_joins_the_indexed_one(indexed) -> None:
+    root, head = indexed
+    # A second `def f` below the unchanged one: its frames are not the indexed f's.
+    (root / "src" / "edited.py").write_text("def f():\n    pass\n\n\ndef f():\n    return 2\n")
+    profile = _frames_profile(root, [("build", "app.py", 1), ("f", "edited.py", 6)])
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head,
+                  "--format", "json")
+    assert _json(result)["skipped"].get("edited") == 1
+    _, costs = _stored(root)
+    assert [c.symbol_id for c in costs] == ["src/app.py::build"]
+
+
+def test_a_profile_of_only_edited_functions_still_says_what_to_do(indexed) -> None:
+    root, head = indexed
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    result = _add(str(_frames_profile(root, [("build", "app.py", 2)])), "--workload", "app",
+                  "--class", "entry_point", "--commit", head)
+    assert "nothing was stored" in result.output
+    assert "repowise update" in result.output
+
+
+def test_a_profile_of_short_py_spy_paths_says_to_record_full_filenames(indexed) -> None:
+    root, head = indexed
+    # py-spy without --full-filenames names src/app.py as app.py (src layout).
+    profile = _frames_profile(root, [("build", "app.py", 1)])
+    data = json.loads(profile.read_text())
+    data["shared"]["frames"][0]["file"] = "app.py"
+    data["profiles"][0]["samples"] = [[0]] * 40
+    data["profiles"][0]["weights"] = [0.1] * 40
+    profile.write_text(json.dumps(data))
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+    assert "nothing was stored" in result.output
+    assert "py-spy --full-filenames" in result.output
+
+
 def test_another_commit_is_kept_and_reads_stale(indexed) -> None:
     root, _head = indexed
     other = "d" * 40
@@ -406,6 +565,33 @@ def test_a_file_over_the_size_cap_is_refused_before_it_is_read(indexed) -> None:
     refusal = _json(result)
     assert refusal["error"] == "file_too_large"
     assert "repowise config set evidence.max_file_mb 1" in refusal["remedy"]
+
+
+def test_jfr_print_text_is_read_up_to_four_times_the_size_cap(indexed) -> None:
+    root, head = indexed
+    event = "jdk.ExecutionSample {\n  stackTrace = [\n    app.Main.run() line: 3\n  ]\n}\n"
+    path = root / "run.txt"
+    path.write_bytes(event.encode() * 2000)
+    mb = path.stat().st_size / 1048576
+    config = root / ".repowise" / "config.yaml"
+    args = (str(path), "--workload", "w", "--class", "entry_point", "--commit", head, "--format", "json")
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    # Read as a profile, not refused for its size.
+    assert _json(_add(*args))["kind"] == "profile"
+
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 5}\n")
+    refused = _add(*args)
+    assert refused.exit_code == 1
+    assert _json(refused)["error"] == "file_too_large"
+    assert "4 times evidence.max_file_mb" in _json(refused)["message"]
+
+    # Naming the format does not lift the cap on a file whose content is not jfr text.
+    other = root / "other.txt"
+    other.write_bytes(b"x" * path.stat().st_size)
+    config.write_text(f"evidence:\n  max_file_mb: {mb / 3}\n")
+    named = _add(str(other), *args[1:], "--input-format", "jfr")
+    assert _json(named)["error"] == "file_too_large"
 
 
 def _status(*args: str):
@@ -1179,3 +1365,33 @@ def test_add_and_status_compare_a_run_with_its_band(indexed) -> None:
     assert [c["verdict"] for c in status["compare"]] == ["slower"]
     assert "BenchmarkJoin 2.87x" in _status("--compare").stdout
     assert "compare" not in _json(_status("--format", "json"))
+
+
+def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(indexed) -> None:
+    root, head = indexed
+    args = ("--class", "entry_point", "--commit", head)
+    # Library-bound: no frame in repo code, once refused as "nothing matched".
+    library = _write(root, repo_self=0, waits=0, libraries=90, explained=0,
+                     skipped={"outside_repo": 12}, symbols=[])
+    added = _add(str(library), "--workload", "client", *args)
+    assert added.exit_code == 0, added.output
+    assert "Ranks no function: most time is outside repo code (repo code itself 0%, waits 0%, " \
+        "libraries 90%), so no function ranks." in " ".join(added.output.split())
+    # Too short: the one function holds 12 samples, under the floor of 30.
+    short = _write(root, symbols=[{"path": "src/app.py", "function": "build", "line": 1,
+                                   "self": 12, "total": 20}])
+    assert _add(str(short), "--workload", "short", *args).exit_code == 0
+
+    workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
+    assert workloads["client"]["unranked"].startswith("most time is outside repo code")
+    assert workloads["short"]["unranked"] == (
+        "100 samples, too few to rank any function (the costliest holds 12, ranking needs "
+        ">= 30): profile a longer run or repeat the workload"
+    )
+    table = " ".join(_status().stdout.split())
+    assert "Ranks no function: 100 samples, too few to rank any function" in table
+
+    # A run that ranks keeps its entry as it was.
+    _add(str(_write(root)), "--workload", "cli build", *args)
+    workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
+    assert "unranked" not in workloads["cli build"]

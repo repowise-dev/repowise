@@ -936,7 +936,7 @@ never as zero. How evidence is collected and joined:
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. |
+| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. jfr print text, which repeats every frame of every sample, may be four times this. |
 | `max_symbols_per_run` | `1500` | >= 1 | Most functions stored from one profile, costliest self time (waits excluded) first; the rest are counted. |
 | `max_rows_per_run` | `30000` | >= 1 | Most benchmark, test or query rows stored from one run; the rest are counted. |
 | `history_runs` | `20` | >= 1 | Runs kept per workload and environment for each evidence kind; oldest go first. |
@@ -945,7 +945,7 @@ never as zero. How evidence is collected and joined:
 | `rank_min_samples` | `30` | >= 1 | Fewest self samples on a function for it to be ranked; below this the run has not enough samples in repo code. Runs that count no samples rank by their order alone. |
 | `lead_min_share` | `0.025` | 0-1 | Self share of the run's time a ranked function needs to count as a measured cost from one run. |
 | `lead_min_lower_bound` | `0.02` | 0-1 | Lower bound of the 95% interval on that share a lead candidate needs from one run. |
-| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. |
+| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. Only each workload's deciding run counts: its newest run that ranks any function, or the run before when that one had uncommitted changes or was capped and does not hold the function. |
 <!-- END GENERATED settings:evidence -->
 
 ## The `plugins:` block
@@ -960,7 +960,7 @@ See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
 ```yaml
 plugins:
   linear:
-    team: ENG
+    teams: [ENG]
 ```
 
 The built-in `forge` issue source is always listed. It reads GitHub or GitLab

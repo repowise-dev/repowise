@@ -8,13 +8,16 @@ statement batches from its cursor and fails on request (``SyncSource.fail``).
 from __future__ import annotations
 
 import importlib.metadata
+import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from repowise.core.evidence.sources import (
     SourceBatch,
+    SourceNotDue,
     SourceRefused,
     SourceRequest,
     SourceUnavailable,
@@ -46,11 +49,21 @@ class SyncSource:
     def __init__(self) -> None:
         self.requests: list[SourceRequest] = []
         self.batches = 2
-        #: ``None``, ``"unavailable"``, ``"refused"`` or ``"leaky"`` (an error quoting the token).
+        #: ``None``, ``"not_due"``, ``"unavailable"``, ``"refused"`` or ``"leaky"``
+        #: (an error quoting the token).
         self.fail: str | None = None
+        #: Set, a fetch waits for it (after setting ``fetching``): a sync held mid-fetch.
+        self.hold: threading.Event | None = None
+        self.fetching = threading.Event()
 
     def fetch(self, request: SourceRequest) -> Iterator[SourceBatch]:
         self.requests.append(request)
+        if self.hold is not None:
+            self.fetching.set()
+            self.hold.wait(30)
+        if self.fail == "not_due":
+            due = datetime.now(UTC) + timedelta(hours=7, minutes=1)
+            raise SourceNotDue("the window is too short", due_at=due)
         if self.fail == "unavailable":
             raise SourceUnavailable("timed out")
         if self.fail == "refused":
@@ -76,22 +89,6 @@ def register() -> None:
     evidence_sources.register(SyncSource.name, SyncSource())
 
 
-def _tables() -> tuple[dict, dict, list]:
-    registry._load()
-    assert registry._by_key is not None
-    return dict(registry._by_key), dict(registry._by_env), list(registry._plugin_settings)
-
-
-def _restore(saved: tuple[dict, dict, list]) -> None:
-    by_key, by_env, plugin_settings = saved
-    assert registry._by_key is not None
-    registry._by_key.clear()
-    registry._by_key.update(by_key)
-    registry._by_env.clear()
-    registry._by_env.update(by_env)
-    registry._plugin_settings[:] = plugin_settings
-
-
 @pytest.fixture
 def no_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No plugin installed; the settings and source tables put back afterwards."""
@@ -113,7 +110,6 @@ def installed(monkeypatch: pytest.MonkeyPatch) -> Iterator[SyncSource]:
 def _with_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[Any]) -> Iterator[None]:
     from repowise.core.issues import issue_sources
 
-    saved = _tables()
     seams = (evidence_sources, issue_sources)
     kept = [(dict(seam._impls), dict(seam._owners)) for seam in seams]
     # Only this test's plugins: a source an earlier load registered, or the
@@ -130,9 +126,12 @@ def _with_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[Any]) -> Itera
     for s in (DB, MODE, TOKEN):
         monkeypatch.delenv(s.env.name, raising=False)
     plugins.reset()
+    # Settings a plugin installed in this environment registered earlier in
+    # the run are set aside too, and everything is put back afterwards.
     try:
-        plugins.load_plugins()
-        yield None
+        with registry.plugin_settings_set_aside():
+            plugins.load_plugins()
+            yield None
     finally:
         plugins.reset()
         for seam, (impls, owners) in zip(seams, kept, strict=True):
@@ -140,4 +139,3 @@ def _with_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[Any]) -> Itera
             seam._impls.update(impls)
             seam._owners.clear()
             seam._owners.update(owners)
-        _restore(saved)

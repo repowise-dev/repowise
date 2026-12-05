@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, open_store, sqlite_page_counts
@@ -23,10 +24,12 @@ async def _page_count(session: object, repo_id: str) -> int:
     """
     from sqlalchemy import func, select
 
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
     from repowise.core.persistence.models import Page
 
+    # The pages the wiki holds, as `status` and the web UI count them.
     result = await session.execute(  # type: ignore[attr-defined]
-        select(func.count()).select_from(Page).where(Page.repository_id == repo_id)
+        select(func.count()).select_from(Page).where(Page.repository_id == repo_id, live_page())
     )
     return int(result.scalar_one())
 
@@ -279,7 +282,7 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
         # The converted copy is damaged: the old store may be the only good one.
         return None
-    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",

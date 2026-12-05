@@ -15,7 +15,7 @@ run's whole value (0-1); intervals come from the core statistics module.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
@@ -36,6 +36,9 @@ EvidenceStatusToken = Literal[
 #: ``current`` at the indexed commit; ``body_unchanged`` from an older commit
 #: whose function body is the same; ``stale`` otherwise (never ranked).
 MeasuredFreshness = Literal["current", "body_unchanged", "stale"]
+#: A function's basis row adds ``superseded``: only older runs of its
+#: workloads measured it, so its numbers are history (no rank, no step).
+FunctionFreshness = Literal["current", "body_unchanged", "stale", "superseded"]
 
 
 class _Strict(BaseModel):
@@ -67,11 +70,15 @@ class ProductionWindow(_Strict):
 class _OmitAbsentWindow(_Strict):
     """A run model whose ``window`` is sent only on a production run, so other runs do not grow."""
 
+    #: Fields sent only when they hold a value.
+    _omit_absent: ClassVar[tuple[str, ...]] = ("window",)
+
     @model_serializer(mode="wrap")
     def _omit_absent_window(self, handler):  # no return annotation: keeps the schema
         data = handler(self)
-        if getattr(self, "window", None) is None:
-            data.pop("window", None)
+        for name in self._omit_absent:
+            if getattr(self, name, None) is None:
+                data.pop(name, None)
         return data
 
 
@@ -143,8 +150,10 @@ class EvidenceRunsResponse(_Strict):
     runs: list[EvidenceRunSummary]
 
 
-class NewerRun(_Strict):
+class NewerRun(_OmitAbsentWindow):
     """A workload's newer run that ranks nothing, listed in place of by an older one."""
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("note",)
 
     run_id: str
     commit: str | None
@@ -154,6 +163,29 @@ class NewerRun(_Strict):
     #: few samples in production code or no production frame. ``stale``: another
     #: commit whose function bodies changed since.
     reason: Literal["ahead_of_index", "not_ranked", "stale"]
+    #: Why a ``not_ranked`` run ranks nothing, when one is known: most of its
+    #: time outside repo code, or too few samples. Absent otherwise.
+    note: str | None = None
+
+
+class MeasuredChanged(_Strict):
+    """A function a run measured whose body changed since the run."""
+
+    symbol_id: str
+    #: Its self share of the run when it was measured.
+    share: float
+
+
+class MeasuredCovering(_Strict):
+    """A function that holds a run's time through one helper other callers
+    share while ranking for none of it (``evidence.covering``)."""
+
+    symbol_id: str
+    #: Its inclusive share of the run.
+    share: float
+    #: The shared helper its time goes through.
+    through: str
+    reason: str
 
 
 class MeasuredRun(_OmitAbsentWindow):
@@ -184,6 +216,28 @@ class MeasuredRun(_OmitAbsentWindow):
     newer_run: NewerRun | None = None
     #: A production run's window; absent for every other class.
     window: ProductionWindow | None = None
+    #: Why faster repo code moves this run little and where to look instead,
+    #: on a run that may lead under ``evidence.status.REPO_BOUND`` repo code
+    #: itself; absent otherwise.
+    note: str | None = None
+    #: Functions this run measured whose code changed since, so it no longer
+    #: ranks them (costliest first, at most three); absent when none did.
+    changed_since: list[MeasuredChanged] | None = None
+    #: Functions that hold the run's time through one shared helper while
+    #: ranking for none of it: act there before the rows under them; absent
+    #: when none does.
+    covering: list[MeasuredCovering] | None = None
+    #: The command line stored with the run (``evidence add --command``), which
+    #: an entry point's verify reruns; absent when none was stored.
+    workload_command: str | None = None
+
+    _omit_absent: ClassVar[tuple[str, ...]] = (
+        "window",
+        "note",
+        "changed_since",
+        "covering",
+        "workload_command",
+    )
 
 
 class MeasuredOwner(_Strict):
@@ -203,6 +257,20 @@ class MeasuredLastChange(_Strict):
     subject: str | None
     #: The PR or MR the commit subject names.
     pr: int | None
+
+
+class MeasuredVerdict(_Strict):
+    """Whether to act on a measured row, and why not when not (``evidence.verdict``)."""
+
+    #: ``act``: its ``next_step`` says what; ``covered``: a caller's step
+    #: removes the call into it; ``waits``: its time is blocked or writes the
+    #: response; ``expected``: its time is the work itself; ``investigate``: no
+    #: rule names what its time is.
+    kind: Literal["act", "covered", "waits", "expected", "investigate"]
+    #: Why, in words; absent when it acts.
+    reason: str | None = None
+    #: The caller that covers it, or the helper whose wait it inherits.
+    symbol: str | None = None
 
 
 class MeasuredRow(_Strict):
@@ -261,12 +329,16 @@ class MeasuredRow(_Strict):
     #: ``import time`` on a module body's row (the time to import its file);
     #: absent on a function's row.
     label: str | None = None
+    #: Whether to act on it (``evidence.verdict``), on a row of a run that
+    #: leads whose run recorded what is inside it; absent otherwise.
+    verdict: MeasuredVerdict | None = None
     #: Where each field that holds a value came from: ``workload_hotness``
     #: (``statement_stats`` on a production statement row, ``route_latency``
     #: on a production route row),
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
-    #: ``verify_basis``, ``performance_findings``, ``compare``.
+    #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
+    #: for ``verdict``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 
@@ -287,8 +359,9 @@ class StatementRow(MeasuredRow):
     ``rank`` is by statement time and ``share`` is of the window's stored
     statement time; there is no interval, inclusive share or samples, and no
     freshness: the statement was joined to the function when it was stored.
-    No ``next_step``: no rule reads a statement's cost yet. ``verify`` is the
-    next production window."""
+    ``next_step`` only when its costliest statement is one item per call sent
+    from inside a database loop (``evidence.statement_step``). ``verify`` is
+    the next production window."""
 
     freshness: MeasuredFreshness | None = None
     statements: StatementFacts
@@ -582,7 +655,7 @@ class MeasuredFunction(_Strict):
     workload_class: str | None
     value_kind: str | None
     ordering_only: bool | None
-    freshness: MeasuredFreshness | None
+    freshness: FunctionFreshness | None
     evidence_commit_sha: str | None
     measured_at: UTCDateTime | None
     repo_self_share: float | None

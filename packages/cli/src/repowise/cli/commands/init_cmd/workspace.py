@@ -77,6 +77,7 @@ from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
@@ -483,6 +484,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     from repowise.core.pipeline.modes import OrchestratorMode
 
     cost_tracker = run_cost_tracker(repo.path, repo_provider)
+    if not ctx.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -676,7 +682,11 @@ def _repo_state(
     # Same ledger write the single-repo paths make (#6031).
     mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
-    keep_prior_documentation(state, load_state(repo_path), ctx.run_mode)
+    prior = load_state(repo_path)
+    keep_prior_documentation(state, prior, ctx.run_mode)
+    # Where each source's sync stopped, the one before the walk included.
+    if LEDGER_KEY in prior:
+        state[LEDGER_KEY] = prior[LEDGER_KEY]
     kg = getattr(result, "knowledge_graph_result", None)
     if kg is not None:
         state["knowledge_graph"] = build_kg_state(kg)

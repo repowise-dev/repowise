@@ -12,6 +12,7 @@ code, against answer keys we did not write, with every sample published in
 | **53% fewer input tokens** | On CodeScaleBench's heavy "understand" tasks over large repositories, Haiku 4.5 with repowise docs and semantic search made 42% fewer file reads and 2.5 shell searches instead of 27.9, at 33% lower cost and the same accuracy. [Details](#codescalebench) |
 | **88% of the right files** | Found in one call for a real bug fix, on cases sealed until the final run. The next tool finds 61%. [Details](#1-finding-the-right-files) |
 | **2.3x the later bugs** | Its health score finds 2.3 times as many files that later need bug fixes as CodeScene, in the same review budget, across 21 projects. [Details](#5-code-health-predicts-defects) |
+| **0 wrong joins of measured time** | Route latency, profiles and production SQL join the exact function that ran them, 0 wrong on every gate. On Repowise's own code, measured runs led to fixes that read faster, `repowise health` 1.7x and a production query about 6x. [Details](#performance-evidence) |
 | **Up to 99.5% less noise** | Test, install and git output trimmed before the agent reads it, with every error line kept. [Details](#4-command-output-compression) |
 | **15 million lines on a laptop** | dotnet/runtime indexed on one laptop with no API key, building the map with 10x less memory than the next tool. [Details](#scale) |
 
@@ -332,6 +333,26 @@ per-test attribution (37 test files, 159 production files):
 | Which tests to run for a change (per-test slice) | **97.5%** | 47 targets, all answered |
 
 Details: [Test intelligence](layers/TEST_INTELLIGENCE.md#accuracy-and-limits).
+
+---
+
+<a id="performance-evidence"></a>
+
+## Performance evidence
+
+Repowise joins profiles, route latency and production SQL to the function that
+ran them, and `repowise perf measure` checks the fix.
+
+| Claim | Result | Sample |
+|---|---|---|
+| Measured time on the exact function | **0 wrong joins** on every gate, 3,061 of 3,066 routes on their handler | routes, Java and C/C++ profiles, production SQL |
+| Profiles from another commit | **0 wrong** of 903 rows, against 190 of 937 without the commit check | 9 commit pairs, 5 repositories |
+| Next steps | **43 of 43** right, 4 of 4 on held-out repositories | 30 profiles, 5 languages |
+| `perf measure` on a busy laptop | unchanged **20 of 20** `noise`, planted 1.3x **20 of 20** `slower`, **0 false verdicts** | 20 paired sessions per case |
+| Repowise's own `repowise health` | **1.7x** faster, 11.3 s to 6.6 s | 8 paired rounds with an A/A control |
+| Our own production database | the query holding **53%** of database time runs **about 6x** faster | same `EXPLAIN ANALYZE` before and after |
+
+Method and samples: [Runtime evidence](layers/RUNTIME_EVIDENCE.md#accuracy-and-limits).
 
 ---
 

@@ -1,0 +1,418 @@
+"""Lead a speed question's answer with what stored runs measured.
+
+A question about what is slow, what to make faster or where the hot path is
+has a measured answer when runtime evidence is stored: the ranked rows
+``get_health(include=["performance"])`` serves under ``performance_measured``.
+Retrieval alone never surfaces them, with or without a model, so an agent
+doing speed work read best-guess files and never saw the measured function.
+
+Read at request time from ``crud.measured_costs``, the reader every measured
+surface shares, so a cached reply still carries the newest run. Nothing is
+added when the question is not about speed: every other reply stays
+byte-identical. A speed question with nothing a speed answer may lead with
+gets a small ``measured`` block instead, ``status`` saying why and
+``command`` what fixes it (``get_health``'s empty-state tokens), so the
+agent learns it can profile a run. When the newest stored run ranks nothing
+for a reason it knows (its time is outside repo code, or it was too short),
+``note`` says so and the answer opens with it: that is the measured answer.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterator
+from typing import Any
+
+from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
+from repowise.server.mcp_server.tool_answer.verify import Anchor, verify_line
+
+_log = logging.getLogger(__name__)
+
+#: Rows an answer leads with. ``get_health`` pages the rest.
+MEASURED_ANSWER_ROWS = 3
+
+#: Rows per run read before the scope cut and the question's own names pick
+#: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
+#: row ranked below what it read is not seen here, and ``more`` reaches it.
+_READ_PER_RUN = 10
+
+#: Words of a question that may name a function or file.
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+#: ``grounding`` of replies that answer a different kind of question.
+_OWN_ANSWER = frozenset({"git_history", "data_shape"})
+
+#: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``.
+_GROUPS = LEAD_ROW_GROUPS
+
+#: The step a reply writes when it rests on a file retrieval guessed
+#: (:func:`.verify.verify_line` below high confidence, no body served).
+_GUESSED_VERIFY = re.compile(r"Verify by reading [^;]*; if that falls short, search_codebase\.")
+
+#: An HTTP verb written before a path (``GET /api/v1/products``) names a route.
+_ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?#,;'\"`)]*)")
+
+#: Clear speed intent only. Words that also name code or unrelated settings
+#: stay out: ``hotspot`` (churn), ``profile`` (user profiles), ``fast``
+#: (fast-forward, ``--fast``), ``performance`` alone (the health pillar) and
+#: ``optimizer`` (compiler passes). ``\b`` keeps identifiers such as
+#: ``slow_query_log`` out, since ``_`` is a word character. A hyphenated
+#: ``hot-path`` or ``measured-hot function`` names a concept, not where this
+#: code spends its time, so ``hot`` counts only as a separate word; a
+#: hyphenated name (``faster-whisper``, ``slow-start``) is not a speed word.
+#: ``slow query log`` is a setting, and ``latency`` or ``throughput`` naming a
+#: metric, a config or a chart is not a question about this code's speed.
+_SPEED_INTENT = re.compile(
+    r"""\b(?:
+        (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
+      | (?<![-\w])(?:faster|fastest|quicker)(?!-)
+      | speed(?:s|ing)?[\s-]+(?:\w+\s+){0,2}?up | speed-?ups?
+      | (?<![-\w])hot\s+(?:path|loop|function|code)s? | hottest
+      | bottlenecks?
+      | (?:latenc(?:y|ies)|throughput)(?!\s+(?:metric|histogram|percentile|counter|gauge|
+          config|setting|field|header|log|budget|slo|sla|test|chart|graph|dashboard)s?\b)
+      | where\s+(?:does|did|do)\s+(?:the|its|their|all\s+the)\s+time\s+go
+      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)
+      | tak(?:es?|ing)\s+(?:so\s+|too\s+|very\s+)?long
+      | time\s+(?:is\s+)?spent | spends?\s+(?:\w+\s+){0,4}?time
+      | (?:reduce|cut|lower|dominat\w*)\s+(?:the\s+)?(?:runtime|run\s+time)
+      | (?:improve|boost|better|poor|bad)\s+(?:the\s+)?performance
+      | performance\s+(?:problem|issue|bottleneck|regression|hit|cost)s?
+      | optimi[sz](?:e|es|ing)
+    )\b""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def wants_measured(question: str) -> bool:
+    """Whether *question* asks what is slow, how to make code faster or where time goes."""
+    return bool(question) and bool(_SPEED_INTENT.search(question))
+
+
+def route_verbs(question: str) -> set[str]:
+    """The HTTP verbs a speed *question* writes before a route's path.
+
+    ``GET`` in "why is GET /api/v1/products slow" names the route's method, not
+    a symbol: read as one, the reply became every ``GET`` definition in the
+    repo. The measured route row is what answers it. Any other question keeps
+    its identifiers (a Next.js handler is a function named ``GET``).
+    """
+    if not wants_measured(question):
+        return set()
+    asked = {verb for verb, _ in _ROUTE_ASKED.findall(question)}
+    # A verb also written on its own ("the GET handler") stays an identifier.
+    return {
+        v
+        for v in asked
+        if len(re.findall(rf"\b{v}\b", question))
+        == sum(1 for verb, _ in _ROUTE_ASKED.findall(question) if verb == v)
+    }
+
+
+def _asked_routes(question: str) -> set[str]:
+    """``METHOD template`` of each route *question* writes, in the join's form."""
+    return {_route_key(f"{m} {p.rstrip('.')}") for m, p in _ROUTE_ASKED.findall(question)}
+
+
+def _route_key(label: str) -> str:
+    from repowise.core.evidence.route_join import route_template
+
+    method, _, path = label.partition(" ")
+    return f"{method.upper()} {route_template(path)}"
+
+
+def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
+    """Whether *row* is a route row for a route the question writes."""
+    facts = row.get("routes") or {}
+    return bool(asked) and any(_route_key(r) in asked for r in facts.get("routes") or ())
+
+
+async def attach_measured(
+    payload: dict[str, Any], repo: str | None, question: str, scope: str | None
+) -> None:
+    """Lead *payload* with the measured rows when the question is about speed.
+
+    Never raises: the answer stands without them.
+    """
+    if repo == "all" or payload.get("error") or not wants_measured(question):
+        return
+    # An origin or data-shape reply answers what was asked from git or source.
+    if payload.get("grounding") in _OWN_ANSWER:
+        return
+    try:
+        view, prefixes, hint, in_scope = await _measured_view(repo, scope)
+    except Exception:
+        _log.debug("get_answer: measured rows skipped", exc_info=True)
+        return
+    block = measured_block(view, prefixes, question)
+    if block is not None:
+        _lead_with(payload, block)
+    elif hint is not None:
+        _place_hint(payload, hint, lead=in_scope)
+
+
+def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
+    """Open ``answer`` with the rows and place the block right after it."""
+    _lead_answer(payload, _lead_sentence(block))
+    _verify_the_lead(payload, block["rows"][0]["symbol_id"])
+    _place_after_answer(payload, block)
+
+
+def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
+    """Point a step that would read a guessed file at the top measured row.
+
+    The rows answer the question; a verify step resting on retrieval's weak
+    guess (a script whose name shares a word with the question) sends the
+    agent away from them. A step already on the row's file stays.
+    """
+    path, _, name = symbol_id.partition("::")
+    step = verify_line(Anchor(path, name.replace("::", ".") or None), "low")
+
+    on_path = re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])")
+
+    def swap(match: re.Match[str]) -> str:
+        return match.group() if on_path.search(match.group()) else step
+
+    for key in ("answer", "next_action_hint"):
+        text = payload.get(key)
+        if isinstance(text, str):
+            payload[key] = _GUESSED_VERIFY.sub(swap, text)
+
+
+def _place_hint(payload: dict[str, Any], hint: dict[str, Any], *, lead: bool) -> None:
+    """Put *hint* under ``measured``; with a ``note``, open ``answer`` with its
+    first sentence: a stored run that ranks nothing still answers the question
+    (its time is outside repo code, or it was too short). ``note`` keeps the
+    rest (where the time is and what moves it). Without *lead* (a scope the
+    index does not hold, which answers nothing) ``answer`` is left as it was."""
+    note = hint.get("note")
+    if note and lead:
+        first = note.split(". ", 1)[0].rstrip(".")
+        _lead_answer(payload, f"Stored runtime evidence for {first}.")
+    _place_after_answer(payload, hint)
+
+
+def _lead_answer(payload: dict[str, Any], lead: str) -> None:
+    """Open ``answer`` with *lead*, when the reply has one."""
+    answer = payload.get("answer")
+    if isinstance(answer, str):
+        payload["answer"] = f"{lead} {answer}" if answer else lead
+
+
+def _place_after_answer(payload: dict[str, Any], block: dict[str, Any]) -> None:
+    """Put *block* under ``measured``, right after ``answer`` (last without one)."""
+    rebuilt: dict[str, Any] = {}
+    for key, value in payload.items():
+        rebuilt[key] = value
+        if key == "answer":
+            rebuilt["measured"] = block
+    rebuilt.setdefault("measured", block)
+    payload.clear()
+    payload.update(rebuilt)
+
+
+async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
+    """Why a speed answer has no measured rows to lead with, and the command that
+    changes it; None when no token says so.
+
+    With no run of a leading class stored (an entry point, a load test or
+    production), ``no_runtime_data`` when nothing is stored and
+    ``no_program_run`` when only test or benchmark runs are, both pointing at
+    evidence setup. Otherwise ``unranked_reason``'s token (``stale``,
+    ``needs_update``, ``not_ranked``, ...), as ``get_health(include=["performance"])``
+    reports it; ``command`` only when one changes it, and for ``not_ranked``
+    ``note``, why the newest run of a leading class ranks nothing, when one
+    is known (the answer then opens with it).
+    """
+    from repowise.core.evidence.setup import SETUP_COMMAND
+    from repowise.core.persistence.crud import (
+        newest_evidence_run,
+        newest_unranked_note,
+        stores_lead_run,
+        unranked_command,
+        unranked_reason,
+    )
+
+    if not await stores_lead_run(session, repo_id):
+        runs, _newest = await newest_evidence_run(session, repo_id)
+        return {"status": "no_program_run" if runs else "no_runtime_data", "command": SETUP_COMMAND}
+    status = await unranked_reason(session, repo_id)
+    if status == "measured":
+        return None
+    command = unranked_command(status)
+    hint: dict[str, Any] = {"status": status, **({"command": command} if command else {})}
+    if status == "not_ranked":
+        note = await newest_unranked_note(session, repo_id, lead_only=True)
+        if note:
+            hint["note"] = note
+    return hint
+
+
+async def _measured_view(
+    repo: str | None, scope: str | None
+) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None, bool]:
+    """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
+    it, when the repository has no row a speed answer may lead with
+    (whatever the scope) why (:func:`_no_lead_hint`), and whether the index
+    holds the scope (one it does not hold answers nothing)."""
+    from repowise.core.evidence.payloads import view_leads
+    from repowise.core.persistence.crud import measured_costs
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+    from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR
+    from repowise.server.mcp_server.tool_answer.evidence import _repo_root
+    from repowise.server.mcp_server.tool_answer.scope import resolve_scope
+
+    ctx = await _resolve_repo_context(repo)
+    async with get_session(ctx.session_factory) as session:
+        repo_id = (await _get_repo(session)).id
+        view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
+        hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
+        # A hint's note leads the answer too, so its scope is read as for rows.
+        if not scope or (view is None and not (hint or {}).get("note")):
+            return view, (), hint, True
+        scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
+    if scoped.scope:
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True
+    # "." or "," is unscoped, as get_answer reads it; a scope the index does
+    # not hold leads with nothing, as it searches nothing.
+    return (None if scoped.missing else view), (), hint, not scoped.missing
+
+
+def measured_block(
+    view: dict[str, Any] | None, prefixes: tuple[str, ...] = (), question: str = ""
+) -> dict[str, Any] | None:
+    """The ``measured`` block from a ``measured_costs`` *view*: up to
+    :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
+    to verify a fix. ``None`` when no row is in scope.
+
+    A function or file *question* names is never cut from the rows. They are
+    listed in the reader's order (within a run, by share, largest first) after
+    a function the question names: a file stem is often a plain word ("CLI",
+    "Z-machine"), so it keeps its row in but never moves the measured order.
+    Shares of different runs or groups have different wholes, so rows are
+    never sorted by share across them."""
+    words = {w.lower() for w in _NAME.findall(question)}
+    asked = _asked_routes(question)
+    candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
+    # Stable: the reader's order holds within each part. A route the question
+    # writes leads; a named function outranks a named file, so a file with
+    # many rows never crowds it out.
+    candidates.sort(
+        key=lambda item: (
+            not _names_route(item[1][0], asked),
+            _named_rank(item[1][0]["symbol_id"], words),
+        )
+    )
+    kept = candidates[:MEASURED_ANSWER_ROWS]
+    if not kept:
+        return None
+    kept.sort(
+        key=lambda item: (
+            not _names_route(item[1][0], asked),
+            not _names_function(item[1][0]["symbol_id"], words),
+            item[0],
+        )
+    )
+    picked = [pair for _, pair in kept]
+    runs = {run["run_id"]: _run(run) for _, run in picked if run}
+    # One run is named once, on the run; several keep each row's run id.
+    several = len(runs) > 1
+    if several:
+        for run_id, run in runs.items():
+            run["run_id"] = run_id
+    return {
+        "rows": [_row(row, keep_run=several) for row, _ in picked],
+        "runs": list(runs.values()),
+        "more": 'get_health(include=["performance"])',
+    }
+
+
+def _named_rank(symbol_id: str, words: set[str]) -> int:
+    """0 when *words* name the function (its last name part), 1 its file (the stem), else 2."""
+    if _names_function(symbol_id, words):
+        return 0
+    stem = symbol_id.partition("::")[0].rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return 1 if stem and stem in words else 2
+
+
+def _names_function(symbol_id: str, words: set[str]) -> bool:
+    """Whether *words* name the function itself (its last name part)."""
+    qualified = symbol_id.partition("::")[2]
+    leaf = re.split(r"[.:]+", qualified)[-1].lower() if qualified else ""
+    return leaf not in ("", "<module>") and leaf in words
+
+
+def _rows_in_scope(
+    view: dict[str, Any], prefixes: tuple[str, ...]
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each ranked row under *prefixes* with the run it came from, group by group."""
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
+    for group in _GROUPS:
+        found = view.get(group) or {}
+        by_id = {run["run_id"]: run for run in found.get("runs", [])}
+        for row in found.get("rows", []):
+            path = file_of_symbol(row["symbol_id"])
+            if not prefixes or any(path == p or path.startswith(f"{p}/") for p in prefixes):
+                yield row, by_id.get(row["run_id"], {})
+
+
+def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
+    """The row's ``get_health`` form; its ``run_id`` only beside other runs' rows."""
+    from repowise.core.evidence.action_row import row_compact
+
+    out = row_compact(row)
+    if not keep_run:
+        del out["run_id"]
+    if isinstance(out.get("share"), float):
+        out["share"] = round(out["share"], 3)
+    return out
+
+
+def _run(run: dict[str, Any]) -> dict[str, Any]:
+    """The run a row came from: its workload, age, how to check a fix and,
+    when repo code barely explains its time, the run's note saying so. A run
+    listed in place of its workload's newer run, which ranks nothing, names
+    that run (``newer_run``: when, why and its note), so the rows read as an
+    older run's."""
+    from repowise.core.evidence.action_row import run_verify
+    from repowise.core.evidence.payloads import newer_run_brief
+
+    out = {"workload": run.get("workload_name"), "age_days": run.get("age_days")}
+    verify = run_verify(run)
+    if verify:
+        out["verify"] = verify
+    for key in ("note", "changed_since"):
+        if run.get(key):
+            out[key] = run[key]
+    if run.get("newer_run"):
+        out["newer_run"] = newer_run_brief(run["newer_run"])
+    return out
+
+
+def _lead_sentence(block: dict[str, Any]) -> str:
+    """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``."""
+    runs = block["runs"]
+    workload = {run.get("run_id"): run["workload"] for run in runs}
+    parts = []
+    for row in block["rows"]:
+        share = row.get("share")
+        cost = f" {share:.0%}" if isinstance(share, int | float) else ""
+        # Beside other runs each row names its own workload; one run is named last.
+        name = workload.get(row["run_id"]) if "run_id" in row else None
+        where = f" of `{name}`" if name else ""
+        parts.append(f"`{row['symbol_id']}`{cost}{where}")
+    one = runs[0]["workload"] if len(runs) == 1 else None
+    tail = f" of `{one}`" if one else ""
+    return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
+
+
+__all__ = [
+    "MEASURED_ANSWER_ROWS",
+    "attach_measured",
+    "measured_block",
+    "route_verbs",
+    "wants_measured",
+]

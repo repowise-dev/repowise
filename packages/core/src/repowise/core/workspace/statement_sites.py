@@ -12,10 +12,11 @@ sites yet, so their statements stay unjoined, never wrong):
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
   verb and columns read off the call chain;
-* SQLAlchemy models (``__tablename__``) and ``Table("x", ...)`` through
-  ``select(M)``, ``insert(M)``, ``update(M)``, ``delete(M)``,
-  ``session.query(M)``, ``session.get(M, ...)``, ``session.add(M(...))``
-  and ``M.query``;
+* SQLAlchemy selects and ``Query`` objects, followed from where they are built
+  to where they are sent, with their first table and column list
+  (:mod:`.orm_queries`); ``insert(M)``, ``update(M)``, ``delete(M)``,
+  ``session.add(M(...))`` and a select written some other way (``db.select``)
+  by their model (``__tablename__``) or ``Table("x", ...)``;
 * literal SQL strings inside functions;
 * a table or function name held in a constant (in the file, or imported by
   name from another module of the repo), passed through a helper (the
@@ -42,22 +43,27 @@ import logging
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from repowise.core.evidence.statement_join import (
+    Clauses,
     Columns,
+    StatementShape,
     StatementSite,
+    select_list,
     statement_shape,
 )
 from repowise.core.pyparse import parse_python
 
+from .orm_queries import _string, read_orm_sites
+
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 1
+STATEMENT_SITES_VERSION = 3
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -159,6 +165,8 @@ class _Module:
     #: Every node of a kind the scan reads, gathered in the one walk.
     nodes: list[ast.AST] = field(default_factory=list)
     classes: list[ast.ClassDef] = field(default_factory=list)
+    #: Per function node, the names its own ``from x import y`` binds (read once).
+    local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
 
     def enclosing(self, node: ast.AST) -> _Function | None:
         cur = self.parents.get(node)
@@ -362,10 +370,6 @@ class _Repo:
             if other is not None and other is not mod:
                 return other.tables.get(original)
         return None
-
-
-def _string(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _name_value(repo: _Repo, mod: _Module, fn: _Function | None, expr: ast.expr) -> _Value | None:
@@ -659,8 +663,15 @@ class _ChainRead:
     required: set[str] = field(default_factory=set)
     optional: set[str] = field(default_factory=set)
     conflicting: bool = False
+    #: The verb method (``upsert`` is an insert) and its call.
+    method: str | None = None
+    verb_call: ast.Call | None = None
+    #: Each ``.order(...)`` call, with whether it sits in the first chain.
+    orders: list[tuple[bool, ast.Call]] = field(default_factory=list)
 
     def read(self, name: str, link: ast.Call, first: bool) -> None:
+        if name == "order":
+            self.orders.append((first, link))
         if name in _VERB_METHODS:
             # ``t = client.table("x")`` then ``t.insert(...)`` and ``t.delete()``:
             # one builder, several statements; none of them is known.
@@ -678,6 +689,7 @@ class _ChainRead:
 
     def _verb(self, name: str, link: ast.Call) -> None:
         self.verb = _VERB_METHODS[name]
+        self.method, self.verb_call = name, link
         first_arg = link.args[0] if link.args else None
         if name != "select":
             self.columns = _columns(self.fn, first_arg)
@@ -693,6 +705,43 @@ class _ChainRead:
         return Columns(
             frozenset(self.required), frozenset(self.optional - self.required), self.closed
         )
+
+    def clauses(self, read_whole: bool) -> Clauses | None:
+        """What the chain says beyond verb and columns (*read_whole*: every
+        link of the builder was read, so a missing ``.order`` means none)."""
+        if self.conflicting or self.verb_call is None:
+            return None
+        if self.verb == "select":
+            return Clauses(
+                star=_star(self.verb_call),
+                order=self._order(read_whole),
+                counted=_counted(self.verb_call),
+            )
+        returns = _keyword_flag(self.verb_call, "returning", _RETURNING, default=True)
+        if self.verb == "insert":
+            upsert = (
+                True
+                if self.method == "upsert"
+                else _keyword_flag(self.verb_call, "upsert", _BOOLS, default=False)
+            )
+            return Clauses(upsert=upsert, returns=returns)
+        return Clauses(returns=returns)
+
+    def _order(self, read_whole: bool) -> tuple[str, ...] | None:
+        """The one ``.order("col")`` of a whole chain, () with none, None when
+        unsure: an order in a builder extended later may not run, and several
+        calls combine by client version."""
+        if not read_whole or len(self.orders) > 1:
+            return None
+        if not self.orders:
+            return ()
+        first, call = self.orders[0]
+        column = _string(call.args[0]) if call.args else None
+        if not first or column is None or not _PLAIN_COLUMN_RE.match(column):
+            return None
+        if any(kw.arg in (None, "foreign_table", "referenced_table") for kw in call.keywords):
+            return None
+        return (column.lower(),)
 
 
 def _schema_of(call: ast.Call) -> str | None:
@@ -735,8 +784,70 @@ def _postgrest_table_site(
         schema=_schema_of(call),
         columns=chain.columns,
         filters=chain.filters(),
+        clauses=chain.clauses(closed),
     )
     return site, _name_value(repo, mod, fn, call.args[0]) if call.args else None
+
+
+_PLAIN_COLUMN_RE = re.compile(r"^[A-Za-z_]\w*$")
+#: Keyword values the client takes, as what they mean for a clause.
+_RETURNING = {"minimal": False, "representation": True}
+_BOOLS = {True: True, False: False}
+
+
+def _keyword_value(node: ast.expr) -> object:
+    """A literal keyword value, or a member of the client's ``ReturnMethod`` or
+    ``CountMethod``; else a sentinel (``opts.minimal`` may hold anything)."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Attribute) and _last_name(node.value) in _CLIENT_ENUMS:
+        return node.attr
+    return _UNREAD
+
+
+_CLIENT_ENUMS = frozenset({"ReturnMethod", "CountMethod"})
+
+
+def _last_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else None
+
+
+_UNREAD = object()
+
+
+def _keyword_flag(
+    call: ast.Call, keyword: str, meaning: Mapping[object, bool], *, default: bool
+) -> bool | None:
+    """What *keyword* on *call* says (*default* when absent), None when unread."""
+    if any(kw.arg is None for kw in call.keywords):
+        return None  # ``**options`` may carry it
+    for kw in call.keywords:
+        if kw.arg == keyword:
+            value = _keyword_value(kw.value)
+            return meaning.get(value) if isinstance(value, (str, bool)) else None
+    return default
+
+
+def _star(select_call: ast.Call) -> bool | None:
+    """Whether ``.select(...)`` reads every column (``*``, or no argument)."""
+    texts = [_string(a) for a in select_call.args]
+    if any(t is None for t in texts):
+        return None
+    text = ",".join(t for t in texts if t is not None) or "*"
+    while (bare := _EMBEDDED_RE.sub("", text)) != text:
+        text = bare  # an embedded resource's own ``*`` is not the table's
+    return any(part.strip() == "*" for part in text.split(","))
+
+
+_EMBEDDED_RE = re.compile(r"\([^()]*\)")
+
+
+def _counted(select_call: ast.Call) -> bool | None:
+    """``count="exact"`` on ``.select``: PostgREST counts in the same statement.
+    Other counts (``planned``, ``estimated``) read the planner, so unknown."""
+    return _keyword_flag(select_call, "count", {"exact": True}, default=False)
 
 
 def _extensions(
@@ -946,6 +1057,28 @@ def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> Statement
         schema=shape.schema,
         columns=Columns(shape.columns, closed=closed) if shape.columns is not None else None,
         filters=Columns(shape.filters, closed=closed) if shape.filters is not None else None,
+        clauses=_literal_form(text, shape),
+    )
+
+
+#: What may stand for more of a select list than its text shows: a format or
+#: driver placeholder, an f-string hole, a comment.
+_OPEN_LIST_RE = re.compile(rf"[{{}}%?]|--|/\*|{_HOLE}")
+
+
+def _literal_form(text: str, shape: StatementShape) -> Clauses | None:
+    """A literal select's column list form (width, a call, ``*``, a subquery
+    FROM), when its select list is all there; None otherwise."""
+    if shape.verb != "select" or (shape.clauses.width is None and shape.clauses.star is None):
+        return None
+    listed = select_list(text)
+    if listed is None or _OPEN_LIST_RE.search(listed):
+        return None
+    return Clauses(
+        star=shape.clauses.star,
+        derived=shape.clauses.derived,
+        computed=shape.clauses.computed,
+        width=shape.clauses.width,
     )
 
 
@@ -986,14 +1119,19 @@ def _add_model(repo: _Repo, name: str, table: str) -> None:
     repo.models[name] = None if name in repo.models and repo.models[name] != table else table
 
 
-def _scan(repo: _Repo, mod: _Module) -> tuple[list[StatementSite], list[_Template]]:
+def _scan(
+    repo: _Repo, mod: _Module, read: Collection[ast.AST] = ()
+) -> tuple[list[StatementSite], list[_Template]]:
+    """*mod*'s sites, but for the SQLAlchemy builders in *read*, which
+    :mod:`.orm_queries` placed where they are sent."""
     sites: list[StatementSite] = []
     templates: list[_Template] = []
     for node in mod.nodes:
         if isinstance(node, ast.Call):
-            _scan_call(repo, mod, node, sites, templates)
+            if node not in read:
+                _scan_call(repo, mod, node, sites, templates)
             continue
-        if mod.enclosing(node) is None:
+        if mod.enclosing(node) is None or node in read:
             continue  # module level: no function issues it
         site = _text_site(repo, mod, node)
         if site is not None:
@@ -1150,13 +1288,46 @@ class _Calls:
                 self._index(mod)
 
 
+def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None:
+    """Where *name* comes from at *node*: an import inside an enclosing function
+    (``from .catalog import helper`` in the body, to break an import cycle),
+    else the module's own; ``(module, original name)``."""
+    fn = mod.enclosing(node)
+    while fn is not None:
+        bound = mod.local_imports.get(fn.node)
+        if bound is None:
+            bound = {
+                alias.asname or alias.name: (_import_source(mod, inner), alias.name)
+                for inner in _own_nodes(fn)
+                if isinstance(inner, ast.ImportFrom)
+                for alias in inner.names
+            }
+            mod.local_imports[fn.node] = bound
+        if name in bound:
+            return bound[name]
+        fn = mod.enclosing(fn.node)
+    return mod.imports.get(name)
+
+
+def _import_source(mod: _Module, stmt: ast.ImportFrom) -> str:
+    base = stmt.module or ""
+    if not stmt.level:
+        return base
+    package = posixpath.dirname(mod.path).replace("/", ".")
+    if mod.path.endswith("/__init__.py"):
+        package = mod.path[: -len("/__init__.py")].replace("/", ".")
+    parts = package.split(".") if package else []
+    keep = max(len(parts) - (stmt.level - 1), 0)
+    return ".".join([*parts[:keep], *([base] if base else [])])
+
+
 def _calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -> bool:
     """Whether *call* is a call of *target* this can show: a bare name the module
-    defines or imports from *target*'s module, ``self.name`` in its class, or
-    ``module.name`` on its module."""
+    defines or imports (at the top or in the calling function) from *target*'s
+    module, ``self.name`` in its class, or ``module.name`` on its module."""
     func = call.func
     if isinstance(func, ast.Name):
-        return _calls_by_name(repo, mod, func.id, target)
+        return _calls_by_name(repo, mod, func.id, target, call)
     if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
         return False
     owner = func.value.id
@@ -1178,12 +1349,12 @@ def _module_level(target: _Function) -> bool:
     return "." not in target.qualname and not target.in_class
 
 
-def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function) -> bool:
+def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, call: ast.Call) -> bool:
     if not _module_level(target):
         return False
+    source = _import_of(mod, call, name)
     if mod is target.module:
-        return name not in mod.imports
-    source = mod.imports.get(name)
+        return source is None
     return (
         source is not None
         and repo.module_named(source[0]) is target.module
@@ -1219,7 +1390,7 @@ def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -
             f.name == func.id and "." not in f.qualname for f in mod.functions
         ):
             return False
-        source = mod.imports.get(func.id)
+        source = _import_of(mod, call, func.id)
         if source is not None:
             return not elsewhere(source[0])
         return mod is not target.module
@@ -1341,15 +1512,17 @@ def read_python_sites(
     """
     repo = _Repo(texts)
     wanted, names = _parse_wanted(repo, texts)
-    sites: list[StatementSite] = []
-    templates: list[_Template] = []
-    for mod in filter(None, (repo.modules.get(path) for path in wanted)):
-        found, helpers = _scan(repo, mod)
-        sites.extend(found)
-        templates.extend(helpers)
+    mods = [repo.modules[path] for path in dict.fromkeys(wanted) if path in repo.modules]
     # A helper's callers may sit in files the prefilter passed over:
     # ``_Calls.of`` parses those as it looks for them.
     calls = _Calls(repo)
+    sites, open_builders, read = read_orm_sites(repo, calls, mods)
+    sites.extend(_open_sites(repo, open_builders))
+    templates: list[_Template] = []
+    for mod in mods:
+        found, helpers = _scan(repo, mod, read)
+        sites.extend(found)
+        templates.extend(helpers)
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
     if inputs is not None:
@@ -1380,6 +1553,34 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     if names:
         wanted.extend(p for p in repo.calling(*names) if repo.module(p) is not None)
     return wanted, names
+
+
+def _open_sites(
+    repo: _Repo, builders: Mapping[ast.AST, tuple[_Module, frozenset[str]]]
+) -> list[StatementSite]:
+    """The sites a SQLAlchemy builder keeps when its value goes where
+    :mod:`.orm_queries` does not follow: one per table it may read from (the
+    FROM it had when it went, its own table as read before), never named alone."""
+    out = []
+    for node, (mod, tables) in builders.items():
+        site = _builder_site(repo, mod, node)
+        if site is not None and site.verb != "select":
+            out.append(site)  # ``session.query(M).delete()``: the write's own site
+            continue
+        names = set(tables) | ({site.name} if site is not None and site.name else set())
+        base = site or StatementSite(mod.path, node.lineno, "sql", "table", None, "select", "open")
+        # Built here, sent who knows where: a candidate, never the named sender.
+        out.extend(replace(base, name=name, via="open") for name in sorted(names))
+    return out
+
+
+def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
+    """The site a builder call or ``Model.query`` gave before :mod:`.orm_queries` read it."""
+    if isinstance(node, ast.Call):
+        return _orm_site(repo, mod, node)
+    if isinstance(node, ast.Attribute):
+        return _query_property_site(repo, mod, node)
+    return None
 
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:

@@ -3103,6 +3103,10 @@ class EvidenceRun(Base):
     # verified source, never from a flag.
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     workload_name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The command line that ran the workload (``evidence add --command``, or
+    # read from the profile); NULL when not said, and a verify line then never
+    # prints the name as a command (``evidence.next_step.workload_command``).
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     # ``unit_test``, ``benchmark``, ``entry_point``, ``load_test``, ``production``.
     workload_class: Mapped[str] = mapped_column(String(16), nullable=False)
     # ``cpu`` or ``wall`` for time; NULL where the kind has none (counts).
@@ -3397,6 +3401,12 @@ class EvidenceStatementStats(Base):
     total_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     mean_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     row_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The line of the one site in ``symbol_id`` that sends it; None when the
+    #: function holds several matching sites, or the join named no function.
+    site_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Whether one call can carry many items (``statement_join.batched_statement``),
+    #: read from the whole text at ingest; None without text.
+    batched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3421,6 +3431,8 @@ class SymbolHotness(Base):
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     workload_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The basis run's ``workload_command``, for the row's verify line.
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     workload_class: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     evidence_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -3453,7 +3465,8 @@ class SymbolHotness(Base):
     value_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A deterministic tracer ran: the rank orders, and no share is given.
     ordering_only: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    # ``current``, ``body_unchanged`` (older commit, same body) or ``stale``.
+    # ``current``, ``body_unchanged`` (older commit, same body), ``stale``, or
+    # ``superseded`` (only older runs of its workloads measured it: history).
     freshness: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # The basis run's ``evidence_symbol_costs.inside_json`` and ``drivers_json``.
     inside_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -3567,7 +3580,8 @@ class StatementSiteRow(Base):
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``
     and ``filters_json`` hold ``Columns`` as JSON, NULL when the code does not
-    say.
+    say; ``clauses_json`` holds ``Clauses`` (a PostgREST chain's ``*``, order,
+    count, upsert and returning), NULL when nothing was read.
     """
 
     __tablename__ = "statement_sites"
@@ -3585,6 +3599,7 @@ class StatementSiteRow(Base):
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     columns_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     filters_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    clauses_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 

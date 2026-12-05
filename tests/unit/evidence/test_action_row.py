@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS  # noqa: N814
 
 from repowise.core.evidence.action_row import (
     action_row,
+    row_check,
     row_compact,
     row_slower,
     row_step,
@@ -180,7 +181,11 @@ def test_the_text_form_leads_with_the_step_and_ends_with_verify() -> None:
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · "
         "test that ran it tests/unit/cli/test_status_storage.py::test_sums"
     )
-    assert lines[4].startswith("verify: repowise perf measure --save before -- repowise status")
+    assert lines[4] == (
+        "verify: repowise perf measure --save before "
+        '--check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status '
+        "before the change, then --against before after it"
+    )
     assert len(lines) == 5
 
 
@@ -201,6 +206,25 @@ def test_the_mcp_form_is_the_action_with_no_bookkeeping() -> None:
     }
 
 
+def test_a_verdict_that_does_not_act_says_why_in_text_and_mcp_forms() -> None:
+    from repowise.core.evidence.verdict import Verdict
+
+    acts = _row(verdict=Verdict("act")).as_dict()
+    waits = action_row(
+        _measured(),
+        verdict=Verdict("waits", "80% of its time is in flush: it writes the response", DRIVER),
+    ).as_dict()
+
+    # A row that acts: its step says so; the text and MCP forms are as before.
+    assert acts["verdict"] == {"kind": "act"}
+    assert row_text(acts) == row_text(_row().as_dict())
+    assert row_compact(acts) == row_compact(_row().as_dict())
+    assert waits["verdict"]["symbol"] == DRIVER and waits["sources"]["verdict"] == "run_inside"
+    assert row_text(waits)[0] == "waits: 80% of its time is in flush: it writes the response"
+    assert row_compact(waits)["verdict"] == row_text(waits)[0]
+    assert row_compact(waits)["via"] == DRIVER
+
+
 def test_why_and_drivers_for_get_context_name_full_ids_and_only_what_is_held() -> None:
     parts = row_why_drivers(_row().as_dict())
     assert parts[0].startswith("why: ") and "directory walk" in parts[0]
@@ -211,3 +235,39 @@ def test_why_and_drivers_for_get_context_name_full_ids_and_only_what_is_held() -
     assert row_why_drivers(_row(next_step=None).as_dict()) == [f"driven by: {DRIVER} 100%"]
     # The CLI text keeps its short names.
     assert "driven by: status_cmd.py::_workspace_rows 100%" in row_text(_row().as_dict())
+
+
+def test_a_workload_rerun_runs_the_rows_tests_as_its_behaviour_check() -> None:
+    tests = ["tests/unit/test_status.py::test_sums", "tests/unit/test_status.py::test_empty"]
+    command, basis = row_verify(None, "repowise status", "entry_point", tests)
+    assert basis == "workload"
+    assert command == (
+        "repowise perf measure --save before --check "
+        '"pytest tests/unit/test_status.py::test_empty tests/unit/test_status.py::test_sums" '
+        "-- repowise status before the change, then --against before after it"
+    )
+    # No tests, or tests no single command runs: the text is as it always was.
+    plain = row_verify(None, "repowise status", "entry_point")
+    assert row_verify(None, "repowise status", "entry_point", []) == plain
+    assert (
+        row_verify(None, "repowise status", "entry_point", ["pkg/serve_test.go::TestServe"])
+        == plain
+    )
+    # A benchmark and a load test never take a check.
+    assert row_verify(BENCH, "repowise status", "entry_point", tests) == (BENCH, "benchmark")
+    assert "--check" not in row_verify(None, "api", "load_test", tests)[0]
+
+
+def test_a_check_a_shell_would_change_or_cut_short_is_left_out() -> None:
+    assert row_check(["tests/test_a.py::test_x"]) == "pytest tests/test_a.py::test_x"
+    for odd in (
+        'tests/a "b".py::test_x',
+        "tests/test_a.py::test_$x",
+        "tests/a&b.py::t",
+        "tests/t.py::t%P%",
+    ):
+        assert row_check([odd]) is None
+    # A space inside one test id would split it in two once the shell runs it.
+    assert row_check(["tests/test_fmt.py::test_fmt[hello world]"]) is None
+    # A Go test the pytest command would leave out: no check at all.
+    assert row_check(["tests/test_a.py::test_x", "pkg/serve_test.go::TestServe"]) is None

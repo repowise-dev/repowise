@@ -186,6 +186,7 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
     lead_file,
@@ -363,7 +364,8 @@ async def _run_retrieval_pipeline(
     hits = filter_dicts_by_key(hits, "target_path", exclude_spec)
     _stamp_hybrid_rank(hits)
 
-    question_ids = _extract_question_identifiers(question)
+    # A speed question's `GET /path` names a route: the measured row answers it.
+    question_ids = _extract_question_identifiers(question) - route_verbs(question)
 
     # Coverage re-rank before any graph-aware bias so conjunctive matches survive.
     hits = _rerank_by_coverage(hits, question)
@@ -603,16 +605,22 @@ def _empty_question_payload(t0: float) -> dict:
     )
 
 
-async def _data_shape_answer(question: str, ctx, repository, t0: float) -> dict | None:
+async def _data_shape_answer(ask: _Ask, scoped: ScopeResolution) -> dict | None:
     """The data-shape reply, mined from live source, or ``None`` when not grounded.
 
     Runs before cache and retrieval: retrieval scatters across every consumer
-    of the blob.
+    of the blob. Mines only inside the scope; a scope holding no indexed file
+    mines nothing and the scope-miss reply answers.
     """
+    question, ctx, repository, t0 = ask.question, ask.ctx, ask.repository, ask.t0
+    if scoped.missing and scoped.scope is None:
+        return None
     ds_ids = _extract_question_identifiers(question)
     if not _is_data_shape_question(question, ds_ids):
         return None
-    grounded = await asyncio.to_thread(mine_data_shape, getattr(ctx, "path", None), ds_ids)
+    grounded = await asyncio.to_thread(
+        mine_data_shape, getattr(ctx, "path", None), ds_ids, scoped.scope
+    )
     if grounded is None:
         return None
     return build_data_shape_payload(grounded, t0, repository)
@@ -1103,20 +1111,20 @@ async def get_answer(
         repo_id = repository.id
     ask = _Ask(question, ctx, repository, repo_id, exclude_spec, t0)
 
-    shaped = await _data_shape_answer(question, ctx, repository, t0)
+    # Normalize once, then use the same value for the data-shape miner,
+    # retrieval and cache identity. The versioned identity deliberately misses
+    # legacy question-only rows. Several prefixes are one union; a prefix the
+    # index lacks is said, not silently searched.
+    scoped = await _resolve_scope(ask, scope)
+    shaped = await _data_shape_answer(ask, scoped)
     if shaped is not None:
-        return shaped
+        return _with_scope_note(shaped, scoped)
     # Before cache and retrieval: retrieval answers "which PR added X" with
     # X's definition, and an origin reply costs one git log, not a synthesis.
     origin = await _origin_answer(ask, scope)
     if origin is not None:
         return origin
 
-    # Normalize once, then use the same value for retrieval and cache identity.
-    # The versioned identity deliberately misses legacy question-only rows.
-    # Several prefixes are one union; a prefix the index lacks is said, not
-    # silently searched.
-    scoped = await _resolve_scope(ask, scope)
     if scoped.missing and scoped.scope is None:
         return _scope_miss_payload(ask, scoped)
     normalized_scope = scoped.scope

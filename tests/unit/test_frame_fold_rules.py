@@ -91,10 +91,46 @@ def test_python_decorator_rule_needs_a_decorator_line() -> None:
     assert res.skipped == {"no_span": 1}
 
 
-def test_python_bare_lambda_without_a_qualname_is_not_guessed() -> None:
-    # Old interpreters give co_name only: "<lambda>" alone could sit anywhere.
+def test_python_bare_lambda_without_a_qualname_is_not_folded() -> None:
+    # Old interpreters give co_name only: "<lambda>" alone gets no row. Inside a
+    # function's body it names that function for a caller chain (nested_def).
     res = _run(_py(8, "<lambda>"), PY)
-    assert res.skipped == {"second_signal_mismatch": 1}
+    assert (res.skipped, res.resolved, res.nested[0].symbol) == ({"nested_def": 1}, (), PY[1])
+    # On a class body or a def line it names no function.
+    assert _run(_py(25, "<genexpr>"), PY).skipped == {"second_signal_mismatch": 1}
+    assert _run(_py(5, "<lambda>"), PY).skipped == {"second_signal_mismatch": 1}
+
+
+# App.run (5-20) writes a coroutine _do on line 7 and a decorated helper on 12-13.
+NESTED_SOURCE = (
+    [""] * 6
+    + ["    async def _do():", "        return 1", "        return 2"]  # 7-9
+    + [""] * 2
+    + ["        @cached", "        def helper():", "            pass"]  # 12-14
+    + [""] * 26
+)
+
+
+def _nested(line: int, name: str, lines: list[str] | None = NESTED_SOURCE):
+    res = _run(_py(line, name), PY, lines)
+    return res.skipped, {i: r.symbol for i, r in res.nested.items()}, res.resolved
+
+
+def test_python_bare_nested_def_names_the_function_it_is_written_in() -> None:
+    # pyinstrument writes co_name and the def's line; py-spy before 3.11 the executing line.
+    for line in (7, 9):
+        assert _nested(line, "_do") == ({"nested_def": 1}, {0: PY[1]}, ())
+
+
+def test_python_bare_nested_def_on_its_decorator_line() -> None:
+    assert _nested(12, "helper") == ({"nested_def": 1}, {0: PY[1]}, ())
+
+
+def test_python_bare_name_with_no_def_in_the_body_is_not_guessed() -> None:
+    # No def of that name in App.run, a def below the frame's line, no source.
+    assert _nested(8, "other")[0] == {"second_signal_mismatch": 1}
+    assert _nested(8, "helper")[0] == {"second_signal_mismatch": 1}
+    assert _nested(7, "_do", None)[0] == {"second_signal_mismatch": 1}
 
 
 # -- Go ------------------------------------------------------------------------------

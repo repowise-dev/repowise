@@ -1,0 +1,484 @@
+"""A speed question's ``get_answer`` reply leads with what stored runs measured.
+
+With ranked runtime evidence, a question about what is slow, what to make
+faster or where time goes carries the rows ``get_health(include=["performance"])``
+ranks, keyed or keyless. Any other question, or the same question without
+evidence, gets the reply it always did.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from repowise.server.mcp_server.tool_answer.measured import MEASURED_ANSWER_ROWS, wants_measured
+from tests.unit.server.mcp import test_health_measured_costs as _costs
+from tests.unit.server.mcp.test_health_measured_costs import LOGIN, SHARED, _hot, _seed
+
+#: Five callers behind one shared helper, materialized into the queue.
+materialized = _costs.materialized
+
+SPEED = "Why is login slow, and where are its hot loops?"
+OTHER = "How does login check the password?"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How does compiler.py compile the raw input into the wiki output, and what are its hot loops?",
+        "Why is the build_graph step slow on large inputs?",
+        "Where does this workload spend most of its CPU time?",
+        "How can I make the parser faster?",
+        "What is the bottleneck when indexing a big repository?",
+        "How do I speed the export up?",
+        "Is there a performance regression in the tokenizer?",
+        "Why does status take so long on a large index?",
+        "Where does the time go in the export?",
+        "Where is latency added on the search endpoint?",
+    ],
+)
+def test_speed_questions_route(question):
+    assert wants_measured(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How does compiler.py process input directories and produce the output?",
+        "Which files are hotspots by churn in the last 90 days?",
+        "What does the performance score in get_health mean?",
+        "Where is slow_query_log configured?",
+        "How does fast-forward merge detection work?",
+        "Where is the user profile page rendered?",
+        "How does the optimizer pass fold constants?",
+        "Where is the hot_path_sync_io finding produced, and how do hot-path proxies rank?",
+        "How does faster-whisper get loaded, and where is slow-start configured?",
+        "Where is the slow query log configured?",
+        "How does the throughput metric get reported?",
+        "Where is the latency histogram recorded?",
+        "",
+    ],
+)
+def test_other_questions_do_not_route(question):
+    assert not wants_measured(question)
+
+
+async def _ask(question: str, **kw) -> dict:
+    from repowise.server.mcp_server import get_answer
+
+    result = await get_answer(question=question, **kw)
+    result.get("_meta", {}).pop("timing_ms", None)
+    return result
+
+
+@pytest.mark.asyncio
+async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session, materialized):
+    rows = [_hot(LOGIN, self_share=0.6)]
+    rows += [_hot(f"src/app.py::f{i}", rank=i + 2) for i in range(3)]
+    # A unit-test run never leads, as on get_health.
+    rows += [_hot("src/app.py::t", run="r3", rank=1)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask(SPEED)
+    block = reply["measured"]
+    assert len(block["rows"]) == MEASURED_ANSWER_ROWS
+    # One run names its workload once, on the run.
+    assert block["rows"][0] == {"symbol_id": LOGIN, "share": 0.6}
+    assert "src/app.py::t" not in json.dumps(block)
+    # The run once, with how to verify a fix.
+    (run,) = block["runs"]
+    assert run["workload"] == "w-r1"
+    assert run["verify"].startswith("repowise perf measure --save before")
+    assert block["more"] == 'get_health(include=["performance"])'
+    # Led by name and share, and placed right after the answer.
+    assert reply["answer"].startswith(
+        f"Measured by stored runtime evidence: `{LOGIN}` 60%, `src/app.py::f0` 10%, "
+        "`src/app.py::f1` 10% of `w-r1` (rows in `measured`). "
+    )
+    keys = list(reply)
+    assert keys.index("measured") == keys.index("answer") + 1
+
+
+@pytest.mark.asyncio
+async def test_other_questions_do_not_move_and_unmeasured_repos_get_a_hint(
+    setup_mcp, session, materialized, monkeypatch
+):
+    # Every call computed afresh, so the replies compare whole.
+    monkeypatch.setenv("REPOWISE_ANSWER_DISABLE_CACHE", "1")
+    speed_before = await _ask(SPEED)
+    other_before = await _ask(OTHER)
+    assert "measured" not in other_before
+    # No run stored: the speed answer says so and names the command that sets one up,
+    # right after the answer, and the answer text itself does not move.
+    hint = {"status": "no_runtime_data", "command": "repowise evidence setup --format json"}
+    assert speed_before["measured"] == hint
+    keys = list(speed_before)
+    assert keys.index("measured") == keys.index("answer") + 1
+    without = {k: v for k, v in speed_before.items() if k != "measured"}
+
+    await _seed(session, materialized, [_hot(LOGIN), _hot("src/app.py::t", run="r3")])
+    assert await _ask(OTHER) == other_before
+    assert "rows" in (await _ask(SPEED))["measured"]
+
+    # Only a unit-test run ranks while the program's runs are stored: nothing an answer
+    # leads with, the stored reason says why (no command ranks thin evidence), and
+    # nothing else moves.
+    await _seed_tests_only(session, materialized)
+    tests_only = await _ask(SPEED)
+    assert tests_only["measured"] == {"status": "not_ranked"}
+    assert {k: v for k, v in tests_only.items() if k != "measured"} == without
+
+
+@pytest.mark.asyncio
+async def test_the_hint_reads_what_is_stored(monkeypatch):
+    from repowise.core.persistence import crud
+    from repowise.server.mcp_server.tool_answer import measured
+
+    stored = {"lead": False, "runs": 0, "reason": "measured", "note": None}
+
+    async def lead(_s, _r):
+        return stored["lead"]
+
+    async def newest(_s, _r, **_kw):
+        return stored["runs"], None
+
+    async def reason(_s, _r):
+        return stored["reason"]
+
+    async def note(_s, _r, **kw):
+        # A newer unit-test run does not speak for the program's runs.
+        assert kw == {"lead_only": True}
+        return stored["note"]
+
+    for name, fn in (
+        ("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason),
+        ("newest_unranked_note", note),
+    ):
+        monkeypatch.setattr(crud, name, fn)
+    setup = "repowise evidence setup --format json"
+    assert await measured._no_lead_hint(None, "r") == {"status": "no_runtime_data", "command": setup}
+    # Test or benchmark runs alone, ranking or not: a run of the program is what is missing.
+    stored["runs"] = 2
+    assert await measured._no_lead_hint(None, "r") == {"status": "no_program_run", "command": setup}
+    # A run of the program is stored but leads nothing: the stored reason, as get_health gives it.
+    stored["lead"] = True
+    for token, command in (("not_ranked", None), ("needs_update", "repowise update"), ("stale", setup)):
+        stored["reason"] = token
+        expected = {"status": token, **({"command": command} if command else {})}
+        assert await measured._no_lead_hint(None, "r") == expected
+    # Nothing ranked and the newest run says why: the hint carries it.
+    stored["reason"], stored["note"] = "not_ranked", "w: 38 samples, too few to rank any function"
+    assert await measured._no_lead_hint(None, "r") == {"status": "not_ranked", "note": stored["note"]}
+    stored["reason"] = "measured"
+    assert await measured._no_lead_hint(None, "r") is None
+
+
+@pytest.mark.asyncio
+async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
+    setup_mcp, session, materialized
+):
+    from repowise.core.persistence.models import EvidenceRun
+
+    await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
+    other_before = await _ask(OTHER)
+    speed_before = await _ask(SPEED)
+    assert speed_before["measured"] == {"status": "not_ranked"}
+    # The newest program run (``r2``, a load test) held its time in libraries; the
+    # newer unit-test run (``r3``) ranks nothing either but does not speak for it.
+    missing_before = await _ask(SPEED, scope="src/no_such_dir")
+    run = await session.get(EvidenceRun, "r2")
+    run.repo_self_value, run.wait_value, run.library_value = 0.0, 0.0, 900.0
+    await session.commit()
+
+    reply = await _ask(SPEED)
+    note = (
+        "w-r2: most time is outside repo code (repo code itself 0%, waits 0%, libraries 90%), "
+        "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
+        "queries) moves it"
+    )
+    assert reply["measured"] == {"status": "not_ranked", "note": note}
+    assert list(reply)[list(reply).index("answer") + 1] == "measured"
+    # The answer opens with the note's first sentence; ``measured`` keeps the rest.
+    lead = (
+        "Stored runtime evidence for w-r2: most time is outside repo code (repo code itself 0%, "
+        "waits 0%, libraries 90%), so no function ranks."
+    )
+    assert reply["answer"] == f"{lead} {speed_before['answer']}"
+    # A scope the index does not hold answers nothing, so nothing leads it.
+    missing = await _ask(SPEED, scope="src/no_such_dir")
+    assert missing["answer"] == missing_before["answer"]
+    # Only the lead and the note are added (``_meta`` says the second read was cached).
+    kept = ("answer", "measured", "_meta")
+    assert {k: v for k, v in reply.items() if k not in kept} == {
+        k: v for k, v in speed_before.items() if k not in kept
+    }
+    other = await _ask(OTHER)
+    assert {k: v for k, v in other.items() if k != "_meta"} == {
+        k: v for k, v in other_before.items() if k != "_meta"
+    }
+
+    # A program run too short to rank says so the same way.
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    run.repo_self_value, run.library_value = 470.0, 120.0
+    session.add(EvidenceSymbolCost(
+        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+    ))
+    await session.commit()
+    short = await _ask(SPEED)
+    assert short["answer"].startswith(
+        "Stored runtime evidence for w-r2: 1,000 samples, too few to rank any function (the "
+        "costliest holds 29, ranking needs >= 30): profile a longer run or repeat the workload. "
+    )
+
+
+async def _seed_tests_only(session, repo_id: str) -> None:
+    from repowise.core.persistence.crud import replace_workload_hotness
+
+    await replace_workload_hotness(session, repo_id, [_hot("src/app.py::t", run="r3")])
+    await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_function_the_question_names_leads(setup_mcp, session, materialized):
+    rows = [_hot(f"src/app.py::f{i}", rank=i + 1) for i in range(3)]
+    rows += [_hot(LOGIN, rank=4, self_share=0.05)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask("Why is login slow?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [
+        LOGIN,
+        "src/app.py::f0",
+        "src/app.py::f1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_question_names_keeps_its_row_in_share_order(
+    setup_mcp, session, materialized
+):
+    put_char = "src/glk/objects.py::TextBufferWindow::put_char"
+    cli = "src/cli.py::<module>"
+    step = "src/machine.py::Machine::step"
+    rows = [
+        _hot(put_char, rank=1, self_share=0.085),
+        _hot(cli, rank=2, self_share=0.065),
+        _hot("src/app.py::f", rank=3, self_share=0.05),
+        _hot(step, rank=4, self_share=0.039),
+    ]
+    await _seed(session, materialized, rows)
+
+    # "CLI" and "Z-machine" name files by their stem: both rows stay in the
+    # three, and the rank-1 row still leads.
+    reply = await _ask("What is slow in the CLI when it runs Z-machine games?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [put_char, cli, step]
+    assert reply["answer"].startswith(
+        f"Measured by stored runtime evidence: `{put_char}` 8%, `{cli}` 6%, `{step}` 4% of"
+    )
+
+
+@pytest.mark.asyncio
+async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, rank=2)])
+
+    reply = await _ask(SPEED)
+    # Each row keeps its run id beside rows of another run.
+    assert [(r["symbol_id"], r["run_id"]) for r in reply["measured"]["rows"]] == [
+        (LOGIN, "r2"),
+        (SHARED, "r1"),
+    ]
+    assert [(run["run_id"], run["workload"]) for run in reply["measured"]["runs"]] == [
+        ("r2", "w-r2"),
+        ("r1", "w-r1"),
+    ]
+    assert f"`{LOGIN}` 10% of `w-r2`, `{SHARED}` 10% of `w-r1` (rows" in reply["answer"]
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_runs_are_never_sorted_by_share_across_them(
+    setup_mcp, session, materialized
+):
+    # Each run's share is of its own run: 60% of w-r1 does not outrank w-r2's row,
+    # and the file stem "shared" keeps its row without moving it first.
+    await _seed(session, materialized, [_hot(LOGIN, run="r2"), _hot(SHARED, self_share=0.6)])
+
+    reply = await _ask("Why is the shared loader slow?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [LOGIN, SHARED]
+
+
+@pytest.mark.asyncio
+async def test_a_named_function_is_not_crowded_out_by_a_named_file(
+    setup_mcp, session, materialized
+):
+    rows = [_hot(f"src/cli.py::f{i}", rank=i + 1) for i in range(3)]
+    rows += [_hot(LOGIN, rank=4, self_share=0.05)]
+    await _seed(session, materialized, rows)
+
+    reply = await _ask("Why is login slow when the cli runs it?")
+    assert [r["symbol_id"] for r in reply["measured"]["rows"]] == [
+        LOGIN,
+        "src/cli.py::f0",
+        "src/cli.py::f1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_scope_keeps_its_own_rows(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(SHARED), _hot(LOGIN, rank=2)])
+
+    scoped = await _ask(SPEED, scope="src/auth")
+    assert [r["symbol_id"] for r in scoped["measured"]["rows"]] == [LOGIN]
+
+    elsewhere = await _ask(SPEED, scope="src/auth/missing_dir")
+    assert "measured" not in elsewhere
+
+    # "." is unscoped, as get_answer reads it (login leads: the question names it).
+    whole = await _ask(SPEED, scope=".")
+    assert [r["symbol_id"] for r in whole["measured"]["rows"]] == [LOGIN, SHARED]
+
+
+@pytest.mark.asyncio
+async def test_an_origin_reply_keeps_its_own_answer():
+    from repowise.server.mcp_server.tool_answer.measured import attach_measured
+
+    payload = {"answer": "abc123 added it.", "grounding": "git_history"}
+    await attach_measured(payload, None, "Which commit made login slower?", None)
+    assert payload == {"answer": "abc123 added it.", "grounding": "git_history"}
+
+
+def test_a_speed_answer_leads_only_with_rows_it_can_show():
+    from repowise.core.evidence.payloads import view_leads
+
+    assert not view_leads(None)
+    assert not view_leads({"measured_in_tests": {"rows": [{}]}, "benchmarks": {"rows": [{}]}})
+    assert view_leads({"routes": {"rows": [{}]}})
+
+
+def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
+    """The workload's newest run ranks nothing (its time is in libraries); the
+    older run's rows still lead, and their run says a newer one exists, when
+    and why, so the agent reads them as the older run's."""
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    note = "most time is outside repo code (repo code itself 0%), so no function ranks"
+    run = {
+        "run_id": "r1", "workload_class": "entry_point", "workload_name": "python run.py",
+        "age_days": 3, "newer_run": None,
+    }
+    row = {"symbol_id": LOGIN, "run_id": "r1", "share": 0.6}
+    plain = measured_block({"measured": {"runs": [run], "rows": [row]}})
+    assert "newer_run" not in plain["runs"][0]
+    newer = {
+        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked", "note": note,
+    }
+    named = measured_block({"measured": {"runs": [{**run, "newer_run": newer}], "rows": [row]}})
+    assert named["runs"][0]["newer_run"] == {
+        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
+    }
+    assert named["rows"] == plain["rows"]
+
+
+def test_a_speed_question_reads_an_http_verb_before_a_path_as_the_route():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /api/v1/products slow in production?") == {"GET"}
+    assert route_verbs("What is slow for POST /orders and GET /orders/{id}?") == {"POST", "GET"}
+    # Not a speed question, or no path after the verb: identifiers stay as asked
+    # (a Next.js route handler is a function named GET).
+    assert route_verbs("Where is GET /api/v1/products handled?") == set()
+    assert route_verbs("Why is the GET handler slow?") == set()
+
+
+def test_the_verify_step_points_at_the_top_measured_row_not_a_guessed_file():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    guessed = "Verify by reading `main` at scripts/production_preflight.py:12; if that falls short, search_codebase."
+    payload = {
+        "answer": f"No synthesis (no-llm-provider), weak retrieval: best_guesses ranks the likeliest files. {guessed}",
+        "next_action_hint": guessed,
+    }
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    step = (
+        "Verify by reading `products` at app/api/public.py; if that falls short, search_codebase."
+    )
+    assert payload["answer"].endswith(f"likeliest files. {step}")
+    assert payload["next_action_hint"] == step
+    assert "production_preflight" not in json.dumps(payload)
+
+
+def test_a_verify_step_already_on_the_measured_file_stays():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    own = "Verify by reading `products` at app/api/public.py:40; if that falls short, search_codebase."
+    payload = {"answer": "It pages products.", "next_action_hint": own}
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"] == own
+
+
+def test_the_route_a_speed_question_names_leads_the_measured_rows():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    def route_row(symbol_id, route, share):
+        return {
+            "symbol_id": symbol_id,
+            "run_id": "w",
+            "share": share,
+            "routes": {"routes": [route], "requests": 100},
+        }
+
+    view = {
+        "routes": {
+            "rows": [
+                route_row("app/users.py::get", "GET /users", 0.5),
+                route_row("app/orders.py::get", "GET /orders/{id}", 0.3),
+                route_row("app/products.py::get", "GET /products", 0.2),
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production"}],
+        }
+    }
+    asked = measured_block(view, (), "Why is GET /products/ slow in production?")
+    assert asked["rows"][0]["symbol_id"] == "app/products.py::get"
+    # A parameter reads alike whatever its spelling.
+    by_param = measured_block(view, (), "What is slow for GET /orders/<int:order_id>?")
+    assert by_param["rows"][0]["symbol_id"] == "app/orders.py::get"
+    # No route in the question: the measured order holds.
+    plain = measured_block(view, (), "What is slow in production?")
+    assert [r["symbol_id"] for r in plain["rows"]] == [
+        "app/users.py::get",
+        "app/orders.py::get",
+        "app/products.py::get",
+    ]
+
+
+def test_a_verb_also_written_on_its_own_stays_an_identifier():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /products slow, and what does the GET handler do?") == set()
+
+
+def test_a_verify_step_on_another_file_with_the_same_name_is_replaced():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    payload = {
+        "answer": "x",
+        "next_action_hint": "Verify by reading scripts/app.py; if that falls short, search_codebase.",
+    }
+    block = {
+        "rows": [{"symbol_id": "app.py::handler", "share": 0.4}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"].startswith("Verify by reading `handler` at app.py;")

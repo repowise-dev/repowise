@@ -32,6 +32,7 @@ dominant callee, no owner or last change without the function's own blame row
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -40,8 +41,9 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from .format_v1 import IMPORT_TIME, is_import_row
 from .function_tests import PER_TEST_MAP, RowTests
-from .next_step import NextStep, next_step, verify_command
+from .next_step import NextStep, Silence, explain, verify_command
 from .payloads import file_language, weighted_callers
+from .verdict import ACT, Verdict
 
 #: ``verify`` reruns the benchmarks that measure the function.
 VERIFY_BENCHMARK = "benchmark"
@@ -56,7 +58,11 @@ _UNMAPPED = RowTests(None, None)
 
 
 def row_verify(
-    benchmark: str | None, workload_name: str | None, workload_class: str | None
+    benchmark: str | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    tests: Sequence[str] | None = None,
+    workload_command: str | None = None,
 ) -> tuple[str | None, str | None]:
     """The row's one verify command and its basis (:data:`VERIFY_BENCHMARK` or
     :data:`VERIFY_WORKLOAD`); ``(None, None)`` when neither has one.
@@ -64,11 +70,46 @@ def row_verify(
     *benchmark* is the command that reruns the benchmarks measuring the
     function (:func:`.function_tests.benchmark_command`). It wins: it times the
     function alone, where a workload rerun times everything else that ran.
+    *tests* are the row's tests (:func:`.function_tests.row_tests`): a
+    workload rerun runs them as its behaviour check (:func:`row_check`).
+    *workload_command* is the run's stored command line, which an entry
+    point's rerun runs (:func:`.next_step.workload_command`).
     """
     if benchmark:
         return benchmark, VERIFY_BENCHMARK
-    command = verify_command(workload_name, workload_class)
+    command = verify_command(workload_name, workload_class, row_check(tests), workload_command)
     return (command, VERIFY_WORKLOAD) if command else (None, None)
+
+
+def row_check(tests: Sequence[str] | None) -> str | None:
+    """The one command that runs *tests*, for ``perf measure --check``.
+
+    ``None`` without tests, when one of them is not a Python test (the check
+    would leave it out), when a test id holds a space (the shell would split
+    it in two), or when the command holds anything but letters, digits,
+    spaces and ``_ . / : - [ ] = + ,``: a quote, ``$``, ``&``, ``%`` and the
+    like change the command in the quoted flag or in the shell that runs it. The verify text then stays as it was, never a check that runs
+    something else. Ceiling: only pytest tests get a check; other runners need
+    the stored run table :func:`commands_for_tests` takes.
+    """
+    if not tests:
+        return None
+    from repowise.core.analysis.health.refactoring.commands import commands_for_tests
+    from repowise.core.test_runners import PYTHON_SUFFIXES
+    from repowise.core.test_runners.packages import file_of_test
+
+    if not all(
+        file_of_test(t).endswith(PYTHON_SUFFIXES) and not any(c.isspace() for c in t) for t in tests
+    ):
+        return None
+    commands = commands_for_tests(list(tests))
+    if len(commands) != 1 or not _PLAIN_COMMAND.fullmatch(commands[0]):
+        return None
+    return commands[0]
+
+
+#: A check command every shell reads as typed, inside a double-quoted flag and when run.
+_PLAIN_COMMAND = re.compile(r"[\w ./:\-\[\]=+,]+")
 
 
 def row_step(
@@ -78,17 +119,37 @@ def row_step(
     workload_name: str | None,
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
+    found = row_explain(
+        symbol_id, inside, drivers, workload_name, workload_class, findings, workload_command
+    )
+    return found if isinstance(found, NextStep) else None
+
+
+def row_explain(
+    symbol_id: str,
+    inside: Sequence[Mapping[str, Any]] | None,
+    drivers: Sequence[Mapping[str, Any]] | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
+) -> NextStep | Silence | None:
+    """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
+    a run's verdicts read (:func:`.verdict.run_verdicts`). *workload_command*
+    is the run's stored command line, for the step's verify."""
     row = {
         "symbol_id": symbol_id,
         "inside": inside,
         "drivers": drivers,
         "workload_name": workload_name,
         "workload_class": workload_class,
+        "workload_command": workload_command,
     }
-    return next_step(row, file_language(file_of_symbol(symbol_id)), findings)
+    return explain(row, file_language(file_of_symbol(symbol_id)), findings)
 
 
 def row_slower(
@@ -167,6 +228,9 @@ class ActionRow:
     #: requests its routes served did in the run's window. ``share`` is then
     #: of the window's request time. ``None`` on any other row.
     routes: dict[str, Any] | None = None
+    #: Whether to act on it and why not when not (:mod:`.verdict`), for a row
+    #: of a run that leads; ``None`` on every other row.
+    verdict: Verdict | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -208,6 +272,8 @@ class ActionRow:
             out["statements"] = self.statements
         if self.routes is not None:
             out["routes"] = self.routes
+        if self.verdict is not None:
+            out["verdict"] = self.verdict.as_dict()
         out["sources"] = self._sources()
         return out
 
@@ -227,6 +293,7 @@ class ActionRow:
             "verify": (self.verify_basis or "", self.verify is not None),
             "on_static_findings": ("performance_findings", bool(self.on_static_findings)),
             "slower": ("compare", self.slower is not None),
+            "verdict": ("run_inside", self.verdict is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -242,6 +309,7 @@ def action_row(
     lines: Sequence[int] | None = None,
     workload_name: str | None = None,
     workload_class: str | None = None,
+    workload_command: str | None = None,
     next_step: NextStep | None = None,
     callers: Sequence[str] = (),
     callers_total: int | None = None,
@@ -253,12 +321,14 @@ def action_row(
     static_causes: Collection[str] = (),
     statements: Mapping[str, Any] | None = None,
     routes: Mapping[str, Any] | None = None,
+    verdict: Verdict | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
     *measured* is its ``workload_hotness`` row (``symbol_id``, ``run_id``,
     ``rank``, ``self_share`` and its interval, ``total_share``, ``samples``,
-    ``freshness``); *workload_name* and *workload_class* are its run's.
+    ``freshness``); *workload_name*, *workload_class* and *workload_command*
+    (the command line stored with it, or None) are its run's.
     *next_step* is :func:`row_step` over the run's ``inside`` and ``drivers``.
     *callers* are the function's production callers by the call graph, best
     first, and *drivers_json* the callers its run measured
@@ -274,11 +344,14 @@ def action_row(
     statement row (:func:`statement_facts`); *measured* is then the
     function's ``evidence.measured_fold.StatementCost``. *routes* makes it
     a production route row (:func:`route_facts`); *measured* is then the
-    handler's ``evidence.measured_fold.RouteCost``.
+    handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
+    from :func:`.verdict.run_verdicts` over its run.
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
-    verify, basis = row_verify(benchmark, workload_name, workload_class)
+    verify, basis = row_verify(
+        benchmark, workload_name, workload_class, tests.tests, workload_command
+    )
     history = history or {}
     return ActionRow(
         symbol_id=symbol_id,
@@ -306,6 +379,7 @@ def action_row(
         label=IMPORT_TIME if is_import_row(symbol_id) else None,
         statements=dict(statements) if statements is not None else None,
         routes=dict(routes) if routes is not None else None,
+        verdict=verdict,
     )
 
 
@@ -458,6 +532,9 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
     if step:
         lines.append(f"next: {step['next']}")
         lines.append(f"why: {step['why']}")
+    verdict = _verdict_words(row)
+    if verdict:
+        lines.append(verdict)
     driven = _driven_by(row, _short)
     if driven:
         lines.append(driven)
@@ -476,6 +553,15 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
     if not shares:
         return None
     return "driven by: " + ", ".join(f"{name(c)} {_pct(s)}" for c, s in shares.items())
+
+
+def _verdict_words(row: Mapping[str, Any]) -> str | None:
+    """``waits: 72% of its time ...``: a row's verdict when it does not act;
+    ``None`` on a row that acts (its step says what) or has no verdict."""
+    verdict = row.get("verdict")
+    if not verdict or verdict["kind"] == ACT:
+        return None
+    return f"{verdict['kind']}: {verdict['reason']}"
 
 
 def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
@@ -513,6 +599,12 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
     step = row.get("next_step")
     if step:
         out["next"] = step["next"]
+    verdict = _verdict_words(row)
+    if verdict:
+        # Only where it does not act: a row with a step says so by ``next``.
+        out["verdict"] = verdict
+        if row["verdict"].get("symbol"):
+            out["via"] = row["verdict"]["symbol"]
     if row.get("verify") and row.get("verify_basis") == VERIFY_BENCHMARK:
         out["verify"] = row["verify"]
     if row.get("slower"):
@@ -551,7 +643,9 @@ def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def run_verify(run: Mapping[str, Any]) -> str | None:
     """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(run.get("workload_name"), run.get("workload_class"))
+    return verify_command(
+        run.get("workload_name"), run.get("workload_class"), command=run.get("workload_command")
+    )
 
 
 __all__ = [
@@ -561,7 +655,9 @@ __all__ = [
     "ActionRow",
     "action_row",
     "route_facts",
+    "row_check",
     "row_compact",
+    "row_explain",
     "row_slower",
     "row_step",
     "row_text",

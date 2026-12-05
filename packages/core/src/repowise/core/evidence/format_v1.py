@@ -277,8 +277,9 @@ def _read_entries(
 ) -> list[dict[str, Any]]:
     """The valid entries in order; each one not read is counted in *skipped*.
 
-    Two entries are one measurement when their kind's ``identity`` agrees: no
-    finer than the store's key, so two entries never land on one stored row.
+    Two entries are one measurement when their kind's ``identity`` agrees. Two
+    entries that differ here but join to one stored row are told apart by
+    ``ingest.join_entries``, which counts the second as ``duplicate``.
     """
     from .kinds import evidence_kinds
 

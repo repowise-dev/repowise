@@ -77,3 +77,14 @@ def test_a_timeout_kills_the_children_the_command_started(tmp_path: Path) -> Non
 def test_a_missing_working_directory_raises_os_error(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         run_command(_python("pass"), cwd=tmp_path / "missing")
+
+
+def test_cpu_time_counts_the_processes_the_command_starts() -> None:
+    # The child burns CPU only inside a grandchild, so a count of the shell or
+    # the child alone would read near zero.
+    burn = "import time; end = time.process_time() + 0.4\nwhile time.process_time() < end: pass"
+    code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {burn!r}])"
+    run = run_command(_python(code), measure_cpu=True)
+    assert run.ok and run.cpu_seconds is not None
+    assert run.cpu_seconds >= 0.3
+    assert run_command(_python("pass")).cpu_seconds is None

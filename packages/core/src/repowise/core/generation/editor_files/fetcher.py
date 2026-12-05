@@ -148,6 +148,7 @@ class EditorFileDataFetcher:
             decisions=pinned,
             decisions_in_force=decisions_in_force,
             record_decisions=mode == "full",
+            measured_evidence=await self._has_measured_evidence(),
             build_commands=detect_build_commands(self._repo_path) if "commands" in s else {},
             avg_confidence=await self._get_avg_confidence(),
             code_health=(
@@ -161,6 +162,33 @@ class EditorFileDataFetcher:
             sections=s,
             mcp_tools=self._get_mcp_tools(),
         )
+
+    async def _has_measured_evidence(self) -> bool:
+        """Whether ``get_answer`` leads a speed question with stored evidence:
+        a run ranks a function (``crud.measured_costs``), or the newest run of
+        a leading class ranks none for a reason it states (its time is outside
+        repo code, or it was too short: ``crud.newest_unranked_note``).
+
+        Only the pointer is written, never the rows or the note: they change
+        with every run, and the file is read on every turn.
+        """
+        from repowise.core.evidence.payloads import view_leads
+
+        if not self._sections & {"how_to_work", "how_to_work_full"}:
+            return False  # no moment line renders it
+        try:
+            async with self._session.begin_nested():
+                view = await crud.measured_costs(self._session, self._repo_id, limit=1)
+                # The rows get_answer leads with, not benchmarks or unit-test runs alone.
+                if view_leads(view):
+                    return True
+                # The same test get_answer's no-rows reply makes before it leads with the note.
+                if await crud.unranked_reason(self._session, self._repo_id) != "not_ranked":
+                    return False
+                note = await crud.newest_unranked_note(self._session, self._repo_id, lead_only=True)
+        except Exception:  # an index from before the evidence tables
+            return False
+        return note is not None
 
     def _get_index_scope(self) -> dict:
         return load_index_scope(self._repo_path) or resolve_index_scope({})

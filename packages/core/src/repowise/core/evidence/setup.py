@@ -48,6 +48,8 @@ COVERAGE_STATUS_COMMAND = "repowise coverage status"
 DOCTOR_COMMAND = "repowise doctor"
 #: Brings an index written by an older repowise up to date.
 UPDATE_COMMAND = "repowise update"
+#: Profiles a command and stores the run in one step.
+PERF_PROFILE = "repowise perf profile"
 
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
 _GLOB = re.compile(r"[*?\[\]{}]")
@@ -214,10 +216,8 @@ def _coverage_call(
     }
 
 
-def _runtime_call(
-    repo_root: Path, units: Sequence[dict[str, Any]], done: Collection[str]
-) -> dict[str, Any] | None:
-    """Profile the best target not in *done* (entry point, then benchmark, then tests) and ingest it.
+def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict[str, Any] | None:
+    """The best target not in *done* (entry point, then benchmark, then tests) setup can run.
 
     A target with a ``reason`` (an entry point waiting for its arguments) is the agent's to finish, never a step.
     """
@@ -225,20 +225,132 @@ def _runtime_call(
         t for u in units for t in u.get("runtime", ())
         if t["ingest"] and t["reason"] is None and t["workload"] not in done
     ]
-    if not targets:
-        return None
-    best = min(targets, key=lambda t: CLASS_ORDER.index(t["class"]))
-    cwd = {"cwd": best["cwd"]}
+    return min(targets, key=lambda t: CLASS_ORDER.index(t["class"])) if targets else None
+
+
+def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") -> dict[str, Any]:
+    """Profile *target* and ingest it; *lead* opens the purpose when set."""
+    cwd = {"cwd": target["cwd"]}
+    purpose = lead or f"Profile {target['workload']} ({target['class']}), then ingest the profile."
+    note = f" {target['note']}" if target.get("note") else ""
     return {
-        "purpose": f"Profile {best['workload']} ({best['class']}), then ingest the profile."
-        + (f" {best['note']}" if best.get("note") else ""),
+        "purpose": purpose + note,
         "steps": [
-            *({**cwd, "run": p} for p in best["prerequisites"]),
-            {**cwd, "run": best["command"]},
-            _step(repo_root, "", best["ingest"]),
+            *({**cwd, "run": p} for p in target["prerequisites"]),
+            {**cwd, "run": target["command"]},
+            _step(repo_root, "", target["ingest"]),
             _step(repo_root, "", EVIDENCE_STATUS_COMMAND),
         ],
     }
+
+
+def _entry_measured(target: dict[str, Any], done: Collection[str]) -> bool:
+    """Whether a run of the entry point *target* is stored under filled arguments
+    (``app`` or ``app build``); one stored under the unfilled name (``app <args>``) does not count."""
+    workload = target["workload"]
+    return any(
+        (d == workload or d.startswith(workload + " ")) and ARGS_PLACEHOLDER not in d for d in done
+    )
+
+
+def _waiting_entry_points(
+    planned: Sequence[dict[str, Any]], done: Collection[str]
+) -> list[dict[str, Any]]:
+    """Entry points waiting for their arguments, or servers waiting for requests, not measured here."""
+    return [
+        t
+        for u in planned
+        for t in u.get("runtime", ())
+        if t["class"] == "entry_point"
+        and t["command"]
+        and t["ingest"]
+        and t["reason"]
+        and not _entry_measured(t, done)
+    ]
+
+
+#: Opens the purpose of a profile of tests or benchmarks when no entry point is found,
+#: so nobody expects ``get_answer`` to lead with it.
+_NO_LEAD_NOTE = (
+    "Profile {workload} ({cls}), then ingest the profile. Repowise found no entry point "
+    "to profile here, and only a run of the program leads a speed answer, so answers will "
+    "not lead with this run. A representative run of the program, added with "
+    "`--class entry_point`, would."
+)
+
+
+#: Ends the lead call's purpose when nothing else is left to run, so an agent that
+#: cannot run the program here stops instead of repeating it.
+_ONLY_LEAD_LEFT = "Nothing else is left to run here: if the program cannot run here, stop."
+
+
+def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The entry point a call leads with while no run that may lead a speed answer is stored.
+
+    No stored workload counts as its run: with none of a leading class stored, a
+    workload that shares its name (``app bench``, a benchmark) did not measure it.
+    """
+    waiting = _waiting_entry_points(planned, ())
+    return waiting[0] if waiting else None
+
+
+#: Reads the workload and the stored command back off an ingest line
+#: (:func:`~.runtime_setup.evidence_ingest_line` writes both in double quotes).
+_INGEST_WORKLOAD = re.compile(r'--workload "([^"]*)"')
+_INGEST_COMMAND = re.compile(r'--command "([^"]*)"')
+#: Prerequisite steps ``perf profile`` does itself: removing an older profile.
+_CLEAN_STEP = "git clean "
+
+
+def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | None:
+    """An entry point waiting for its arguments as one ``repowise perf profile`` step
+    (profile, ingest under the same workload and command), after the unit's own
+    install steps; None when its ingest line stores no command (a nested unit, a
+    command a shell reads differently) or the unit runs under ``uv``, whose recipe
+    brings pyinstrument with ``--with`` instead of an install step."""
+    workload = _INGEST_WORKLOAD.search(target["ingest"] or "")
+    command = _INGEST_COMMAND.search(target["ingest"] or "")
+    if not workload or not command or command.group(1).startswith("uv run"):
+        return None
+    cwd = {"cwd": target["cwd"]}
+    return {
+        "purpose": f"{lead} Replace both {ARGS_PLACEHOLDER} with the arguments of a representative "
+        f"run: in --workload a short name for them (the subcommand), after -- the full "
+        "arguments. One command profiles the run and stores it.",
+        "steps": [
+            *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(_CLEAN_STEP)),
+            {
+                **cwd,
+                "run": f'{PERF_PROFILE} --no-baseline --class {target["class"]} '
+                f'--workload "{workload.group(1)}" -- {command.group(1)}',
+            },
+        ],
+    }
+
+
+def _lead_call(
+    root: Path, planned: Sequence[dict[str, Any]], fallback: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """With no run stored that may lead a speed answer, the first entry point waiting for its
+    arguments, ahead of the tests; *fallback* is what to run instead when the program cannot
+    run here. None when no entry point waits.
+
+    Its steps hold ``<args>``, which a shell refuses as printed, so the agent fills them in.
+    """
+    target = _lead_target(planned)
+    if target is None:
+        return None
+    lead = (
+        f"Profile a real run of {target['workload']} first: a speed answer leads only "
+        "with a run of the program, never with its tests."
+    )
+    call = _one_command_call(target, lead) or _profile_call(
+        root, target, lead=f"{lead} {target['reason']}"
+    )
+    if fallback:
+        return {**call, "fallback": fallback}
+    # Everything else is measured: an agent that cannot run the program here is done.
+    return {**call, "purpose": call["purpose"] + " " + _ONLY_LEAD_LEFT}
 
 
 def evidence_setup(
@@ -295,10 +407,13 @@ def evidence_setup(
         unit["test_timings"]["workload"] for stack, unit in zip(stacks, planned, strict=True)
         if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
     }
-    next_call = _with_optional(
-        _next_call(root, planned, indexed=indexed, covered=covered, done=done, ran=ran),
-        _optional_entry_points(planned, done),
+    leads = runtime is None or runtime.leads
+    first = _next_call(
+        root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
     )
+    # The entry point a call leads with is its steps, so ``optional`` names only the others.
+    led = None if leads or not _holds_args(first) else _lead_target(planned)
+    next_call = _with_optional(first, _optional_entry_points(planned, done, led))
     if next_call is not None:
         reason = None
     elif indexed and covered and not coverage_only and not _offers_runtime(planned):
@@ -426,8 +541,13 @@ def _with_optional(
     return {**next_call, "optional": optional}
 
 
+def _holds_args(call: dict[str, Any] | None) -> bool:
+    """Whether *call*'s steps hold ``<args>``: it leads with an entry point (:func:`_lead_call`)."""
+    return any(ARGS_PLACEHOLDER in s["run"] for s in (call or {}).get("steps", ()))
+
+
 def _optional_entry_points(
-    planned: Sequence[dict[str, Any]], done: Collection[str]
+    planned: Sequence[dict[str, Any]], done: Collection[str], led: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """Entry points waiting for their arguments, or servers waiting for requests,
     not measured here, by workload.
@@ -438,14 +558,7 @@ def _optional_entry_points(
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
-    workloads = [
-        t["workload"] for u in planned for t in u.get("runtime", ())
-        if t["class"] == "entry_point" and t["command"] and t["ingest"] and t["reason"]
-        and not any(
-            (d == t["workload"] or d.startswith(t["workload"] + " ")) and ARGS_PLACEHOLDER not in d
-            for d in done
-        )
-    ]
+    workloads = [t["workload"] for t in _waiting_entry_points(planned, done) if t is not led]
     if not workloads:
         return None
     return {
@@ -487,21 +600,56 @@ def _next_call(
     covered: bool,
     done: set[str],
     ran: Collection[str] = (),
+    leads: bool = True,
 ) -> dict[str, Any] | None:
     """Index first; then a report on disk, the best profile, the tests with coverage.
 
     *covered*: coverage at this commit is stored. *done*: workloads measured here.
     *ran*: test-timing workloads whose report on disk was written at this commit.
+    *leads*: a run that may lead a speed answer is stored; without one, an entry
+    point waiting for its arguments comes before the tests (:func:`_lead_call`),
+    and a profile of tests or benchmarks says it will not lead.
     """
     if not indexed:
         return {
             "purpose": "Index the repository (evidence joins to the index), then ask again.",
             "steps": [_step(root, "", INIT_COMMAND), _step(root, "", SETUP_COMMAND)],
         }
-    return (
-        (None if covered else _found_call(root, planned))
-        or _runtime_call(root, planned, done)
-        or _coverage_call(root, planned, covered=covered, done={*done, *ran})
+    found = None if covered else _found_call(root, planned)
+    if found is not None:
+        return found
+    best = _best_target(planned, done)
+    runnable = (_profile_call(root, best) if best else None) or _coverage_call(
+        root, planned, covered=covered, done={*done, *ran}
+    )
+    if leads or (best is not None and best["class"] == "entry_point"):
+        return runnable
+    return _without_lead(root, planned, best, runnable)
+
+
+def _without_lead(
+    root: Path,
+    planned: Sequence[dict[str, Any]],
+    best: dict[str, Any] | None,
+    runnable: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """``next_call`` while no run that may lead a speed answer is stored: an entry point
+    waiting for its arguments first (*runnable* as its fallback), else *runnable*, its
+    purpose saying it will not lead when no entry point is offered at all."""
+    lead = _lead_call(root, planned, runnable)
+    if lead is not None:
+        return lead
+    if best is None or _offers_entry_point(planned):
+        return runnable
+    return _profile_call(
+        root, best, lead=_NO_LEAD_NOTE.format(workload=best["workload"], cls=best["class"])
+    )
+
+
+def _offers_entry_point(planned: Sequence[dict[str, Any]]) -> bool:
+    """Whether any unit lists an entry point with an ingest line, measured here or not."""
+    return any(
+        t["class"] == "entry_point" and t["ingest"] for u in planned for t in u.get("runtime", ())
     )
 
 

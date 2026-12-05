@@ -36,20 +36,23 @@ The run's time is split four ways, each stack into exactly one:
   stacks with no repo frame that run only the runtime.
 
 Import time is a row of its own. A Python module body (``<module>``: a
-file's top level, run when it is imported) and the repo modules it imports in
-turn, with nothing but import machinery and other module bodies between them,
-are one import: its row is the outermost module's, under the reserved id
-``<path>::<module>`` (:data:`MODULE_FUNCTION`, no line), ranked by self time
-with the functions. Its self time is every stack whose innermost maintained
-repo frame is one of those module bodies: their top-level code, the libraries
-and standard-library modules they import, and the import machinery loading
-them. A function on the way breaks the chain: a module a function imports
-starts a row of its own, and a library a function imports stays the
+file's top level, run when it is imported) is the row ``<path>::<module>``
+(:data:`MODULE_FUNCTION`, no line), ranked by self time with the functions,
+like a function: its self time is every stack whose innermost maintained repo
+frame is that module body (its own top-level code, the libraries and
+standard-library modules it imports, and the import machinery finding them),
+and its inclusive time is the whole import, the repo modules it imports in
+turn included. Each of those repo modules is a row of its own, so a module
+that only imports others ranks by what it costs itself, never by the
+cumulative import: deferring it saves only the modules nothing else in the
+run needs, which a profile cannot tell. A module a function imports is
+driven by that function, and a library a function imports stays the
 function's (kind ``import``). The row's ``inside`` names what the import spent
 its time on, by top-level package for a library or the standard library (kind
-``library``: ``sqlalchemy``, ``json``), by name for a repo function run at
-import time (kind ``repo``), ``own`` for the modules' own top-level code and
-``import`` for the machinery itself. An installed library's item
+``library``: ``sqlalchemy``, ``json``), by path for a repo module it imports
+(kind ``import``), by name for a repo function run at import time (kind
+``repo``), ``own`` for the module's own top-level code and ``import`` for the
+machinery itself. An installed library's item
 (``site-packages``) of a module that was imported (not the program's entry
 script) carries ``"called": false`` when no
 stack of the run entered that package from code (:meth:`_Tally._mark_calls`):
@@ -81,7 +84,10 @@ a share of its inclusive weight, up to :data:`TOP_SPLIT` of each:
   library call spends its time on.
 - ``drivers``: the nearest maintained repo frame above the symbol's outermost
   occurrence (the code that drove it, through any library in between), else
-  the frame directly above; a root frame has none.
+  the frame directly above; a root frame has none. A Python def nested in an
+  indexed function that the index holds no symbol for (``nested_def``, a
+  coroutine ``_do`` run by ``run_async(_do())``) drives as that function when
+  the function is above it on the stack (:meth:`_Tally._driver_key`).
 """
 
 from __future__ import annotations
@@ -104,7 +110,12 @@ from .format_v1 import (
 )
 
 if TYPE_CHECKING:
-    from repowise.core.frame_resolver import FrameResolution, ProfileFrame
+    from repowise.core.frame_resolver import (
+        FrameResolution,
+        ProfileFrame,
+        SkipReason,
+        WorkingTreeFile,
+    )
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     from .profile_formats import ProfileRun, Stack
@@ -269,10 +280,18 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
         _CHILD_PROCESS_PREFIXES
     ):
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):
         return False
     return any(part in path for part in CHILD_PROCESS_PATHS)
+
+
+def _rooted(raw: str) -> str:
+    """*raw* with ``/`` separators and a leading ``/``, so the standard library's
+    short paths (py-spy without ``--full-filenames``: ``multiprocessing/pool.py``)
+    match the suffixes their full paths match."""
+    path = raw.replace("\\", "/")
+    return path if path.startswith("/") else "/" + path
 
 
 def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
@@ -320,6 +339,8 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         tool_version=next((run.tool_version for run in runs if run.tool_version), None),
         skipped=dict(skipped),
         tests_failed=sum(failed) if failed else None,
+        # A command only when every profile names the same one.
+        command=runs[0].command if len({run.command for run in runs}) == 1 else None,
     )
 
 
@@ -327,7 +348,7 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
     """Whether *frame* blocks (:data:`WAIT_FRAMES`, :data:`WAIT_FUNCTIONS`)."""
     if frame.function in WAIT_FUNCTIONS:
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     name = frame.function.rsplit(".", 1)[-1]
     return any(
         name in names and (path.endswith("/" + suffix))
@@ -428,6 +449,8 @@ def convert_profile(
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     value_kind: str | None = None,
     map_sources: bool = True,
+    working_tree: Mapping[str, WorkingTreeFile] | None = None,
+    changed_reason: SkipReason | None = None,
 ) -> ProfileConversion:
     """*run*'s frames joined to the symbols at *root*, as a v1 profile document.
 
@@ -454,6 +477,8 @@ def convert_profile(
         dirty_paths=dirty_paths,
         origins=origins,
         read_lines=read_lines,
+        working_tree=working_tree,
+        changed_reason=changed_reason,
     )
     tally = _Tally(run.frames, resolution, origins or {})
     for stack in run.stacks:
@@ -541,6 +566,7 @@ class _Tally:
         self._imported_rows: set[str] = set()
         self._frames = frames
         self._resolved = {r.index: r for r in resolution.resolved}
+        self._nested = resolution.nested
         self._origins = origins
         #: Per row id, its file and symbol (None for a module body's row).
         self._symbols: dict[str, tuple[str, IndexedSymbol | None]] = {}
@@ -578,26 +604,26 @@ class _Tally:
 
     def _rows_on(self, frames: tuple[int, ...]) -> list[str | None]:
         """Per stack position, the row a maintained repo frame is charged to: its
-        symbol's, or for a Python module body the import row it belongs to (the
-        outermost module body of its chain, see the module docstring)."""
+        symbol's, or for a Python module body its own import row; a module-level
+        lambda or comprehension belongs to the module body above it."""
         rows: list[str | None] = [None] * len(frames)
-        chain: str | None = None
+        module: str | None = None  # the module body directly above, if any
         for k, i in enumerate(frames):
             if self._unmaintained[i]:
                 continue
             hit = self._resolved.get(i)
             if hit is None or (hit.symbol is None and not self._python[i]):
-                chain = None
+                module = None
             elif hit.symbol is not None:
-                rows[k], chain = hit.symbol.symbol_id, None
+                rows[k], module = hit.symbol.symbol_id, None
             elif hit.folded:
                 # A module-level lambda or comprehension: import time inside an
                 # import, but never a row of its own (one a function calls at
                 # run time is not an import).
-                rows[k] = chain
+                rows[k] = module
             else:
-                chain = chain or f"{hit.path}::{MODULE_FUNCTION}"
-                rows[k] = chain
+                module = f"{hit.path}::{MODULE_FUNCTION}"
+                rows[k] = module
         return rows
 
     def add(self, stack: Stack) -> None:
@@ -634,6 +660,8 @@ class _Tally:
         """The Python packages *frames* run as a call, and the module rows they reach
         through an import.
 
+        A module row is reached through an import when the frame directly above
+        its module body is import machinery (a script ``runpy`` runs is not).
         A package's frame is a call when its own module body is not above it (with
         no repo frame in between) and
         the frame that entered the package (the one above its topmost frame in a
@@ -648,10 +676,7 @@ class _Tally:
         """
         loading: set[str] = set()
         above: int | None = None
-        machinery: int | None = None
-        for k, i in enumerate(frames):
-            if machinery is None and self._import[i]:
-                machinery = k
+        for i in frames:
             if not self._unmaintained[i]:
                 # Repo code running under a package's import and calling back into
                 # it is use, not that package loading itself.
@@ -663,10 +688,11 @@ class _Tally:
                 elif package not in loading and self._enters_as_call(package, above):
                     self._called.add(package)
             above = i
-        if machinery is not None:
-            self._imported_rows.update(
-                sid for sid, at in first.items() if at > machinery and self._symbols[sid][1] is None
-            )
+        self._imported_rows.update(
+            sid
+            for sid, at in first.items()
+            if at > 0 and self._import[frames[at - 1]] and self._symbols[sid][1] is None
+        )
 
     def _enters_as_call(self, package: str, above: int | None) -> bool:
         """Whether the frame *above* a frame of *package* enters it as a call: it
@@ -711,7 +737,7 @@ class _Tally:
         for sid, k in first.items():
             prev = above[k]
             if prev >= 0:
-                key, _ = self._repo_key(frames[prev], callee=False)
+                key = self._driver_key(frames, prev)
             elif k > 0:
                 key = self._frame_key(frames[k - 1])
             else:
@@ -731,18 +757,26 @@ class _Tally:
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
 
     def _imported(self, frames: tuple[int, ...], k: int) -> tuple[tuple[Any, ...], str]:
-        """What the import whose row starts at position *k* spent this stack on:
-        the first thing below it that is not import machinery or a repo module body
-        (a library by top-level package, a repo function, a wait or a built-in
-        called from top-level code); else the modules' own code when the stack ends
-        in one, or the import machinery it ends in."""
+        """What the import whose row is at position *k* spent this stack on: the
+        first thing below it that is not import machinery (a repo module it
+        imports by path, a library by top-level package, a repo function, a wait
+        or a built-in called from top-level code); else the module's own code when
+        the stack ends in it, or the import machinery it ends in."""
+        own = self._resolved[frames[k]].path
         machinery: int | None = None
         for i in frames[k + 1 :]:
             if not self._unmaintained[i]:
                 hit = self._resolved.get(i)
                 if hit is None or hit.symbol is not None:
                     return self._repo_key(i, callee=True)
-                machinery = None  # a repo module body of the same import
+                if hit.folded or not self._python[i] or hit.path == own:
+                    # A module-level lambda, a non-Python initializer (no row) or this
+                    # module again (a reload): the module's own code.
+                    machinery = None
+                    continue
+                child: tuple[Any, ...] = ("imports", hit.path)
+                self._named.setdefault(child, {"name": hit.path})
+                return child, "import"
             elif self._wait[i]:
                 return self._frame_key(i), "wait"
             elif self._import[i]:
@@ -791,6 +825,37 @@ class _Tally:
             self._named[key] = {"name": _written_name(frame.function or frame.path or "(unknown)")}
         return key
 
+    def _driver_key(self, frames: tuple[int, ...], at: int) -> tuple[Any, ...]:
+        """The caller key of the maintained repo frame at position *at*.
+
+        A ``nested_def`` frame (:attr:`FrameResolution.nested`) passes through to
+        the function it is written in when that function's own frame (not a frame
+        folded into it) is above it on this stack: the nested def runs while the
+        function that wrote it is still running (``run_async(_do())``). A
+        decorator's wrapper, run after the decorator returned, has no such frame
+        above it and keeps its own name; so does a closure the function returned.
+        """
+        nested = self._nested.get(frames[at])
+        if nested is not None and nested.symbol is not None and self._running(frames[:at], nested.symbol):
+            return self._symbol_key(nested.path, nested.symbol)
+        key, _ = self._repo_key(frames[at], callee=False)
+        return key
+
+    def _running(self, frames: tuple[int, ...], symbol: IndexedSymbol) -> bool:
+        """Whether one of *frames* is *symbol*'s own frame, not one folded into it."""
+        hits = (self._resolved.get(i) for i in frames)
+        return any(
+            h is not None and not h.folded and h.symbol is not None and h.symbol.symbol_id == symbol.symbol_id
+            for h in hits
+        )
+
+    def _symbol_key(self, path: str, symbol: IndexedSymbol) -> tuple[Any, ...]:
+        key = ("symbol", symbol.symbol_id)
+        self._named.setdefault(
+            key, {"name": symbol.qualified_name, "path": path, "line": symbol.start_line}
+        )
+        return key
+
     def _repo_key(self, index: int, *, callee: bool) -> tuple[tuple[Any, ...], str]:
         """A maintained repo frame: its symbol, its file's module body (an import when
         it is a callee) or, unresolved, its name; with the kind it has as a callee."""
@@ -801,12 +866,7 @@ class _Tally:
             key: tuple[Any, ...] = ("module", hit.path)
             self._named.setdefault(key, {"name": "<module>", "path": hit.path})
             return key, "import" if callee else "repo"
-        key = ("symbol", hit.symbol.symbol_id)
-        self._named.setdefault(
-            key,
-            {"name": hit.symbol.qualified_name, "path": hit.path, "line": hit.symbol.start_line},
-        )
-        return key, "repo"
+        return self._symbol_key(hit.path, hit.symbol), "repo"
 
     def _top(self, weights: Counter[tuple[Any, ...]] | None, sid: str) -> list[tuple[Any, float]]:
         """The :data:`TOP_SPLIT` heaviest keys of *weights*, each with its share of *sid*'s

@@ -58,6 +58,9 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   if (row.next_step) {
     lines.push(`   - Next step: ${row.next_step.next}`);
     lines.push(`   - Why: ${row.next_step.why}`);
+  } else if (row.verdict?.reason) {
+    // No step: whether to act here at all, and why not.
+    lines.push(`   - Verdict: ${row.verdict.kind}, ${row.verdict.reason}`);
   }
   if (!orderingOnly && row.inclusive != null) {
     lines.push(`   - Total time, with what it calls: ${shareText(row.inclusive)} of the run`);
@@ -117,6 +120,15 @@ export function buildMeasuredFunctionsPrompt({
         : null,
       run.ordering_only
         ? "A deterministic tracer ran, so the rank orders the functions and no share is given."
+        : null,
+      run.note ? `Note: ${run.note}.` : null,
+      ...(run.covering ?? []).map(
+        (c) => `Start at \`${c.symbol_id}\`: it ${c.reason}.`,
+      ),
+      run.changed_since?.length
+        ? `Changed since this run, so no longer ranked: ${run.changed_since
+            .map((c) => `\`${c.symbol_id}\` (${shareText(c.share)})`)
+            .join(", ")}. Run the workload again before trusting their place.`
         : null,
       `Functions: **${rows.length}** in ${files.length} file${pluralS(files.length)}.`,
     ]),

@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -44,6 +46,8 @@ from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, evidence_kinds
 
 if TYPE_CHECKING:
     from .sources import SourceBatch
+
+_log = logging.getLogger(__name__)
 
 
 class EvidenceRefusedError(Exception):
@@ -114,6 +118,7 @@ def check_options(
     commit: str | None,
     *,
     verified: bool = False,
+    command: str | None = None,
 ) -> None:
     """Refuse a usage error in the options before anything is read.
 
@@ -121,7 +126,10 @@ def check_options(
     kind needs none; any other kind is refused once read,
     :func:`~.ingest.run_class`). ``production`` passes only when *verified*:
     a host that checked who sent the run (CI with OIDC), never a flag.
+    *command* (``--command``), when given, is one line of text
+    (:func:`_check_command`).
     """
+    _check_command(command)
     if workload_class == "production" and not verified:
         raise _bad_option("--class", PRODUCTION_FLAG_REFUSAL)
     if workload_class is not None and workload_class not in (
@@ -138,6 +146,35 @@ def check_options(
     if commit is not None and not is_full_sha(commit):
         raise _bad_option(
             "--commit", "the full 40- or 64-character SHA, e.g. $(git rev-parse HEAD)."
+        )
+
+
+#: The longest ``--command`` stored; a verify line prints it whole.
+MAX_COMMAND_CHARS = 1000
+#: What a shell reads as more than one program's arguments: chaining, pipes,
+#: redirection, substitution and expansion. A stored command is printed in a
+#: verify line an agent runs, and a host stores what an uploader sent.
+_SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
+
+
+def _check_command(command: str | None) -> None:
+    """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
+    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
+    which also refuses ``<args>`` left unfilled): a verify line prints it as
+    one program for an agent to run. Quotes pass, for arguments with spaces."""
+    if command is None:
+        return
+    if not command.strip():
+        raise _bad_option("--command", "name the command that ran the workload, or leave it out.")
+    if len(command) > MAX_COMMAND_CHARS or any(ord(c) < 32 or ord(c) == 127 for c in command):
+        raise _bad_option(
+            "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
+        )
+    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+        raise _bad_option(
+            "--command",
+            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
+            "for an agent to run (fill in <args> if the line still holds it).",
         )
 
 
@@ -203,13 +240,34 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
     return out
 
 
-def check_file_size(size: int, max_file_mb: float, name: str) -> None:
-    """Refuse a file of *size* bytes over ``evidence.max_file_mb``."""
-    if size > max_file_mb * 1024 * 1024:
+#: How many times ``evidence.max_file_mb`` a ``jfr print`` text file may be.
+#: The text repeats every frame of every sample (0.4 to 4.8 KB a sample on a
+#: 2026-12-04 corpus: 2.2 to 24.8 MB for 12-second JVM runs, where every other
+#: format's file was under 1 MB), and PowerShell's ``>`` doubles it as UTF-16.
+#: Its reader peaks at about 3 times the file, the JSON readers at 5 to 7.
+JFR_TEXT_SIZE_FACTOR = 4
+
+
+def check_file_size(size: int, max_file_mb: float, name: str, head: bytes = b"") -> None:
+    """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
+
+    *head* is the file's first bytes: a file whose content reads as ``jfr
+    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting. The
+    content decides, not ``--input-format``, so naming the format never lifts
+    the cap on another file.
+    """
+    from .profile_formats import jfr
+
+    factor = JFR_TEXT_SIZE_FACTOR if jfr.sniff(head) else 1
+    if size > max_file_mb * factor * 1024 * 1024:
+        mb = size / 1048576
+        cap = f"evidence.max_file_mb ({max_file_mb:g})"
+        if factor > 1:
+            cap = f"{factor} times {cap}, the cap on jfr print text"
         raise EvidenceRefusedError(
             "file_too_large",
-            f"{name} is {size / 1048576:.1f} MB, over evidence.max_file_mb ({max_file_mb:g}).",
-            f"Run `repowise config set evidence.max_file_mb {math.ceil(size / 1048576)}`, "
+            f"{name} is {mb:.1f} MB, over {cap}.",
+            f"Run `repowise config set evidence.max_file_mb {math.ceil(mb / factor)}`, "
             "then add the file again, or ingest a smaller run.",
         )
 
@@ -356,10 +414,10 @@ def prepare_evidence(
     Raises :class:`EvidenceRefusedError`.
     """
     from .profile_convert import refuse_compiled_positions
-    from .profile_formats import profile_formats
+    from .profile_formats import SNIFF_BYTES, profile_formats
 
     if max_file_mb is not None:
-        check_file_size(len(data), max_file_mb, str(name))
+        check_file_size(len(data), max_file_mb, str(name), data[:SNIFF_BYTES])
     fmt = input_format(input_format_name, data)
     text: str | None = None
     doc: EvidenceDocument | None = None
@@ -620,6 +678,7 @@ async def store_evidence(
     source: str = "cli",
     verified: bool = False,
     measured_at: datetime | None = None,
+    command: str | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -627,13 +686,15 @@ async def store_evidence(
     stale, and its settings rank the refreshed read model. *workload_class*
     None takes the class from the kind; *verified* lets a host that verified
     the sender store ``production`` (:func:`~.ingest.run_class`).
-    *measured_at* is when the run was measured, when the sender knows. Raises
+    *measured_at* is when the run was measured, when the sender knows.
+    *command* is the command line that ran the workload (``--command``,
+    checked here too, since a host may call this directly); without it the
+    profile's own, when it names one (:attr:`ProfileRun.command`). Raises
     :class:`EvidenceRefusedError`, before anything is written, for a profile
     that ran bundled or compiled code of the checkout or a class the kind
     does not take.
     """
     from repowise.core.analysis.health.coverage import live_head_commit
-    from repowise.core.analysis.health.coverage.discovery import mostly_unmapped
     from repowise.core.persistence.crud import save_evidence_run
 
     from .hotness import refresh_symbol_hotness
@@ -650,17 +711,23 @@ async def store_evidence(
         unlisted_count,
     )
 
+    _check_command(command)
     root = prepared.checkout_root
     index_commit = getattr(repo, "head_commit", None)
     head_sha = live_head_commit(repo_path, repo)
-    changed, dirty = _tree_state(root, prepared.commit, prepared.dirty)
+    # Only a profile's frames are checked against the indexed commit; every
+    # other kind keeps the uncommitted-edit check alone.
+    code, dirty = _code_state(
+        root, prepared.commit, index_commit if _is_profile(prepared) else None, prepared.dirty
+    )
+    changed = code.changed
 
     text, doc, conversion = prepared.text, prepared.doc, None
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        conversion = await _convert(
-            session, repo.id, prepared.run, root, changed, prepared.value_kind
+        conversion, changed, code = await _convert(
+            session, repo.id, prepared.run, root, code, prepared.value_kind
         )
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
@@ -680,14 +747,14 @@ async def store_evidence(
         await _statement_sites(session, repo.id, doc),
         await _stored_routes(session, repo.id, doc),
     )
+    _recount_changed(joined.skipped, code)
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
-    partial = (
-        spec.join in LOCATION_JOINS
-        and not spec.keeps_unlinked
-        and mostly_unmapped(joined.matched, len(doc.entries))
-    )
+    outside = await _stores_as_outside(session, repo.id, prepared, doc, joined)
+    # A duplicate names a function already matched: not an entry that failed to map.
+    measured = len(doc.entries) - joined.skipped["duplicate"]
+    partial = not outside and _mostly_unmapped(spec, joined.matched, measured)
     provenance = RunProvenance(
         workload_name=workload,
         workload_class=stored_class,
@@ -697,11 +764,13 @@ async def store_evidence(
         environment=environment,
         source=source,
         tests_failed=prepared.run.tests_failed if prepared.run is not None else None,
+        workload_command=_workload_command(command, prepared),
     )
     summary = _summary(doc, provenance, joined, partial, index_commit, head_sha)
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
     warnings: list[dict[str, Any]] = []
+    warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
         warning = _unprofiled_children(summary["conversion"], prepared.profiles)
@@ -713,10 +782,9 @@ async def store_evidence(
             warnings.append(_DEPLOYED_COMMIT_UNKNOWN)
     if warnings:
         summary["warnings"] = warnings
-    if partial and not allow_partial:
-        return StoredEvidence({**summary, "stored": False, "reason": "mostly_unmapped"})
-    if not joined.rows:
-        return StoredEvidence({**summary, "stored": False, "reason": "nothing_matched"})
+    refused = _not_stored(partial and not allow_partial, bool(joined.rows) or outside)
+    if refused is not None:
+        return await _refused(session, repo.id, prepared, summary, refused)
 
     rows, truncated = cap_rows(doc.kind, joined.rows, caps)
     if doc.kind == "profile":
@@ -724,7 +792,7 @@ async def store_evidence(
             session,
             repo.id,
             rows,
-            index_at_measured_commit=index_commit is not None and index_commit == prepared.commit,
+            index_at_measured_commit=_bodies_measured(index_commit, prepared.commit, code),
         )
     fields = run_fields(
         doc,
@@ -763,7 +831,178 @@ async def store_evidence(
         "truncated": truncated,
         "runs_pruned": write.runs_pruned,
     }
+    if doc.kind == "profile":
+        # Only when the run ranks nothing, so every other result is unchanged.
+        payload.update(await _unranked(session, repo.id, write.run_id, repo_path))
     return StoredEvidence(payload, rows_kept=len(rows))
+
+
+#: Skips for code nobody here maintains (the converter's and the join's): not
+#: a fault of the mapping.
+_NOT_REPO_CODE = frozenset({"outside_repo", "generated", "vendored"})
+
+
+async def _stores_as_outside(
+    session: Any, repository_id: str, prepared: PreparedEvidence, doc: EvidenceDocument, joined: Any
+) -> bool:
+    """A profile with no row that is stored anyway: its time ran outside repo
+    code (:func:`_outside_repo_code`). One recorded in another checkout of this
+    repository reads as all outside too, and is refused as before, never
+    stored as library time (:func:`_names_repo_files`)."""
+    if joined.rows or not _outside_repo_code(doc, joined.skipped):
+        return False
+    if prepared.run is None:
+        # A v1 file says its split itself; it has no frames to check.
+        return True
+    if any(not f.path for f in prepared.run.frames):
+        # A frame with no file could be repo code the resolver could not place.
+        return False
+    return not await _names_repo_files(session, repository_id, prepared.run)
+
+
+def _outside_repo_code(doc: EvidenceDocument, skipped: Mapping[str, int]) -> bool:
+    """A profile with no row to store because its time ran outside repo code.
+
+    It recorded its split, repo code itself holds under
+    ``evidence.status.REPO_BOUND`` of it, and every frame or entry left out
+    ran outside the checkout or in generated or vendored code. Such a run is
+    stored with no rows, so "the time is outside your code" is kept as its
+    split; a profile with repo frames that did not resolve (a moved function,
+    a mismatched line, an edited file) is still refused.
+    """
+    from .status import outside_repo_code, run_share
+
+    if doc.kind != "profile":
+        return False
+    shares = {"repo_self_share": run_share(doc.total, doc.repo_self)}
+    return outside_repo_code(shares) and set(doc.skipped) | set(skipped) <= _NOT_REPO_CODE
+
+
+#: A refused profile whose Python frames name repo files by a short relative
+#: path: py-spy without ``--full-filenames`` writes each file relative to the
+#: ``sys.path`` entry it came from (``mypkg/x.py`` for ``src/mypkg/x.py``).
+_FULL_FILENAMES = (
+    "Its Python frames name repo files by a path relative to where they were "
+    "imported from, which cannot be placed in the checkout. Re-record with "
+    "py-spy --full-filenames."
+)
+
+
+async def _refused(
+    session: Any,
+    repository_id: str,
+    prepared: PreparedEvidence,
+    summary: dict[str, Any],
+    reason: str,
+) -> StoredEvidence:
+    """A run not stored, with a ``remedy`` when its frames name repo files by
+    a short py-spy path (:data:`_FULL_FILENAMES`)."""
+    payload = {**summary, "stored": False, "reason": reason}
+    if prepared.run is not None and await _names_repo_files(
+        session, repository_id, prepared.run, short_python=True
+    ):
+        payload["remedy"] = _FULL_FILENAMES
+    return StoredEvidence(payload)
+
+
+async def _names_repo_files(
+    session: Any, repository_id: str, run: Any, *, short_python: bool = False
+) -> bool:
+    """Whether a frame of *run* names a file this repository indexes from
+    outside the checkout: an absolute path that ends with an indexed path (the
+    profile ran another checkout of this code), or a relative path that an
+    indexed path ends with (it was written from a subdirectory). Compared
+    without case. Read only for a run with no frame in the checkout or one that
+    is refused, so the one statement runs rarely. *short_python* reads only Python frames whose
+    relative path is a shorter tail of an indexed path (py-spy without
+    ``--full-filenames``); a relative path that is an indexed file in full is
+    read from the checkout root and is no such frame.
+
+    Ceiling: a library file that shares a root-level file's name (a vendored
+    ``utils.py`` beside the repo's own) reads as this code too, and the run is
+    refused as it was before, never stored wrongly."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    frames = {
+        f.path.replace("\\", "/").casefold()
+        for f in run.frames
+        if f.path and (not short_python or f.language == "python")
+    }
+    if not frames:
+        return False
+    indexed = {
+        path.casefold()
+        for path in (
+            await session.execute(
+                select(WikiSymbol.file_path)
+                .where(WikiSymbol.repository_id == repository_id)
+                .distinct()
+            )
+        ).scalars()
+    }
+    # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
+    # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
+    tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
+    names = _names_by_short_path if short_python else _names_indexed_file
+    return any(names(frame, indexed, tails) for frame in frames)
+
+
+def _names_indexed_file(frame: str, indexed: set[str], tails: set[str]) -> bool:
+    """A relative *frame* path an indexed path ends with, or any path ending with one."""
+    parts = [p for p in frame.split("/") if p and p != "."]
+    if not parts:
+        return False
+    if "/".join(parts) in tails and not _absolute(frame):
+        return True
+    return any("/".join(parts[i:]) in indexed for i in range(len(parts)))
+
+
+def _names_by_short_path(frame: str, indexed: set[str], tails: set[str]) -> bool:
+    """A relative *frame* path that is a shorter tail of an indexed path."""
+    rel = "/".join(p for p in frame.split("/") if p and p != ".")
+    return not _absolute(frame) and rel in tails and rel not in indexed
+
+
+def _absolute(path: str) -> bool:
+    """A POSIX, drive-letter or ``file://`` path, as the frame resolver reads one."""
+    return path.startswith("/") or bool(re.match(r"[a-z]:/|file://", path))
+
+
+def _not_stored(partial: bool, has_rows: bool) -> str | None:
+    """Why a joined run is not stored: ``mostly_unmapped`` (a fragment, not
+    allowed), ``nothing_matched`` (no row, and not a run outside repo code);
+    ``None`` to store it."""
+    if partial:
+        return "mostly_unmapped"
+    return None if has_rows else "nothing_matched"
+
+
+def _mostly_unmapped(spec: Any, matched: int, entries: int) -> bool:
+    """Whether fewer than half the entries mapped, for a kind that needs the
+    join: a benchmark or test keeps its row without its function, and a route
+    or statement names none, so only the location kinds can be mostly unmapped."""
+    from repowise.core.analysis.health.coverage.discovery import mostly_unmapped
+
+    return spec.join in LOCATION_JOINS and not spec.keeps_unlinked and mostly_unmapped(matched, entries)
+
+
+async def _unranked(
+    session: Any, repository_id: str, run_id: str, repo_path: Any
+) -> dict[str, str]:
+    """``{"unranked": why}`` when the profile run just stored ranks no function
+    and a reason holds (``crud.unranked_notes``), else empty."""
+    from repowise.core.persistence.crud import unranked_notes
+    from repowise.core.persistence.models import EvidenceRun
+
+    from .hotness import rank_floor
+
+    run = await session.get(EvidenceRun, run_id)
+    if run is None:
+        return {}
+    notes = await unranked_notes(session, repository_id, [run], min_samples=rank_floor(repo_path))
+    return {"unranked": notes[run_id]} if run_id in notes else {}
 
 
 #: The warning a production run with no deployed commit gets.
@@ -776,6 +1015,58 @@ _DEPLOYED_COMMIT_UNKNOWN = {
     "remedy": (
         "Pass --commit with the deployed commit, or set commit_sha (the newest "
         "deployed) and base_commit_sha (the oldest) in the file."
+    ),
+}
+
+
+def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | None:
+    """The command stored with the run: *command* as given, else the profile's
+    own when it fits :data:`MAX_COMMAND_CHARS`."""
+    if command is not None:
+        return command.strip()
+    found = prepared.run.command if prepared.run is not None else None
+    return found if found and len(found) <= MAX_COMMAND_CHARS else None
+
+
+def _is_profile(prepared: PreparedEvidence) -> bool:
+    """A profile converted from its tool's file, or a v1 profile document."""
+    return prepared.run is not None or (prepared.doc is not None and prepared.doc.kind == "profile")
+
+
+def _recount_changed(skipped: Any, code: _CodeState) -> None:
+    """Count a v1 profile's entries in a file that differs at the indexed
+    commit under *code*'s reason, not as an uncommitted ``dirty_file``."""
+    if code.reason is not None and skipped.get("dirty_file"):
+        skipped[code.reason] += skipped.pop("dirty_file")
+
+
+def _commit_check(summary: dict[str, Any], kind: str, code: _CodeState) -> list[dict[str, Any]]:
+    """Put whether a profile of another commit was checked in *summary*; the
+    warning to add when it could not be."""
+    if kind != "profile" or code.checked is None:
+        return []
+    summary["commit_checked"] = code.checked
+    return [] if code.checked else [_COMMIT_UNCHECKED]
+
+
+def _bodies_measured(index_commit: str | None, commit: str | None, code: _CodeState) -> bool:
+    """Whether each joined row's indexed body is the one measured: the index is
+    at the commit measured, or the run was checked against it, so every row
+    joined a body that reads the same at both."""
+    return (index_commit is not None and index_commit == commit) or bool(code.checked)
+
+
+#: The warning a profile gets when its commit could not be checked against the index.
+_COMMIT_UNCHECKED = {
+    "code": "profile_commit_unchecked",
+    "message": (
+        "The profile's commit could not be compared with the indexed commit (one of "
+        "them is unknown, or git cannot read the profiled commit here), so its frames "
+        "joined by name and line without checking that the code is the same."
+    ),
+    "remedy": (
+        "Pass --commit with the commit the profile ran, fetch it into this checkout, "
+        "or run `repowise update` at that commit and add the profile again."
     ),
 }
 
@@ -858,6 +1149,7 @@ async def ingest_evidence(
     measured_at: datetime | None = None,
     expect_kind: str | None = None,
     require_checkout: bool = True,
+    command: str | None = None,
 ) -> dict[str, Any]:
     """Read *data*, join it to the index of *repo* and store the run; what ``evidence add`` does.
 
@@ -875,7 +1167,7 @@ async def ingest_evidence(
     (stored as no ``checkout_root``): only for v1 entries, which read no source.
     """
     commit = commit.lower() if commit is not None else None
-    check_options(workload, workload_class, environment, commit, verified=verified)
+    check_options(workload, workload_class, environment, commit, verified=verified, command=command)
     root: Path | None = (checkout_root or repo_path).resolve()
     if not root.is_dir():
         if require_checkout:
@@ -917,6 +1209,7 @@ async def ingest_evidence(
         source=source,
         verified=verified,
         measured_at=measured_at,
+        command=command,
     )
     return stored.payload
 
@@ -1028,10 +1321,12 @@ async def _convert(
     repo_id: str,
     run: Any,
     root: Path,
-    changed: frozenset[str] | None,
+    code: _CodeState,
     value_kind: str | None,
-) -> Any:
-    """*run*'s frames joined to the index at *root*, as a v1 document (or a refusal)."""
+) -> tuple[Any, frozenset[str]]:
+    """*run*'s frames joined to the index at *root*, as a v1 document (or a
+    refusal), and *code*'s changed files less those the resolver checked
+    function by function (:func:`_working_tree_files`)."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1047,7 +1342,15 @@ async def _convert(
     from .profile_convert import convert_profile
     from .source_maps import remap_profile
 
-    reader = checkout_reader(root)
+    changed = code.changed
+    from_disk: set[str] = set()
+    reader = (
+        checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at, from_disk)
+    )
+    # Read at the commit that ran, a bundle and its map place frames as they
+    # ran; the functions they land on are checked like any other.
+    map_dirty = changed if code.reason is None else ()
+    run = await _anchor_relative(session, repo_id, run, root)
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
@@ -1073,7 +1376,8 @@ async def _convert(
     )
     try:
         mapped = remap_profile(run, root=str(root), read_lines=reader,
-                               origins=origins, dirty_paths=changed or ())
+                               origins=origins, dirty_paths=map_dirty or ())
+        code = _maps_from_disk(code, from_disk, mapped.frames != run.frames)
         # Load original sources as well as the bundle paths in the profile.
         extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
         if extra:
@@ -1082,7 +1386,8 @@ async def _convert(
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
-        return convert_profile(
+        working_tree = _working_tree_files(root, symbols, code)
+        conversion = convert_profile(
             mapped,
             root=str(root),
             symbols_by_file=symbols,
@@ -1091,31 +1396,307 @@ async def _convert(
             read_lines=reader,
             value_kind=value_kind,
             map_sources=False,
+            working_tree=working_tree,
+            changed_reason=code.reason,
         )
+        return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
 
 
-def _tree_state(
-    root: Path | None, commit: str | None, dirty: bool | None
-) -> tuple[Any, bool | None]:
-    """Files that differ from *commit*, and *dirty* filled in from them.
+async def _anchor_relative(session: Any, repo_id: str, run: Any, root: Path) -> Any:
+    """*run* with each relative frame path the index holds read from *root*.
 
-    Files that differ from the commit are skipped: their lines are not the
-    ones measured. Known only when the commit is the checkout's HEAD and git
-    can say; otherwise (and with no checkout) the tree's state stays unknown.
+    py-spy without ``--full-filenames`` names files relative to the
+    ``sys.path`` entry they came from, the checkout's and the standard
+    library's alike: only indexed ones are anchored, so a library stays one
+    (:func:`~repowise.core.frame_resolver.anchor_relative_frames`). One
+    lookup, only for a profile that names a relative path.
     """
+    from repowise.core.frame_resolver import (
+        anchor_relative_frames,
+        load_frame_symbols,
+        relative_frame_paths,
+    )
+
+    relative = relative_frame_paths(run.frames)
+    if not relative:
+        return run
+    found, _ = await load_frame_symbols(
+        session, repo_id, relative, fold_case=sys.platform == "win32"
+    )
+    if not found:
+        return run
+    return replace(run, frames=anchor_relative_frames(run.frames, root=str(root), indexed=found))
+
+
+def _working_tree_files(
+    root: Path,
+    symbols: Mapping[str, Sequence[Any]],
+    code: _CodeState,
+) -> dict[str, Any]:
+    """Each indexed file in *symbols* that *code* says differs from the indexed
+    code, parsed as the profiled code had it, with the functions whose source
+    still reads as at *code*'s ``base``.
+
+    A function is unchanged when its lines read the same in the profiled code
+    as at the base, character for character, wherever they moved; an id the
+    file declares twice never counts. A file that cannot be read at either
+    revision, or parsed, is left out: its frames stay skipped whole.
+    """
+    from repowise.core.frame_resolver import dirty_path_checker
+    from repowise.core.ingestion.change_detector import ChangeDetector
+
+    if not code.changed:
+        return {}
+    is_dirty = dirty_path_checker(str(root), code.changed)
+    detector = ChangeDetector(root)
+    out: dict[str, Any] = {}
+    # Ceiling: two reads and two parses per changed file the profile ran in,
+    # which is what an edit touches; a tree with thousands pays for each.
+    for path in sorted(p for p in symbols if is_dirty(p)):
+        on_disk = _on_disk_file(detector, root, path, symbols[path], code)
+        if on_disk is not None:
+            out[path] = on_disk
+    return out
+
+
+def _on_disk_file(
+    detector: Any, root: Path, path: str, indexed_symbols: Sequence[Any], code: _CodeState
+) -> Any:
+    """*path* parsed as the profiled code had it (``frame_resolver.WorkingTreeFile``), or None."""
+    from repowise.core.analysis.git_cli import run_git
+    from repowise.core.frame_resolver import WorkingTreeFile
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    try:
+        disk = _read_at(root, path, code.ran_at)
+        head = run_git(["show", f"{code.base}:./{path}"], root, text=False)
+        disk_parse = detector.parse_bytes(disk, path) if disk is not None else None
+        head_parse = detector.parse_bytes(head.stdout, path) if head.returncode == 0 else None
+    except Exception:  # Any read or parser failure leaves the file skipped whole, never the add failed.
+        _log.debug("evidence add: no parse of %s as profiled", path, exc_info=True)
+        return None
+    if disk is None or disk_parse is None or head_parse is None:
+        return None
+    same = _same_bodies(path, disk_parse.symbols, disk, head_parse.symbols, head.stdout)
+    indexed = {s.symbol_id: s for s in indexed_symbols}
+    return WorkingTreeFile(
+        symbols=[
+            IndexedSymbol(
+                symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
+                signature="", file_path=path, start_line=s.start_line, end_line=s.end_line,
+                visibility="",
+            )
+            for s in disk_parse.symbols
+        ],
+        unchanged={sid: indexed[sid] for sid in same if sid in indexed},
+    )
+
+
+def _same_bodies(
+    path: str, ran: Sequence[Any], ran_raw: bytes, base: Sequence[Any], base_raw: bytes
+) -> set[str]:
+    """Ids whose function reads the same in *ran_raw* as in *base_raw*: the
+    same lines character for character, or the same normalized body
+    (``analysis.symbol_body``: comments and layout aside, the digest that
+    reads a stored row as ``body_unchanged``). An id either side declares
+    twice names no one body and never counts."""
+    ran_text, base_text = _source_by_id(ran, ran_raw), _source_by_id(base, base_raw)
+    candidates = ran_text.keys() & base_text.keys()
+    same = {sid for sid in candidates if ran_text[sid] == base_text[sid]}
+    if same == candidates:
+        return same
+    ran_digest = _digest_by_id(path, ran, ran_raw)
+    base_digest = _digest_by_id(path, base, base_raw)
+    return same | {
+        sid for sid in candidates - same
+        if ran_digest.get(sid) is not None and ran_digest.get(sid) == base_digest.get(sid)
+    }
+
+
+def _digest_by_id(path: str, symbols: Sequence[Any], raw: bytes) -> dict[str, str]:
+    """Each symbol's normalized body digest by id; empty when *raw* does not parse."""
+    from repowise.core.analysis.change_health.analyzer import language_of
+    from repowise.core.analysis.symbol_body import (
+        body_digest,
+        body_parts,
+        file_body_rows,
+        rows_between,
+    )
+
+    language = language_of(path)
+    rows = file_body_rows(language, raw, path) if language else []
+    starts = [row[0] for row in rows]
+    out: dict[str, str] = {}
+    for s in symbols:
+        span = rows_between(rows, starts, s.start_line, s.end_line)
+        if span:
+            out[s.id] = body_digest(body_parts(span, raw, s.name))
+    return out
+
+
+def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
+    """Each symbol's lines by id; an id declared twice is left out (it names no one body)."""
+    lines = raw.splitlines()
+    out: dict[str, bytes] = {}
+    twice: set[str] = set()
+    for s in symbols:
+        if s.id in out:
+            twice.add(s.id)
+        out[s.id] = b"\n".join(lines[s.start_line - 1 : s.end_line])
+    return {sid: text for sid, text in out.items() if sid not in twice}
+
+
+@dataclass(frozen=True)
+class _CodeState:
+    """How the profiled code compares with the indexed code, file by file.
+
+    *changed* holds the repo-relative files whose text differs between them
+    (None when unknown: nothing is checked); *base* is the revision the
+    indexed text is read at, *ran_at* the one the profiled text is read at
+    (None: the files on disk). *reason* counts the frames a change keeps out
+    (None: ``dirty`` and ``edited``, a profile of uncommitted edits).
+    *checked* is None when the run measured the indexed commit, True when
+    another commit's files were compared with it, False when they could not be.
+    """
+
+    changed: frozenset[str] | None
+    base: str = "HEAD"
+    ran_at: str | None = None
+    reason: str | None = None
+    checked: bool | None = None
+
+
+def _code_state(
+    root: Path | None, commit: str | None, index_commit: str | None, dirty: bool | None
+) -> tuple[_CodeState, bool | None]:
+    """What the run's code is checked against, and *dirty* filled in.
+
+    At the indexed commit, files that differ from HEAD are the uncommitted
+    edits, known when the commit is the checkout's HEAD and git can say (a
+    profile of those edits, :func:`_working_tree_files`). At another commit,
+    every file whose text differs between the indexed commit and the code
+    profiled (that commit's files, or the files on disk when it is HEAD) is
+    checked function by function, so a frame joins only a function whose
+    source reads the same at both. A commit git cannot read here, or a run
+    with no commit against an index that has one, leaves the frames
+    unchecked as before (``checked`` False); an index with no commit has
+    nothing to check against.
+    """
+    if root is None:
+        unchecked = index_commit is not None and commit != index_commit
+        return _CodeState(None, checked=False if unchecked else None), dirty
+    at_head, uncommitted = _head_state(root, commit)
+    if dirty is None and uncommitted is not None:
+        dirty = bool(uncommitted)
+    if index_commit is None or commit == index_commit:
+        # An index with no commit (no git) has nothing to check against. At the
+        # indexed commit behind HEAD, its lines are read from git, not disk.
+        behind = index_commit is not None and not at_head
+        return _CodeState(uncommitted, ran_at=commit if behind else None), dirty
+    return _other_commit(root, commit, index_commit, at_head, uncommitted, dirty), dirty
+
+
+def _head_state(root: Path, commit: str | None) -> tuple[bool, frozenset[str] | None]:
+    """Whether *commit* is the checkout's HEAD, and its uncommitted files when it is."""
     from repowise.core.analysis.health.coverage import live_head_commit
 
     from .ingest import uncommitted_paths
 
-    if root is None:
-        return None, dirty
     at_head = commit is not None and live_head_commit(root, None) == commit
-    changed = uncommitted_paths(root) if at_head else None
-    if dirty is None and changed is not None:
-        dirty = bool(changed)
-    return changed, dirty
+    return at_head, uncommitted_paths(root) if at_head else None
+
+
+def _other_commit(
+    root: Path,
+    commit: str | None,
+    index_commit: str,
+    at_head: bool,
+    uncommitted: frozenset[str] | None,
+    dirty: bool | None,
+) -> _CodeState:
+    """The check of a run at *commit* (HEAD when *at_head*) against an index
+    at another commit; unchecked when the run has no commit or git cannot
+    compare the two here."""
+    # A clean profile at HEAD ran HEAD's committed code, whatever the disk holds now.
+    ran_at = None if at_head and dirty is not False else commit
+    changed = _paths_between(root, index_commit, ran_at) if commit is not None else None
+    if changed is None:
+        return _CodeState(uncommitted, checked=False)
+    return _CodeState(
+        changed, base=index_commit, ran_at=ran_at, reason="changed_since_profile", checked=True
+    )
+
+
+def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] | None:
+    """Repo-relative files whose text differs between *base* and *ran_at* (the
+    files on disk when None), or None when git cannot say (a commit this
+    checkout does not hold)."""
+    from repowise.core.analysis.git_cli import run_git
+
+    target = [] if ran_at is None else [ran_at]
+    try:
+        proc = run_git(
+            ["diff", "--name-only", "-z", "--relative", "--no-renames", base, *target, "--"],
+            root,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return frozenset(p for p in proc.stdout.split("\0") if p)
+
+
+def _read_at(root: Path, path: str, rev: str | None) -> bytes | None:
+    """*path*'s bytes at *rev*, or on disk when *rev* is None; None when unreadable."""
+    from repowise.core.analysis.git_cli import run_git
+
+    if rev is None:
+        try:
+            return (root / path).read_bytes()
+        except OSError:
+            return None
+    proc = run_git(["show", f"{rev}:./{path}"], root, text=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
+    """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
+
+    A file git does not hold at *rev* (an untracked bundle or source map) is
+    read from disk and added to *from_disk*; a tracked file that differs at
+    the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
+    cached; a profile spread over thousands of files pays for each.
+    """
+    from repowise.core.frame_resolver import checkout_reader
+
+    on_disk = checkout_reader(root)
+    cache: dict[str, list[str] | None] = {}
+
+    def read_lines(rel: str) -> list[str] | None:
+        if rel not in cache:
+            try:
+                raw = _read_at(root, rel, rev)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raw = None
+            text = raw.decode("utf-8", errors="replace") if raw is not None else None
+            if text is None:
+                from_disk.add(rel)
+            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+        return cache[rel]
+
+    return read_lines
+
+
+def _maps_from_disk(code: _CodeState, from_disk: set[str], remapped: bool) -> _CodeState:
+    """*code*, unchecked when a source map placed frames from a file git does
+    not hold at the profiled commit (a bundle rebuilt since may place them
+    elsewhere): its rows join as before but read as unchecked, never as the
+    indexed body."""
+    if code.checked and remapped and from_disk:
+        return replace(code, checked=False)
+    return code
 
 
 def _summary(
@@ -1135,6 +1716,8 @@ def _summary(
     return {
         "kind": doc.kind,
         "workload": provenance.workload_name,
+        # Only when said, so a run without one reads as before.
+        **({"command": provenance.workload_command} if provenance.workload_command else {}),
         "class": provenance.workload_class,
         "commit_sha": commit,
         "environment": provenance.environment,

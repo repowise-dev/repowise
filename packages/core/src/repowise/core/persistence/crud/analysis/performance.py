@@ -119,13 +119,14 @@ def opportunity_details(
     }
 
 
-#: The ``details_json`` key a measured hotspot that may lead stores its next
-#: step's rule under; absent on every other cause.
+#: The ``details_json`` key a measured hotspot (or a database loop cause a
+#: production statement row confirms) that may lead stores its next step's
+#: rule under; absent on every other cause.
 LEADS_WITH_STEP = "measured_step"
 
 
 def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
-    """A measured hotspot's next step when the item may lead with it."""
+    """A measured row's next step when the item may lead with it."""
     if not opportunity.may_lead or opportunity.measured_row is None:
         return None
     return opportunity.measured_row.get("next_step") or None
@@ -310,6 +311,7 @@ async def finalize_performance_opportunities(
         ranks=measured.ranks,
         queries=await _query_readings(session, repository_id),
         measured_rows=await _hotspot_rows(session, repository_id, measured),
+        statement_rows=await _statement_led_rows(session, repository_id),
     )
 
     plan_states, plans = await _replace_plans(session, repository_id, opportunities, policy)
@@ -408,6 +410,70 @@ async def _hotspot_rows(
         for row in block.get("rows", ())
         if workload.get(row["run_id"]) == measured.measured.get(row["symbol_id"])
     }
+
+
+async def _statement_led_rows(
+    session: AsyncSession, repository_id: str
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """The workload name and statement row (``evidence.action_row``, JSON
+    form) of each function whose production statement row carries the
+    per-item step (``evidence.statement_step.PER_ITEM``: an N+1 a loop sends),
+    by symbol id: what confirms and leads its database loop cause on Fix
+    first (``perf.opportunities.build_performance_opportunities``). Built by
+    :func:`measured_costs`, so the item and the statements table say the same;
+    its step also holds ``line``, the statement's site, which picks the loop
+    cause and the item's first step.
+
+    Only that rule: it was right on every prod row it fired on, where the
+    index and database-function readings were not, so no other statement
+    reading confirms a cause (decision a32439c7). A function two windows name
+    keeps the row with the larger share. Nothing more is read without a
+    statement window; a read that fails leaves every cause as it was.
+    """
+    try:
+        async with session.begin_nested():
+            return await _read_statement_led(session, repository_id)
+    except Exception as exc:  # best effort: the row is an addition to the cause
+        logger.warning("statement rows unavailable: %s", exc)
+        return {}
+
+
+async def _read_statement_led(
+    session: AsyncSession, repository_id: str
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """:func:`_statement_led_rows`'s reads, unguarded."""
+    from ....evidence.statement_step import PER_ITEM
+    from .evidence import _statement_facts, statement_costs
+
+    windows = await statement_costs(session, repository_id)
+    issuers = {r.symbol_id for found in windows for r in found.rows}
+    if not issuers:
+        return {}
+    view = await measured_costs(session, repository_id, limit=len(issuers), symbol_ids=issuers)
+    block = (view or {}).get("statements") or {}
+    led = _larger_share(
+        r for r in block.get("rows", ()) if (r.get("next_step") or {}).get("rule") == PER_ITEM
+    )
+    facts = await _statement_facts(session, {(r["run_id"], s) for s, r in led.items()})
+    names = {run["run_id"]: run["workload_name"] for run in block.get("runs", ())}
+    out: dict[str, tuple[str, dict[str, Any]]] = {}
+    for symbol_id, row in led.items():
+        # The step names the costliest statement (it holds most of the time).
+        held = facts.get((row["run_id"], symbol_id), ())
+        top = max(held, key=lambda f: f.total_ms or 0.0, default=None)
+        step = {**row["next_step"], "line": top.site_line if top is not None else None}
+        out[symbol_id] = (names.get(row["run_id"]) or "", {**row, "next_step": step})
+    return out
+
+
+def _larger_share(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each function's row with the larger share, by symbol id."""
+    kept: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        held = kept.get(row["symbol_id"])
+        if held is None or (row.get("share") or 0.0) > (held.get("share") or 0.0):
+            kept[row["symbol_id"]] = row
+    return kept
 
 
 async def _query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
@@ -737,11 +803,7 @@ def _predicates(
 
     return [
         PerformanceOpportunity.repository_id == repository_id,
-        *(
-            ()
-            if include_measured_hotspots
-            else (not_(agent_hidden()),)
-        ),
+        *(() if include_measured_hotspots else (not_(agent_hidden()),)),
         ungated(
             "performance",
             PerformanceOpportunity.file_path,
@@ -1280,8 +1342,11 @@ async def measured_costs(
       Only a statement the join put on exactly one function counts toward
       it; each run counts the rest by label in ``unattributed``. A run whose
       statements joined no function is listed with no rows (not with
-      *symbol_ids*), so its ``unattributed`` still shows. No rule reads a
-      statement's cost into a next step yet, so these rows never lead or mint a hotspot; their
+      *symbol_ids*), so its ``unattributed`` still shows. A row whose costliest
+      statement a loop sends once per item carries that next step
+      (``evidence.statement_step``); such a row confirms and leads the
+      function's database loop cause on Fix first (:func:`_statement_led_rows`),
+      never mints a hotspot of its own, and no other statement row leads; its
       ``verify`` is the next production window, never a benchmark (a local
       benchmark does not measure a production statement).
     - ``routes``: the same for each production route workload's newest run
@@ -1319,20 +1384,27 @@ async def measured_costs(
         ranked_by_workload,
         route_costs,
         statement_costs,
+        statement_steps,
         step_findings,
     )
 
     ranked = await ranked_by_workload(session, repository_id)
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
+    # A verdict reads its whole run (a caller or helper may sit past the cut).
+    whole = [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    changed = await _changed_since(session, repository_id, whole)
     if symbol_ids is not None:
         ranked = [(run, [r for r in rows if r.symbol_id in symbol_ids]) for run, rows in ranked]
     # A window whose statements joined no function still lists its run, so
     # where its time went (``unattributed``) shows; a hotspot's rows do not.
-    statements = _window_runs(
-        await statement_costs(session, repository_id), run_id, symbol_ids, keep_unjoined=True
-    )
-    routes = _window_runs(await route_costs(session, repository_id), run_id, symbol_ids)
+    all_statements = await statement_costs(session, repository_id)
+    all_routes = await route_costs(session, repository_id)
+    # Whether production windows name the calls, read before any filter so a
+    # run's note does not move with one.
+    windows = bool(all_statements or all_routes)
+    statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
+    routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
     groups: dict[str, list[tuple[Any, list[Any]]]] = {"measured": [], "measured_in_tests": []}
     for run, rows in ranked:
@@ -1357,13 +1429,28 @@ async def measured_costs(
     covered = await _static_causes_on(session, repository_id, set(ids), spans)
     context = await _function_context(session, repository_id, ids, spans)
     pairs = {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows}
+    # Every ranked row of a leading run, so a verdict never moves with the limit.
+    # Bounded: a run ranks at most ``evidence.rank_top_n`` functions (10 by default).
+    pairs |= {(r.run_id, r.symbol_id) for _, rows in whole for r in rows}
     costs = await _run_costs(session, repository_id, pairs)
     # The static findings a next step reads, for the rows whose run measured inside them.
     findings = await step_findings(
         session,
         repository_id,
-        [_Costed(sid, drivers, inside) for (_, sid), (inside, drivers) in costs.items() if inside],
+        [
+            _Costed(sid, drivers, inside, run)
+            for (run, sid), (inside, drivers) in costs.items()
+            if inside
+        ],
     )
+    by_run = {run.id: run for run, _ in ranked}
+    found = {
+        pair: _explain(pair[1], by_run[pair[0]], costs.get(pair, (None, None)), findings)
+        for pair in pairs
+    }
+    coverings = await _coverings(session, repository_id, whole)
+    verdicts = _run_verdicts(whole, found, costs, coverings)
+    no_calls = await _runs_without_calls(session, whole)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1373,7 +1460,17 @@ async def measured_costs(
         if runs:
             view[key] = {
                 "runs": [
-                    _measured_run(run, rows, at, newer.get(run.id)) for run, rows in groups[key]
+                    _measured_run(
+                        run,
+                        rows,
+                        at,
+                        newer.get(run.id),
+                        changed.get(run.id),
+                        windows=_names_calls(run, windows) if key == "measured" else None,
+                        covering=coverings.get(run.id),
+                        calls_recorded=run.id not in no_calls,
+                    )
+                    for run, rows in groups[key]
                 ],
                 "rows": [
                     _measured_row(
@@ -1383,7 +1480,8 @@ async def measured_costs(
                         context,
                         covered,
                         costs.get((r.run_id, r.symbol_id), (None, None)),
-                        findings,
+                        found[(r.run_id, r.symbol_id)],
+                        verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
                     )
                     for run, rows in runs
@@ -1393,11 +1491,23 @@ async def measured_costs(
             }
     if statements:
         by_run = {found.run.id: found.run for found in statements}
+        steps = await statement_steps(
+            session,
+            repository_id,
+            statement_rows,
+            {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+        )
         view["statements"] = {
             "runs": [_statement_run(found, at) for found in statements],
             "rows": [
                 _window_row(
-                    r, by_run[r.run_id], spans, context, covered, statements=statement_facts(r)
+                    r,
+                    by_run[r.run_id],
+                    spans,
+                    context,
+                    covered,
+                    statements=statement_facts(r),
+                    step=steps.get((r.run_id, r.symbol_id)),
                 )
                 for r in statement_rows
             ],
@@ -1565,12 +1675,13 @@ class _FunctionContext(NamedTuple):
 
 
 class _Costed(NamedTuple):
-    """A shown row as ``step_findings`` reads it: the function and what its run
-    measured calling it and inside it."""
+    """A shown row as ``step_findings`` reads it: the function, what its run
+    measured calling it and inside it, and the run (a loop must have run in it)."""
 
     symbol_id: str
     drivers_json: str | None
     inside_json: str | None
+    run_id: str
 
 
 async def _function_context(
@@ -1724,6 +1835,7 @@ async def measured_in_change(
                 EvidenceRun.workload_name,
                 EvidenceRun.workload_class,
                 WorkloadHotness.rank,
+                EvidenceRun.workload_command,
             )
             .join(EvidenceRun, EvidenceRun.id == WorkloadHotness.run_id)
             .where(
@@ -1731,9 +1843,12 @@ async def measured_in_change(
                 WorkloadHotness.symbol_id.in_(batch),
             )
         )
-        ranked += [(sid, Ranked(name, cls, rank)) for sid, name, cls, rank in result.tuples()]
+        ranked += [
+            (sid, Ranked(name, cls, rank, command))
+            for sid, name, cls, rank, command in result.tuples()
+        ]
     sources = await _callers_of(session, repository_id, edited)
-    reach, _ = await _benchmark_reach(session, repository_id, edited, spans, sources)
+    reach, ran = await _benchmark_reach(session, repository_id, edited, spans, sources)
     # Measured means a stored result: a benchmark nobody ran measured nothing yet.
     stored = await _stored_benchmarks(session, repository_id, set().union(*reach.values()))
     benchmarks = {
@@ -1741,7 +1856,39 @@ async def measured_in_change(
         for sid, found in reach.items()
         if (command := benchmark_command(b for b in found if b in stored))
     }
-    return measured_changes(edited, ranked, benchmarks)
+    tests = await _rerun_tests(session, repository_id, ranked, benchmarks, ran, stored)
+    return measured_changes(edited, ranked, benchmarks, tests)
+
+
+async def _rerun_tests(
+    session: AsyncSession,
+    repository_id: str,
+    ranked: list[tuple[str, Any]],
+    benchmarks: dict[str, str],
+    ran: dict[str, Any],
+    stored: set[str],
+) -> dict[str, list[str]]:
+    """The tests of each function an entry point ranks and no benchmark
+    measures, as its measured row names them (``evidence.function_tests.row_tests``):
+    the ones its ``perf measure`` verify runs as the behaviour check."""
+    from ....evidence.function_tests import row_tests
+    from .function_facts import tests_for_functions
+
+    wanted = sorted(
+        {sid for sid, row in ranked if row.workload_class == "entry_point"} - set(benchmarks)
+    )
+    if not wanted:
+        return {}
+    near = await tests_for_functions(session, repository_id, wanted)
+    # As the row does: a stored benchmark among the nearest tests is never a test.
+    listed = {t.selector for found in near.values() for t in found}
+    stored = stored | await _stored_benchmarks(session, repository_id, listed)
+    out: dict[str, list[str]] = {}
+    for sid in wanted:
+        found = row_tests(ran.get(sid), near.get(sid), k=_MEASURED_TESTS, benchmarks=stored)
+        if found.tests:
+            out[sid] = found.tests
+    return out
 
 
 def _holds_a_line(span: Any, lines: list[int]) -> bool:
@@ -1853,16 +2000,39 @@ async def _run_costs(
 
 
 def _measured_run(
-    run: Any, rows: list[Any], at: datetime, newer: dict[str, Any] | None
+    run: Any,
+    rows: list[Any],
+    at: datetime,
+    newer: dict[str, Any] | None,
+    changed: list[dict[str, Any]] | None = None,
+    *,
+    windows: bool | None = None,
+    covering: list[Any] | None = None,
+    calls_recorded: bool = True,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
     *rows* are all the run's ranked functions, not the ones a limit kept;
     *newer* is the workload's newer run this one is listed in place of. A
     production run also names its ``window`` (``evidence.status.production_window``).
+    A run that may lead (*windows* not ``None``: whether production statement
+    or route rows are listed) under ``evidence.status.REPO_BOUND`` repo code
+    itself says why in ``note``; *changed* (:func:`_changed_since`) names the
+    functions it measured whose code changed since, as ``changed_since``;
+    *covering* (:func:`_coverings`) the functions that hold its time through
+    one path while ranking for none of it, as ``covering``. A leading run
+    that stored no calls (*calls_recorded* false, :func:`_runs_without_calls`)
+    says so in ``note`` too (``evidence.status.NO_CALLS_NOTE``). Each key only
+    when it holds something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, time_split, unattributed_share
+    from ....evidence.status import (
+        NO_CALLS_NOTE,
+        production_window,
+        run_note,
+        time_split,
+        unattributed_share,
+    )
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1882,11 +2052,105 @@ def _measured_run(
         "ordering_only": any(r.ordering_only for r in rows),
         "newer_run": newer,
     }
+    # An entry point's verify runs it; only when stored, so other runs do not grow.
+    if run.workload_command and run.workload_class == "entry_point":
+        out["workload_command"] = run.workload_command
     # Production only, so other runs do not grow.
     window = production_window(run)
     if window is not None:
         out["window"] = window
+    notes = [
+        run_note(out, window_evidence=windows) if windows is not None else None,
+        None if calls_recorded else NO_CALLS_NOTE,
+    ]
+    if any(notes):
+        out["note"] = "; ".join(n for n in notes if n)
+    if changed:
+        out["changed_since"] = changed
+    if covering:
+        out["covering"] = [c.as_dict() for c in covering]
     return out
+
+
+async def _runs_without_calls(
+    session: AsyncSession, whole: list[tuple[Any, list[Any]]]
+) -> set[str]:
+    """The leading runs that ranked a function and stored no call inside or
+    into any function they measured (no ``inside_json`` and no
+    ``drivers_json`` on any of their cost rows): a run stored before calls were
+    recorded, or a format file without them. Read per run, not per ranked row,
+    so a function renamed since (its hotness row under the new id, its cost
+    row under the old) never reads as silent, and a limit or a *symbol_ids*
+    filter never moves it. One statement over the leading runs' primary key."""
+    from ...models import EvidenceSymbolCost
+
+    ids = sorted(run.id for run, rows in whole if rows)
+    if not ids:
+        return set()
+    cost = EvidenceSymbolCost
+    recorded: set[str] = set()
+    for batch in chunked(ids):
+        result = await session.execute(
+            select(cost.run_id)
+            .where(
+                cost.run_id.in_(batch),
+                or_(cost.inside_json.is_not(None), cost.drivers_json.is_not(None)),
+            )
+            .distinct()
+        )
+        recorded.update(result.scalars())
+    return set(ids) - recorded
+
+
+def _names_calls(run: Any, windows: bool) -> bool:
+    """Whether production statement or route windows name the calls a production
+    run waits on; another class's run is not the production traffic they saw."""
+    return windows and run.workload_class == "production"
+
+
+#: Functions ``changed_since`` names per run, costliest first.
+_CHANGED_CAP = 3
+
+
+async def _changed_since(
+    session: AsyncSession, repository_id: str, ranked: list[tuple[Any, list[Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """``{run id: [{symbol_id, share}]}``: functions each run measured at a cost
+    its ranked rows reach (its smallest ranked self share or more) whose body
+    changed since, so the run no longer ranks them (``evidence.hotness``
+    freshness ``stale``). Costliest first, :data:`_CHANGED_CAP` per run.
+    Ceilings: read from ``symbol_hotness``, one row per function from its
+    basis run, so a function another run measured fresh is not named here; and
+    a run none of whose functions still rank is not listed at all (the block's
+    ``stale`` status or ``newer_run`` says so instead). ``stale`` also covers a
+    function moved or deleted with no lineage, so surfaces say "changed"."""
+    from ...models import SymbolHotness
+
+    floor = {
+        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        for run, rows in ranked
+    }
+    if not floor:
+        return {}
+    found = (
+        await session.execute(
+            select(SymbolHotness.run_id, SymbolHotness.symbol_id, SymbolHotness.self_share)
+            .where(
+                SymbolHotness.repository_id == repository_id,
+                SymbolHotness.run_id.in_(sorted(floor)),
+                SymbolHotness.freshness == "stale",
+                SymbolHotness.self_share.is_not(None),
+            )
+            .order_by(SymbolHotness.self_share.desc(), SymbolHotness.symbol_id)
+        )
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for run_id, symbol_id, share in found:
+        least = floor.get(run_id)
+        kept = out.setdefault(run_id, [])
+        if least is not None and share >= least and len(kept) < _CHANGED_CAP:
+            kept.append({"symbol_id": symbol_id, "share": round(share, 4)})
+    return {k: v for k, v in out.items() if v}
 
 
 def _measured_row(
@@ -1896,32 +2160,29 @@ def _measured_row(
     context: _FunctionContext,
     covered: dict[str, set[str]],
     costs: tuple[str | None, str | None],
-    findings: list[dict[str, Any]],
+    found: Any,
+    verdict: Any,
     comparisons: list[Any],
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
-    are what its run measured inside the function and calling it."""
-    from ....evidence.action_row import action_row, row_step
-    from ....evidence.payloads import json_list
+    are what its run measured inside the function and calling it, *found*
+    its next step or why it has none (:func:`_explain`) and *verdict* its
+    run's verdict on it (:func:`_run_verdicts`)."""
+    from ....evidence.action_row import action_row
+    from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
 
     symbol_id = row.symbol_id
     held = spans.get(file_of_symbol(symbol_id), ())
     span = next((s for s in held if s.symbol_id == symbol_id), None)
-    inside_json, drivers_json = costs
-    step = row_step(
-        symbol_id,
-        json_list(inside_json),
-        json_list(drivers_json),
-        run.workload_name,
-        run.workload_class,
-        findings,
-    )
+    _, drivers_json = costs
+    step = found if isinstance(found, NextStep) else None
     return action_row(
         row,
         lines=(span.start_line, span.end_line) if span is not None else None,
         workload_name=run.workload_name,
         workload_class=run.workload_class,
+        workload_command=run.workload_command,
         next_step=step,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
@@ -1931,7 +2192,171 @@ def _measured_row(
         benchmark=context.benchmark.get(symbol_id),
         compare=comparisons,
         static_causes=covered.get(symbol_id, ()),
+        verdict=verdict,
     ).as_dict()
+
+
+def _explain(
+    symbol_id: str, run: Any, costs: tuple[str | None, str | None], findings: list[dict[str, Any]]
+) -> Any:
+    """A ranked row's next step, or why it has none (``evidence.action_row.row_explain``)."""
+    from ....evidence.action_row import row_explain
+    from ....evidence.payloads import json_list
+
+    inside_json, drivers_json = costs
+    return row_explain(
+        symbol_id,
+        json_list(inside_json),
+        json_list(drivers_json),
+        run.workload_name,
+        run.workload_class,
+        findings,
+        run.workload_command,
+    )
+
+
+def _run_verdicts(
+    whole: list[tuple[Any, list[Any]]],
+    found: dict[tuple[str, str], Any],
+    costs: dict[tuple[str, str], tuple[str | None, str | None]],
+    coverings: dict[str, list[Any]],
+) -> dict[tuple[str, str], Any]:
+    """``{(run id, symbol id): Verdict}`` over each leading run's whole ranked
+    list (``evidence.verdict.run_verdicts``), so a row's verdict does not move
+    with the limit that shows it; a row a covering function drives reads
+    covered by it (``evidence.verdict.covered_by``)."""
+    from ....evidence.payloads import json_list
+    from ....evidence.verdict import RunRow, covered_by, run_verdicts
+
+    out: dict[tuple[str, str], Any] = {}
+    for run, rows in whole:
+        facts = [
+            RunRow(
+                r.symbol_id,
+                found[(run.id, r.symbol_id)],
+                json_list(costs.get((run.id, r.symbol_id), (None, None))[1]) or (),
+            )
+            for r in rows
+        ]
+        verdicts = run_verdicts(facts, run.workload_class)
+        for symbol_id, verdict in covered_by(verdicts, coverings.get(run.id, ())).items():
+            out[(run.id, symbol_id)] = verdict
+    return out
+
+
+async def _coverings(
+    session: AsyncSession, repository_id: str, whole: list[tuple[Any, list[Any]]]
+) -> dict[str, list[Any]]:
+    """``{run id: [evidence.covering.Covering]}``: per leading run, the functions
+    that hold its time through one shared helper while ranking for none of it.
+
+    Named only when current production code with evidence (``symbol_hotness``)
+    whose body is the one the run measured (the digest the run stored equals
+    the indexed one) and more than a wrapper (``function_facts`` body tokens),
+    read for the few functions over ``MIN_SHARE`` only."""
+    from ....evidence.covering import MIN_SHARE, covering_callers
+
+    out: dict[str, list[Any]] = {}
+    for run, rows in whole:
+        if not run.total_value:
+            continue
+        costs, digests = await _run_cost_rows(session, run, rows)
+        ranked = {r.symbol_id for r in rows}
+        named = sorted(
+            c.symbol_id for c in costs if c.inclusive >= MIN_SHARE and c.symbol_id not in ranked
+        )
+        if not named:
+            continue
+        eligible, bodies = await _namable(session, repository_id, named, digests)
+        held = covering_callers(costs, eligible=eligible, ranked=ranked, bodies=bodies)
+        if held:
+            out[run.id] = held
+    return out
+
+
+async def _run_cost_rows(
+    session: AsyncSession, run: Any, rows: list[Any]
+) -> tuple[list[Any], dict[str, str | None]]:
+    """The run's functions that could take part in a covering fold, as
+    ``evidence.covering.CostRow`` shares of the run, and the body digest the
+    run stored for each.
+
+    A covering function's child holds at least ``MIN_SHARE * ONE_PATH`` of the
+    run, and every function on the walk up from a ranked row holds at least
+    ``COVERS`` of that row's self share, never under :data:`_WALK_FLOOR` of the
+    run (a ranked row cheaper than that is not walked: the ceiling that bounds
+    the read)."""
+    from ....evidence.covering import COVERS, MIN_SHARE, ONE_PATH, CostRow
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    least = min((r.self_share for r in rows if r.self_share), default=0.0)
+    floor = max(min(MIN_SHARE * ONE_PATH, COVERS * least), _WALK_FLOOR) * run.total_value
+    found = await session.execute(
+        select(
+            EvidenceSymbolCost.symbol_id,
+            EvidenceSymbolCost.self_value,
+            EvidenceSymbolCost.total_value,
+            EvidenceSymbolCost.inside_json,
+            EvidenceSymbolCost.drivers_json,
+            EvidenceSymbolCost.body_digest,
+        ).where(EvidenceSymbolCost.run_id == run.id, EvidenceSymbolCost.total_value >= floor)
+    )
+    costs, digests = [], {}
+    for sid, own, total, inside, drivers, digest in found:
+        costs.append(
+            CostRow(
+                sid,
+                (total or 0.0) / run.total_value,
+                (own or 0.0) / run.total_value,
+                json_list(inside) or (),
+                json_list(drivers) or (),
+            )
+        )
+        digests[sid] = digest
+    return costs, digests
+
+
+async def _namable(
+    session: AsyncSession,
+    repository_id: str,
+    named: list[str],
+    digests: dict[str, str | None],
+) -> tuple[set[str], dict[str, int | None]]:
+    """Of *named*, the functions a run may name (current production code with
+    evidence that is not stale, whose indexed body digest is the one the run
+    stored), and each one's body tokens."""
+    from ...models import FunctionFact, SymbolHotness
+
+    hot: set[str] = set()
+    facts: dict[str, tuple[int | None, str | None]] = {}
+    for batch in chunked(named):
+        hot.update(
+            (
+                await session.execute(
+                    select(SymbolHotness.symbol_id).where(
+                        SymbolHotness.repository_id == repository_id,
+                        SymbolHotness.symbol_id.in_(batch),
+                        or_(SymbolHotness.freshness.is_(None), SymbolHotness.freshness != "stale"),
+                    )
+                )
+            ).scalars()
+        )
+        found = await session.execute(
+            select(
+                FunctionFact.symbol_id, FunctionFact.body_tokens, FunctionFact.body_digest
+            ).where(FunctionFact.repository_id == repository_id, FunctionFact.symbol_id.in_(batch))
+        )
+        facts.update({sid: (tokens, digest) for sid, tokens, digest in found})
+    eligible = {
+        sid for sid in hot if digests.get(sid) and facts.get(sid, (None, None))[1] == digests[sid]
+    }
+    return eligible, {sid: tokens for sid, (tokens, _) in facts.items()}
+
+
+#: Least share of the run a function on the walk from a ranked row up to its
+#: covering function holds when read: bounds the read on a run with a long tail.
+_WALK_FLOOR = 0.01
 
 
 def _statement_run(found: Any, at: datetime) -> dict[str, Any]:
@@ -2005,11 +2430,13 @@ def _window_row(
     *,
     statements: dict[str, Any] | None = None,
     routes: dict[str, Any] | None = None,
+    step: Any = None,
 ) -> dict[str, Any]:
     """One function's production statements (``evidence.measured_fold.StatementCost``,
     with *statements*) or requests (``RouteCost``, with *routes*) as
-    ``evidence.action_row`` builds it: no next step (no rule reads a
-    window's cost yet), the next window as its verify, never a benchmark,
+    ``evidence.action_row`` builds it: *step* is a statement row's next step
+    (``evidence.statement_step``: a per-item statement a loop sends), a route
+    row has none; the next window as its verify, never a benchmark,
     and no ``slower`` (comparisons measure profiles, not windows).
 
     Ceiling: the function is the one the join named when the run was stored;
@@ -2034,6 +2461,7 @@ def _window_row(
         static_causes=covered.get(symbol_id, ()),
         statements=statements,
         routes=routes,
+        next_step=step,
     ).as_dict()
 
 

@@ -596,6 +596,7 @@ export interface ChangeBlastRadiusRequest {
   with_graph?: boolean;
   offset?: number;
   limit?: number;
+  review?: boolean;
 }
 
 export interface ChangeBlastRadiusResponse {
@@ -841,6 +842,17 @@ export interface ChangeReview {
   risk: ChangeRiskBlock;
   tests: ChangeTestsBlock;
   test_commands?: string[];
+}
+
+export interface ChangeReviewRequest {
+  change_id: string;
+}
+
+/** A change's score and tests on their own, as ``ChangeBlastRadiusResponse`` carries them. */
+export interface ChangeReviewResponse {
+  change_id: string;
+  review?: ChangeReview | null;
+  review_unavailable?: string | null;
 }
 
 /**
@@ -1745,6 +1757,12 @@ export interface DecisionCodeEdge {
  * Exists so a caller can state a total it actually measured. The list
  * endpoint caps at 500 rows, so counting the page reported "97 of 100" on a
  * repository holding several hundred records.
+ *
+ * A different population from :class:`DecisionLaneCountsResponse`: this
+ * groups the stored ``status`` column and counts retired candidates
+ * (superseded, deprecated), so its ``total`` and ``active`` are not the
+ * recorded and in-force figures the Decisions page and Overview show. Those
+ * come from ``/decisions/lane-counts``.
  */
 export interface DecisionCountsResponse {
   total: number;
@@ -2783,6 +2801,8 @@ export interface GraphExportResponse {
   links: GraphEdgeResponse[];
   truncated?: boolean;
   total_node_count?: number | null;
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   dead_total?: number | null;
   dead_in_view?: number | null;
   hot_total?: number | null;
@@ -3279,9 +3299,26 @@ export interface MeasuredCallee {
   called?: boolean | null;
 }
 
+/** A function a run measured whose body changed since the run. */
+export interface MeasuredChanged {
+  symbol_id: string;
+  share: number;
+}
+
 export interface MeasuredChangedIn {
   sha: string;
   pr: number | null;
+}
+
+/**
+ * A function that holds a run's time through one helper other callers
+ * share while ranking for none of it (``evidence.covering``).
+ */
+export interface MeasuredCovering {
+  symbol_id: string;
+  share: number;
+  through: string;
+  reason: string;
 }
 
 /** A caller that drove part of a measured function's time. */
@@ -3310,7 +3347,7 @@ export interface MeasuredFunction {
   workload_class: string | null;
   value_kind: string | null;
   ordering_only: boolean | null;
-  freshness: "current" | "body_unchanged" | "stale" | null;
+  freshness: "current" | "body_unchanged" | "stale" | "superseded" | null;
   evidence_commit_sha: string | null;
   measured_at: string | null;
   repo_self_share: number | null;
@@ -3404,6 +3441,7 @@ export interface MeasuredRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
 }
 
@@ -3437,6 +3475,17 @@ export interface MeasuredRun {
   ordering_only: boolean;
   newer_run?: NewerRun | null;
   window?: ProductionWindow | null;
+  note?: string | null;
+  changed_since?: MeasuredChanged[] | null;
+  covering?: MeasuredCovering[] | null;
+  workload_command?: string | null;
+}
+
+/** Whether to act on a measured row, and why not when not (``evidence.verdict``). */
+export interface MeasuredVerdict {
+  kind: "act" | "covered" | "waits" | "expected" | "investigate";
+  reason?: string | null;
+  symbol?: string | null;
 }
 
 export interface ModuleEdgeResponse {
@@ -3529,6 +3578,7 @@ export interface NewerRun {
   commit: string | null;
   measured_at: string | null;
   reason: "ahead_of_index" | "not_ranked" | "stale";
+  note?: string | null;
 }
 
 export interface NextAction {
@@ -4780,6 +4830,7 @@ export interface RouteRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   routes: RouteFacts;
 }
@@ -5346,8 +5397,9 @@ export interface StatementGroup {
  * ``rank`` is by statement time and ``share`` is of the window's stored
  * statement time; there is no interval, inclusive share or samples, and no
  * freshness: the statement was joined to the function when it was stored.
- * No ``next_step``: no rule reads a statement's cost yet. ``verify`` is the
- * next production window.
+ * ``next_step`` only when its costliest statement is one item per call sent
+ * from inside a database loop (``evidence.statement_step``). ``verify`` is
+ * the next production window.
  */
 export interface StatementRow {
   symbol_id: string;
@@ -5374,6 +5426,7 @@ export interface StatementRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
 }

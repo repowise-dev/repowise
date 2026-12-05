@@ -656,7 +656,7 @@
       "loading": "正在构建知识图谱…",
       "error": "无法加载这个代码仓库的知识图谱。",
       "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
-      "loadingHint": "正在排布每个分层、目录和文件。大型仓库需要几秒钟。",
+      "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
       "showTestLinks": "显示测试关联"
     },
     "refactoring": {
@@ -713,6 +713,7 @@
       "offboardingSuggestion": "卡车因子对应的成员（{names}）",
       "openInOffboarding": "在离职模拟中打开",
       "matrixLoadFailed": "无法加载每个文件的作者占比。请确认 API 可以访问，然后重试。",
+      "loading": "正在从完整的 git 历史中读取谁写了哪些代码…",
       "ui": {
         "agentPrompt": "复制提示词",
         "promptForGroup": "{count, plural, one {为这一项复制提示词} other {为这 # 项复制提示词}}",
@@ -987,7 +988,8 @@
       "batchPromptAction": "为这 {count} 项复制提示词",
       "unreachedTitle": "依赖图中没有测试触及这些文件",
       "unavailableTitle": "无法确定测试触及了哪些文件",
-      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。"
+      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。",
+      "loading": "正在读取测试覆盖到的代码…"
     },
     "docDrift": {
       "cleanTitle": "未发现文档漂移",
@@ -1117,7 +1119,8 @@
         "showingOf": "显示 {shown} / {total} 项",
         "generatedOn": "生成于 {date}"
       },
-      "markFailed": "无法保存标记"
+      "markFailed": "无法保存标记",
+      "loading": "正在读取仓库报告…"
     }
   },
   "settings": {
@@ -1396,6 +1399,7 @@
       "neverSynced": "从未同步",
       "stored": "已存储 {batches} 批",
       "syncStates": {
+        "not_due": "尚未到同步时间",
         "unavailable": "不可用",
         "refused": "被拒绝",
         "failed": "失败"
@@ -1763,6 +1767,8 @@
       "allCommunities": "全部社区",
       "insideCommunity": "本组文件之间的依赖关系。",
       "openFileHint": "双击文件即可打开。",
+      "loading": "正在绘制依赖地图…",
+      "loadingHint": "正在读取文件以及它们之间的链接。仓库越大，所需时间越长。",
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",
@@ -3321,10 +3327,10 @@
         "title": "性能证据",
         "statusFound": "已找到",
         "statusOn": "已开启",
-        "statusOff": "未找到",
+        "statusOff": "未接入",
         "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，Repowise 会按实测时间排序慢路径，而不只看代码形态。",
         "detailOn": "已存储运行时证据，慢路径按实测时间排序。",
-        "detailNone": "未找到性能剖析或基准测试结果。有了它们，慢路径会按实测时间排序。"
+        "detailNone": "尚未存储真实运行的性能剖析。有了它，慢路径会按实测时间排序，速度相关的回答也会以它为先。"
       },
       "depth": {
         "statusSuggested": "建议"

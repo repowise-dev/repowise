@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...evidence.statement_join import Columns, StatementSite
+from ...evidence.statement_join import Clauses, Columns, StatementSite
 from ..models import StatementSiteRow, StatementSitesStamp
 from ._shared import _BATCH_SIZE
 
@@ -25,6 +25,14 @@ def _columns_json(columns: Columns | None) -> str | None:
 
 def _columns(raw: str | None) -> Columns | None:
     return Columns.from_json(json.loads(raw)) if raw else None
+
+
+def _clauses_json(clauses: Clauses | None) -> str | None:
+    return json.dumps(clauses.as_json(), sort_keys=True) if clauses is not None else None
+
+
+def _clauses(raw: str | None) -> Clauses | None:
+    return Clauses.from_json(json.loads(raw)) if raw else None
 
 
 async def replace_statement_sites(
@@ -51,6 +59,7 @@ async def replace_statement_sites(
             "symbol_id": s.symbol_id,
             "columns_json": _columns_json(s.columns),
             "filters_json": _columns_json(s.filters),
+            "clauses_json": _clauses_json(s.clauses),
         }
         for i, s in enumerate(sites)
     ]
@@ -100,6 +109,7 @@ async def list_statement_sites(session: AsyncSession, repository_id: str) -> lis
             schema=row.schema_name,
             columns=_columns(row.columns_json),
             filters=_columns(row.filters_json),
+            clauses=_clauses(row.clauses_json),
         )
         for row in result.scalars()
     ]
