@@ -497,3 +497,84 @@ def test_a_select_through_a_subquery_is_named_only_when_every_site_says_so() -> 
         ).issuer
         == "ambiguous"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "filters"),
+    [
+        # A subquery's own ORDER BY / LIMIT does not end the statement's WHERE,
+        # and its conditions are not the statement's.
+        (
+            "SELECT a.id FROM a WHERE a.x = $1 AND a.y IN (SELECT b.id FROM b WHERE b.z = $2 "
+            "ORDER BY b.q LIMIT $3) AND a.w > $4 ORDER BY a.id",
+            {"x", "y", "w"},
+        ),
+        # A scalar subquery in the select list holds no condition of the statement's.
+        ("SELECT a.id, (SELECT count(*) FROM b WHERE b.a_id = a.id) FROM a WHERE a.k = $1", {"k"}),
+        ("SELECT a.id FROM a WHERE a.n NOT BETWEEN $1 AND $2", {"n"}),
+        ("SELECT a.id FROM a WHERE (a.x = $1 OR NOT a.y IS NULL)", {"x", "y"}),
+        ("SELECT a.id FROM a", set()),
+        # Something other than a column first: the unread marker.
+        ("SELECT a.id FROM a WHERE lower(a.name) = $1 AND a.k = $2", {"?", "k"}),
+        ("SELECT p.id FROM p WHERE $1::INTEGER = p.project_id", {"?"}),
+        ("SELECT a.id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.a = a.id)", {"?"}),
+        ("SELECT a.id FROM a WHERE a.x = $1 UNION SELECT b.id FROM b", {"?", "x"}),
+        # A count around a query with no WHERE of its own: the subquery's.
+        (
+            "SELECT count(*) AS count_1 FROM (SELECT a.id AS a_id FROM a WHERE a.k = $1 "
+            "ORDER BY a.id) AS anon_1",
+            {"k"},
+        ),
+    ],
+)
+def test_filters_are_the_statements_own_where(text: str, filters: set[str]) -> None:
+    shape = statement_shape(text)
+    assert shape is not None
+    assert shape.filters == frozenset(filters)
+
+
+def test_a_postgrest_where_carries_no_unread_marker() -> None:
+    shape = statement_shape(
+        'WITH pgrst_source AS (SELECT "public"."t".* FROM "public"."t" '
+        'WHERE to_tsvector("public"."t"."body") @@ $1) SELECT * FROM pgrst_source'
+    )
+    assert shape is not None and "?" not in (shape.filters or ())
+
+
+def test_a_site_testing_exact_columns_never_agrees_with_an_unread_where() -> None:
+    site = StatementSite(
+        "q.py", 3, "sql", "table", "a", "select", "model", "q.py::by_k",
+        columns=Columns(frozenset({"id"})), filters=Columns(frozenset({"k"})),
+    )  # fmt: skip
+    assert match_statement(statement_shape("SELECT a.id FROM a WHERE a.k = $1"), [site]).issuer
+    unread = statement_shape("SELECT a.id FROM a WHERE a.k = $1 AND lower(a.n) = $2")
+    assert match_statement(unread, [site]).issuer is None
+    opened = replace(site, filters=Columns(frozenset({"k"}), closed=False))
+    assert match_statement(unread, [opened]).symbol_id == "q.py::by_k"
+
+
+@pytest.mark.parametrize(
+    ("text", "filters"),
+    [
+        # A constant part (an empty ``in_()``, a folded ``and_(x, false())``):
+        # SQLAlchemy dropped conditions the code names, so nothing is said.
+        ("SELECT o.id FROM offers o WHERE offers.id IN (NULL) AND ($1 != $2)", None),
+        ("SELECT o.id FROM offers o WHERE (offers.id NOT IN (NULL) OR (1 = 1))", None),
+        ("SELECT t.id FROM t WHERE false AND t.shop_id = $1", None),
+        # A quoted reserved word is a column.
+        ('SELECT slots.id FROM slots WHERE slots."end" > $1::INTEGER', {"end"}),
+        # Casts with a type modifier on a BETWEEN's second bound.
+        ("SELECT t.id FROM t WHERE t.n BETWEEN $1::NUMERIC(10, 2) AND $2::NUMERIC(10, 2)", {"n"}),
+        ("SELECT t.id FROM t WHERE t.ts > $1::TIMESTAMP WITH TIME ZONE AND t.k = $2", {"ts", "k"}),
+        # A CASE's own comparisons are not the statement's conditions.
+        ("SELECT t.id FROM t WHERE t.p = CASE WHEN (t.s = $1) THEN $2 ELSE $3 END", {"p"}),
+        ("SELECT t.id FROM t WHERE t.p = CASE WHEN t.s = $1 AND t.z = $2 THEN $3 END", {"p"}),
+        ("SELECT t.id FROM t WHERE t.n BETWEEN $1 AND $2 AND t.k = $3", {"n", "k"}),
+        # A WHERE folded to constants says nothing.
+        ("SELECT t.id FROM t WHERE false", None),
+    ],
+)
+def test_filters_read_what_sqlalchemy_emits(text: str, filters: set[str] | None) -> None:
+    shape = statement_shape(text)
+    assert shape is not None
+    assert shape.filters == (frozenset(filters) if filters is not None else None)

@@ -19,7 +19,10 @@ derived table), and its selected column names (a model's mapped columns,
 ``Model.col``, ``.label()`` of a column, ``with_only_columns``,
 ``add_columns``, ``load_only``, a subquery's ``.c.name``, ``select(*COLUMNS)``
 over a module-level tuple or list). A join starts from the table its onclause
-or relationship names, never from the first column's.
+or relationship names, never from the first column's. A send also says which
+columns its ``WHERE`` tests (``.where`` / ``.filter`` / ``.filter_by``): a
+condition that renders a mapped column first names it, anything else leaves
+the list open, and a condition in one branch only is optional.
 
 Precision first. Whatever the reader cannot read is unknown, never a guess:
 an option that changes the columns in a way it does not model, a model with
@@ -81,6 +84,24 @@ _KEEP = frozenset(
     }
 )  # fmt: skip
 _JOINS = frozenset({"join", "outerjoin"})
+#: Python comparisons a column renders first (``t.col = $1``).
+_COMPARE = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+#: Column operators that render the column first (``t.col IN (...)``, ``t.col IS NULL``).
+_COLUMN_OPS = frozenset(
+    {
+        "in_", "not_in", "notin_", "is_", "is_not", "isnot", "like", "ilike", "not_like",
+        "notlike", "not_ilike", "notilike", "between", "startswith", "endswith",
+    }
+)  # fmt: skip
+#: Spellings that let a repo add a ``WHERE`` to statements no query shows
+#: (global criteria, a custom ``Query`` class, a soft-delete library that
+#: installs such a hook): every filter set stays open. Ceiling: a dependency
+#: that installs a hook while nothing in the repo's text names it is not seen;
+#: upgrade path: read the dependency manifest for known ones.
+_CRITERIA_RE = re.compile(
+    r"\b(?:with_loader_criteria|do_orm_execute|before_compile|query_class|query_cls"
+    r"|sqlalchemy_easy_softdelete|sqlalchemy_softdelete)\b"
+)
 #: Builder methods that reshape a query (its columns, FROM, or into a subquery).
 _SHAPING = frozenset(
     {
@@ -171,6 +192,8 @@ class _Model:
     adds: bool = False
     #: A subclass of another mapped class: its FROM is not its own table alone.
     inherits: bool = False
+    #: Declares ``__mapper_args__`` (polymorphic loading may add a ``WHERE``).
+    mapper_args: bool = False
     #: Columns left out of an entity select, each loaded on access (``deferred``).
     deferred: set[str] = field(default_factory=set)
     #: A mapped class (a ``Table`` maps none: nothing loads or refreshes it on its own).
@@ -403,6 +426,7 @@ class _Models:
         if attr.startswith("__") or attr in _SETTINGS:
             if attr in ("__table__", "__mapper_args__"):
                 model.complete = False
+                model.mapper_args = model.mapper_args or attr == "__mapper_args__"
             return
         if isinstance(value, ast.Call):
             self._read_called(model, attr, value, annotation, backrefs)
@@ -693,6 +717,10 @@ class _Item:
     more: bool = False
 
 
+#: A select with no ``WHERE`` yet: it tests no column, and nothing else.
+_NO_WHERE = Columns()
+
+
 @dataclass(frozen=True)
 class _Variant:
     """One way a select may look when sent (branches give several)."""
@@ -707,6 +735,10 @@ class _Variant:
     adds: bool = False
     #: Sent as ``SELECT count(*) FROM (...)`` (``Query.count``, a paginate's count).
     counted: bool = False
+    #: The columns its ``WHERE`` tests (``required`` in every branch, ``optional``
+    #: in some; not ``closed`` when a condition is unread); None: no claim at all
+    #: (SQLAlchemy adds a condition of its own, ``session.get``, ``with_parent``).
+    filters: Columns | None = _NO_WHERE
 
 
 @dataclass(frozen=True)
@@ -779,10 +811,51 @@ def _merge_values(a: _Value, b: _Value) -> _Value:
             origins=a.every_origin() | b.every_origin(),
             holes=a.every_hole() | b.every_hole(),
         )
-    variants = a.variants | b.variants
+    variants = _collapse(a.variants | b.variants)
     if len(variants) > _MAX_VARIANTS:
         variants = frozenset(replace(v, items=None) for v in variants)
     return _Value(a.kind, variants, a.origins | b.origins, a.holes | b.holes)
+
+
+def _collapse(variants: frozenset[_Variant]) -> frozenset[_Variant]:
+    """Variants that differ only in what their ``WHERE`` tests, as one: the
+    columns every one tests are required, the ones some test optional."""
+    groups: dict[_Variant, list[Columns | None]] = {}
+    for v in variants:
+        groups.setdefault(replace(v, filters=None), []).append(v.filters)
+    return frozenset(replace(v, filters=_either(found)) for v, found in groups.items())
+
+
+def _either(found: list[Columns | None]) -> Columns | None:
+    known = [f for f in found if f is not None]
+    if len(known) != len(found):
+        return None
+    required = frozenset.intersection(*(f.required for f in known))
+    every = frozenset().union(*(f.required | f.optional for f in known))
+    return Columns(required, every - required, all(f.closed for f in known))
+
+
+#: The columns a ``WHERE`` condition tests, and whether it tests nothing else.
+_Tested = tuple[frozenset[str], bool]
+_UNREAD: _Tested = (frozenset(), False)
+
+
+def _whole(tested: _Tested) -> _Tested:
+    """*tested* when every part of it was read, else nothing: a part left unread
+    may be a constant SQLAlchemy folds the rest into."""
+    return tested if tested[1] else _UNREAD
+
+
+def _filtered(v: _Variant, tested: _Tested) -> _Variant:
+    """*v* with one more ``WHERE`` condition: its columns are tested, and one
+    it does not read whole leaves room for more."""
+    f = v.filters
+    if f is None:
+        return v
+    columns, whole = tested
+    return replace(
+        v, filters=Columns(f.required | columns, f.optional - columns, f.closed and whole)
+    )
 
 
 def _expression(values: Iterable[_Value | None]) -> _Value | None:
@@ -1075,6 +1148,11 @@ def _sent_by(node: ast.Call, name: str) -> bool | None:
     return None
 
 
+def _implicit_where(model: _Model) -> bool:
+    """Whether SQLAlchemy may add a condition to *model*'s selects (polymorphic loading)."""
+    return model.inherits or model.mapper_args
+
+
 def _lazy_site(model: _Model, rel: _Relationship, target: _Model) -> StatementSite:
     """The site with no function a relationship's own load gives on its target."""
     columns = None
@@ -1089,15 +1167,42 @@ def _lazy_site(model: _Model, rel: _Relationship, target: _Model) -> StatementSi
     )  # fmt: skip
 
 
-def _send_site(path: str, line: int, v: _Variant) -> StatementSite:
-    """The site one variant of a described send gives."""
+def _send_site(path: str, line: int, v: _Variant, criteria: bool) -> StatementSite:
+    """The site one variant of a described send gives; *criteria*: the repo may
+    add conditions of its own to any statement, so its filters stay open."""
     first = _first(v)
     assert first is not None
     columns, clauses = _send_shape(v, first)
+    filters = _send_filters(v, first)
+    if filters is not None and criteria:
+        filters = replace(filters, closed=False)
     return StatementSite(
         path, line, "sql", "table", first[0], "select", "model",
-        columns=columns, clauses=clauses,
+        columns=columns, filters=filters, clauses=clauses,
     )  # fmt: skip
+
+
+def _unplaced_filters(value: _Value) -> Columns | None:
+    """What an unplaced send's ``WHERE`` tests (its FROM is unread, its
+    conditions are not), when every variant reads only plain tables: a
+    subquery in its FROM would make the statement test that subquery's."""
+    found: list[Columns | None] = []
+    for v in value.variants:
+        sources = [i.source for i in v.items or ()]
+        plain = v.items is not None and all(s is not None and not s[1] for s in sources)
+        if v.explicit is not None and v.explicit[1]:
+            plain = False
+        found.append(v.filters if plain and not v.adds else None)
+    return _either(found) if found else None
+
+
+def _send_filters(v: _Variant, first: _Source) -> Columns | None:
+    """What a send of *v* says its ``WHERE`` tests (a count's: its subquery's).
+    A joined load may move it into a subquery, and a select over a subquery
+    reads as that subquery's filters when it has none of its own: neither says."""
+    if v.adds or first[1]:
+        return None
+    return v.filters
 
 
 def _send_shape(v: _Variant, first: _Source) -> tuple[Columns | None, Clauses | None]:
@@ -1161,6 +1266,7 @@ class _Reader:
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
         #: The send names a production function of the repo defines, with its widest arity.
         self._defined: dict[str, int] | None = None
+        self.criteria = _global_criteria(repo.texts)
 
     def read(self, mods: Iterable[_Module]) -> None:
         pending = list(mods)
@@ -1290,7 +1396,7 @@ class _Reader:
             return
         self.sent |= value.every_origin()
         for v in value.variants:
-            self.sites.add(_send_site(mod.path, line, v))
+            self.sites.add(_send_site(mod.path, line, v, self.criteria))
 
     def shadowed(self, name: str) -> bool:
         """Whether a repo function of the send's name may be the one called (a
@@ -1324,12 +1430,16 @@ class _Reader:
                 if built is not None:
                     tables |= self.mentions(built[0], built[0].enclosing(node))
             form = _common_form(value)
+            filters = _unplaced_filters(value)
+            if filters is not None and self.criteria:
+                filters = replace(filters, closed=False)
             for table in sorted(tables):
                 out.append(
                     StatementSite(
-                        mod.path, line, "sql", "table", table, "select", "open", clauses=form
+                        mod.path, line, "sql", "table", table, "select", "open",
+                        filters=filters, clauses=form,
                     )
-                )
+                )  # fmt: skip
         return out
 
     def mentions(self, mod: _Module, fn: _Function | None) -> frozenset[str]:
@@ -1386,6 +1496,19 @@ def _wrappers(texts: Mapping[str, str]) -> dict[str, int]:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
                 out[node.name] = max(out.get(node.name, 0), _arity(node))
     return out
+
+
+def _global_criteria(texts: Mapping[str, str]) -> bool:
+    """Whether production code may add a condition to statements no query shows
+    (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
+    from repowise.core.code_origin import path_origin
+
+    return any(
+        path.endswith(".py")
+        and path_origin(path) not in ("test", "docs_example")
+        and _CRITERIA_RE.search(text) is not None
+        for path, text in texts.items()
+    )
 
 
 def _arity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -1626,7 +1749,10 @@ class _Walker:
         if node.attr == "query":
             model = self.model_of(node.value)
             if model is not None:
-                return self.build(node, "query", _Variant(tuple(model.entity()), adds=model.adds))
+                variant = _Variant(tuple(model.entity()), adds=model.adds)
+                if _implicit_where(model):
+                    variant = replace(variant, filters=None)
+                return self.build(node, "query", variant)
         base = self.value(node.value)
         if base is None:
             return None
@@ -1765,7 +1891,7 @@ class _Walker:
         items: tuple[_Item, ...] | None = tuple(model.entity())
         if any(kw.arg in ("options", None) for kw in node.keywords):
             items = None
-        value = self.build(node, "select", _Variant(items, adds=model.adds))
+        value = self.build(node, "select", _Variant(items, adds=model.adds, filters=None))
         if sent:
             self.r.send(self.mod, node.lineno, value)
         else:
@@ -1798,7 +1924,21 @@ class _Walker:
         for kw in node.keywords:
             self.embed(kw.value, acc)
         adds = any((m := self.model_of(a)) is not None and m.adds for a in args)
-        return self.build(node, kind, _Variant(items, adds=adds), acc)
+        variant = _Variant(items, adds=adds)
+        if not self.where_known(args):
+            variant = replace(variant, filters=None)
+        return self.build(node, kind, variant, acc)
+
+    def where_known(self, args: list[ast.expr]) -> bool:
+        """Whether no model *args* select may get a ``WHERE`` from SQLAlchemy itself
+        (an inheriting or polymorphic one)."""
+        for arg in args:
+            model = self.model_of(arg)
+            if model is None and isinstance(arg, ast.Attribute):
+                model = self.model_of(arg.value)
+            if model is not None and _implicit_where(model):
+                return False
+        return True
 
     def items(self, args: list[ast.expr], acc: _Acc) -> tuple[_Item, ...] | None:
         out: list[_Item] = []
@@ -2056,6 +2196,9 @@ class _Walker:
         for arg in [*node.args, *(kw.value for kw in node.keywords)]:
             self.embed(arg, acc)
         sent = value.absorb(acc)
+        if name in ("get", "get_or_404"):
+            # ``Query.get(pk)`` adds the key's condition.
+            sent = _map(sent, sent.kind, lambda v: replace(v, filters=None))
         if name in ("count", _PAGINATE):
             self.r.send(
                 self.mod, node.lineno, _map(sent, "query", lambda v: replace(v, counted=True))
@@ -2087,7 +2230,10 @@ class _Walker:
             if name in _JOINS and args:
                 source, named = self.join_target(node, acc)
                 return _map(value, value.kind, lambda v: _join(v, source, named))
-            return value
+            return self.condition(node, value, name)
+        adding = ("with_only_columns", "with_entities", "add_columns", "add_entity")
+        if name in adding and not self.where_known(args):
+            value = _map(value, value.kind, lambda v: replace(v, filters=None))
         if name in ("with_only_columns", "with_entities"):
             items = self.items(args, acc)
             keep = _keyword(node, "maintain_column_froms")
@@ -2121,6 +2267,105 @@ class _Walker:
         if name in ("scalar_subquery", "as_scalar", "exists", "label", "lateral", "in_"):
             return replace(value, kind="embedded")
         return None
+
+    def condition(self, node: ast.Call, value: _Value, name: str) -> _Value:
+        """``where`` / ``filter`` / ``filter_by`` / ``with_parent``: what the
+        statement's ``WHERE`` tests from here on."""
+        if name in ("where", "filter"):
+            tested = self.conditions(node.args)
+            return _map(value, value.kind, lambda v: _filtered(v, tested))
+        if name == "filter_by":
+            return _map(value, value.kind, lambda v: _filtered(v, self.filtered_by(v, node)))
+        if name == "with_parent":
+            return _map(value, value.kind, lambda v: _filtered(v, _UNREAD))
+        return value
+
+    def conditions(self, args: list[ast.expr]) -> _Tested:
+        """The columns some ``WHERE`` conditions test, and whether each was read."""
+        if any(isinstance(a, ast.Starred) for a in args):
+            return _UNREAD
+        columns: frozenset[str] = frozenset()
+        whole = True
+        for arg in args:
+            found, read = self.tested(arg)
+            columns |= found
+            whole = whole and read
+        return columns, whole
+
+    def tested(self, cond: ast.expr) -> _Tested:
+        """The columns one condition tests where its SQL starts with each of them
+        (``t.col = $1``, ``t.col IN (...)``, ``and_`` / ``or_`` of those), and
+        whether it holds nothing else (``lower(t.col)``, a bare boolean column,
+        a local condition: unread).
+
+        SQLAlchemy folds a constant away with what it decides (``or_(x, true())``
+        is ``true``, ``and_(x, false())`` is ``false``): under ``or_`` and a
+        negation a column counts only when every part is read; a top-level
+        ``false`` leaves a ``WHERE`` of constants, which the statement side
+        reads as saying nothing."""
+        if isinstance(cond, ast.UnaryOp) and isinstance(cond.op, ast.Invert):
+            return _whole(self.tested(cond.operand))
+        if isinstance(cond, ast.Compare):
+            single = len(cond.ops) == 1 and isinstance(cond.ops[0], _COMPARE)
+            return self.column_test(cond.left if single else None)
+        return self.call_test(cond) if isinstance(cond, ast.Call) else _UNREAD
+
+    def call_test(self, cond: ast.Call) -> _Tested:
+        """A column operator (``Model.col.in_(...)``) or ``and_`` / ``or_`` / ``not_``."""
+        func = cond.func
+        if isinstance(func, ast.Attribute) and func.attr in _COLUMN_OPS:
+            # ``like(x, escape="\\")`` adds an ``ESCAPE`` after the column's test.
+            plain = all(kw.arg == "escape" for kw in cond.keywords)
+            return self.column_test(func.value if plain else None)
+        name = _last(func)
+        if not self.boolean_call(cond, name):
+            return _UNREAD
+        found = self.conditions(cond.args)
+        return found if name == "and_" else _whole(found)
+
+    def boolean_call(self, cond: ast.Call, name: str | None) -> bool:
+        """``and_(...)`` / ``or_(...)`` / ``not_(x)`` from SQLAlchemy, plainly called."""
+        if name not in ("and_", "or_", "not_") or cond.keywords or not cond.args:
+            return False
+        return self.sql_callee(cond.func) and (name != "not_" or len(cond.args) == 1)
+
+    def column_test(self, expr: ast.expr | None) -> _Tested:
+        column = self.filter_column(expr) if expr is not None else None
+        return (frozenset({column}), True) if column else _UNREAD
+
+    def sql_callee(self, func: ast.expr) -> bool:
+        """``and_`` imported from SQLAlchemy, or ``sa.and_``."""
+        if isinstance(func, ast.Name):
+            return self.sql_name(func.id, func)
+        return (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and self.sql_name(func.value.id, func)
+        )
+
+    def filter_column(self, expr: ast.expr) -> str | None:
+        """The column ``Model.col`` names, for a model with no ``WHERE`` of its own."""
+        if not isinstance(expr, ast.Attribute):
+            return None
+        owner = self.model_of(expr.value)
+        if owner is None or _implicit_where(owner):
+            return None
+        return owner.columns.get(expr.attr)
+
+    def filtered_by(self, v: _Variant, node: ast.Call) -> _Tested:
+        """``filter_by(a=x)``: the primary entity's columns, with no join to
+        make another entity the one it filters."""
+        model = self.filtered_model(v, node)
+        columns = [model.columns.get(kw.arg or "") for kw in node.keywords] if model else [None]
+        if any(c is None for c in columns):
+            return _UNREAD
+        return frozenset(c for c in columns if c), True
+
+    def filtered_model(self, v: _Variant, node: ast.Call) -> _Model | None:
+        """The model ``filter_by`` reads its keywords against, when the reader knows it."""
+        plain = not (v.chain or v.explicit is not None or node.args) and node.keywords
+        model = self.r.models.get(v.items[0].model) if plain and v.items else None
+        return None if model is None or _implicit_where(model) else model
 
     def join_target(
         self, node: ast.Call, acc: _Acc
@@ -2304,6 +2549,9 @@ class _Walker:
         elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             candidates = self.member_functions(func, func.value.id, name)
         placed = [f for f in candidates if _calls(self.r.repo, self.mod, node, f)]
+        if not candidates:
+            # A package re-export: the stored code graph says where it goes.
+            return self.r.repo.graph_target(self.mod, node)
         return placed[0] if len(placed) == 1 else None
 
     def named_functions(self, node: ast.Call, name: str) -> list[_Function]:

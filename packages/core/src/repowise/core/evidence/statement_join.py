@@ -65,8 +65,33 @@ _RECORD_RE = re.compile(r"json_to_rec(?:ord|ordset)\s*\([^)]*\)\s*AS\s+_\s*\(", 
 _NAMED_ARG_RE = re.compile(rf"({_NAME})\s*:=")
 _WHERE_RE = re.compile(r"\bWHERE\b", re.I)
 _WHERE_END_RE = re.compile(
-    r"\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|OFFSET|RETURNING|HAVING|FOR\s+UPDATE|UNION)\b", re.I
+    r"\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|OFFSET|RETURNING|HAVING|FOR\s+UPDATE|UNION|INTERSECT"
+    r"|EXCEPT)\b",
+    re.I,
 )
+_SET_OP_RE = re.compile(r"\b(?:UNION|INTERSECT|EXCEPT)\b", re.I)
+_SUBQUERY_RE = re.compile(r"\(\s*SELECT\b", re.I)
+_BOOL_RE = re.compile(r"\s(?:AND|OR)\s", re.I)
+_NOT_RE = re.compile(r"^NOT\s+", re.I)
+_BETWEEN_RE = re.compile(r"\bBETWEEN\b(?!.*\bAND\b)", re.I)
+_CASE_RE = re.compile(r"\bCASE\b", re.I)
+_END_RE = re.compile(r"\bEND\b", re.I)
+#: A cast on a value (``::INTEGER``, ``::NUMERIC(10, 2)``, ``::TIMESTAMP WITH
+#: TIME ZONE``, ``::app.status[]``).
+_CAST_RE = re.compile(
+    r"::\s*[\w.\"]+(?:\s*\([\d,\s]*\))?(?:\s+(?:WITH|WITHOUT)\s+TIME\s+ZONE)?(?:\s*\[\])*", re.I
+)
+#: What a part of a ``WHERE`` that holds only values is made of.
+_CONSTANT_TOKEN_RE = re.compile(
+    r"\$\d+|-?\b\d+(?:\.\d+)?\b|'(?:[^']|'')*'|\b(?:true|false|null|is|not|in|between|and)\b"
+    r"|[=<>!(),]",
+    re.I,
+)
+#: In a SQL statement's filters: its ``WHERE`` tests something that is not a
+#: column (``lower(t.a) = $1``, ``$1 = t.fk``, ``EXISTS (...)``), or a set
+#: operation (``UNION``) makes it more than one select. A site that says
+#: exactly which columns it tests never agrees with such a statement.
+UNREAD_FILTER = "?"
 _CONDITION_RE = re.compile(
     rf"({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*"
     r"(?:->>?|#>>?|=|<>|!=|<=|>=|<<|>>|-\|-|&<|&>|<|>|~~\*?|!~~\*?|\bI?LIKE\b|\bIS\b"
@@ -409,7 +434,7 @@ def _call_arguments(inner: str) -> frozenset[str] | None:
 def _sql_shape(text: str, channel: str, *, complete: bool) -> StatementShape | None:
     """The shape of one statement; a text cut short (*complete* False) says
     nothing about its filters, or about a column list it does not close."""
-    filters = _filters(text) if complete else None
+    filters = _filters(text, channel) if complete else None
     insert = _INSERT_RE.match(text)
     if insert is not None:
         schema, name = _split_qualified(insert.group(1))
@@ -446,7 +471,7 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
             return None
         return StatementShape(channel, "call", name, schema)
     if source.group(1) is None:
-        return _derived_shape(text, source, channel)
+        return _derived_shape(text, source, channel, filters)
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
@@ -494,9 +519,12 @@ def _items_form(items: list[str], columns: frozenset[str] | None, derived: bool)
     )
 
 
-def _derived_shape(text: str, source: re.Match[str], channel: str) -> StatementShape | None:
+def _derived_shape(
+    text: str, source: re.Match[str], channel: str, outer: frozenset[str] | None
+) -> StatementShape | None:
     """``SELECT ... FROM (SELECT ... FROM t ...) AS a``: a select on ``t``, read
-    through the subquery, with the outer column list; its filters are not read.
+    through the subquery, with the outer column list. With no ``WHERE`` of its
+    own (*outer* empty) its filters are the subquery's; else they are unread.
     An ORM writes this for a count (``SELECT count(*) FROM (...)``) and for a
     query over a subquery. PostgREST's own wrapper is read elsewhere."""
     if channel != "sql":
@@ -515,7 +543,7 @@ def _derived_shape(text: str, source: re.Match[str], channel: str) -> StatementS
         shape.name,
         shape.schema,
         _selected(text, source.start()),
-        None,
+        shape.filters if outer == frozenset() else None,
         replace(form, inner=inner_columns),
     )
 
@@ -541,18 +569,107 @@ def _selected(text: str, from_at: int) -> frozenset[str] | None:
     return frozenset(out) or None
 
 
-def _filters(text: str) -> frozenset[str] | None:
-    where = _WHERE_RE.search(text)
-    if where is None:
-        return frozenset()
-    end = _WHERE_END_RE.search(text, where.end())
-    clause = text[where.end() : end.start() if end else len(text)]
-    out = set()
-    for match in _CONDITION_RE.finditer(clause):
-        name = _split_qualified(match.group(1))[1]
-        if name not in _KEYWORDS and not name.startswith("$"):
-            out.add(name)
-    return frozenset(out)
+def _filters(text: str, channel: str = "sql") -> frozenset[str] | None:
+    """The columns the statement's own ``WHERE`` tests (outside any parenthesis,
+    up to its own ``ORDER BY`` / ``LIMIT`` / ...): each part's leading column,
+    never a subquery's or a ``CASE``'s. For SQL, :data:`UNREAD_FILTER` joins
+    them when a part starts with something else or a set operation makes the
+    statement more than this one select; a ``WHERE`` with a constant part (an
+    ORM folded ``and_(x, false())`` to ``false``) says nothing (None)."""
+    where = _top_level(_WHERE_RE, text)
+    clause = ""
+    if where is not None:
+        end = _top_level(_WHERE_END_RE, text, where.end())
+        clause = _without_subqueries(text[where.end() : end.start() if end else len(text)])
+    names: set[str] = set()
+    unread, folded = _where_parts(clause, names) if clause.strip() else (False, False)
+    if channel != "sql":
+        return frozenset(names)
+    if folded:
+        return None
+    if unread or _set_operation(text):
+        names.add(UNREAD_FILTER)
+    return frozenset(names)
+
+
+def _set_operation(text: str) -> bool:
+    """A ``UNION`` / ``INTERSECT`` / ``EXCEPT`` outside any subquery (a statement
+    read from ``(SELECT ...) UNION (...)`` has its first parenthesis dropped)."""
+    return any(_depth(text, m.start()) <= 0 for m in _SET_OP_RE.finditer(text))
+
+
+def _without_subqueries(clause: str) -> str:
+    """*clause* with each ``(SELECT ...)`` in it read as one value: its own
+    conditions are the subquery's, not the statement's."""
+    while (found := _SUBQUERY_RE.search(clause)) is not None:
+        inner = _balanced(clause, found.start())
+        if inner is None:
+            return clause[: found.start()] + "$0"  # cut short inside it
+        clause = clause[: found.start()] + "$0" + clause[found.start() + len(inner) + 2 :]
+    return clause
+
+
+def _where_parts(clause: str, names: set[str]) -> tuple[bool, bool]:
+    """Add each part's leading column to *names*; whether a part starts with
+    something else (unread), and whether one is a constant (folded): SQLAlchemy
+    writes ``false`` or ``$1 != $2`` where it folded conditions the code names
+    (``and_(x, false())``, an empty ``in_()``), so the columns it shows are not
+    all the code's."""
+    unread = folded = False
+    bound = False  # the next part is a ``BETWEEN``'s second bound
+    for raw in _bool_parts(clause):
+        part = _NOT_RE.sub("", raw.strip())
+        between, bound = bound, _BETWEEN_RE.search(part) is not None
+        inner = _balanced(part, 0) if part.startswith("(") else None
+        if inner is not None and len(inner) + 2 == len(part):
+            inner_unread, inner_folded = _where_parts(inner, names)
+            unread, folded = unread or inner_unread, folded or inner_folded
+            continue
+        if _constant(part):
+            folded = folded or not between
+            continue
+        unread = not _read_part(part, names) or unread
+    return unread, folded
+
+
+def _read_part(part: str, names: set[str]) -> bool:
+    """Add the column *part* starts with to *names*; False when it starts with
+    something else."""
+    match = _CONDITION_RE.match(part)
+    name = _column(match.group(1)) if match else None
+    if name is not None:
+        names.add(name)
+    return name is not None
+
+
+def _column(written: str) -> str | None:
+    """The column a condition's leading name spells; None for a bare keyword
+    (``CASE``, ``NOT``), never for a quoted or qualified one (``t."end"``)."""
+    name = _split_qualified(written)[1]
+    bare = '"' not in written and "." not in written
+    return None if bare and name in _KEYWORDS else name
+
+
+def _constant(part: str) -> bool:
+    """Whether a ``WHERE`` part holds only values: parameters with their casts,
+    literals, operators (``$1 != $2`` for an empty ``IN``, a ``BETWEEN``'s
+    second bound)."""
+    rest = _CAST_RE.sub(" ", part)
+    return not _CONSTANT_TOKEN_RE.sub(" ", rest).strip()
+
+
+def _bool_parts(clause: str) -> list[str]:
+    """*clause* split at its own ``AND`` / ``OR`` (not inside a parenthesis or
+    a ``CASE ... END``)."""
+    parts, start = [], 0
+    for match in _BOOL_RE.finditer(clause):
+        head = clause[: match.start()]
+        open_cases = len(_CASE_RE.findall(head)) - len(_END_RE.findall(head))
+        if _depth(clause, match.start()) == 0 and open_cases <= 0:
+            parts.append(clause[start : match.start()])
+            start = match.end()
+    parts.append(clause[start:])
+    return parts
 
 
 #: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
@@ -757,6 +874,7 @@ def match_statements(
 __all__ = [
     "CHANNELS",
     "ISSUERS",
+    "UNREAD_FILTER",
     "VERBS",
     "Clauses",
     "Columns",
