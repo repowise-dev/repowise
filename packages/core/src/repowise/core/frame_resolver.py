@@ -19,7 +19,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
@@ -51,6 +51,7 @@ SkipReason = Literal[
     "bad_line",  # no 1-based line
     "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
     "edited",  # the function's body differs from the indexed one (an uncommitted edit)
+    "changed_since_profile",  # the code profiled differs from the indexed commit's (another commit)
     "generated",
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
@@ -60,6 +61,9 @@ SkipReason = Literal[
     "no_source",  # JavaScript and Pascal: the source needed to check the frame could not be read
     "second_signal_mismatch",
     "inlined_line",  # Kotlin: a line past the file's end (inlined code) whose method no name singles out
+    # Python: a def nested in an indexed function, named only by its own name
+    # (``co_name``), that the index holds no symbol for (:attr:`FrameResolution.nested`)
+    "nested_def",
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
@@ -114,6 +118,10 @@ class FrameResolution:
     resolved: tuple[ResolvedFrame, ...]
     #: Per input frame: why it was skipped, or None when it resolved.
     reasons: tuple[SkipReason | None, ...]
+    #: Per ``nested_def`` frame, by its position in the input: the indexed
+    #: function it is written in. The frame stays skipped (no row, no self
+    #: time); a caller chain may pass through it to that function.
+    nested: Mapping[int, ResolvedFrame] = field(default_factory=dict)
 
     @property
     def skipped(self) -> dict[SkipReason, int]:
@@ -126,12 +134,20 @@ _Hit = tuple["IndexedSymbol | None", bool]
 
 
 @dataclass(frozen=True)
-class WorkingTreeFile:
-    """A file that differs from the indexed commit, parsed as it is on disk.
+class _Nested:
+    """A ``nested_def`` frame: a def written inside *symbol* that has no symbol of its own."""
 
-    A profile of uncommitted code carries the lines on disk, so its frames are
-    checked against *symbols* (the on-disk parse) and join only to a function
-    whose source reads as it does at the commit measured: *unchanged* maps
+    symbol: IndexedSymbol
+
+
+@dataclass(frozen=True)
+class WorkingTreeFile:
+    """A file that differs from the indexed commit, parsed as the profiled code had it.
+
+    A profile of uncommitted code carries the lines on disk, and one of an
+    older or newer commit that commit's lines, so its frames are checked
+    against *symbols* (that parse) and join only to a function whose source
+    reads as it does at the indexed commit: *unchanged* maps
     such a function's id to its indexed symbol. An edited function, one the
     index lacks, and the file's module body never join; nor does a JavaScript
     frame, which joins by position alone, so a function moved onto the
@@ -151,6 +167,7 @@ def resolve_frames(
     origins: Mapping[str, str] | None = None,
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
+    changed_reason: SkipReason | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -165,7 +182,9 @@ def resolve_frames(
     frames are skipped. A dirty file in *working_tree* (keyed as the index
     spells it) is resolved against its on-disk parse instead and joins only
     its unchanged functions (:class:`WorkingTreeFile`); any other dirty file
-    is skipped whole.
+    is skipped whole. *changed_reason*, when given, counts those skips (a
+    ``dirty`` file, an ``edited`` function) under itself: a profile of
+    another commit than the indexed one (``changed_since_profile``).
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -212,20 +231,35 @@ def resolve_frames(
     (``<Run>g__Local|2_0``) or iterator or async state machine
     (``<Run>d__3.MoveNext``) folds into the method it is written in, by name;
     a lambda in a static field initializer, into the file.
+
+    A Python frame named only by its own name (``co_name``, as pyinstrument's
+    speedscope output writes it: ``_do``, not ``load.<locals>._do``) whose line
+    lies inside an indexed function, where the source holds a ``def`` of that
+    name nested in that function, is skipped as ``nested_def`` and kept in
+    :attr:`FrameResolution.nested` with the function it is written in: it gets
+    no row of its own, but a caller chain may pass through it.
     """
     paths = _PathMap(root, symbols_by_file, dirty_paths)
     reader = _read_once(read_lines) if read_lines is not None else None
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
+    nested: dict[int, ResolvedFrame] = {}
     for i, frame in enumerate(frames):
         outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
-        if isinstance(outcome, tuple):
-            path, (symbol, folded) = outcome
+        if changed_reason is not None and outcome in ("dirty", "edited"):
+            outcome = changed_reason
+        if not isinstance(outcome, tuple):
+            reasons.append(outcome)
+            continue
+        path, hit = outcome
+        if isinstance(hit, _Nested):
+            nested[i] = ResolvedFrame(i, path, hit.symbol, True)
+            reasons.append("nested_def")
+        else:
+            symbol, folded = hit
             resolved.append(ResolvedFrame(i, path, symbol, folded))
             reasons.append(None)
-        else:
-            reasons.append(outcome)
-    return FrameResolution(tuple(resolved), tuple(reasons))
+    return FrameResolution(tuple(resolved), tuple(reasons), nested)
 
 
 def frame_paths(frames: Iterable[ProfileFrame], *, root: str) -> set[str]:
@@ -236,6 +270,56 @@ def frame_paths(frames: Iterable[ProfileFrame], *, root: str) -> set[str]:
     """
     paths = _PathMap(root, {}, ())
     return {rel for frame in frames if (rel := paths.relative(frame.path)) is not None}
+
+
+def relative_frame_paths(frames: Iterable[ProfileFrame]) -> set[str]:
+    """The relative paths *frames* name, ``/``-separated and normalised.
+
+    py-spy without ``--full-filenames`` writes each file relative to the
+    ``sys.path`` entry it was imported from (``app\\work.py`` on Windows), so
+    the checkout's own files and the standard library's read alike. A caller
+    looks these up in the index and anchors only the indexed ones
+    (:func:`anchor_relative_frames`). A path that climbs out (``..``) is none.
+    Python frames only: a Rust or C++ frame's relative path is the crate's or
+    build directory's, which another crate's file of the same name would match.
+    """
+    return {rel for frame in frames if (rel := _relative_path(frame)) is not None}
+
+
+def anchor_relative_frames(
+    frames: Iterable[ProfileFrame], *, root: str, indexed: Collection[str]
+) -> list[ProfileFrame]:
+    """*frames* with each relative Python path that is an *indexed* file put under *root*.
+
+    The path is read from the checkout root and spelled as the index spells
+    it (without case on a Windows root, like :func:`resolve_frames`). Any
+    other relative path (a library's, or a repo file named from a
+    subdirectory, such as ``work.py`` for ``app/work.py``) is left as it is
+    and stays outside every root.
+
+    Ceiling: the profile does not record its working directory, so a frame is
+    read as relative to the checkout root; a flat-layout package profiled
+    from an installed copy reads as this checkout's code. Recording with
+    ``--full-filenames`` avoids the guess.
+    """
+    paths = _PathMap(root, dict.fromkeys(indexed, ()), ())
+    base = posixpath.normpath(root.replace("\\", "/"))
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        rel = _relative_path(frame)
+        hit = paths.indexed(rel) if rel is not None else None
+        out.append(frame if hit is None else replace(frame, path=posixpath.join(base, hit)))
+    return out
+
+
+def _relative_path(frame: ProfileFrame) -> str | None:
+    if frame.language != "python":
+        return None
+    path = frame.path.replace("\\", "/")
+    if not path or path.startswith("/") or re.match(r"[A-Za-z]:|file://", path, re.IGNORECASE):
+        return None
+    path = posixpath.normpath(path)
+    return None if path in (".", "..") or path.startswith("../") else path
 
 
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
@@ -271,10 +355,17 @@ async def load_frame_symbols(
     origins: dict[str, str] = {}
     await _load_spans(session, repository_id, sorted(set(paths)), symbols, origins, fold=False)
     if fold_case:
-        found = {p.casefold() for p in symbols}
-        missed = sorted({p.lower() for p in paths if p.casefold() not in found})
         # A lower() lookup cannot use the path index, so only the misses take it.
-        await _load_spans(session, repository_id, missed, symbols, origins, fold=True)
+        # A miss that folds onto a found file still looks: a second file may
+        # differ from it only in case, and the resolver then reads both as ambiguous.
+        missed = sorted({p.lower() for p in paths if p not in symbols})
+        folded: dict[str, list[IndexedSymbol]] = {}
+        folded_origins: dict[str, str] = {}
+        await _load_spans(session, repository_id, missed, folded, folded_origins, fold=True)
+        for path, rows in folded.items():
+            symbols.setdefault(path, rows)
+        for path, origin in folded_origins.items():
+            origins.setdefault(path, origin)
     return symbols, origins
 
 
@@ -331,7 +422,7 @@ def _resolve(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
-) -> tuple[str, _Hit] | SkipReason:
+) -> tuple[str, _Hit | _Nested] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
         return "outside_root"
@@ -374,6 +465,7 @@ def _resolve(
     def lines() -> list[str] | None:
         return read_lines(source) if read_lines is not None else None
 
+    outcome: _Hit | _Nested | SkipReason
     if frame.language == "javascript":
         outcome = _javascript(frame, symbols, lines)
     elif frame.language == "go":
@@ -390,7 +482,7 @@ def _resolve(
         outcome = _cpp(frame, symbols)
     else:
         outcome = _python(frame, symbols, lines)
-    if not isinstance(outcome, tuple):
+    if isinstance(outcome, str):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
 
@@ -407,8 +499,14 @@ def _on_disk(
     return "dirty" if on_disk is None else on_disk
 
 
-def _unchanged_hit(rel: str, hit: _Hit, on_disk: WorkingTreeFile) -> tuple[str, _Hit] | SkipReason:
-    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is unchanged."""
+def _unchanged_hit(
+    rel: str, hit: _Hit | _Nested, on_disk: WorkingTreeFile
+) -> tuple[str, _Hit | _Nested] | SkipReason:
+    """*hit* (a symbol of the on-disk parse) as its indexed symbol, when its body is
+    unchanged; for a nested frame, the function it is written in."""
+    if isinstance(hit, _Nested):
+        enclosing = on_disk.unchanged.get(hit.symbol.symbol_id)
+        return "edited" if enclosing is None else (rel, _Nested(enclosing))
     symbol, folded = hit
     if symbol is None:
         # The module body of a changed file: nothing says it is the indexed one.
@@ -456,13 +554,14 @@ def _go(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRea
 # Code objects with no def of their own: a nested scope charged to its parent.
 _PY_ANONYMOUS = frozenset({"<lambda>", "<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>"})
 _PY_DECORATOR_RE = re.compile(r"\s*@")
+_PY_DEF_RE = re.compile(r"\s*(?:async\s+def|def|class)\b")
 
 
 def _python(
     frame: ProfileFrame,
     symbols: Sequence[IndexedSymbol],
     lines: Callable[[], list[str] | None],
-) -> _Hit | SkipReason:
+) -> _Hit | _Nested | SkipReason:
     name = frame.function
     if name == "<module>":
         return (None, False)
@@ -476,7 +575,10 @@ def _python(
     decorated = _decorated(frame.line, symbols, lines)
     if decorated is not None and _qualname_tail(plain, decorated.qualified_name):
         return (decorated, False)
-    return _python_fold(name, symbol)
+    outcome = _python_fold(name, symbol)
+    if outcome == "second_signal_mismatch" and _python_nested(name, frame.line, symbol, lines):
+        return _Nested(symbol)
+    return outcome
 
 
 def _python_fold(name: str, symbol: IndexedSymbol | None) -> _Hit | SkipReason:
@@ -493,6 +595,45 @@ def _python_fold(name: str, symbol: IndexedSymbol | None) -> _Hit | SkipReason:
     if symbol is not None and any(_qualname_tail(sc, symbol.qualified_name) for sc in scopes):
         return (symbol, True)
     return miss
+
+
+def _python_nested(
+    name: str, line: int, symbol: IndexedSymbol | None, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a frame named only *name*, at *line*, runs a def nested in *symbol*.
+
+    The source must hold ``def name`` (or ``async def``) on a line of *symbol*'s
+    body at or above *line*, or directly below *line* when that is one of the
+    def's decorators (pyinstrument and cProfile give a decorated def's first
+    decorator line). The code object named *name* that runs *line* is then a def
+    written inside *symbol*: *symbol* is the innermost indexed function there.
+    A bare lambda or comprehension (``<lambda>``, ``<genexpr>``) has no name to
+    find; its line inside *symbol*'s body places it.
+    """
+    if symbol is None or symbol.kind not in _CALLABLE_KINDS:
+        return False
+    if name in _PY_ANONYMOUS:
+        # Ceiling: a lambda default on a later line of a multi-line signature
+        # passes too, though the outer scope wrote it. It only ever names the
+        # function as a driver when that function is above it on the stack
+        # (it called its own default), so the claim stays true at run time.
+        return symbol.start_line < line <= symbol.end_line
+    text = lines() if name.isidentifier() else None
+    if text is None or not symbol.start_line < line <= min(symbol.end_line, len(text)):
+        return False
+    return _def_in_body(name, line, range(symbol.start_line + 1, min(symbol.end_line, len(text)) + 1), text)
+
+
+def _def_in_body(name: str, line: int, body: range, text: list[str]) -> bool:
+    """Whether a line of *body* defines *name* at or above *line*, or directly below
+    it when *line* is one of that def's decorators."""
+    def_re = re.compile(rf"\s+(?:async\s+)?def\s+{re.escape(name)}\s*[(\[]")
+    if any(n <= line and def_re.match(text[n - 1]) for n in body):
+        return True
+    if not _PY_DECORATOR_RE.match(text[line - 1]):
+        return False
+    below = next((n for n in body if n > line and _PY_DEF_RE.match(text[n - 1])), None)
+    return below is not None and def_re.match(text[below - 1]) is not None
 
 
 def _python_scopes(qualname: str) -> list[str]:
@@ -2034,6 +2175,7 @@ __all__ = [
     "ResolvedFrame",
     "SkipReason",
     "WorkingTreeFile",
+    "anchor_relative_frames",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",
@@ -2046,5 +2188,6 @@ __all__ = [
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "relative_frame_paths",
     "resolve_frames",
 ]

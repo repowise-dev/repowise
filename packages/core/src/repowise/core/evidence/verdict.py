@@ -199,6 +199,11 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
         WAITS,
         "{pct} of its time is in {callee}, which finishes and sends the response",
     ),
+    "template_include": (
+        INVESTIGATE,
+        "{pct} of its time is the template engine ({callee}) checking template files on disk "
+        "at each render",
+    ),
     "spine": (
         EXPECTED,
         "{pct} of its time is the framework's request chain ({callee}), not work of its own",

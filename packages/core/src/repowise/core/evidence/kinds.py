@@ -7,7 +7,8 @@ writes each run's rows to the table its kind names. A kind declares:
 
 * ``entries``: the key of the document's entry list (``symbols``, ``routes``);
 * ``read_entry``: the entry validator, ``(entry, None)`` or ``(None, reason)``;
-* ``identity``: what makes two entries one measurement (no finer than the row key);
+* ``identity``: what makes two entries one measurement (the join drops a second
+  entry that lands on a row already taken);
 * ``join``: how its entries reach the code: ``frame`` and ``symbol`` (a
   function the entry names), ``site`` (the call site that issued a
   statement), ``test`` (a test function), ``route`` (the route table) or
@@ -249,7 +250,8 @@ _BUILT_IN = (
         name="profile",
         entries="symbols",
         read_entry=v1.profile_entry,
-        identity=lambda e: (e["path"], e["function"]),
+        # The line keeps overloads apart: JVM overloads share one qualified name.
+        identity=lambda e: (e["path"], e["function"], e.get("line")),
         join="frame",
         table="evidence_symbol_costs",
         row=_profile_row,

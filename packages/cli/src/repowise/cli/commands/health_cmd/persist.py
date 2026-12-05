@@ -149,20 +149,27 @@ def _load_stored_analyzer_version(repo_path: object) -> int | None:
 
 
 def _load_measured_costs(repo_path: object) -> dict[str, Any] | None:
-    """The measured-cost view (``crud.measured_costs``); ``None`` without
-    ranked evidence or when the store cannot answer.
+    """The measured-cost view (``crud.measured_costs``). When runtime evidence
+    is stored but ranks nothing, why, as ``get_health`` says it
+    (``crud.unranked_status``: ``status``, ``command``, ``note``). ``None``
+    without runtime evidence or when the store cannot answer.
 
     Best effort like the performance headline: the view sits beside the
     report and never fails it.
     """
     from repowise.cli.helpers import repo_index_session
-    from repowise.core.persistence.crud import measured_costs
+    from repowise.core.persistence.crud import measured_costs, unranked_status
 
     async def _do() -> Any:
         async with repo_index_session(Path(str(repo_path))) as opened:
             if opened is None:
                 return None
-            return await measured_costs(*opened)
+            view = await measured_costs(*opened)
+            if view is not None:
+                return view
+            unranked = await unranked_status(*opened)
+            # No evidence at all: the connect line says so, as before.
+            return None if unranked["status"] == "no_runtime_data" else unranked
 
     try:
         return run_async(_do())
