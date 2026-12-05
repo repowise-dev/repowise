@@ -49,12 +49,13 @@ A commit is linked to an issue when:
 
 - **its message names the issue**, as `ENG-42: handle empty carts` or
   `Handle empty carts (ENG-42)`. Only your teams' keys count, so `UTF-8` or
-  `RFC-7231` never read as issues. An issue moved to another team is still
-  found under its old identifier.
-- **its pull or merge request closes the issue** in Linear's GitHub or GitLab
-  integration (a closing magic word, the branch name or the title names the
-  issue). This links squash-merged work whose commit message carries only the
-  pull request number, such as `Handle empty carts (#12)`. A pull request
+  `RFC-7231` never read as issues. Every commit that names the issue is
+  linked, so follow-up work on a bug counts too. An issue moved to another
+  team is still found under its old identifier.
+- **its merged pull or merge request closes the issue** in Linear's GitHub or
+  GitLab integration (a closing magic word, the branch name or the title names
+  the issue). This links squash-merged work whose commit message carries only
+  the pull request number, such as `Handle empty carts (#12)`. A pull request
   that is only "part of" or "related to" an issue links nothing, and neither
   does a link pasted onto the issue by hand.
 
