@@ -15,7 +15,7 @@ from sqlalchemy import Integer, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement, Select
 
-from repowise.core.analysis.held_origins import HOTSPOT_HELD_ORIGINS
+from repowise.core.analysis.held_origins import HOTSPOT_HELD_ORIGINS, stored_origin
 from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GitMetadata, HealthFileMetric
 
@@ -32,6 +32,7 @@ __all__ = [
     "list_hotspots",
     "origin_clause",
     "shown_hotspot",
+    "unscored_held_paths",
 ]
 
 HotspotFilter = Literal["all", "bus_factor_1", "accelerating", "bug_magnet"]
@@ -100,12 +101,40 @@ _FILTER_CLAUSES = {
 
 def origin_clause(h: Any = HealthFileMetric) -> ColumnElement[str]:
     """:func:`repowise.core.analysis.finding_registry.stored_origin` in SQL, over
-    an outer-joined health row (a file with no health row reads ``production``)."""
+    an outer-joined health row (a file with no health row reads ``production``;
+    :func:`unscored_held_paths` names the ones whose path reads otherwise)."""
     return case(
         (and_(h.code_origin.is_not(None), h.code_origin != ""), h.code_origin),
         (h.is_test.is_(True), "test"),
         else_="production",
     )
+
+
+async def unscored_held_paths(
+    session: AsyncSession, held: frozenset[str], repo_id: str | None = None
+) -> dict[str, frozenset[str]]:
+    """Per repository, the hotspots with no health row whose path reads as a held origin.
+
+    :func:`origin_clause` reads a missing row as ``production``, and SQL cannot
+    read an origin off a path, so the few hotspots without a row (fixtures that
+    were never parsed, say) are read here with :func:`stored_origin` and the
+    queries leave them out by path.
+    """
+    if not held:
+        return {}
+    g, h = GitMetadata, HealthFileMetric
+    stmt = (
+        select(g.repository_id, g.file_path)
+        .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
+        .where(g.is_hotspot.is_(True), h.id.is_(None))
+    )
+    if repo_id is not None:
+        stmt = stmt.where(g.repository_id == repo_id)
+    found: dict[str, set[str]] = {}
+    for rid, path in (await session.execute(stmt)).all():
+        if stored_origin(None, None, unscored_path=path) in held:
+            found.setdefault(rid, set()).add(path)
+    return {rid: frozenset(paths) for rid, paths in found.items()}
 
 
 def _sort_columns(g: Any) -> dict[str, ColumnElement[Any]]:
@@ -117,7 +146,7 @@ def _sort_columns(g: Any) -> dict[str, ColumnElement[Any]]:
     }
 
 
-def _scope(repo_id: str, held: frozenset[str]) -> Select[Any]:
+def _scope(repo_id: str, held: frozenset[str], skip: frozenset[str] = frozenset()) -> Select[Any]:
     """Hotspot rows outside the held origins, each with its rank by score."""
     g = GitMetadata
     rank = func.row_number().over(
@@ -126,17 +155,21 @@ def _scope(repo_id: str, held: frozenset[str]) -> Select[Any]:
     stmt = select(g.id.label("id"), rank.label("rank")).where(
         g.repository_id == repo_id, g.is_hotspot.is_(True)
     )
-    return _held_out(stmt, held)
+    return _held_out(stmt, held, skip)
 
 
-def _held_out(stmt: Select[Any], held: frozenset[str]) -> Select[Any]:
-    """*stmt* over git rows, less the files whose origin is in *held*."""
+def _held_out(
+    stmt: Select[Any], held: frozenset[str], skip: frozenset[str] = frozenset()
+) -> Select[Any]:
+    """*stmt* over git rows, less the files whose origin is in *held* and the
+    no-health-row paths in *skip* (:func:`unscored_held_paths`)."""
     if not held:
         return stmt
     g, h = GitMetadata, HealthFileMetric
-    return stmt.outerjoin(
+    stmt = stmt.outerjoin(
         h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path)
     ).where(origin_clause(h).not_in(sorted(held)))
+    return stmt.where(g.file_path.not_in(sorted(skip))) if skip else stmt
 
 
 async def count_hotspots(
@@ -145,13 +178,17 @@ async def count_hotspots(
     """How many hotspots the list shows in *held*'s scope: the one hotspot count."""
     g = GitMetadata
     stmt = select(func.count(g.id)).where(g.repository_id == repo_id, g.is_hotspot.is_(True))
-    return int(await session.scalar(_held_out(stmt, held)) or 0)
+    skip = (await unscored_held_paths(session, held, repo_id)).get(repo_id, frozenset())
+    return int(await session.scalar(_held_out(stmt, held, skip)) or 0)
 
 
 def shown_hotspot(
     held: frozenset[str] = DEFAULT_HELD, h: Any = HealthFileMetric
 ) -> ColumnElement[bool]:
-    """:func:`count_hotspots`'s row test for a grouped query that outer-joins *h*."""
+    """:func:`count_hotspots`'s row test for a grouped query that outer-joins *h*.
+
+    It reads a file with no health row as ``production``; a caller takes the
+    :func:`unscored_held_paths` of each repository off its count."""
     return and_(GitMetadata.is_hotspot.is_(True), origin_clause(h).not_in(sorted(held)))
 
 
@@ -213,7 +250,8 @@ async def _count_facets(session: AsyncSession, base: Select[Any]) -> dict[str, i
 
 
 async def list_hotspots(session: AsyncSession, repo_id: str, query: HotspotQuery) -> HotspotListing:
-    scope = _scope(repo_id, query.held).subquery()
+    skip = (await unscored_held_paths(session, query.held, repo_id)).get(repo_id, frozenset())
+    scope = _scope(repo_id, query.held, skip).subquery()
     g = GitMetadata
     base = select(g, scope.c.rank).join(scope, scope.c.id == g.id)
     q = query.q.strip()
