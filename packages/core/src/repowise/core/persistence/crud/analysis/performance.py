@@ -119,13 +119,14 @@ def opportunity_details(
     }
 
 
-#: The ``details_json`` key a measured hotspot that may lead stores its next
-#: step's rule under; absent on every other cause.
+#: The ``details_json`` key a measured hotspot (or a database loop cause a
+#: production statement row confirms) that may lead stores its next step's
+#: rule under; absent on every other cause.
 LEADS_WITH_STEP = "measured_step"
 
 
 def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
-    """A measured hotspot's next step when the item may lead with it."""
+    """A measured row's next step when the item may lead with it."""
     if not opportunity.may_lead or opportunity.measured_row is None:
         return None
     return opportunity.measured_row.get("next_step") or None
@@ -310,6 +311,7 @@ async def finalize_performance_opportunities(
         ranks=measured.ranks,
         queries=await _query_readings(session, repository_id),
         measured_rows=await _hotspot_rows(session, repository_id, measured),
+        statement_rows=await _statement_led_rows(session, repository_id),
     )
 
     plan_states, plans = await _replace_plans(session, repository_id, opportunities, policy)
@@ -408,6 +410,70 @@ async def _hotspot_rows(
         for row in block.get("rows", ())
         if workload.get(row["run_id"]) == measured.measured.get(row["symbol_id"])
     }
+
+
+async def _statement_led_rows(
+    session: AsyncSession, repository_id: str
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """The workload name and statement row (``evidence.action_row``, JSON
+    form) of each function whose production statement row carries the
+    per-item step (``evidence.statement_step.PER_ITEM``: an N+1 a loop sends),
+    by symbol id: what confirms and leads its database loop cause on Fix
+    first (``perf.opportunities.build_performance_opportunities``). Built by
+    :func:`measured_costs`, so the item and the statements table say the same;
+    its step also holds ``line``, the statement's site, which picks the loop
+    cause and the item's first step.
+
+    Only that rule: it was right on every prod row it fired on, where the
+    index and database-function readings were not, so no other statement
+    reading confirms a cause (decision a32439c7). A function two windows name
+    keeps the row with the larger share. Nothing more is read without a
+    statement window; a read that fails leaves every cause as it was.
+    """
+    try:
+        async with session.begin_nested():
+            return await _read_statement_led(session, repository_id)
+    except Exception as exc:  # best effort: the row is an addition to the cause
+        logger.warning("statement rows unavailable: %s", exc)
+        return {}
+
+
+async def _read_statement_led(
+    session: AsyncSession, repository_id: str
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """:func:`_statement_led_rows`'s reads, unguarded."""
+    from ....evidence.statement_step import PER_ITEM
+    from .evidence import _statement_facts, statement_costs
+
+    windows = await statement_costs(session, repository_id)
+    issuers = {r.symbol_id for found in windows for r in found.rows}
+    if not issuers:
+        return {}
+    view = await measured_costs(session, repository_id, limit=len(issuers), symbol_ids=issuers)
+    block = (view or {}).get("statements") or {}
+    led = _larger_share(
+        r for r in block.get("rows", ()) if (r.get("next_step") or {}).get("rule") == PER_ITEM
+    )
+    facts = await _statement_facts(session, {(r["run_id"], s) for s, r in led.items()})
+    names = {run["run_id"]: run["workload_name"] for run in block.get("runs", ())}
+    out: dict[str, tuple[str, dict[str, Any]]] = {}
+    for symbol_id, row in led.items():
+        # The step names the costliest statement (it holds most of the time).
+        held = facts.get((row["run_id"], symbol_id), ())
+        top = max(held, key=lambda f: f.total_ms or 0.0, default=None)
+        step = {**row["next_step"], "line": top.site_line if top is not None else None}
+        out[symbol_id] = (names.get(row["run_id"]) or "", {**row, "next_step": step})
+    return out
+
+
+def _larger_share(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each function's row with the larger share, by symbol id."""
+    kept: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        held = kept.get(row["symbol_id"])
+        if held is None or (row.get("share") or 0.0) > (held.get("share") or 0.0):
+            kept[row["symbol_id"]] = row
+    return kept
 
 
 async def _query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
@@ -1278,7 +1344,9 @@ async def measured_costs(
       statements joined no function is listed with no rows (not with
       *symbol_ids*), so its ``unattributed`` still shows. A row whose costliest
       statement a loop sends once per item carries that next step
-      (``evidence.statement_step``); these rows never lead or mint a hotspot; their
+      (``evidence.statement_step``); such a row confirms and leads the
+      function's database loop cause on Fix first (:func:`_statement_led_rows`),
+      never mints a hotspot of its own, and no other statement row leads; its
       ``verify`` is the next production window, never a benchmark (a local
       benchmark does not measure a production statement).
     - ``routes``: the same for each production route workload's newest run

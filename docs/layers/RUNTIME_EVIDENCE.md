@@ -708,7 +708,20 @@ or a background copy as a missing index, and time inside a database function as
 often inherent as fixable. A PostgREST statement's `rows` is its one response
 row per call, so rows per call says nothing about over-fetching there.
 
-These rows are listed, never leading, step or not, so they mint no measured
+A row with that step confirms the database loop cause it found: the open
+`io_in_loop` or `nested_loop_with_io` cause whose intervention is the function
+and whose loop holds the statement's line. The cause carries the row, reads as
+measured by the window's workload (so an unsized loop is no longer held as
+`unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
+from the next `repowise update`, as a measured hotspot does, enters Fix first with the statement's batch as its
+first step, on that line. The item's why is the step's (statement, line,
+calls, mean), its fact and gain are the function's share of the window's
+statement time, and its verify is `compare this row in the next <workload>
+window`. It leads Fix first when no measured hotspot with a step may lead (a
+share of statement time is no share of a profile's self time, so a profile's
+measured item goes first); of several, the largest share leads. A function
+with no such cause, or a loop reached only through a shared helper, keeps its
+row listed. A statement row with no step never leads and mints no measured
 hotspot and no Fix first item. A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
