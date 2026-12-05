@@ -221,8 +221,10 @@ def join_entries(
                 seen.add(key)
         if row is None:
             joined.skipped[reason or "invalid"] += 1
-            if path and len(joined.unmatched_sample) < _UNMATCHED_SAMPLE:
-                joined.unmatched_sample.append(path)
+            # A duplicate's file matched: the sample names files that did not.
+            sample = joined.unmatched_sample
+            if path and reason != "duplicate" and len(sample) < _UNMATCHED_SAMPLE:
+                sample.append(path)
             continue
         joined.rows.append(row)
         joined.matched += 1

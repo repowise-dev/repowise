@@ -631,8 +631,16 @@ async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
 ):
     from sqlalchemy import update
 
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
     await _seed(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2")])
     await session.execute(update(EvidenceRun).where(EvidenceRun.id == "r1").values(repo_self_value=40.0))
+    # Both runs recorded calls, so neither says it recorded none.
+    own = json.dumps([{"name": "(own code)", "kind": "own", "share": 1.0}])
+    session.add_all(
+        EvidenceSymbolCost(run_id=run, symbol_id=sid, repository_id=materialized, inside_json=own)
+        for run, sid in (("r1", LOGIN), ("r2", SHARED))
+    )
     stale = {**_hot("src/app.py::gone", self_share=0.2, freshness="stale"), "rank": None}
     await replace_symbol_hotness(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2"), stale])
     await session.commit()
@@ -642,6 +650,32 @@ async def test_a_run_says_when_repo_code_barely_explains_it_and_what_changed(
     assert runs["r1"]["changed_since"] == [{"symbol_id": "src/app.py::gone", "share": 0.2}]
     # A run repo code explains, with nothing changed, carries neither key.
     assert "note" not in runs["r2"] and "changed_since" not in runs["r2"]
+
+
+async def test_a_run_with_no_calls_stored_says_why_its_rows_have_no_step(
+    setup_mcp, session, materialized
+):
+    """The note reaches the agent on the run that stored no calls, once, and the
+    run that did store them, and every row, read as without it."""
+    from repowise.core.evidence.status import NO_CALLS_NOTE
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    await _seed(session, materialized, [_hot(LOGIN), _hot(SHARED, run="r2")])
+    before = await _measured()
+    session.add(
+        EvidenceSymbolCost(
+            run_id="r2", symbol_id=SHARED, repository_id=materialized,
+            drivers_json=json.dumps([{"symbol": LOGIN, "share": 1.0}]),
+        )
+    )
+    await session.commit()
+
+    after = await _measured()
+    runs = {run["run_id"]: run for run in after["runs"]}
+    assert runs["r1"]["note"] == NO_CALLS_NOTE
+    assert "note" not in runs["r2"]
+    assert json.dumps(after["rows"], sort_keys=True).count(NO_CALLS_NOTE) == 0
+    assert [r["symbol_id"] for r in after["rows"]] == [r["symbol_id"] for r in before["rows"]]
 
 
 def test_a_run_passes_its_covering_function_through_unchanged() -> None:

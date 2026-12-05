@@ -454,6 +454,20 @@ def test_a_profile_of_only_edited_functions_still_says_what_to_do(indexed) -> No
     assert "repowise update" in result.output
 
 
+def test_a_profile_of_short_py_spy_paths_says_to_record_full_filenames(indexed) -> None:
+    root, head = indexed
+    # py-spy without --full-filenames names src/app.py as app.py (src layout).
+    profile = _frames_profile(root, [("build", "app.py", 1)])
+    data = json.loads(profile.read_text())
+    data["shared"]["frames"][0]["file"] = "app.py"
+    data["profiles"][0]["samples"] = [[0]] * 40
+    data["profiles"][0]["weights"] = [0.1] * 40
+    profile.write_text(json.dumps(data))
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+    assert "nothing was stored" in result.output
+    assert "py-spy --full-filenames" in result.output
+
+
 def test_another_commit_is_kept_and_reads_stale(indexed) -> None:
     root, _head = indexed
     other = "d" * 40
