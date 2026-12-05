@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.framework_routes import HTTP_METHODS, flask_path, flask_routes
+from repowise.core.pyparse import parse_python
 
 from ..base import line_at
 from .dialect import build_provider_contract
@@ -105,7 +106,7 @@ class Handler(NamedTuple):
 
 def parse(content: str) -> ast.Module | None:
     try:
-        return ast.parse(content)
+        return parse_python(content)
     except (SyntaxError, ValueError):
         return None
 
