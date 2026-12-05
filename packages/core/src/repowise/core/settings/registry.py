@@ -197,8 +197,9 @@ def all_settings(
     ``include_plugins=False`` leaves out what installed plugins registered, for
     a view that must not depend on the environment, such as the docs.
     """
-    table = _load()
-    plugin_keys = set() if include_plugins else {s.key for s in _plugin_settings}
+    with _lock:  # the table and the plugin list as one snapshot
+        table = _load()
+        plugin_keys = set() if include_plugins else {s.key for s in _plugin_settings}
     return tuple(
         s
         for s in table.values()
