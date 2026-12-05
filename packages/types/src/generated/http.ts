@@ -3324,7 +3324,7 @@ export interface MeasuredCovering {
 /** The callers driving a caller on one path with a measured function. */
 export interface MeasuredDrivenThrough {
   drivers: Record<string, number>;
-  via?: string[] | null;
+  via?: Record<string, string[]> | null;
 }
 
 /** A caller that drove part of a measured function's time. */

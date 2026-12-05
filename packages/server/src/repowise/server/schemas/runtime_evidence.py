@@ -265,9 +265,9 @@ class MeasuredDrivenThrough(_Strict):
     #: Each driver with the least share of the function's time it can have
     #: driven (drivers are stored per function, not per path).
     drivers: dict[str, float]
-    #: The callers on one path the walk passed on the way, nearest first;
-    #: absent when none.
-    via: list[str] | None = None
+    #: Per driver reached past other callers on one path, those callers,
+    #: nearest first. Absent when no driver was.
+    via: dict[str, list[str]] | None = None
 
 
 class MeasuredVerdict(_Strict):

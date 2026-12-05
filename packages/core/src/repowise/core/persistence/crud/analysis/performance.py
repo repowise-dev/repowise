@@ -2323,25 +2323,11 @@ async def driven_through(
     await _read_cost_rows(session, repository_id, set(pairs), known)
     walk = {pair for pair in pairs if pair in known}
     walked: set[tuple[str, str]] = set()
+    # One read per level of the chain, never per row: a bounded walk up.
     while walk:
         walked |= walk
-        callers = {
-            (run_id, str(d["symbol"]))
-            for run_id, sid in walk
-            for d in known[(run_id, sid)].drivers
-            if d.get("symbol")
-        }
-        await _read_cost_rows(session, repository_id, callers - known.keys(), known)
-        # Go on only past a caller on one path with the function under it.
-        walk = {
-            (run_id, caller)
-            for run_id, sid in walk
-            for d in known[(run_id, sid)].drivers
-            if (caller := str(d.get("symbol") or ""))
-            and (run_id, caller) in known
-            and float(d.get("share") or 0.0) >= ONE_PATH
-            and known[(run_id, sid)].inclusive >= ONE_PATH * known[(run_id, caller)].inclusive
-        } - walked
+        await _read_cost_rows(session, repository_id, _callers(walk, known) - known.keys(), known)
+        walk = _one_path_callers(walk, known, ONE_PATH) - walked
     by_run: dict[str, dict[str, Any]] = {}
     for (run_id, sid), row in known.items():
         by_run.setdefault(run_id, {})[sid] = row
@@ -2350,6 +2336,36 @@ async def driven_through(
         held = pass_through_drivers(sid, by_run.get(run_id, {}))
         if held:
             out[(run_id, sid)] = held
+    return out
+
+
+def _callers(walk: set[tuple[str, str]], known: dict[tuple[str, str], Any]) -> set[tuple[str, str]]:
+    """Each measured caller with a symbol of the functions in *walk*, by run."""
+    return {
+        (run_id, str(d["symbol"]))
+        for run_id, sid in walk
+        for d in known[(run_id, sid)].drivers
+        if d.get("symbol")
+    }
+
+
+def _one_path_callers(
+    walk: set[tuple[str, str]], known: dict[tuple[str, str], Any], one_path: float
+) -> set[tuple[str, str]]:
+    """The callers of *walk* on one path with the function under them
+    (``evidence.covering``): driving *one_path* of it, with *one_path* of
+    their own time there."""
+    out = set()
+    for run_id, sid in walk:
+        below = known[(run_id, sid)]
+        for d in below.drivers:
+            caller = (run_id, str(d.get("symbol") or ""))
+            held = known.get(caller)
+            drives = float(d.get("share") or 0.0)
+            if held is not None and drives >= one_path <= below.inclusive / max(
+                held.inclusive, 1e-12
+            ):
+                out.add(caller)
     return out
 
 

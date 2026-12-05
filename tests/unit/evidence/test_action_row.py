@@ -277,7 +277,7 @@ def test_a_caller_on_one_path_names_the_callers_driving_it() -> None:
     top = "packages/cli/status_cmd.py::status_command"
     main = "packages/cli/main.py::run"
     through = {
-        DRIVER: {"drivers": {top: 0.8, main: 0.2}, "via": ["packages/cli/status_cmd.py::rows"]},
+        DRIVER: {"drivers": {top: 0.8, main: 0.2}, "via": {top: ["packages/cli/status_cmd.py::rows"]}},
         "other.py::f": {"drivers": {"a.py::g": 1.0}},
     }
     row = _row(driven_through=through).as_dict()
@@ -285,12 +285,12 @@ def test_a_caller_on_one_path_names_the_callers_driving_it() -> None:
     assert row["driven_through"] == {DRIVER: through[DRIVER]}
     assert row["sources"]["driven_through"] == "run_drivers"
     assert row_why_drivers(row)[1] == (
-        f"driven by: {DRIVER} 100% (in turn driven by {top} 80%, {main} 20% "
-        "through packages/cli/status_cmd.py::rows)"
+        f"driven by: {DRIVER} 100% (in turn driven by {top} 80% through "
+        f"packages/cli/status_cmd.py::rows, {main} 20%)"
     )
     assert (
         "driven by: status_cmd.py::_workspace_rows 100% (in turn driven by "
-        "status_cmd.py::status_command 80%, main.py::run 20% through status_cmd.py::rows)"
+        "status_cmd.py::status_command 80% through status_cmd.py::rows, main.py::run 20%)"
     ) in row_text(row)
     # No such caller: the row and its JSON are as before.
     plain = _row(driven_through={}).as_dict()

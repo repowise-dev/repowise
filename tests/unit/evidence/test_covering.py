@@ -329,7 +329,10 @@ def test_driven_by_walks_past_callers_that_pass_their_time_on() -> None:
                 "config.py::_platform_manifests": 0.0836,
             },
             # The caller passed on the way is named, never hidden.
-            "via": ["files.py::fast_safe_load"],
+            "via": {
+                "manifest.py::parse_manifest_file": ["files.py::fast_safe_load"],
+                "config.py::_platform_manifests": ["files.py::fast_safe_load"],
+            },
         }
     }
     # A caller with no cost row in the run ends the walk at its name.

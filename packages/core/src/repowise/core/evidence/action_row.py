@@ -527,7 +527,7 @@ def _facts(row: Mapping[str, Any]) -> str:
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
     if row.get("samples") is not None:
-        parts.append(f"{row['samples']:,} sample{'s' if row['samples'] != 1 else ''}")
+        parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
@@ -539,6 +539,11 @@ def _facts(row: Mapping[str, Any]) -> str:
     if row.get("on_static_findings"):
         parts.append(f"static cause {', '.join(row['on_static_findings'])}")
     return " · ".join(parts)
+
+
+def _samples_words(samples: int) -> str:
+    """``63 samples``; ``1 sample``."""
+    return f"{samples:,} sample{'s' if samples != 1 else ''}"
 
 
 def _statement_words(row: Mapping[str, Any]) -> list[str]:
@@ -624,10 +629,13 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
         text = f"{name(caller)} {_pct(share)}"
         held = through.get(caller) or {}
         if held.get("drivers"):
-            by = ", ".join(f"{name(c)} {_pct(s)}" for c, s in held["drivers"].items())
-            via = held.get("via")
-            on = f" through {', '.join(map(name, via))}" if via else ""
-            text += f" (in turn driven by {by}{on})"
+            via = held.get("via") or {}
+            by = ", ".join(
+                f"{name(c)} {_pct(s)}"
+                + (f" through {' and '.join(map(name, via[c]))}" if via.get(c) else "")
+                for c, s in held["drivers"].items()
+            )
+            text += f" (in turn driven by {by})"
         return text
 
     return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())

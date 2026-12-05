@@ -285,7 +285,7 @@ def derive_hotness(
         kept, dropped = _newest_per_workload(rows, ranking)
         # Only runs that still decide count toward the runs rule: an older run
         # of a workload whose newer run ranks the function differently is history.
-        leading = [r for r in kept if r.tier != "measured" and _may_lead(r) and not r.waits]
+        leading = [r for r in kept if r.tier != "measured" and _may_lead(r)]
         if len({r.run.id for r in leading}) >= rules.lead_min_runs:
             for r in leading:
                 r.tier = "lead_candidate"
@@ -555,24 +555,25 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
     run = rows[0].run if rows else None
     if run is None or not run.total_value or not run.wait_value:
         return
-    owners = []
-    for row in rows:
-        if row.rank is not None or row.ordering_only or row.freshness == "stale":
-            continue
-        waits = _own_waits(row.cost)
-        share = waits / run.total_value
-        if (
-            share >= HOLDS
-            and waits >= WAIT_OWNER_OWN * (row.cost.total_value or 0.0)
-            and (n is None or run.unit != "samples" or share * n >= rules.min_samples)
-        ):
-            owners.append((waits, row))
+    owners = [(waits, row) for row in rows if (waits := _owned_waits(row, n, rules))]
     owners.sort(key=lambda o: (-o[0], o[1].symbol_id))
     for _waits, row in owners:
         place += 1
         row.rank, row.waits = place, True
         if place <= rules.top_n:
             row.tier = "ranked"
+
+
+def _owned_waits(row: _Row, n: int | None, rules: HotnessRules) -> float:
+    """*row*'s own waits when they make it a wait owner (:func:`_rank_wait_owners`), else 0."""
+    run = row.run
+    if row.rank is not None or row.ordering_only or row.freshness == "stale":
+        return 0.0
+    waits = _own_waits(row.cost)
+    share = waits / run.total_value if run.total_value else 0.0
+    floor = n is None or run.unit != "samples" or share * n >= rules.min_samples
+    held = share >= HOLDS and waits >= WAIT_OWNER_OWN * (row.cost.total_value or 0.0)
+    return waits if held and floor else 0.0
 
 
 def _own_waits(cost: CostFacts) -> float:
@@ -588,16 +589,18 @@ def _own_waits(cost: CostFacts) -> float:
         inside = json.loads(cost.inside_json)
     except ValueError:
         return 0.0
-    if not isinstance(inside, list):
+    items = inside if isinstance(inside, list) else ()
+    return cost.total_value * min(sum(_blocked(item) for item in items), 1.0)
+
+
+def _blocked(item: Any) -> float:
+    """The share of one ``inside`` item of kind ``wait`` whose stacks end in a wait frame."""
+    if not isinstance(item, Mapping) or item.get("kind") != "wait":
         return 0.0
-    share = 0.0
-    for item in inside:
-        if not isinstance(item, Mapping) or item.get("kind") != "wait":
-            continue
-        leaf = item.get("leaf")
-        if isinstance(leaf, Mapping) and leaf.get("kind") == "wait":
-            share += float(leaf.get("share") or 0.0)
-    return cost.total_value * min(share, 1.0)
+    leaf = item.get("leaf")
+    if isinstance(leaf, Mapping) and leaf.get("kind") == "wait":
+        return float(leaf.get("share") or 0.0)
+    return 0.0
 
 
 def _share_interval(row: _Row, n: int) -> Interval:
@@ -672,7 +675,13 @@ def _measures_cost(row: _Row) -> bool:
 
 
 def _may_lead(row: _Row) -> bool:
-    return row.run.workload_class in LEAD_CLASSES and not row.ordering_only and row.freshness != "stale"
+    """A sampled, fresh row of a class that may lead, ranked for its own time (not its waits)."""
+    return (
+        row.run.workload_class in LEAD_CLASSES
+        and not row.ordering_only
+        and row.freshness != "stale"
+        and not row.waits
+    )
 
 
 def _clears_share_rule(row: _Row, rules: HotnessRules) -> bool:

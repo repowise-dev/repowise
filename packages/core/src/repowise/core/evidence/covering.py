@@ -321,8 +321,9 @@ def pass_through_drivers(
     """``{caller: {"drivers": {driver: share}, "via": [...]}}``: for a measured
     caller of *symbol_id* on one path with it, the callers driving that
     caller, each with the least share of *symbol_id*'s time it can have
-    driven, at most *k*, heaviest first. ``via`` names the callers the walk
-    passed on the way, nearest first, so none is hidden (absent when none).
+    driven, at most *k*, heaviest first. ``via`` names, per driver reached
+    past other callers on one path, those callers nearest first, so none is
+    hidden (absent when no driver was).
 
     A caller is on one path with the function under it when it drives
     :data:`ONE_PATH` of that function's time and that function holds
@@ -352,21 +353,31 @@ def pass_through_drivers(
         if caller == symbol_id or not _one_path(row, caller, share, by_id):
             continue
         found: dict[str, float] = {}
-        via: list[str] = []
-        _through(caller, share * row.inclusive, by_id, found, {symbol_id, caller}, via)
-        kept = [
-            (sid, amount / row.inclusive)
-            for sid, amount in found.items()
-            if sid not in listed and amount / row.inclusive >= _NAMED
-        ]
-        top = sorted(kept, key=lambda kv: (-kv[1], kv[0]))[: max(k, 0)]
-        if not top:
-            return {}
-        out: dict[str, Any] = {"drivers": {sid: round(part, 4) for sid, part in top}}
-        if via:
-            out["via"] = via
-        return {caller: out}
+        paths: dict[str, tuple[str, ...]] = {}
+        _through(caller, share * row.inclusive, by_id, (found, paths), {symbol_id, caller}, ())
+        return _named(caller, found, paths, listed, row.inclusive, k)
     return {}
+
+
+def _named(
+    caller: str,
+    found: Mapping[str, float],
+    paths: Mapping[str, tuple[str, ...]],
+    listed: Collection[str],
+    total: float,
+    k: int,
+) -> dict[str, dict[str, Any]]:
+    """The heaviest *k* of *found* as :func:`pass_through_drivers` returns them."""
+    kept = [(sid, amount / total) for sid, amount in found.items() if sid not in listed]
+    top = sorted([kv for kv in kept if kv[1] >= _NAMED], key=lambda kv: (-kv[1], kv[0]))
+    top = top[: max(k, 0)]
+    if not top:
+        return {}
+    out: dict[str, Any] = {"drivers": {sid: round(part, 4) for sid, part in top}}
+    via = {sid: list(paths[sid]) for sid, _ in top if paths.get(sid)}
+    if via:
+        out["via"] = via
+    return {caller: out}
 
 
 #: Least share of the function's time a driver past a caller on one path holds
@@ -389,15 +400,15 @@ def _through(
     caller: str,
     amount: float,
     by_id: Mapping[str, CostRow],
-    found: dict[str, float],
+    into: tuple[dict[str, float], dict[str, tuple[str, ...]]],
     seen: set[str],
-    via: list[str],
+    path: tuple[str, ...],
 ) -> None:
     """Add to *found* the least of the row's time each driver of *caller* can
     have driven, *amount* of the row's time going through *caller*, walking
-    on past each driver on one path with it, which *via* records in order.
-    A driver on one path drives at least :data:`ONE_PATH` of its callee, so
-    at most one per caller is and the walk is a single chain."""
+    on past each driver on one path with it. *path* holds the callers walked
+    past so far, nearest first, which each driver found records."""
+    found, paths = into
     held = by_id[caller]
     off_path = max(held.inclusive - amount, 0.0)
     for driver in held.drivers:
@@ -409,10 +420,10 @@ def _through(
         if least <= 0:
             continue
         if len(seen) <= _MAX_HOPS and _one_path(held, above, drives, by_id):
-            via.append(above)
-            _through(above, least, by_id, found, seen | {above}, via)
+            _through(above, least, by_id, into, seen | {above}, (*path, above))
         else:
             found[above] = found.get(above, 0.0) + least
+            paths.setdefault(above, path)
 
 
 def _top_driver(row: CostRow) -> tuple[str, float] | None:
