@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import sys
 from itertools import permutations
 from pathlib import Path
 
@@ -652,3 +653,10 @@ def test_placed_apart_holds_any_verdict_at_noise_and_is_never_extended() -> None
     # Too cheap still comes first; a side-by-side document gains no key.
     assert _paired(_STEADY, control, head, apart="x", spawn_s=0.9).verdict == "too_cheap"
     assert "placed_apart" not in _paired(_STEADY, control, head).to_json()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("win"), reason="drive letters are Windows paths")
+def test_siblings_on_two_drives_are_placed_apart(monkeypatch) -> None:
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda _path: 0)
+    reason = placed_apart(Path("C:/w/main"), Path("D:/w/main"))
+    assert reason is not None and "another filesystem" in reason

@@ -370,7 +370,8 @@ def placed_apart(base_cwd: Path, head_cwd: Path) -> str | None:
         sum(a != b for a, b in zip(base_parts, head_parts, strict=True)) != 1
     ):
         return f"the base runs in {base_cwd}, not beside the head in {head_cwd}"
-    if _device(base_cwd) != _device(head_cwd):
+    # The drive too: Windows reports no device before Python 3.12.
+    if base_cwd.drive.lower() != head_cwd.drive.lower() or _device(base_cwd) != _device(head_cwd):
         return f"the base in {base_cwd} sits on another filesystem than the head in {head_cwd}"
     return None
 

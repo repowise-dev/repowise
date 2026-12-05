@@ -1743,7 +1743,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   lookups walk): an identical, unpatched copy of a Node CLI in `/work` against its install in
   `/usr/lib` read 2.3% slower, past the 2% band. Placed apart, the verdict is `noise` whatever the
   interval says (`too_cheap` still comes first), the result is never extended, a warning before
-  the runs and a `placed` line after them say where to put the base, and the JSON carries
+  the runs and a `placed` line after them (not under `too_cheap`) say where to put the base, and the JSON carries
   `placed_apart` (the reason). Siblings written differently (one in an image layer, one copied at
   run time) are taken as equal.
 - A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
