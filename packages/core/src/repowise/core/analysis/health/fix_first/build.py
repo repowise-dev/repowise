@@ -356,6 +356,12 @@ def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
     tier keep the places the order gave them, filled by the self share each
     one's run measured, largest first, so file churn never puts a 4% function
     above a 10% one. The band and tier order stays as :func:`order` set it.
+
+    Founder rule (decision a32439c7): with no measured hotspot that may lead,
+    a database loop cause a production statement row confirmed with its N+1
+    step leads, the largest share of its window's statement time first. A
+    share of statement time is no share of a profile's self time, so a
+    hotspot that may lead always goes first.
     """
     stepless: dict[tuple[int, str], list[int]] = defaultdict(list)
     for i, u in enumerate(ordered):
@@ -370,7 +376,7 @@ def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
         (u.measured_share, -i)
         for i, u in enumerate(ordered)
         if u.measured_share is not None and u.may_lead
-    ]
+    ] or [(u.window_share, -i) for i, u in enumerate(ordered) if u.window_share is not None]
     if not leads:
         return ordered
     at = -max(leads)[1]

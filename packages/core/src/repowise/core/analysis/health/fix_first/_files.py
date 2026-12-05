@@ -352,6 +352,7 @@ def _finish(
     low: str | None = None,
     cold_value: int | None = None,
     measured_share: float | None = None,
+    window_share: float | None = None,
 ) -> _Unit:
     confidence = _one_of(confidence, LEVEL_RANK, "low")
     effort = _one_of(effort, FIX_EFFORTS, "M")
@@ -388,6 +389,7 @@ def _finish(
         write,
         may_lead,
         measured_share,
+        window_share,
     )
 
 

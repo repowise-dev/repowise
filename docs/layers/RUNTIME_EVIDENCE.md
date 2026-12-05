@@ -10,8 +10,10 @@ what did not map.
   your agent already make. Each profile or query-count row names one indexed
   function at the commit that was measured; a benchmark or test row names its
   function when it links and is kept as a series when it does not.
-- **What it is not:** a profiler or a benchmark runner. Repowise never runs your
-  code to get evidence. `evidence setup` prints the commands, you or your agent
+- **What it is not:** a profiler or a benchmark runner. Repowise runs your code
+  only on a command you hand it: `perf profile -- <command>` runs it once under
+  the profiler its language takes and stores the profile, and `perf measure`
+  times it. Otherwise `evidence setup` prints the commands, you or your agent
   run them, and `evidence add` reads the file they wrote.
 - **What it never guesses:** an entry that does not join exactly is skipped and
   counted by reason, and a value that was not measured is unknown, never zero.
@@ -133,6 +135,22 @@ the prompt is the same for every stack.
 Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
+To profile one command you already run, without the plan, hand it to
+`perf profile`. It picks the profiler (pyinstrument for `python script.py`,
+`python -m` and the repository's console scripts, py-spy for other Python
+commands, `go test -cpuprofile`, `node --cpu-prof`), runs the command once,
+stores the profile, prints the run's measured rows and saves a `perf measure`
+baseline of the command, so the fix is checked with one more line:
+
+```bash
+repowise perf profile --check "pytest tests/test_build.py" -- mytool build
+# fix what the first row names, then:
+repowise perf measure --against before -- mytool build
+```
+
+A missing profiler is named with its install line, and nothing is installed.
+Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
+
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
 returns the same text with the agent's role line before it. To keep evidence
 fresh on every push, `repowise evidence setup --write` writes a CI file
@@ -141,7 +159,9 @@ fresh on every push, `repowise evidence setup --write` writes a CI file
 A service that already holds measurements (a database's statement statistics,
 a continuous profiler) connects through a plugin instead of a file:
 **[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source)**.
-Its runs are stored exactly as a file of the same entries would be.
+Its runs are stored exactly as a file of the same entries would be. For
+Postgres, [`repowise-postgres`](../../plugins/repowise-postgres/) is that
+plugin ([on a schedule](#production-files)).
 
 The rest of this page is the reference: the steps `setup` prints, every input
 format, how entries join to code, and where each answer shows up.
@@ -169,7 +189,10 @@ profile, then the tests with coverage. Only a run of the program (an entry
 point, a load test or production) leads a speed answer, so until one is stored
 an entry point waiting for its arguments comes first: its steps hold `<args>`
 for the agent to fill, and `fallback` holds what to run instead when the
-program cannot run here. With no entry point to profile, the purpose of a test
+program cannot run here. For an entry point at the repository root, outside
+uv, the steps are the unit's installs and one `repowise perf profile
+--no-baseline --class entry_point --workload "app <args>" -- app <args>` line,
+which profiles the run and stores it under that workload and command. With no entry point to profile, the purpose of a test
 or benchmark profile says answers will not lead with it. The test step also writes the unit's test
 timings (JUnit XML, or `go test -json` for Go) and ingests them, so one run gives
 coverage and timings, and `evidence tests` has something to rank. A step that
@@ -237,8 +260,13 @@ On a package whose `pyproject.toml` declares a console script `app =
 "app.cli:main"` and a `test` extra with `pytest-benchmark`, `setup` lists three
 targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
 (`unit_test`). An entry point waits for its arguments. Until a run of the
-program is stored, `next_call` leads with `app`, its command and ingest line
-holding `<args>`, and carries the benchmark profile below under `fallback`.
+program is stored, `next_call` leads with `app`: the unit's installs, then
+`repowise perf profile --no-baseline --class entry_point --workload "app <args>" -- app <args>`
+(under uv, the recipe's command and its ingest line, both holding `<args>`),
+and carries the benchmark profile below under `fallback`.
+The ingest line stores the program without the profiler as
+`--command "app <args>"` (`uv run app <args>` under uv), so the run's `verify`
+reruns `app` with the same arguments.
 Once one is stored, `next_call` profiles the benchmark and names the entry
 point under `optional`:
 
@@ -282,7 +310,7 @@ no per-call hook (3.3% and 2.5% on the same two functions):
 
 ```bash
 py-spy record --format speedscope -o app.speedscope.json -- <command>
-repowise evidence add app.speedscope.json --workload "app <args>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
+repowise evidence add app.speedscope.json --workload "app <args>" --command "<command>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
 ```
 
 py-spy keeps samples only from the threads it judges busy, every such thread
@@ -703,7 +731,20 @@ or a background copy as a missing index, and time inside a database function as
 often inherent as fixable. A PostgREST statement's `rows` is its one response
 row per call, so rows per call says nothing about over-fetching there.
 
-These rows are listed, never leading, step or not, so they mint no measured
+A row with that step confirms the database loop cause it found: the open
+`io_in_loop` or `nested_loop_with_io` cause whose intervention is the function
+and whose loop holds the statement's line. The cause carries the row, reads as
+measured by the window's workload (so an unsized loop is no longer held as
+`unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
+from the next `repowise update`, as a measured hotspot does, enters Fix first with the statement's batch as its
+first step, on that line. The item's why is the step's (statement, line,
+calls, mean), its fact and gain are the function's share of the window's
+statement time, and its verify is `compare this row in the next <workload>
+window`. It leads Fix first when no measured hotspot with a step may lead (a
+share of statement time is no share of a profile's self time, so a profile's
+measured item goes first); of several, the largest share leads. A function
+with no such cause, or a loop reached only through a shared helper, keeps its
+row listed. A statement row with no step never leads and mints no measured
 hotspot and no Fix first item. A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
@@ -741,6 +782,24 @@ repowise evidence add statements.csv --workload "prod db"
 - The text is stored short (200 characters) with comments dropped and every
   quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
+
+The counters run since their last reset, so one export covers that whole
+span. To store a window at a time instead, install the
+[`repowise-postgres`](../../plugins/repowise-postgres/) plugin and give it a
+read-only role's URL:
+
+```bash
+pip install repowise-postgres
+export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise sources sync --source postgres
+```
+
+It runs the same read in a read-only transaction and masks the text the same
+way. The first sync stores the counters since their reset as a baseline and
+says so; each later sync (by hand, from cron, or at the end of `repowise
+update`) stores what ran since the one before, at least
+`plugins.postgres.min_window_hours` (12) apart, as a run whose `window` is
+those two reads. Its README has the role to create and every setting.
 
 ### The `repowise-evidence-v1` document
 
@@ -1255,6 +1314,23 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     the workload again to measure them`. A function another run measured fresh
     is ranked there instead and not named here. A production run whose waits
     note fires points at the production statements and routes when they are stored.
+  - **Newer run that ranks nothing**: when a workload's newest run ranks no
+    function and an older run of it still does, the older run's rows are
+    listed and the run names the newer one in `newer_run`: its commit, the day
+    it ran (`measured_on` in `get_health` and `get_answer`, `measured_at` in
+    the REST view), why it ranks nothing (`ahead_of_index`, `not_ranked`,
+    `stale`) and, for `not_ranked`, the run's `note` when one is known (most of
+    its time outside repo code, or too few samples to rank). The rows then read
+    as the older run's, not the program's current state.
+  - **Why nothing ranks**: with no ranked row, the status (`stale`,
+    `ahead_of_index`, `needs_update`, `not_ranked`) is read from the runs of a
+    class that may lead a speed answer (entry point, load test, production)
+    when one is stored (a partly mapped run decides nothing), else from every
+    run, and the `note` beside `not_ranked` comes from the same runs. Stale
+    unit-test rows never read `stale` over a current run of the program, and a
+    workload whose newest run is at the indexed commit but mapped none of the
+    functions an older run left stale reads `not_ranked`, so that run's `note`
+    and the agent's speed line still reach the agent.
   - **Covering function**: rows rank by self time, so a caller whose time is all
     in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
     `share`: its inclusive share, `through`, `reason`), the production function
@@ -1289,10 +1365,15 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
-    A run stores its workload's name, not its command, so the entry-point form
-    runs the name only when it reads as a command (an interpreter, a package
-    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
-    `-- <command that runs wiki compile>` for the agent to fill in.
+    The entry-point form runs the command stored with the run: the one
+    `evidence add --command` names, the one the `evidence setup` ingest line
+    passes (an entry point of a unit at the repository root), or the script a
+    pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument; a `-m` or
+    PATH program reads the same as a name there, so it gives none). A run with
+    no stored command runs the name only when it reads as a command (an
+    interpreter, a package runner, a build tool, `repowise` or a path first, or
+    it passes a flag); any other name reads `-- <command that runs wiki compile>`
+    for the agent to fill in.
     When the row's tests run under one command (pytest today), an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
     no speed verdict; a row without such tests reads as before.

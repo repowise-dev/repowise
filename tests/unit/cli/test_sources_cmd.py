@@ -373,6 +373,18 @@ def test_an_issue_sync_says_how_many_links_it_stored() -> None:
     assert "Next:" in sources_cmd._line(evidence, in_update=True)
 
 
+def test_a_stored_line_carries_the_source_note() -> None:
+    result = _result(
+        seam="evidence-source",
+        counts={"runs": 1},
+        message="First sync, so this run is the baseline.",
+        next_command="repowise evidence status",
+    )
+    line = sources_cmd._line(result)
+    assert "stored 1 run. First sync, so this run is the baseline[/green]. Next:" in line
+    assert sources_cmd._line(_result(counts={"runs": 1})).count(".") == 1
+
+
 def test_forge_on_a_repo_with_no_remote_is_quiet_unless_named(root, monkeypatch, capsys) -> None:
     from repowise.core.settings.areas.plugins import FORGE_TOKEN
 

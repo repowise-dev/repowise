@@ -110,11 +110,14 @@ def test_a_console_script_is_profiled_in_process_before_the_test_suite(tmp_path:
     # The unit's test install brings the project and pytest; the profiler comes on top.
     install = ["python -m pip install -e . pytest pytest-cov", "python -m pip install pyinstrument"]
     assert entry["prerequisites"] == install
+    # The run stores the program without the profiler, which its verify line reruns.
     assert entry["ingest"] == (
         f'repowise evidence add .repowise/app.speedscope.json --workload "app <args>" '
-        f"--class entry_point --commit {SHA}"
+        f'--command "app <args>" --class entry_point --commit {SHA}'
     )
+    assert "--command too, with the full arguments" in entry["reason"]
     assert tests["class"] == "unit_test"
+    assert "--command" not in tests["ingest"]
     assert "pytest.main" in tests["command"]
     assert tests["prerequisites"] == install
 
@@ -159,12 +162,17 @@ def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path:
 
     call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
 
-    # The program first: only its run leads a speed answer. The agent fills the placeholder,
-    # in the command and in the ingest line, which a shell refuses as printed.
+    # The program first: only its run leads a speed answer. It is one perf profile step under
+    # the ingest line's workload and command, after the unit's installs; the agent fills the
+    # placeholder, which a shell refuses as printed.
     assert call["purpose"].startswith("Profile a real run of app first")
-    assert entry["reason"] in call["purpose"]
+    assert "Replace both <args>" in call["purpose"]
     runs = [s["run"] for s in call["steps"]]
-    assert runs[-3:] == [entry["command"], entry["ingest"], "repowise evidence status"]
+    assert runs[:-1] == entry["prerequisites"]
+    assert runs[-1] == (
+        'repowise perf profile --no-baseline --class entry_point --workload "app <args>" '
+        "-- app <args>"
+    )
     # The tests stay, as what to run when the program cannot run here.
     assert call["fallback"]["purpose"].startswith("Profile python tests (unit_test)")
     assert all(ARGS_PLACEHOLDER not in s["run"] for s in call["fallback"]["steps"])
@@ -228,6 +236,19 @@ def test_uv_runs_pyinstrument_without_an_install_step(tmp_path: Path) -> None:
 
     assert entry["command"].startswith("uv run --with pyinstrument python -c")
     assert entry["prerequisites"] == []
+
+
+def test_a_uv_units_entry_point_keeps_the_recipe_steps(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "uv.lock").write_text("")
+    entry = _targets(tmp_path)[0]
+
+    call = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())["next_call"]
+
+    # Its recipe brings pyinstrument with --with, where perf profile would ask for an install.
+    runs = [s["run"] for s in call["steps"]]
+    assert runs == [entry["command"], entry["ingest"], "repowise evidence status"]
+    assert entry["reason"] in call["purpose"]
 
 
 def test_pytest_benchmark_ranks_above_the_test_suite_and_runs_from_the_root(
@@ -771,7 +792,8 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     assert js["prerequisites"] == ["git clean -fqx -- .repowise/node-bin-fx-js"]
     assert js["ingest"] == (
         "repowise evidence add .repowise/node-bin-fx-js "
-        f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --class entry_point --commit {SHA}'
+        f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --command "node bin/fx.js {ARGS_PLACEHOLDER}" '
+        f"--class entry_point --commit {SHA}"
     )
     assert "cpuprofile" not in js["reason"]
     assert ts["command"] is None and "TypeScript" in ts["reason"]
@@ -1127,3 +1149,28 @@ def test_a_maven_unit_is_told_how_to_record_a_jvm_run_but_never_led_to_one(tmp_p
     assert jvm["ingest"] is None and ARGS_PLACEHOLDER not in jvm["command"]
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
     assert all("jfr" not in s["run"] for s in (plan["next_call"] or {}).get("steps", ()))
+
+
+def test_an_entry_points_ingest_line_stores_its_program_without_the_profiler(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "uv.lock").write_text("")
+    inputs = RuntimeInputs(entry_files=("app/__main__.py",))
+
+    (entry, *_) = _targets(tmp_path, inputs)
+
+    # In the unit's environment, as its tests run, with the same arguments.
+    assert entry["workload"] == "python -m app"
+    assert f'--command "uv run python -m app {ARGS_PLACEHOLDER}"' in entry["ingest"]
+
+
+def test_a_nested_units_entry_point_stores_no_command(tmp_path: Path) -> None:
+    for root in ("a", "b"):
+        (tmp_path / root).mkdir()
+        _python(tmp_path / root)
+    (stack, _) = detect_repo_stacks(tmp_path)
+    (entry, *_) = runtime_targets(stack, tmp_path, RuntimeInputs(), SHA, (), {"", "a", "b"})
+
+    # ``perf measure`` runs where its line is typed, not in the unit: the verify keeps the placeholder.
+    assert entry["workload"] == "a: app"
+    assert "--command" not in entry["ingest"]
+    assert "--command" not in entry["reason"]

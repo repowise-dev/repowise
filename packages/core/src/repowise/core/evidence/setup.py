@@ -48,6 +48,8 @@ COVERAGE_STATUS_COMMAND = "repowise coverage status"
 DOCTOR_COMMAND = "repowise doctor"
 #: Brings an index written by an older repowise up to date.
 UPDATE_COMMAND = "repowise update"
+#: Profiles a command and stores the run in one step.
+PERF_PROFILE = "repowise perf profile"
 
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
 _GLOB = re.compile(r"[*?\[\]{}]")
@@ -292,6 +294,40 @@ def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     return waiting[0] if waiting else None
 
 
+#: Reads the workload and the stored command back off an ingest line
+#: (:func:`~.runtime_setup.evidence_ingest_line` writes both in double quotes).
+_INGEST_WORKLOAD = re.compile(r'--workload "([^"]*)"')
+_INGEST_COMMAND = re.compile(r'--command "([^"]*)"')
+#: Prerequisite steps ``perf profile`` does itself: removing an older profile.
+_CLEAN_STEP = "git clean "
+
+
+def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | None:
+    """An entry point waiting for its arguments as one ``repowise perf profile`` step
+    (profile, ingest under the same workload and command), after the unit's own
+    install steps; None when its ingest line stores no command (a nested unit, a
+    command a shell reads differently) or the unit runs under ``uv``, whose recipe
+    brings pyinstrument with ``--with`` instead of an install step."""
+    workload = _INGEST_WORKLOAD.search(target["ingest"] or "")
+    command = _INGEST_COMMAND.search(target["ingest"] or "")
+    if not workload or not command or command.group(1).startswith("uv run"):
+        return None
+    cwd = {"cwd": target["cwd"]}
+    return {
+        "purpose": f"{lead} Replace both {ARGS_PLACEHOLDER} with the arguments of a representative "
+        f"run: in --workload a short name for them (the subcommand), after -- the full "
+        "arguments. One command profiles the run and stores it.",
+        "steps": [
+            *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(_CLEAN_STEP)),
+            {
+                **cwd,
+                "run": f'{PERF_PROFILE} --no-baseline --class {target["class"]} '
+                f'--workload "{workload.group(1)}" -- {command.group(1)}',
+            },
+        ],
+    }
+
+
 def _lead_call(
     root: Path, planned: Sequence[dict[str, Any]], fallback: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -304,11 +340,12 @@ def _lead_call(
     target = _lead_target(planned)
     if target is None:
         return None
-    call = _profile_call(
-        root,
-        target,
-        lead=f"Profile a real run of {target['workload']} first: a speed answer leads only "
-        f"with a run of the program, never with its tests. {target['reason']}",
+    lead = (
+        f"Profile a real run of {target['workload']} first: a speed answer leads only "
+        "with a run of the program, never with its tests."
+    )
+    call = _one_command_call(target, lead) or _profile_call(
+        root, target, lead=f"{lead} {target['reason']}"
     )
     if fallback:
         return {**call, "fallback": fallback}

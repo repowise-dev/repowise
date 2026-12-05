@@ -353,3 +353,28 @@ def test_a_speed_answer_leads_only_with_rows_it_can_show():
     assert not view_leads(None)
     assert not view_leads({"measured_in_tests": {"rows": [{}]}, "benchmarks": {"rows": [{}]}})
     assert view_leads({"routes": {"rows": [{}]}})
+
+
+def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
+    """The workload's newest run ranks nothing (its time is in libraries); the
+    older run's rows still lead, and their run says a newer one exists, when
+    and why, so the agent reads them as the older run's."""
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    note = "most time is outside repo code (repo code itself 0%), so no function ranks"
+    run = {
+        "run_id": "r1", "workload_class": "entry_point", "workload_name": "python run.py",
+        "age_days": 3, "newer_run": None,
+    }
+    row = {"symbol_id": LOGIN, "run_id": "r1", "share": 0.6}
+    plain = measured_block({"measured": {"runs": [run], "rows": [row]}})
+    assert "newer_run" not in plain["runs"][0]
+    newer = {
+        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked", "note": note,
+    }
+    named = measured_block({"measured": {"runs": [{**run, "newer_run": newer}], "rows": [row]}})
+    assert named["runs"][0]["newer_run"] == {
+        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
+    }
+    assert named["rows"] == plain["rows"]

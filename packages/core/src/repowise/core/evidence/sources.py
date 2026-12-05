@@ -121,6 +121,9 @@ class SourceBatch:
     value_kind: str | None = None
     #: Where the next fetch resumes once this batch is stored; None keeps the cursor as it was.
     next_cursor: str | None = None
+    #: One sentence for whoever ran the sync about this run, such as that it is
+    #: a baseline; printed after the line that says what was stored. Never a credential.
+    note: str | None = None
 
 
 @runtime_checkable
@@ -156,6 +159,8 @@ class FetchOutcome:
     stored: list[dict[str, Any]] = field(default_factory=list)
     #: Why the fetch stopped early; None when it read everything.
     error: str | None = None
+    #: The ``note`` of each batch stored as a run, in fetch order.
+    notes: list[str] = field(default_factory=list)
 
 
 def batch_v1(batch: SourceBatch) -> bytes:
@@ -215,7 +220,11 @@ async def run_fetch(
                 )
             if (batch.entries is None) == (batch.data is None):
                 raise ValueError("a batch carries exactly one of entries and data")
-            outcome.stored.append(await store(batch))
+            result = await store(batch)
+            outcome.stored.append(result)
+            # A run that joined nothing was not stored: its note would say otherwise.
+            if batch.note and result.get("stored") is not False:
+                outcome.notes.append(batch.note)
             if batch.next_cursor is not None:
                 outcome.cursor = batch.next_cursor
     except SourceUnavailable as exc:

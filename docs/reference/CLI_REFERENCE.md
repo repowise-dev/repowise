@@ -32,7 +32,7 @@ Grouped by task; `PATH` and flags are in each command's section.
   [`risk`](#repowise-risk-revspec), [`overlap`](#repowise-overlap), [`dead-code`](#repowise-dead-code-path),
   [`doc-drift`](#repowise-doc-drift-path), [`security`](#repowise-security), [`check`](#repowise-check-revspec), [`ci-summary`](#repowise-ci-summary-dir),
   [`impacted-tests`](#repowise-impacted-tests-revspec), [`coverage`](#repowise-coverage),
-  [`evidence`](#repowise-evidence), [`perf measure`](#repowise-perf-measure----command), [`perf check`](#repowise-perf-check),
+  [`evidence`](#repowise-evidence), [`perf profile`](#repowise-perf-profile----command), [`perf measure`](#repowise-perf-measure----command), [`perf check`](#repowise-perf-check),
   [`components`](#repowise-components), [`packages`](#repowise-packages), [`changes`](#repowise-changes),
   [`suspects`](#repowise-suspects), [`events`](#repowise-events), [`report
   assessment`](#repowise-report-assessment-path), [`report estate`](#repowise-report-estate-path)
@@ -1474,6 +1474,7 @@ writes nothing.
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--workload` | What ran, e.g. `cli build`. Required. | |
+| `--command` | The command line that ran it, e.g. `black src`: one program and its arguments, one line of up to 1,000 characters, no shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`). An entry point's `verify` reruns it under `perf measure`; without it, a name that does not read as a command gets `<command that runs NAME>`. The `evidence setup` ingest line passes it for an entry point of a unit at the repository root. | the script a pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument), else none |
 | `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
 | `--commit` | The full SHA measured. Required when the file has no `commit_sha` and for a converted file, except a production file (its window spans deploys); must agree with the file's commit otherwise. | the file's `commit_sha` |
 | `--checkout-root` | The checkout the run used. | the repository root |
@@ -1565,8 +1566,9 @@ writes nothing.
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
   coverage. Until a run that may lead a speed answer is stored (an entry point, a load test or
-  production), an entry point waiting for `<args>` leads instead, with `fallback` holding what to
-  run when the program cannot run here. What is already stored for the checkout's commit (coverage, a workload's run) is not
+  production), an entry point waiting for `<args>` leads instead (at the repository root and outside uv,
+  as the unit's installs and one [`perf profile`](#repowise-perf-profile----command) step), with `fallback`
+  holding what to run when the program cannot run here. What is already stored for the checkout's commit (coverage, a workload's run) is not
   asked for again; once nothing is left, `next_call` is `null` and `reason` says so, so an agent
   that reruns `setup` after each step stops. Before the repository is indexed, the steps are `repowise init --yes --no-prose` and
   `setup` again; no store is created. `coverage setup` prints the coverage part only. Takes
@@ -1598,6 +1600,72 @@ repowise sources sync --source postgres-statements --format json
 - Exits non-zero only when `--source` names an unknown source or one that did not store.
 - `repowise update` runs the same sync for configured sources after its own work. A failing source prints one line
   and never fails the update; with none configured, update does exactly what it did before.
+
+### `repowise perf profile -- <command>`
+
+Profile a command once, store what it measured, print the measured rows of that run, and save a
+`perf measure` baseline of the same command, so a fix can be checked with `perf measure --against`.
+Runs only the command typed after `--` (under its profiler), its baseline runs and `--check`.
+
+```bash
+repowise perf profile -- python app.py build
+repowise perf profile --check "pytest tests/test_build.py" -- mytool build
+repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
+repowise perf profile -- node bin/cli.js build
+# after the fix:
+repowise perf measure --against before -- mytool build
+```
+
+| Command | Profiler | Clock |
+|---|---|---|
+| `python script.py ...`, `python -m module ...`, a console script the repository's `pyproject.toml` declares (also behind `uv run`, `poetry run`, `pdm run`, `hatch run`, `pipenv run`) | pyinstrument in process, the recipe `evidence setup` prints, in the interpreter that runs the program | `wall` |
+| Any other Python command (`pytest`, an installed tool, `python -c`) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
+| `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
+| `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test` and `go test`; `benchmark` for `go test -bench` and `pytest --benchmark-only`; else `entry_point` |
+| `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`) |
+| `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
+| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command |
+| `--no-baseline` | Profile and store only. | off |
+| `--runs` | Timed runs for the baseline, at least 4. | `10` |
+| `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
+| `--check CMD` | A behaviour check run once before profiling; a failing one stops everything. Stored with the baseline, so `--against` reruns it. | |
+| `--format` | `table` or `json`. | `table` |
+
+- The profiler follows the command's shape, never what is installed, so one workload's runs keep one clock. A
+  missing profiler is named with its install line (`python -m pip install pyinstrument` where the program
+  runs, `python -m pip install py-spy`) and nothing runs; nothing is ever installed. On macOS py-spy needs
+  root: run it with `sudo`, or use `--profiler pyinstrument`.
+- Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
+  command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
+  `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
+  it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
+  `node` command they run), and the JVM, .NET and other languages (`evidence setup` prints their recipe;
+  `evidence add` stores the profile).
+- The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
+  program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
+  run, where the `evidence setup` suite recipe keeps them.
+- The profile is stored as `evidence add` stores it, at HEAD, under the workload and class, with the command
+  without the profiler (`--command`) when a verify line can print it as one program. The run's rows are then
+  printed as `repowise health` prints them: the run's basis and notes, where to start, and up to 5 rows with
+  their next step, why, verdict and verify line.
+- The baseline times the command without the profiler, as `perf measure --save` does. For `go test` it adds
+  `-count=1` (the test cache would time a cached result) and, for a benchmark, `-benchtime=10x`, so the
+  after-fix line prints that command. A baseline the profiled run says would take over 15 minutes is not
+  started; the output gives its `perf measure --save` line instead.
+- Exits `0` when stored (the baseline saved, kept or left for you), `1` when the profile was read and nothing
+  was stored, `2` when nothing could run (a usage error, no index, a missing profiler, a failed run) or the
+  baseline could not be saved. With `--format json`, stdout is one document: `status` (`profiled`,
+  `not_stored`, or the refusal: `usage`, `no_index`, `unsupported`, `profiler_missing`, `command_failed`,
+  `timed_out`, `profiler_failed`, `no_profile`, `head_moved`), `command`, `workload`, `class`,
+  `class_inferred`, `language`, `profiler`, `profile`, `evidence` (`stored`, `run_id`, `matched`, `skipped`,
+  `unranked`, `remedy`, the run's split), `measured` (the run's block as `repowise health --format json`
+  gives it), `baseline` (`name`, `kept`, `command`, `check`, `median_s`, `runs`, `too_cheap`), `next_call`
+  (`purpose`, `steps` of `cwd` and `run`) and `notes`; a refusal carries `message` and, when a profiler is
+  missing, `install`.
 
 ### `repowise perf measure -- <command>`
 

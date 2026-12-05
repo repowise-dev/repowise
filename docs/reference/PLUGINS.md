@@ -27,7 +27,7 @@ The plugin API is experimental. Read [Stability](#stability) before you publish.
 | Internal API as an agent tool | `mcp-tool` | Gives agents a read-only tool that queries an internal service |
 | Team shortcut command | `cli-command` | Wraps a repowise workflow your team runs often in one command |
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
-| Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs |
+| Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, install [`repowise-postgres`](../../plugins/repowise-postgres/) |
 | Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
 
 ## Quickstart
@@ -185,6 +185,15 @@ A commit linked to a `bug` or `incident` issue then counts as a fix in prior
 defects, change risk and health, once per issue per file. How commits are matched to issues, which
 labels count as bugs, and how to point it at a self-managed host are in
 [Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
+
+## Plugins from this repository
+
+Maintained here, under [`plugins/`](../../plugins/), released on PyPI on their
+own and tested against every change to repowise:
+
+| Plugin | Uses | What it does |
+|--------|------|--------------|
+| [repowise-postgres](../../plugins/repowise-postgres/) | `evidence-source` | Reads `pg_stat_statements` through a read-only role and stores each window since the last sync as a production `statement_stats` run |
 
 ## Community plugins
 

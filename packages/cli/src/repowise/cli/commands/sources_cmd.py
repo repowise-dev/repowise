@@ -121,6 +121,8 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     color = _COLORS.get(r["state"], "red")
     if r["state"] == "stored":
         what = _stored_text(r)
+        if r["message"]:  # the source's note about the runs it stored
+            what += f". {r['message']}"
     else:
         what = r["state"].replace("_", " ")
         if r["message"]:

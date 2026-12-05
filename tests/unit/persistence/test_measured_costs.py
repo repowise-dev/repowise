@@ -1286,6 +1286,122 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
     assert load == before["statements"]["rows"][1]
 
 
+async def _statement_led_cause(session, *, per_item: bool = True):
+    """``serve`` loops over items and sends one update per item at line 10:
+    an open database ``io_in_loop`` it owns, plus (when *per_item*) the
+    production window's statement the per-item rule reads. Finalized; the
+    cause and its stored details."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+
+    repo = await insert_repo(session)
+    await _seed_code(session, repo.id)
+    await _seed_statements(session, repo.id)
+    if per_item:
+        stored = await session.get(EvidenceStatementStats, ("s1", "c" * 16))
+        stored.query_text = 'WITH pgrst_source AS (UPDATE "public"."orders" SET "state" = $1'
+        stored.calls, stored.site_line, stored.batched = 400, 10, False
+    session.add(
+        StatementSiteRow(
+            repository_id=repo.id,
+            ordinal=0,
+            file_path=APP,
+            line=10,
+            channel="postgrest",
+            target="table",
+            name="orders",
+            verb="update",
+            via="literal",
+            symbol_id=f"{APP}::serve",
+        )
+    )
+    loop = _finding(repo.id, 10, None)
+    loop.function_name = "serve"
+    loop.reason = "a database call runs once per loop iteration (N+1 query)"
+    loop.details_json = json.dumps(
+        {
+            "boundary_kind": "db",
+            "cross_function": False,
+            "loop_iterates": "parameter",
+            "loop_line": 4,
+            "sink_call": "execute",
+            "symbol_line": 1,
+            "role_owner": f"{APP}::serve",
+            "execution_role": "unknown",
+        }
+    )
+    session.add(loop)
+    await session.flush()
+    await finalize_performance_opportunities(session, repo.id)
+    (cause,) = (await session.execute(select(PerformanceOpportunity))).scalars().all()
+    return repo.id, cause, json.loads(cause.details_json)
+
+
+async def test_a_per_item_statement_row_confirms_its_loop_and_leads_fix_first(
+    async_session,
+) -> None:
+    """Decision a32439c7: the database loop the per-item (N+1) statement step
+    read is confirmed by the window and leads Fix first, naming the function,
+    the statement share, the step on the statement's line and the next window
+    as its verify."""
+    from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+
+    repo_id, cause, details = await _statement_led_cause(async_session)
+    assert cause.intervention_symbol == f"{APP}::serve"
+    assert details["may_lead"] is True and details["measured_step"] == "statement_per_item"
+    assert (details["facets"]["confirmed"], details["facets"]["measured"]) == (
+        "measured",
+        "orders-db",
+    )
+    row = details["measured_row"]
+    assert row["statements"]["calls"] == 410 and row["next_step"]["line"] == 10
+
+    lead = (await load_fix_first(async_session, repo_id, limit=None)).lead
+    assert lead.source.opportunity_id == cause.opportunity_id
+    assert lead.target.symbol == "serve"
+    assert lead.why == (
+        "its update on orders at line 10 runs once per item of a loop: 400 calls in the "
+        "window, 1 ms each."
+    )
+    assert lead.action.steps[0].text.startswith("N+1: send one update for all items")
+    assert lead.action.steps[0].line == 10
+    assert sum("N+1" in s.text for s in lead.action.steps) == 1
+    assert lead.verify.command == "compare this row in the next orders-db window"
+    share = f"{row['share']:.0%} of the window's statement time"
+    assert ("statement time", share) in [(f.label, f.value) for f in lead.facts]
+    assert lead.gain.text == f"up to {share}"
+    assert ("statement time share", f"{row['share']:.0%}") in [
+        (f.factor, f.value) for f in lead.why_ranked
+    ]
+
+
+async def test_a_statement_row_without_the_per_item_step_leaves_the_loop_as_it_was(
+    async_session,
+) -> None:
+    """The same loop and window with no per-item statement: no row, no lead,
+    no confirmation: the cause is the one a repo with no window stores."""
+    _, cause, details = await _statement_led_cause(async_session, per_item=False)
+    assert "measured_row" not in details and "measured_step" not in details
+    assert details["facets"].get("confirmed") is None
+    assert details["facets"].get("measured") is None
+    assert cause.cost_proof == "unproven"
+
+
+async def test_a_failed_statement_read_keeps_the_health_write_and_the_cause(
+    async_session, monkeypatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import performance
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("no rows today")
+
+    monkeypatch.setattr(performance, "measured_costs", broken)
+    _, cause, details = await _statement_led_cause(async_session)
+    assert "measured_row" not in details and details["facets"].get("confirmed") is None
+    assert cause.cost_proof == "unproven"
+
+
 async def test_a_profile_comparison_never_marks_a_statement_row_slower(async_session) -> None:
     """A slower profile of the same workload name measures something else."""
     from repowise.core.evidence.compare import Comparison, Slower
@@ -1644,3 +1760,86 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
     view = await measured_costs(async_session, repo.id, now=NOW)
     assert "covering" not in view["measured"]["runs"][0]
     assert view["measured"]["rows"] == before["measured"]["rows"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "rows", "reason"),
+    [
+        # Stale unit-test rows beside a current program run that mapped nothing:
+        # the program run decides, so the reason is its own, not the tests'.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale")], "not_ranked"),
+        # Only unit-test runs are stored: they decide, as before.
+        ({"t1": "unit_test"}, [("t1", "stale")], "stale"),
+        # The program's own rows are stale: fresh unit-test rows do not hide it.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "current"), ("p1", "stale")], "stale"),
+        # Both current: nothing changes.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale"), ("p1", "current")], "not_ranked"),
+    ],
+)
+async def test_runs_that_may_lead_decide_why_nothing_ranks(async_session, runs, rows, reason) -> None:
+    repo = await insert_repo(async_session)
+    async_session.add_all(_run(repo.id, run_id, cls=cls) for run_id, cls in runs.items())
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f{i}", "tier": "measured", "run_id": run, "freshness": fresh}
+            for i, (run, fresh) in enumerate(rows)
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason
+    assert await measured_status(async_session, repo.id) == reason
+
+
+async def test_the_note_comes_from_the_runs_that_decide_why_nothing_ranks(async_session) -> None:
+    """A newer unit-test run never stands in for a program run whose time is
+    outside repo code: the status and its note read the same run."""
+    from repowise.core.persistence.crud import newest_unranked_note
+
+    repo = await insert_repo(async_session)
+    program = _run(repo.id, "p1", day=10, repo_self=0.0)
+    program.wait_value, program.library_value = 0.0, 1000.0
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=12)
+    async_session.add_all([program, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [{"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "t1", "freshness": "stale"}],
+    )
+    assert await unranked_reason(async_session, repo.id) == "not_ranked"
+    note = await newest_unranked_note(async_session, repo.id)
+    assert note.startswith("w-p1: most time is outside repo code")
+
+
+@pytest.mark.parametrize(
+    ("partial", "reason"),
+    [
+        # The program's newest run is at the indexed commit and mapped none of
+        # the functions its older run holds as stale: current evidence ranks nothing.
+        (False, "not_ranked"),
+        # A partly mapped run never ranks, so it decides nothing: the stale rows do.
+        (True, "stale"),
+    ],
+)
+async def test_a_current_program_run_that_mapped_nothing_is_not_stale(
+    async_session, partial, reason
+) -> None:
+    repo = await insert_repo(async_session)
+    repo.head_commit = "d" * 40
+    old = _run(repo.id, "p0", day=10)
+    new = _run(repo.id, "p1", day=12, repo_self=0.0)
+    new.workload_name, new.commit_sha, new.mapping_partial = old.workload_name, "d" * 40, partial
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=11)
+    async_session.add_all([old, new, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "p0", "freshness": "stale"},
+            {"symbol_id": f"{APP}::g", "tier": "measured", "run_id": "t1", "freshness": "stale"},
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason

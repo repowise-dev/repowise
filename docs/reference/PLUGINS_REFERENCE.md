@@ -384,6 +384,7 @@ def register():
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
+| `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
 The rules a source follows, which the contract tests in
 `tests/unit/evidence/test_sources.py` check against a test double:
@@ -426,6 +427,10 @@ refused, since its frames are placed on the checkout's source. `fetch` is a plai
 that waits on the network holds the caller's event loop while it reads; a
 server runs `run_fetch` in its own task or worker. `repowise plugins` lists
 each registered source under `evidence-source`.
+
+[`repowise-postgres`](../../plugins/repowise-postgres/) is a complete source
+built this way: it reads cumulative counters, keeps them in its cursor, and
+stores the difference since the last sync as each run's window.
 
 #### Syncing a source
 

@@ -69,3 +69,17 @@ def test_runs_that_do_not_add_up_are_refused(other, says) -> None:
 )
 def test_a_child_process_frame_starts_or_waits_on_another_process(path, function, language, child) -> None:
     assert is_child_process_frame(_frame(path, function, language)) is child
+
+
+@pytest.mark.parametrize(
+    ("commands", "kept"),
+    [(("python app.py", "python app.py"), "python app.py"), (("python app.py", None), None),
+     (("python app.py", "python other.py"), None)],
+)
+def test_a_merged_run_keeps_a_command_every_profile_names(commands, kept) -> None:
+    runs = [
+        ProfileRun(frames=(MAIN,), stacks=(Stack((0,), 1.0, 1),), unit="s", tool_name="pyinstrument",
+                   command=command)
+        for command in commands
+    ]
+    assert merge_runs(runs).command == kept
