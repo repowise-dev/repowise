@@ -368,25 +368,21 @@ class _Profile:
         try:
             return int(Path(self.plan.exit_file).read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
-            pass
-        self.fail(
-            "profiler_failed",
-            f"{self.plan.profiler} exited {run.exit_code} before the program's exit was recorded: "
-            "a program that ends before the profiler attaches (under a second), or one the "
-            "profiler may not read (see its output), is not profiled",
-            run,
-        )
+            self.fail(
+                "profiler_failed",
+                f"{self.plan.profiler} exited {run.exit_code} before the program's exit was "
+                "recorded: a program that ends before the profiler attaches (under a second), or "
+                "one the profiler may not read (see its output), is not profiled",
+                run,
+            )
 
     def _clean(self) -> None:
         """Remove what an earlier run left at the profile's paths, so it never joins this one."""
         for rel in (self.plan.profile, *self.plan.scratch):
             path = self.root / rel
-            if path.is_dir():
-                for child in path.iterdir():
-                    if child.is_file():
-                        child.unlink()
-            elif path.exists():
-                path.unlink()
+            files = [c for c in path.iterdir() if c.is_file()] if path.is_dir() else [path]
+            for file in files:
+                file.unlink(missing_ok=True)
         if self.plan.exit_file:
             Path(self.plan.exit_file).unlink(missing_ok=True)
         (self.root / self.plan.profile).parent.mkdir(parents=True, exist_ok=True)
@@ -471,24 +467,17 @@ class _Profile:
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """``(baseline, retry)``: the saved (or kept) baseline, or the step that saves it."""
         from repowise.cli.commands.perf_cmd import save_runs
-        from repowise.cli.helpers import get_repowise_dir
-        from repowise.core.perf_measure import BaselineError, CommandFailedError, load_baseline
+        from repowise.core.perf_measure import BaselineError, CommandFailedError
 
         name = save_name or BASELINE
-        replaced = None
         save_line = _measure_line("--save", name, job.check, self.plan.timed)
-        if save_name is None:
-            try:
-                kept = load_baseline(get_repowise_dir(self.root), name)
-            except BaselineError:
-                kept = None
-            if kept is not None and kept.command == job.command:
-                self.notes.append(
-                    f"Kept baseline {name!r} (saved {kept.measured_at[:10]} at "
-                    f"{(kept.side.commit or '?')[:7]}); pass --save {name} to replace it."
-                )
-                return _baseline_doc(kept, None, kept=True), None
-            replaced = kept.command if kept is not None else None
+        kept = None if save_name else self._saved(name)
+        if kept is not None and kept.command == job.command:
+            self.notes.append(
+                f"Kept baseline {name!r} (saved {kept.measured_at[:10]} at "
+                f"{(kept.side.commit or '?')[:7]}); pass --save {name} to replace it."
+            )
+            return _baseline_doc(kept, None, kept=True), None
         estimate = seconds * (runs + job.warmup)
         if estimate > _BASELINE_BUDGET_S:
             self.notes.append(
@@ -501,9 +490,19 @@ class _Profile:
         except (CommandFailedError, BaselineError, OSError) as exc:
             self.notes.append(f"The baseline was not saved: {exc}")
             return None, {"run": save_line, "failed": True}
-        if replaced:
-            self.notes.append(f"Replaced baseline {name!r}, which timed `{replaced}`.")
+        if kept is not None:
+            self.notes.append(f"Replaced baseline {name!r}, which timed `{kept.command}`.")
         return _baseline_doc(baseline, path, kept=False), None
+
+    def _saved(self, name: str) -> Any:
+        """Baseline *name* as stored, or None when there is none to read."""
+        from repowise.cli.helpers import get_repowise_dir
+        from repowise.core.perf_measure import BaselineError, load_baseline
+
+        try:
+            return load_baseline(get_repowise_dir(self.root), name)
+        except BaselineError:
+            return None
 
     # -- output ---------------------------------------------------------------
 
@@ -531,22 +530,29 @@ class _Profile:
         from repowise.cli.commands.health_cmd.summary import _render_measured_costs
 
         _render_measured_costs(measured)
-        if doc["status"] == "profiled" and measured is None and doc["class"] == "benchmark":
-            click.echo(
-                "\nA benchmark profile ranks no function. If this command runs the program's "
-                "real work, profile it again with --class entry_point."
-            )
-        for note in doc.get("notes") or ():
-            click.echo(note)
-        baseline = doc.get("baseline")
-        if baseline and not baseline["kept"]:
-            click.echo(
-                f"Saved baseline {baseline['name']!r}: median {baseline['median_s']:.3f} s over "
-                f"{baseline['runs']} runs"
-                + (", too cheap to time" if baseline["too_cheap"] else "")
-            )
-        for step in (doc.get("next_call") or {}).get("steps", ()):
-            click.echo(f"{doc['next_call']['purpose']}\n  {step['run']}")
+        for line in _closing_lines(doc, measured):
+            click.echo(line)
+
+
+def _closing_lines(doc: dict[str, Any], measured: dict[str, Any] | None) -> list[str]:
+    """What follows the measured rows in text: notes, the baseline, the next step."""
+    lines = []
+    if doc["status"] == "profiled" and measured is None and doc["class"] == "benchmark":
+        lines.append(
+            "\nA benchmark profile ranks no function. If this command runs the program's "
+            "real work, profile it again with --class entry_point."
+        )
+    lines += doc.get("notes") or ()
+    baseline = doc.get("baseline")
+    if baseline and not baseline["kept"]:
+        cheap = ", too cheap to time" if baseline["too_cheap"] else ""
+        lines.append(
+            f"Saved baseline {baseline['name']!r}: median {baseline['median_s']:.3f} s over "
+            f"{baseline['runs']} runs{cheap}"
+        )
+    call = doc.get("next_call") or {}
+    lines += [f"{call['purpose']}\n  {step['run']}" for step in call.get("steps", ())]
+    return lines
 
 
 def _evidence_summary(payload: dict[str, Any]) -> dict[str, Any]:

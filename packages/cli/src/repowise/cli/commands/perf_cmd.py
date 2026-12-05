@@ -21,6 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli.ci import EXIT_GATE_FAILED, cannot_evaluate
+from repowise.cli.commands.perf_profile_cmd import perf_profile_command
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
@@ -85,6 +86,9 @@ _VERDICT_LABEL = {
 @click.group("perf")
 def perf_group() -> None:
     """Compare a command's wall time, or a benchmark's allocations, before and after a change."""
+
+
+perf_group.add_command(perf_profile_command)
 
 
 @perf_group.command(
@@ -1062,9 +1066,3 @@ def _emit_check(result: dict, name: str, fmt: str) -> None:
 
 
 __all__ = ["perf_check_command", "perf_group", "perf_measure_command"]
-
-
-# Last, so the command module can import this one's helpers.
-from repowise.cli.commands.perf_profile_cmd import perf_profile_command  # noqa: E402
-
-perf_group.add_command(perf_profile_command)

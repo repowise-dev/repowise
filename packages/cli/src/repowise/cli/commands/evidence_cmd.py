@@ -258,27 +258,9 @@ def add_run(
     max_file_mb, caps, problems = evidence_caps(load_repo_config(repo_path))
     for problem in problems:
         notices.print(f"[yellow]Ignoring {escape(problem)}.[/yellow]")
-    try:
-        paths = evidence_paths(files)
-    except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
-    try:
-        heads = [_size_and_head(path) for path in paths]
-    except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
-    # Checked before reading, so a file too large is never loaded.
-    for path, (size, head) in zip(paths, heads, strict=True):
-        check_file_size(size, max_file_mb, str(path), head)
-    prepared = prepare_evidence_files(
-        [(path, path.read_bytes()) for path in paths],
-        report_dir=evidence_report_dir(paths, root),
-        checkout_root=root,
-        commit=commit,
-        dirty=dirty,
-        input_format_name=input_format,
-        value_kind=value_kind,
-        # Again on the bytes read, which a file replaced since the check can change.
-        max_file_mb=max_file_mb,
+    prepared = _read_run(
+        files, root, max_file_mb,
+        commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
     )
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
@@ -300,6 +282,41 @@ def add_run(
             caps=caps,
             notices=notices,
         )
+    )
+
+
+def _read_run(
+    files: tuple[Path, ...],
+    root: Path,
+    max_file_mb: float,
+    *,
+    commit: str | None,
+    dirty: bool | None,
+    input_format: str | None,
+    value_kind: str | None,
+) -> PreparedEvidence:
+    """Read and check *files* as one run, each refused by size before it is read."""
+    try:
+        paths = evidence_paths(files)
+    except OSError as exc:
+        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+    try:
+        heads = [_size_and_head(path) for path in paths]
+    except OSError as exc:
+        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+    # Checked before reading, so a file too large is never loaded.
+    for path, (size, head) in zip(paths, heads, strict=True):
+        check_file_size(size, max_file_mb, str(path), head)
+    return prepare_evidence_files(
+        [(path, path.read_bytes()) for path in paths],
+        report_dir=evidence_report_dir(paths, root),
+        checkout_root=root,
+        commit=commit,
+        dirty=dirty,
+        input_format_name=input_format,
+        value_kind=value_kind,
+        # Again on the bytes read, which a file replaced since the check can change.
+        max_file_mb=max_file_mb,
     )
 
 

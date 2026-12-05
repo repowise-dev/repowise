@@ -32,7 +32,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath
 
 from .runtime_setup import (
@@ -300,7 +300,6 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
 
 
 def _python_shape(
-    prefix: tuple[str, ...],
     rest: tuple[str, ...],
     name: str,
     console_scripts: Mapping[str, tuple[str, str | None]],
@@ -310,30 +309,35 @@ def _python_shape(
     command implies (tests), else None."""
     args = list(rest[1:])
     if _PYTHON.fullmatch(name):
-        if args[:1] == ["-m"] and len(args) > 1 and _MODULE.fullmatch(args[1]):
-            module, after = args[1], args[2:]
-            cls = _python_test_class(module, after)
-            return module_run(module), ["python", "-m", module, *_name_words(after)], cls
-        if args and args[0].endswith(".py") and _safe_literal(args[0]):
-            script, after = _posix(args[0]), args[1:]
-            cls = (
-                "unit_test"
-                if PurePath(script).name == "manage.py" and after[:1] == ["test"]
-                else None
-            )
-            run = (
-                f"sys.argv=['{script}']+sys.argv[1:];"
-                f"sys.path[0]=os.path.dirname(os.path.abspath('{script}'));"
-                f"import runpy;runpy.run_path('{script}',run_name='__main__')"
-            )
-            return run, ["python", script, *_name_words(after)], cls
-        return None, ["python", *_name_words(args)], None
+        return _interpreter_shape(args)
     if name in _TEST_RUNNERS:
         return None, [name], _python_test_class("pytest", args)
     if name in console_scripts:
         module, function = console_scripts[name]
         return console_script_run(name, module, function), [name, *_name_words(args)], None
     return None, [name, *_name_words(args)], None
+
+
+def _interpreter_shape(args: list[str]) -> tuple[str | None, list[str], str | None]:
+    """:func:`_python_shape` for ``python ARGS``: ``-m module`` or a script run in
+    process, anything else (``-c``, interpreter options) by py-spy alone."""
+    if args[:1] == ["-m"] and len(args) > 1 and _MODULE.fullmatch(args[1]):
+        module, after = args[1], args[2:]
+        return (
+            module_run(module),
+            ["python", "-m", module, *_name_words(after)],
+            _python_test_class(module, after),
+        )
+    if not (args and args[0].endswith(".py") and _safe_literal(args[0])):
+        return None, ["python", *_name_words(args)], None
+    script, after = _posix(args[0]), args[1:]
+    tests = PurePath(script).name == "manage.py" and after[:1] == ["test"]
+    run = (
+        f"sys.argv=['{script}']+sys.argv[1:];"
+        f"sys.path[0]=os.path.dirname(os.path.abspath('{script}'));"
+        f"import runpy;runpy.run_path('{script}',run_name='__main__')"
+    )
+    return run, ["python", script, *_name_words(after)], "unit_test" if tests else None
 
 
 def _python_test_class(module: str, args: Sequence[str]) -> str | None:
@@ -360,7 +364,7 @@ def _python_plan(
     platform: str,
     is_root: bool,
 ) -> ProfilePlan | ProfileRefusal:
-    run_code, head, cls = _python_shape(prefix, rest, name, console_scripts)
+    run_code, head, cls = _python_shape(rest, name, console_scripts)
     chosen = profiler or (PYINSTRUMENT if run_code else PYSPY)
     base = ProfilePlan(
         language="python",
@@ -423,7 +427,7 @@ def _pyinstrument_plan(
             language="python",
         )
     run = (*launcher, "-c", pyinstrument_code(out, run_code), *rest[1 + _code_skip(name, rest) :])
-    return _replace(base, run=run, profile=profile)
+    return replace(base, run=run, profile=profile)
 
 
 def _code_skip(name: str, rest: tuple[str, ...]) -> int:
@@ -477,7 +481,7 @@ def _pyspy_plan(
         *base.timed,
     )
     # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python example).
-    return _replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
+    return replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
 
 
 # ---------------------------------------------------------------------------
@@ -575,17 +579,11 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
     """*plan* under the typed workload and class, when given."""
-    return _replace(
+    return replace(
         plan,
         workload=(workload or plan.workload).strip(),
         workload_class=workload_class or plan.workload_class,
     )
-
-
-def _replace(plan: ProfilePlan, **changes: object) -> ProfilePlan:
-    from dataclasses import replace
-
-    return replace(plan, **changes)  # type: ignore[arg-type]
 
 
 def stored_command(timed: Sequence[str]) -> str:
