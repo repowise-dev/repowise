@@ -201,6 +201,90 @@ def test_a_linked_bug_counts_as_a_fix_after_sync_and_update(tmp_path: Path) -> N
     assert _snapshot(repo) == after
 
 
+def test_a_first_index_counts_and_stores_the_links_a_host_fetched(tmp_path, monkeypatch) -> None:
+    import functools
+
+    import repowise.core.pipeline as pipeline
+    from repowise.core.issues.sync import fetch_issue_links
+
+    repo, linked = _repo(tmp_path)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        # No index yet: the host fetches with its own token, nothing is stored.
+        outcome, fetched = asyncio.run(
+            fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: SECRET})
+        )
+    finally:
+        TRACKER.clear()
+    assert outcome.status == "ok", outcome.error
+    assert [(link.sha, link.key) for link in fetched.links] == [(linked, "ENG-42")]
+    assert linked in fetched.covered
+    assert not (repo / ".repowise" / "wiki.db").exists()
+
+    monkeypatch.setattr(
+        pipeline, "run_pipeline", functools.partial(pipeline.run_pipeline, issue_links=[fetched])
+    )
+    _index(repo)
+    first = _snapshot(repo)
+    # What a sync and an update give an index built without the links.
+    assert first["meta"]["cart.py"] == 1
+    assert first["events"] == [(linked, "cart.py", "code_fix")]
+    assert first["commits"][linked][0] is True
+    assert first["quotes"] == {"cart.py": ["ENG-42 (bug): Checkout fails on an empty cart"]}
+    assert first["health"] == [("cart.py", "low", 1)]
+    assert first["categories"][linked] == "fix"
+
+    # Stored with the index: a later re-index without them reads the same.
+    monkeypatch.undo()
+    (repo / ".repowise" / "state.json").unlink()
+    _index(repo)
+    assert _snapshot(repo) == first
+
+
+def test_links_fetched_away_from_the_store_are_stored_as_a_sync_stores_them(tmp_path) -> None:
+    from repowise.core.issues.sync import fetch_issue_links, store_fetched_issue_links
+
+    repo, linked = _repo(tmp_path)
+    _index(repo)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        outcome, fetched = asyncio.run(
+            fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: SECRET})
+        )
+    finally:
+        TRACKER.clear()
+    assert outcome.status == "ok", outcome.error
+    stored = asyncio.run(
+        _with_session(
+            repo,
+            lambda session, repo_id: store_fetched_issue_links(session, repo_id, repo, fetched),
+        )
+    )
+    assert stored["defect_changed"] == [linked]
+    assert _state(repo)[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_ISSUE_LINKS_REWALK
+
+    result = _update(repo)
+    assert result.exit_code == 0, result.output
+    after = _snapshot(repo)
+    assert after["meta"]["cart.py"] == 1
+    assert after["events"] == [(linked, "cart.py", "code_fix")]
+
+
+def test_a_failed_fetch_keeps_the_links_it_read_as_a_partial_fetch(tmp_path) -> None:
+    from repowise.core.issues.sync import fetch_issue_links, fetched_tracker_fixes
+
+    repo, _ = _repo(tmp_path)
+    outcome, fetched = asyncio.run(
+        fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: "wrong"})
+    )
+    assert outcome.status == "refused"
+    assert SECRET not in repr(outcome)
+    assert (fetched.source, fetched.links, fetched.covered) == ("fake-tracker", (), None)
+    assert fetched_tracker_fixes([fetched], {"abc": frozenset({"ENG-1"})}) == {
+        "abc": frozenset({"ENG-1"})
+    }
+
+
 def test_one_issue_counts_once_per_file_however_many_commits_link_to_it(tmp_path: Path) -> None:
     repo, linked = _repo(tmp_path)
     body = "def total(items):\n    return sum(items or ())\n"

@@ -960,7 +960,7 @@ See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
 ```yaml
 plugins:
   linear:
-    team: ENG
+    teams: [ENG]
 ```
 
 The built-in `forge` issue source is always listed. It reads GitHub or GitLab
