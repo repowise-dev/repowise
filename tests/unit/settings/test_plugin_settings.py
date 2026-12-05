@@ -60,6 +60,14 @@ def test_registered_settings_join_every_lookup(installed, monkeypatch) -> None:
     assert "setting:REPOWISE_PLUGIN_SYNCTEST_TOKEN" in record.seams
 
 
+def test_all_settings_can_leave_out_what_plugins_registered(installed) -> None:
+    builtin = settings.all_settings(include_plugins=False)
+    assert DB in settings.all_settings() and DB not in builtin
+    assert {DB.key, MODE.key, TOKEN.key}.isdisjoint(s.key for s in builtin)
+    # The built-in forge source's settings live in the plugins area and stay.
+    assert any(s.area == "plugins" for s in builtin)
+
+
 def test_a_clash_adds_nothing_and_fails_the_registration(no_plugins) -> None:
     before = settings.all_settings()
     fresh = plugin_setting("other", "x", "str", None, "X.")
