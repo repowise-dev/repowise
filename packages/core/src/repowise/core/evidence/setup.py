@@ -228,7 +228,9 @@ def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict
     A target with a ``reason`` (an entry point waiting for its arguments) is the agent's to finish, never a step.
     """
     targets = [
-        t for u in units for t in u.get("runtime", ())
+        t
+        for u in units
+        for t in u.get("runtime", ())
         if t["ingest"] and t["reason"] is None and t["workload"] not in done
     ]
     return min(targets, key=lambda t: CLASS_ORDER.index(t["class"])) if targets else None
@@ -329,7 +331,7 @@ def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | Non
             *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(_CLEAN_STEP)),
             {
                 **cwd,
-                "run": f'{PERF_PROFILE} --no-baseline --class {target["class"]} '
+                "run": f"{PERF_PROFILE} --no-baseline --class {target['class']} "
                 f'--workload "{workload.group(1)}" -- {command.group(1)}',
             },
         ],
@@ -412,7 +414,8 @@ def evidence_setup(
     # A unit whose timings report on disk was written at this commit already ran its tests
     # here: its ingest failed or was refused, and running the suite again changes nothing.
     ran = {
-        unit["test_timings"]["workload"] for stack, unit in zip(stacks, planned, strict=True)
+        unit["test_timings"]["workload"]
+        for stack, unit in zip(stacks, planned, strict=True)
         if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
     }
     leads = runtime is None or runtime.leads
@@ -477,7 +480,9 @@ def _test_timings(stack: Stack, head: str | None) -> dict[str, Any] | None:
         "report": report,
         "command": stack.with_junit(command) if command else None,
         "workload": workload,
-        "ingest": evidence_ingest_line(_report_arg(report), workload, "unit_test", head) if head else None,
+        "ingest": evidence_ingest_line(_report_arg(report), workload, "unit_test", head)
+        if head
+        else None,
     }
 
 
@@ -546,7 +551,10 @@ def _with_optional(
     if optional is None:
         return next_call
     if next_call is None:
-        next_call = {"purpose": "Only entry points waiting for their arguments are left.", "steps": []}
+        next_call = {
+            "purpose": "Only entry points waiting for their arguments are left.",
+            "steps": [],
+        }
     return {**next_call, "optional": optional}
 
 
@@ -598,7 +606,9 @@ def _add_runtime(
         )
 
 
-def _measured_at(runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False) -> set[str]:
+def _measured_at(
+    runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False
+) -> set[str]:
     """Workloads with a stored run at *head*; with *entry*, only profiles of the program."""
     if runtime is None or head is None:
         return set()

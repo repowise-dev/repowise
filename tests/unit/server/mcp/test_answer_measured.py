@@ -295,6 +295,27 @@ async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialize
     assert f"`{LOGIN}` 10% of `w-r2`, `{SHARED}` 10% of `w-r1` (rows" in reply["answer"]
 
 
+def test_two_runs_of_one_workload_name_it_once():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_sentence
+
+    # A route window and a profile of the same load: the rows keep their run
+    # ids, the sentence names the workload once.
+    block = {
+        "rows": [
+            {"symbol_id": "a.py::route", "share": 0.65, "run_id": "r1"},
+            {"symbol_id": "b.py::hot", "share": 0.3, "run_id": "r2"},
+        ],
+        "runs": [
+            {"workload": "production api", "run_id": "r1"},
+            {"workload": "production api", "run_id": "r2"},
+        ],
+    }
+    assert _lead_sentence(block) == (
+        "Measured by stored runtime evidence: `a.py::route` 65%, `b.py::hot` 30% "
+        "of `production api` (rows in `measured`)."
+    )
+
+
 @pytest.mark.asyncio
 async def test_rows_of_two_runs_are_never_sorted_by_share_across_them(
     setup_mcp, session, materialized
