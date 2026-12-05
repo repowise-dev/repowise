@@ -58,7 +58,9 @@ repowise sources sync --source forge
 ```
 
 After that, `repowise update` syncs it first. GitHub Enterprise and
-self-managed GitLab work once their host is mapped below. Azure Boards
+self-managed GitLab work once their host is declared in `REPOWISE_FORGE_HOSTS`
+(below). The token goes only to github.com, gitlab.com and hosts declared that
+way: a `forges.hosts` entry in the repository's own config never receives it. Azure Boards
 (`AB#12`) and Bitbucket issues are not read. Details, including which labels
 count as bugs, are in
 [the plugin reference](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).

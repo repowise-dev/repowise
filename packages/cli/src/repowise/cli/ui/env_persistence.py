@@ -16,8 +16,15 @@ def load_dotenv(repo_path: Path) -> None:
 
     Keys that choose code to run (``REPOWISE_PLUGINS``, ``REPOWISE_SEAM_*``)
     are skipped: a cloned repo's file must never pick what repowise imports.
+    So are the keys that decide where the forge token goes
+    (``REPOWISE_FORGE_HOSTS``, ``REPOWISE_PLUGIN_FORGE_API_URL``): a cloned
+    repo's file must never name its own host as the token's destination.
     """
+    from repowise.core.forges.registry import HOSTS_ENV_VAR
     from repowise.core.registry.plugins import is_plugin_control_var
+    from repowise.core.settings.areas.plugins import FORGE_API_URL
+
+    process_only = {HOSTS_ENV_VAR, FORGE_API_URL.env.name if FORGE_API_URL.env else ""}
 
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
@@ -44,7 +51,8 @@ def load_dotenv(repo_path: Path) -> None:
                 raw_value = raw_value[:hash_idx].rstrip()
         # Strip matching surrounding quotes
         value = _strip_quotes(raw_value)
-        if is_plugin_control_var(key):
+        # Windows folds variable names to upper case, so compare that way.
+        if is_plugin_control_var(key) or key.upper() in process_only:
             _warn_plugin_key(env_file, key)
             continue
         # Don't overwrite existing env vars (explicit env takes priority)
@@ -60,8 +68,7 @@ def _warn_plugin_key(env_file: Path, key: str) -> None:
     import click
 
     click.echo(
-        f"repowise: ignoring {key} in {env_file}; plugin and seam selection "
-        "is read from the process environment only.",
+        f"repowise: ignoring {key} in {env_file}; it is read from the process environment only.",
         err=True,
     )
 

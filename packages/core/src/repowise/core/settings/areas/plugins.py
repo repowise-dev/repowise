@@ -33,7 +33,8 @@ FORGE_API_URL = plugin_setting(
     "API endpoint of a self-managed host: GitHub's GraphQL URL "
     "(https://ghe.example.com/api/graphql) or GitLab's API root "
     "(https://git.example.com/api/v4), https on the remote's host. Empty reads it "
-    "from the remote.",
+    "from the remote. The token goes there, so only the environment variable is "
+    "used: a value in the repository's config is refused.",
 )
 FORGE_BUG_LABELS = plugin_setting(
     "forge",
