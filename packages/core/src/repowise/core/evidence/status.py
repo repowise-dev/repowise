@@ -143,6 +143,29 @@ def _where(shares: Mapping[str, float | None], window_evidence: bool) -> str | N
     )
 
 
+#: Why a profile with no frame in repo code has none, and how to get one:
+#: the process sampled runs none of it (a server's master, a launcher) while
+#: the processes it starts do.
+NO_REPO_CODE_STEP = (
+    "It sampled a process that runs none of it, such as a prefork server's master "
+    "(gunicorn, uvicorn --workers, celery prefork) or a launcher: re-record with "
+    "py-spy record --subprocesses, or profile the worker processes"
+)
+
+
+def sampled_no_repo_code(skipped: Mapping[str, int], matched: int | None) -> bool:
+    """Whether a profile sampled no frame in the checkout: nothing matched and
+    every entry it left out ran outside the repository (``outside_repo``).
+
+    Read from what a run stores (``units_matched``, ``skipped_json``) and what
+    ``evidence add`` reports (``matched``, ``skipped``). A frame in a generated
+    or vendored file, or one that did not resolve, is in the checkout, so such
+    a run is not one. Ceiling: a master that imported the app before forking
+    (gunicorn ``--preload``) sampled the app's module bodies, so it reads as
+    a run that did run repo code."""
+    return not matched and set(skipped) == {"outside_repo"} and skipped["outside_repo"] > 0
+
+
 def unranked_note(
     run: Any, *, top_samples: int | None, min_samples: int
 ) -> str | None:
@@ -165,6 +188,14 @@ def unranked_note(
         # A function clears the floor, so something else (staleness, say) keeps it unranked.
         return None
     shares = time_split(run)
+    if outside_repo_code(shares) and sampled_no_repo_code(
+        json.loads(run.skipped_json) if run.skipped_json else {}, run.units_matched
+    ):
+        # No repo code called the libraries, so calling them less is no step.
+        return (
+            f"no sampled frame is in repo code ({split_words(shares)}), so no function ranks. "
+            f"{NO_REPO_CODE_STEP}"
+        )
     if outside_repo_code(shares):
         where = _where(shares, False) or "it is in start-up, imports and frames outside indexed code"
         return (

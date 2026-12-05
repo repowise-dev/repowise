@@ -150,6 +150,7 @@ from .performance import (
     performance_facet_counts,
     performance_file_rollups,
     performance_headline,
+    rows_driven_by,
 )
 from .refactoring import (
     count_refactoring_suggestions,
@@ -273,6 +274,7 @@ __all__ = [
     "replace_symbol_hotness",
     "replace_workload_hotness",
     "route_costs",
+    "rows_driven_by",
     "save_coverage_files",
     "save_dead_code_findings",
     "save_evidence_run",

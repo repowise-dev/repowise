@@ -1843,3 +1843,39 @@ async def test_a_current_program_run_that_mapped_nothing_is_not_stale(
         ],
     )
     assert await unranked_reason(async_session, repo.id) == reason
+
+
+async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async_session) -> None:
+    """``rows_driven_by``: a profile row whose time the handler drives through a
+    shared helper and a partial hop reads as under it; one another handler drives,
+    a run that is not a profile, and an unknown run read as none."""
+    from repowise.core.persistence.crud import rows_driven_by
+
+    repo = await insert_repo(async_session)
+    async_session.add(_run(repo.id, "r1"))
+    async_session.add(_route_run(repo.id, "w1"))
+
+    def cost(name: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=0.0, total_value=total,
+            drivers_json=json.dumps([{"symbol": f"{APP}::{d}", "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all([
+        cost("handler", 430.0),
+        cost("other", 70.0),
+        cost("serialize", 490.0, ("handler", 0.85), ("other", 0.13)),
+        cost("versions", 300.0, ("serialize", 0.99)),
+        cost("plugins", 300.0, ("versions", 0.6), ("search", 0.4)),
+        cost("search", 120.0, ("other", 1.0)),
+    ])
+    await async_session.flush()
+
+    asked = [("r1", f"{APP}::plugins"), ("r1", f"{APP}::search"), ("w1", f"{APP}::plugins"),
+             ("gone", f"{APP}::plugins")]
+    driven = await rows_driven_by(async_session, asked, {f"{APP}::handler"})
+
+    # plugins: 0.6 * 0.99 * 0.85 = 0.50 of its time under the handler.
+    assert driven == {("r1", f"{APP}::plugins")}
+    assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}

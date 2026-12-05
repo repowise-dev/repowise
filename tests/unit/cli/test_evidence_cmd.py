@@ -1375,7 +1375,8 @@ def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(index
                      skipped={"outside_repo": 12}, symbols=[])
     added = _add(str(library), "--workload", "client", *args)
     assert added.exit_code == 0, added.output
-    assert "Ranks no function: most time is outside repo code (repo code itself 0%, waits 0%, " \
+    # Every entry outside the checkout: no repo code called the libraries.
+    assert "Ranks no function: no sampled frame is in repo code (repo code itself 0%, waits 0%, " \
         "libraries 90%), so no function ranks." in " ".join(added.output.split())
     # Too short: the one function holds 12 samples, under the floor of 30.
     short = _write(root, symbols=[{"path": "src/app.py", "function": "build", "line": 1,
@@ -1383,7 +1384,8 @@ def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(index
     assert _add(str(short), "--workload", "short", *args).exit_code == 0
 
     workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
-    assert workloads["client"]["unranked"].startswith("most time is outside repo code")
+    assert workloads["client"]["unranked"].startswith("no sampled frame is in repo code")
+    assert "py-spy record --subprocesses" in workloads["client"]["unranked"]
     assert workloads["short"]["unranked"] == (
         "100 samples, too few to rank any function (the costliest holds 12, ranking needs "
         ">= 30): profile a longer run or repeat the workload"

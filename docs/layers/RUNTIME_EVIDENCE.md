@@ -445,6 +445,17 @@ frames below its innermost repo frame, so what it sees depends on the format:
 With several profiles no warning is given: which process each file sampled is
 not recorded, so a missing worker cannot be told apart.
 
+A run in which no sampled frame is in the checkout (nothing matched, every
+frame outside the repository) gets the same warning however many files it
+came in, with a message of its own: it profiled a process that runs none of
+the repo's code, such as a prefork server's master (gunicorn's arbiter forks
+its workers with no frame a profiler shows, then sleeps) or a launcher. Its
+"Ranks no function" note says to re-record with `py-spy record --subprocesses`
+or profile the worker processes, instead of "libraries hold 100%: calling
+them less moves it", since no repo code called those libraries. A master
+that imported the app before forking (gunicorn `--preload`) sampled the
+app's module bodies, so it reads as a run of repo code.
+
 Every run carries an environment tag, the OS and whether it ran in a CI job
 (`linux-ci`, `macos-local`), unless `--environment` names another. Runs of
 one workload in different environments keep separate histories. The tag does
@@ -1504,10 +1515,12 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first, then a function it names, and a file it names kept among the 3, with the runs
+  first, then the profile rows that route's handler drives (at least half of
+  a row's time over the run's stored caller paths: where the route's time
+  goes), then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
-  written before a path is not read as a symbol name, and a verify step on a
+  written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed points at the top row instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
