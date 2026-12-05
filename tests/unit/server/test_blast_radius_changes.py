@@ -237,6 +237,22 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
     assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
 
 
+async def test_a_folder_without_git_lists_commits_only_and_has_no_health_check(client, tmp_path):
+    """A folder that is not a git repo is not a checkout, even though it exists."""
+    repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo" / ".git")
+    rid = repo["id"]
+
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+
+    resp = await client.post(
+        f"/api/repos/{rid}/blast-radius/health-check", json={"change_id": "working-tree"}
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "This server has no checkout to read the change from."
+
+
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
     _git_repo(tmp_path)
     repo = await create_test_repo(client, tmp_path)
