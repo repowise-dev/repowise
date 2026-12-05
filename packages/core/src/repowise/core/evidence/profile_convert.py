@@ -1044,18 +1044,28 @@ def _ts_position_verdict(
     """True when *frame* starts where an indexed function of its name does, False
     when it lies outside every one, None when it says nothing (no name the index
     holds in its file, a file outside the checkout, edited or not maintained here)."""
-    rel = next(iter(frame_paths([frame], root=root)), None)
-    if rel is None or is_dirty(rel) or ((origins or {}).get(rel) or path_origin(rel)) in (
-        "vendored", "generated"
-    ):
-        return None
+    rel = _maintained_path(frame, root, is_dirty, origins)
     named = [s for s in symbols_by_file.get(rel, ()) if s.name == frame.function
-             and s.kind in ("function", "method", "constructor")]
+             and s.kind in ("function", "method", "constructor")] if rel else []
     if not named:
         return None
     if any(s.start_line == frame.line for s in named):
         return True
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
+
+
+def _maintained_path(
+    frame: ProfileFrame,
+    root: str,
+    is_dirty: Callable[[str], bool],
+    origins: Mapping[str, str] | None,
+) -> str | None:
+    """*frame*'s repo-relative file when it is unedited code maintained here, else None."""
+    rel = next(iter(frame_paths([frame], root=root)), None)
+    if rel is None or is_dirty(rel):
+        return None
+    origin = (origins or {}).get(rel) or path_origin(rel)
+    return None if origin in ("vendored", "generated") else rel
 
 
 #: What profiles TypeScript so its positions join, said wherever one cannot.
