@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -279,6 +280,8 @@ class _Profile:
         self.notices = notice_console(fmt)
         self.notes: list[str] = list(plan.notes)
         self.command = stored_command(plan.timed)
+        #: When the profiled run started: the stored run's measurement time.
+        self.started: datetime | None = None
 
     def run(
         self,
@@ -363,6 +366,7 @@ class _Profile:
             f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)} "
             f'as {plan.workload_class} "{escape(plan.workload)}"'
         )
+        self.started = datetime.now(UTC)
         run = run_command(profiled, cwd=self.here, timeout=self.timeout)
         if run.timed_out:
             self.fail(
@@ -544,6 +548,7 @@ class _Profile:
                 value_kind=self.plan.value_kind,
                 allow_partial=False,
                 notices=self.notices,
+                measured_at=self.started,
             )
         except EvidenceRefusedError as exc:
             self.fail(exc.code, str(exc) + (f" {exc.hint}" if exc.hint else ""))

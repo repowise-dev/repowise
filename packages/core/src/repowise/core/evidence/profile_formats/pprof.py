@@ -2,7 +2,8 @@
 
 Only the fields a CPU profile's stacks need are decoded: the sample types,
 each sample's location ids and values, each location's lines, each
-function's name, file and start line, and the string table. A location with
+function's name, file and start line, and the string table; and
+``time_nanos``, when the profile started (Go writes it, pprof-rs does not). A location with
 several lines is a call the compiler inlined: its lines run innermost first,
 and each becomes a frame of its own, so a function inlined into another
 still joins to its own span. The function's start line is the second signal

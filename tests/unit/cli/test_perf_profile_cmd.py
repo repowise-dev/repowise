@@ -6,6 +6,7 @@ import json
 import re
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from repowise.cli.commands import perf_profile_cmd
 from repowise.cli.commands.perf_cmd import perf_group
 from repowise.core.evidence.profile_command import ProfilePlan, ProfileRefusal
 from repowise.core.persistence.models import FunctionFact, Repository
-from tests.unit.cli.test_evidence_cmd import _db, _indexed_copy
+from tests.unit.cli.test_evidence_cmd import _db, _indexed_copy, _stored
 
 #: Writes a repowise-evidence-v1 profile of ``src/app.py::build`` to the path it is given.
 _WRITE_PROFILE = (
@@ -111,6 +112,16 @@ def test_no_baseline_profiles_and_stores_only(repo, monkeypatch) -> None:
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
     assert doc["status"] == "profiled" and doc["baseline"] is None and doc["next_call"] is None
+
+
+def test_the_stored_run_is_dated_by_when_the_profiled_run_started(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    _profile("--no-baseline", "--format", "json", "--", "app", "build")
+
+    (run,), _ = _stored(repo)
+    assert before <= run.measured_at <= run.ingested_at
 
 
 def test_a_refusal_says_what_to_install_and_runs_nothing(repo, monkeypatch) -> None:
