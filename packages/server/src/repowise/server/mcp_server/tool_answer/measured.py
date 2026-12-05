@@ -240,9 +240,16 @@ def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
 
     on_path = re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])")
 
+    # The function by its last name, overload suffix off (``Cache::Read#1(Int32)``
+    # reads as ``Read``); a module's import-time row is the file itself.
+    leaf = re.split(r"[.:]+", name.split("#", 1)[0])[-1] if name else ""
+    on_name = (
+        re.compile(rf"`(?:[\w.]+\.)?{re.escape(leaf)}`") if leaf and leaf != "<module>" else None
+    )
+
     def swap(match: re.Match[str]) -> str:
         text = match.group()
-        on_row = on_path.search(text) and (shown is None or f"`{shown}`" in text)
+        on_row = on_path.search(text) and (on_name is None or on_name.search(text))
         return text if on_row else step
 
     for key in ("answer", "next_action_hint"):

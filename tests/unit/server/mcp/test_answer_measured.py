@@ -462,6 +462,21 @@ def test_a_verify_step_already_on_the_measured_file_stays():
     )
     assert "`api`" not in payload["answer"]
 
+    # A module's import-time row is the file; an overload is read by its name.
+    for symbol_id, kept in (
+        (
+            "src/cli.py::<module>",
+            "Verify by reading src/cli.py; if that falls short, search_codebase.",
+        ),
+        (
+            "src/cache.cs::Cache::Read#1(Int32)",
+            "Verify by reading `Cache.Read` at src/cache.cs:40; if that falls short, search_codebase.",
+        ),
+    ):
+        payload = {"answer": f"x. {kept}", "next_action_hint": kept}
+        _lead_with(payload, {**block, "rows": [{"symbol_id": symbol_id, "share": 0.4}]})
+        assert payload["next_action_hint"] == kept
+
 
 def test_the_route_a_speed_question_names_leads_the_measured_rows():
     from repowise.server.mcp_server.tool_answer.measured import measured_block
