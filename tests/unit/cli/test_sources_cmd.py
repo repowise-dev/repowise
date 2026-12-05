@@ -632,7 +632,9 @@ def test_each_workspace_member_syncs_with_its_own_env_token(
 ) -> None:
     from repowise.cli.ui import env_persistence, load_dotenv
 
-    monkeypatch.delenv(TOKEN.env.name, raising=False)
+    # Set, then unset, so the test's end restores whatever load_dotenv adds.
+    monkeypatch.setenv(TOKEN.env.name, "unset")
+    monkeypatch.delenv(TOKEN.env.name)
     monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
     primary = _member("primary", tmp_path, tmp_path_factory, "tok-primary")
     other = _member("other", tmp_path, tmp_path_factory, "tok-other")
@@ -657,3 +659,22 @@ def test_an_exported_token_still_wins_over_a_member_env(
     member = _member("member", tmp_path, tmp_path_factory, "tok-file")
     sources_cmd.sync_after_update(member)
     assert [r.credentials[TOKEN.key] for r in installed.requests] == ["tok-exported"]
+
+
+def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
+    installed, tmp_path, tmp_path_factory, monkeypatch
+) -> None:
+    from repowise.cli.commands.plugins_cmd import plugins_report
+    from repowise.cli.ui import env_persistence, repo_environ
+
+    monkeypatch.setenv(TOKEN.env.name, "unset")
+    monkeypatch.delenv(TOKEN.env.name)
+    monkeypatch.delenv("REPOWISE_PLUGINS", raising=False)
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    member = _member("member", tmp_path, tmp_path_factory, "tok-file")
+    with (member / ".repowise" / ".env").open("a", encoding="utf-8") as f:
+        f.write("REPOWISE_PLUGINS=evil_module\n")
+    assert "REPOWISE_PLUGINS" not in repo_environ(member)
+    monkeypatch.chdir(member)
+    (row,) = [s for s in plugins_report()["sources"] if s["source"] == "synctest"]
+    assert row["configured"] is True

@@ -6,9 +6,15 @@ import os
 from pathlib import Path
 
 _warned_plugin_keys = False
-#: What ``load_dotenv`` put into ``os.environ``, by key, so :func:`repo_environ`
-#: can tell another repo's ``.env`` from the user's own environment.
-_set_by_dotenv: dict[str, str] = {}
+#: What ``load_dotenv`` put into ``os.environ``: ``{key: (value, .env file)}``, so
+#: :func:`repo_environ` can tell another repo's ``.env`` from the user's own
+#: environment. Keys are spelled as ``os.environ`` spells them (upper case on Windows).
+_set_by_dotenv: dict[str, tuple[str, Path]] = {}
+
+
+def _env_key(key: str) -> str:
+    """*key* as ``os.environ`` stores it: Windows keeps variable names in upper case."""
+    return key.upper() if os.name == "nt" else key
 
 
 def load_dotenv(repo_path: Path) -> None:
@@ -53,7 +59,7 @@ def load_dotenv(repo_path: Path) -> None:
         # Don't overwrite existing env vars (explicit env takes priority)
         if key and value and key not in os.environ:
             os.environ[key] = value
-            _set_by_dotenv[key] = value
+            _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
 
 
 def repo_environ(repo_path: Path) -> dict[str, str]:
@@ -61,19 +67,29 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
 
     A workspace command loads the primary repo's ``.env`` into the process, so
     a member read from ``os.environ`` would get the primary's keys and miss its
-    own. This drops what ``load_dotenv`` added, then layers *repo_path*'s
-    ``.env`` under the rest the way ``load_dotenv`` does: the process
-    environment wins and plugin selection keys are never read from the file.
-    Raises :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env``
-    that cannot be read.
+    own. This drops what ``load_dotenv`` added from another repo's ``.env``,
+    then layers *repo_path*'s ``.env`` under the rest the way ``load_dotenv``
+    does: the process environment wins and plugin selection keys are never
+    read from the file. Raises :class:`~repowise.core.repo_config.RepoConfigError`
+    for a ``.env`` that cannot be read.
     """
     from repowise.core.registry.plugins import is_plugin_control_var
-    from repowise.core.repo_config import load_repo_env
+    from repowise.core.repo_config import RepoConfigError, load_repo_env
 
-    env = {k: v for k, v in os.environ.items() if _set_by_dotenv.get(k) != v}
-    for key, value in load_repo_env(repo_path).items():
+    own = (repo_path / ".repowise" / ".env").resolve()
+
+    def from_elsewhere(key: str, value: str) -> bool:
+        origin = _set_by_dotenv.get(key)
+        return origin is not None and origin[0] == value and origin[1] != own
+
+    env = {k: v for k, v in os.environ.items() if not from_elsewhere(k, v)}
+    try:
+        overlay = load_repo_env(repo_path)
+    except UnicodeDecodeError as exc:
+        raise RepoConfigError(f"Could not read {own}: {exc}") from exc
+    for key, value in overlay.items():
         if not is_plugin_control_var(key):
-            env.setdefault(key, value)
+            env.setdefault(_env_key(key), value)
     return env
 
 
