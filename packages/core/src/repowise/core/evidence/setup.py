@@ -244,23 +244,19 @@ def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") ->
     }
 
 
-def _entry_measured(
-    target: dict[str, Any], done: Collection[str], lead_done: Collection[str]
-) -> bool:
-    """Whether a run of the entry point *target* is stored under filled arguments:
-    ``app`` in *done*, or ``app build`` in *lead_done* (a run of a class that may
-    lead). A benchmark or test run named ``app bench`` is not one, nor is a run
-    stored under the unfilled name (``app <args>``)."""
+def _entry_measured(target: dict[str, Any], done: Collection[str]) -> bool:
+    """Whether a run of the entry point *target* is stored under filled arguments
+    (``app`` or ``app build``); one stored under the unfilled name (``app <args>``) does not count.
+    *done* holds only runs of the program (:func:`_measured_at` with *entry*), so a
+    benchmark named ``app bench`` is not one."""
     workload = target["workload"]
-    if ARGS_PLACEHOLDER in workload:
-        return False
-    return workload in done or any(
-        d.startswith(workload + " ") and ARGS_PLACEHOLDER not in d for d in lead_done
+    return any(
+        (d == workload or d.startswith(workload + " ")) and ARGS_PLACEHOLDER not in d for d in done
     )
 
 
 def _waiting_entry_points(
-    planned: Sequence[dict[str, Any]], done: Collection[str], lead_done: Collection[str]
+    planned: Sequence[dict[str, Any]], done: Collection[str]
 ) -> list[dict[str, Any]]:
     """Entry points waiting for their arguments, or servers waiting for requests, not measured here."""
     return [
@@ -271,7 +267,7 @@ def _waiting_entry_points(
         and t["command"]
         and t["ingest"]
         and t["reason"]
-        and not _entry_measured(t, done, lead_done)
+        and not _entry_measured(t, done)
     ]
 
 
@@ -296,7 +292,7 @@ def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     No stored workload counts as its run: with none of a leading class stored, a
     workload that shares its name (``app bench``, a benchmark) did not measure it.
     """
-    waiting = _waiting_entry_points(planned, (), ())
+    waiting = _waiting_entry_points(planned, ())
     return waiting[0] if waiting else None
 
 
@@ -419,8 +415,8 @@ def evidence_setup(
     )
     # The entry point a call leads with is its steps, so ``optional`` names only the others.
     led = None if leads or not _holds_args(first) else _lead_target(planned)
-    lead_done = _measured_at(runtime, head, lead=True)
-    next_call = _with_optional(first, _optional_entry_points(planned, done, lead_done, led))
+    entry_done = _measured_at(runtime, head, entry=True)
+    next_call = _with_optional(first, _optional_entry_points(planned, entry_done, led))
     if next_call is not None:
         reason = None
     elif indexed and covered and not coverage_only and not _offers_runtime(planned):
@@ -554,24 +550,19 @@ def _holds_args(call: dict[str, Any] | None) -> bool:
 
 
 def _optional_entry_points(
-    planned: Sequence[dict[str, Any]],
-    done: Collection[str],
-    lead_done: Collection[str],
-    led: dict[str, Any] | None = None,
+    planned: Sequence[dict[str, Any]], done: Collection[str], led: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """Entry points waiting for their arguments, or servers waiting for requests,
     not measured here, by workload.
 
     Never a step, so named here. An entry point counts as measured once a
-    run of it is stored at this commit (``app``, or ``app build`` of a class
-    that may lead), but not a benchmark named ``app bench`` nor a run
-    stored under the unfilled name (``app <args>``). Only names,
+    profile of the program (an ``entry_point`` or ``load_test`` run, *done*) is
+    stored at this commit as ``app`` or ``app build``, but not a benchmark
+    named ``app bench`` nor a run stored under the unfilled name (``app <args>``). Only names,
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
-    workloads = [
-        t["workload"] for t in _waiting_entry_points(planned, done, lead_done) if t is not led
-    ]
+    workloads = [t["workload"] for t in _waiting_entry_points(planned, done) if t is not led]
     if not workloads:
         return None
     return {
@@ -598,11 +589,11 @@ def _add_runtime(
         )
 
 
-def _measured_at(runtime: RuntimeInputs | None, head: str | None, *, lead: bool = False) -> set[str]:
-    """Workloads with a stored run at *head*; with *lead*, only runs of a class that may lead."""
+def _measured_at(runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False) -> set[str]:
+    """Workloads with a stored run at *head*; with *entry*, only profiles of the program."""
     if runtime is None or head is None:
         return set()
-    runs = runtime.lead_measured if lead else runtime.measured
+    runs = runtime.entry_measured if entry else runtime.measured
     return {workload for workload, commit in runs if commit == head}
 
 

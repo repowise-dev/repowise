@@ -292,10 +292,10 @@ sampling every 10 ms, written as a sampled Speedscope profile (one sample per
 pyinstrument sample, weighted by the wall time it covered), so every run
 carries its sample count and each share gets an interval. Its ingest line names
 the workload `app <args>`: the agent fills both, so an `app build` run and an
-`app serve` run keep separate histories. `app` counts as run once a run
-named `app`, or `app <something>` of a class that may lead (`entry_point`,
-`load_test`, `production`), is stored at this commit: a benchmark named
-`app bench` is not a run of `app`. A unit that runs under `uv` gets `uv
+`app serve` run keep separate histories. `app` counts as run once a profile
+of the program (an `entry_point` or `load_test` run) named `app` or
+`app <something>` is stored at this commit: a benchmark named `app bench` is
+not a run of `app`. A unit that runs under `uv` gets `uv
 run --with pyinstrument python -c ...` and no install step.
 
 pyinstrument's in-process hook runs on every Python call and return, so a run

@@ -165,6 +165,9 @@ class RunFacts:
     truncated: int | None = None
     #: The command line that ran the workload, when stored with the run.
     workload_command: str | None = None
+    #: When the run was added: orders a run stored without ``measured_at``, never
+    #: shown as when it ran.
+    ingested_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -608,7 +611,7 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
     unit-test run never becomes the basis over a leading run that ranks the
     function.
     """
-    newest = row.run.measured_at.timestamp() if row.run.measured_at else 0.0
+    newest = _age_key(row.run)[0]
     tier = TIERS.index(row.tier)
     if row.run.workload_class not in LEAD_CLASSES:
         tier = min(tier, TIERS.index("ranked"))

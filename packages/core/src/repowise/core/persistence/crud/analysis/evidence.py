@@ -323,8 +323,9 @@ async def hotness_inputs(
 
     ``None`` when the repository stores no profile run, after one indexed
     lookup: the caller then has nothing to rebuild. Mostly unmapped runs are
-    stored but are no basis, so they are left out. A run's age is when it
-    was measured, else when it was ingested.
+    stored but are no basis, so they are left out. A run orders by when it
+    was measured, else when it was ingested; only a measured time is stored
+    as its ``measured_at``.
     """
     from ....evidence.hotness import CostFacts, RunFacts
 
@@ -339,7 +340,8 @@ async def hotness_inputs(
             value_kind=run.value_kind,
             unit=run.unit,
             commit_sha=run.commit_sha,
-            measured_at=run.measured_at or run.ingested_at,
+            measured_at=run.measured_at,
+            ingested_at=run.ingested_at,
             total_value=run.total_value,
             explained_value=run.explained_value,
             total_samples=run.total_samples,
