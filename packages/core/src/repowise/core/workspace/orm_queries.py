@@ -17,7 +17,9 @@ Each send (``execute``, ``scalar``, ``scalars``, ``stream``, ``exec``, a
 statement will say: its first ``FROM`` table, whether that is a subquery (a
 derived table), and its selected column names (a model's mapped columns,
 ``Model.col``, ``.label()`` of a column, ``with_only_columns``,
-``add_columns``, ``load_only``, ``contains_eager``, a subquery's ``.c.name``).
+``add_columns``, ``load_only``, a subquery's ``.c.name``, ``select(*COLUMNS)``
+over a module-level tuple or list). A join starts from the table its onclause
+or relationship names, never from the first column's.
 
 Precision first. Whatever the reader cannot read is unknown, never a guess:
 an option that changes the columns in a way it does not model, a model with
@@ -26,15 +28,17 @@ an object or handed to code outside the repo, a helper whose callers are not
 all placed, or more than :data:`_MAX_DEPTH` calls. Then the builder keeps its
 open site (its table, nothing else), so the statement stays ambiguous.
 
-A relationship loads on its own (a lazy load, a ``selectin`` load), from code
-the reader cannot always see (a template, a serializer reading attributes).
-Each relationship whose target model is known adds a site with no function on
-the target table (``via="lazy"``), with the target's columns: a statement it
-could send is never named for a function.
+SQLAlchemy also sends statements no code line shows: a relationship's own
+load (lazy, ``selectin``), an expired instance's refresh after a commit, a
+deferred column's load on first access. Each adds a site with no function
+(``via="lazy"``): per relationship on its target, per mapped model its
+columns by primary key, per deferred column that column by primary key. A
+statement one of them could send is never named for a function.
 
-Ceilings: a select whose first ``FROM`` the reader cannot place (a function
-call as its first column and no ``select_from``) issues no site of its own,
-as before this reader; module-level queries keep their open site;
+A send whose first ``FROM`` the reader cannot place keeps open sites at the
+send on every table its function names; a send or ``get`` named like a
+production function of the repo (a wrapper that may forward) on an object
+is not read as a send. Ceilings: module-level queries keep their open site;
 ``db.select`` and other spellings not imported from ``sqlalchemy`` /
 ``sqlmodel`` are read as before (table only). Upgrade path: a type for the
 session's ``select``.
@@ -848,19 +852,24 @@ def _join(v: _Variant, target: _Source | None, named: frozenset[str] | None) -> 
     """*v* joined to *target*. *named*: the tables besides the target the join
     says it starts from (the onclause's, a relationship's owner), None when it
     says none (SQLAlchemy then infers the left side from foreign keys)."""
-    explicit = v.explicit
+    left, explicit = _join_left(v, target, named)
+    chain = set(v.chain) | {left[0] if left else "?", target[0] if target else "?"}
+    return replace(v, chain_left=left, chain=frozenset(chain), explicit=explicit)
+
+
+def _join_left(
+    v: _Variant, target: _Source | None, named: frozenset[str] | None
+) -> tuple[_Source | None, _Source | None]:
+    """The join's left side (None: unread) and the ``select_from`` left standing."""
     if v.chain:
         # A join onto the chain, unless it names a table the chain does not hold.
         known = v.chain | {target[0] if target else "?"}
-        left = v.chain_left if named is None or named <= known else None
-    elif explicit is not None:
-        left = explicit if not named or explicit[0] in named else None
-        explicit = explicit if left is not None else None
-    else:
-        # Never the first column's table: the join's left is what it names.
-        left = (next(iter(named)), False) if named and len(named) == 1 else None
-    chain = set(v.chain) | {left[0] if left else "?", target[0] if target else "?"}
-    return replace(v, chain_left=left, chain=frozenset(chain), explicit=explicit)
+        return (v.chain_left if named is None or named <= known else None), v.explicit
+    if v.explicit is not None:
+        kept = not named or v.explicit[0] in named
+        return (v.explicit, v.explicit) if kept else (None, None)
+    # Never the first column's table: the join's left is what it names.
+    return ((next(iter(named)), False) if named and len(named) == 1 else None), None
 
 
 def _replace_columns(v: _Variant, items: tuple[_Item, ...] | None, maintain: bool) -> _Variant:

@@ -542,6 +542,12 @@ async def _eager_defaults(
     return sorted(out, key=lambda f: f["symbol"])
 
 
+def _loop_owner(finding: dict[str, Any]) -> str | None:
+    """The function an ``io_in_loop`` finding's loop sits in (its call path's head)."""
+    path = finding.get("path") or []
+    return str(path[0]) if path else finding.get("owner")
+
+
 async def _loops_that_ran(
     session: AsyncSession,
     repository_id: str,
@@ -552,32 +558,39 @@ async def _loops_that_ran(
     row in every run the *rows* come from: a loop that never ran in the window
     repeats nothing there, so an N+1 step must not name it (F-L29-3), and one
     run never vouches for another. A finding with no owner is kept."""
-    from ...models import EvidenceSymbolCost
-
-    def owner(finding: dict[str, Any]) -> str | None:
-        path = finding.get("path") or []
-        return str(path[0]) if path else finding.get("owner")
-
-    loops = {o for f in findings if f.get("kind") == "io_in_loop" and (o := owner(f))}
+    loops = {o for f in findings if f.get("kind") == "io_in_loop" and (o := _loop_owner(f))}
     runs = {r.run_id for r in rows if getattr(r, "run_id", None)}
     if not loops or not runs:
         return findings
-    ran_in: dict[str, set[str]] = {}
-    names = sorted(loops)
-    for i in range(0, len(names), _BATCH_SIZE // 2):
+    ran_in = await _runs_of(session, repository_id, sorted(loops), sorted(runs))
+    ran = {symbol for symbol, seen in ran_in.items() if runs <= seen}
+    return [
+        f
+        for f in findings
+        if f.get("kind") != "io_in_loop" or _loop_owner(f) is None or _loop_owner(f) in ran
+    ]
+
+
+async def _runs_of(
+    session: AsyncSession, repository_id: str, symbols: list[str], runs: list[str]
+) -> dict[str, set[str]]:
+    """``{symbol id: the runs of *runs* that hold a profile row of it}``, one
+    statement per chunk of *symbols*."""
+    from ...models import EvidenceSymbolCost
+
+    out: dict[str, set[str]] = {}
+    step = _BATCH_SIZE // 2
+    for i in range(0, len(symbols), step):
         result = await session.execute(
             select(EvidenceSymbolCost.symbol_id, EvidenceSymbolCost.run_id).where(
                 EvidenceSymbolCost.repository_id == repository_id,
-                EvidenceSymbolCost.run_id.in_(sorted(runs)),
-                EvidenceSymbolCost.symbol_id.in_(names[i : i + _BATCH_SIZE // 2]),
+                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.symbol_id.in_(symbols[i : i + step]),
             )
         )
         for symbol_id, run_id in result.all():
-            ran_in.setdefault(symbol_id, set()).add(run_id)
-    ran = {symbol for symbol, seen in ran_in.items() if runs <= seen}
-    return [
-        f for f in findings if f.get("kind") != "io_in_loop" or owner(f) is None or owner(f) in ran
-    ]
+            out.setdefault(symbol_id, set()).add(run_id)
+    return out
 
 
 async def step_findings(
