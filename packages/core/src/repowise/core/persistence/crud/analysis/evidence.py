@@ -621,16 +621,24 @@ _GROUPED_READ_MAX_BYTES = 1_000_000
 async def _grouped_reads(
     session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
 ) -> list[dict[str, Any]]:
-    """The Go rows among *rows* whose body in the checkout builds a grouped or
-    ``IN`` read (:func:`~repowise.core.evidence.next_step.grouped_read_fact`).
-    None without a checkout (hosted) or for a file it cannot read: the row then
-    reads only what its run sampled."""
+    """The Go rows among *rows* whose body at the indexed commit builds a grouped
+    or ``IN`` read (:func:`~repowise.core.evidence.next_step.grouped_read_fact`).
+
+    The indexed spans are read from the checkout's git at the indexed commit,
+    the code every row joined (a row from another commit joined only a body
+    that reads the same there), so an edit or a checkout moved since never
+    shifts them. With no indexed commit recorded the files on disk are read.
+    An index built from uncommitted edits has spans of the disk text; one that
+    no longer starts at ``func <name>`` at the commit reads nothing (the guard
+    below). None without a checkout (hosted) or for a file
+    git cannot read: the row then reads only what its run sampled."""
     import asyncio
+    import subprocess
     from pathlib import Path
 
     from ....evidence.next_step import grouped_read_fact
     from ....ingestion.symbol_identity import file_of_symbol
-    from ...models import WikiSymbol
+    from ...models import Repository, WikiSymbol
     from .refactoring_recommendations import repository_checkout
 
     symbols = sorted({r.symbol_id for r in rows if file_of_symbol(r.symbol_id).endswith(".go")})
@@ -639,6 +647,9 @@ async def _grouped_reads(
     checkout = await repository_checkout(session, repository_id)
     if not checkout:
         return []
+    indexed_commit = await session.scalar(
+        select(Repository.head_commit).where(Repository.id == repository_id)
+    )
     spans: dict[str, tuple[int, int]] = {}
     for i in range(0, len(symbols), _BATCH_SIZE):
         result = await session.execute(
@@ -654,11 +665,14 @@ async def _grouped_reads(
     def lines_of(path: str) -> list[str] | None:
         try:
             file = (root / path).resolve()
-            if not file.is_relative_to(root) or file.stat().st_size > _GROUPED_READ_MAX_BYTES:
+            if not file.is_relative_to(root):
+                return None
+            raw = _indexed_bytes(root, path, indexed_commit)
+            if raw is None or len(raw) > _GROUPED_READ_MAX_BYTES:
                 return None
             # Go breaks lines only at \n (str.splitlines also splits at \f, \x85 ...).
-            return file.read_text(encoding="utf-8").split("\n")
-        except (OSError, UnicodeDecodeError, ValueError):
+            return raw.decode("utf-8").split("\n")
+        except (OSError, UnicodeDecodeError, ValueError, subprocess.SubprocessError):
             return None
 
     def read() -> list[dict[str, Any]]:
@@ -681,6 +695,18 @@ async def _grouped_reads(
         return out
 
     return await asyncio.to_thread(read)
+
+
+def _indexed_bytes(root: Any, path: str, commit: str | None) -> bytes | None:
+    """*path* under *root* as the index read it: at *commit* from the checkout's
+    git, or the file on disk when no commit is recorded; None when git cannot
+    read it there."""
+    from ....analysis.git_cli import run_git
+
+    if commit is None:
+        return (root / path).read_bytes()
+    proc = run_git(["show", f"{commit}:./{path}"], root, text=False)
+    return proc.stdout if proc.returncode == 0 else None
 
 
 async def _package_calls(
@@ -1551,6 +1577,24 @@ def unranked_command(status: str) -> str | None:
 
         return SETUP_COMMAND
     return None
+
+
+async def unranked_status(session: AsyncSession, repository_id: str) -> dict[str, str]:
+    """Why nothing is ranked: ``status`` (:func:`unranked_reason`), the
+    ``command`` that moves it on (:func:`unranked_command`) and, for
+    ``not_ranked``, the ``note`` of the newest run (:func:`newest_unranked_note`).
+    Keys without a value are left out. Read where :func:`measured_costs` is
+    ``None``, by ``get_health`` and ``repowise health`` alike."""
+    status = await unranked_reason(session, repository_id)
+    out = {"status": status}
+    command = unranked_command(status)
+    if command:
+        out["command"] = command
+    if status == "not_ranked":
+        note = await newest_unranked_note(session, repository_id)
+        if note:
+            out["note"] = note
+    return out
 
 
 async def _workload_view_missing(

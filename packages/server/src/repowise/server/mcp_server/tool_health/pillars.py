@@ -10,12 +10,7 @@ from repowise.core.analysis.health.perf.serving import parse_query
 from repowise.core.analysis.health.refactoring.serving import parse_query as parse_refactoring_query
 from repowise.core.analysis.next_call import ActionCommand
 from repowise.core.evidence.action_row import row_compact, run_verify
-from repowise.core.persistence.crud import (
-    measured_costs,
-    newest_unranked_note,
-    unranked_command,
-    unranked_reason,
-)
+from repowise.core.persistence.crud import measured_costs, unranked_status
 from repowise.server.mcp_server.tool_health.paging import Pager
 from repowise.server.mcp_server.tool_health.request import HealthRequest
 from repowise.server.services.performance_health import (
@@ -168,15 +163,7 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
 
 async def _unranked_block(session: Any, repository_id: str, slower: list[str]) -> dict[str, Any]:
     """Why nothing is ranked, as one ``status`` token and the command that fixes it."""
-    status = await unranked_reason(session, repository_id)
-    block: dict[str, Any] = {"basis": "unknown", "status": status}
-    command = unranked_command(status)
-    if command:
-        block["command"] = command
-    if status == "not_ranked":
-        note = await newest_unranked_note(session, repository_id)
-        if note:
-            block["note"] = note
+    block: dict[str, Any] = {"basis": "unknown", **await unranked_status(session, repository_id)}
     if slower:
         block["slower"] = slower
     return block

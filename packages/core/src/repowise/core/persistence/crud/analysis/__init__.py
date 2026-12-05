@@ -93,6 +93,7 @@ from .evidence import (
     unranked_command,
     unranked_notes,
     unranked_reason,
+    unranked_status,
 )
 from .function_facts import (
     get_function_facts,
@@ -297,6 +298,7 @@ __all__ = [
     "unranked_command",
     "unranked_notes",
     "unranked_reason",
+    "unranked_status",
     "update_dead_code_status",
     "update_health_finding_status",
     "update_refactoring_opportunity_status",

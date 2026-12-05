@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import insert
 
 from repowise.core.analysis.function_test_map import MappedTest, encode_tests
+from repowise.core.evidence.status import NO_CALLS_NOTE
 from repowise.core.persistence.crud import (
     measured_costs,
     measured_status,
@@ -250,6 +251,8 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
         "ordering_only": False,
         # The workload's newest run.
         "newer_run": None,
+        # No cost row here records a call inside or into its functions.
+        "note": NO_CALLS_NOTE,
     }
     assert [r["run_id"] for r in measured["runs"]] == ["r2", "r1"]
 
@@ -1427,13 +1430,95 @@ async def test_a_run_repo_code_barely_explains_carries_a_note(async_session) -> 
         repo.id,
         [_hot("serve"), _hot("load", run="r2"), _hot("helper", run="r3")],
     )
+    _record_calls(async_session, repo.id, ("r1", "serve"), ("r3", "helper"))
+    await async_session.flush()
     view = await measured_costs(async_session, repo.id, now=NOW)
     runs = {r["run_id"]: r for r in view["measured"]["runs"]}
-    assert runs["r1"]["note"].startswith("faster code of its own moves this run little")
-    assert "waits hold 30%" in runs["r1"]["note"]
+    assert runs["r1"]["note"] == (
+        "faster code of its own moves this run little: waits hold 30%: fewer round-trips "
+        "and queries, batched or cached, move it"
+    )
     # A run repo code explains, and a unit-test run, carry no key at all.
     assert "note" not in runs["r3"]
     assert "note" not in view["measured_in_tests"]["runs"][0]
+
+
+def _record_calls(session, repo_id: str, *pairs: tuple[str, str]) -> None:
+    """A cost row per ``(run, function name)`` that recorded the function's own code inside it."""
+    own = json.dumps([{"name": "(own code)", "kind": "own", "share": 1.0}])
+    session.add_all(
+        EvidenceSymbolCost(
+            run_id=run, symbol_id=f"{APP}::{name}", repository_id=repo_id, inside_json=own
+        )
+        for run, name in pairs
+    )
+
+
+async def test_a_run_that_recorded_no_calls_says_why_its_rows_are_silent(async_session) -> None:
+    """A leading run that stored no call for any function (stored before calls
+    were) says so on the run; one row with calls, or drivers alone, clears it, and a
+    unit-test run never carries it. Read on the whole run: a limit or one function
+    asked for does not move it, and a function renamed since (cost row under its
+    old id) still counts as recorded. With repo code barely explaining the run,
+    both notes read in one."""
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    async_session.add_all(
+        [
+            _run(repo.id, "old", day=12, repo_self=40.0),
+            _run(repo.id, "new", cls="load_test", day=16),
+            _run(repo.id, "callers", cls="production", day=14),
+            _run(repo.id, "renamed", cls="load_test", day=13),
+            _run(repo.id, "tests", cls="unit_test"),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(
+        async_session,
+        repo.id,
+        [
+            _hot("serve", run="old"),
+            _hot("load", run="old", rank=2),
+            _hot("serve", run="new"),
+            _hot("load", run="new", rank=2),
+            _hot("serve", run="callers"),
+            _hot("serve", run="renamed"),
+            _hot("serve", run="tests"),
+        ],
+    )
+    # ``new`` recorded calls inside its second row only; ``callers`` only who called.
+    _record_calls(async_session, repo.id, ("new", "load"))
+    async_session.add(
+        EvidenceSymbolCost(
+            run_id="callers", symbol_id=f"{APP}::serve", repository_id=repo.id,
+            drivers_json=json.dumps([{"symbol": "src/main.py::main", "share": 1.0}]),
+        )
+    )
+    # Measured as ``src/old.py::serve``, ranked under the id it has now.
+    async_session.add(
+        EvidenceSymbolCost(
+            run_id="renamed", symbol_id="src/old.py::serve", repository_id=repo.id,
+            inside_json=json.dumps([{"name": "(own code)", "kind": "own", "share": 1.0}]),
+        )
+    )
+    await async_session.flush()
+
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    runs = {r["run_id"]: r for r in view["measured"]["runs"]}
+    assert runs["old"]["note"] == (
+        "faster code of its own moves this run little: waits hold 30%: fewer round-trips "
+        f"and queries, batched or cached, move it; {NO_CALLS_NOTE}"
+    )
+    assert not {"new", "callers", "renamed"} & {k for k, r in runs.items() if "note" in r}
+    assert "note" not in view["measured_in_tests"]["runs"][0]
+    old_rows = [r for r in view["measured"]["rows"] if r["run_id"] == "old"]
+    assert all(r["next_step"] is None and "verdict" not in r for r in old_rows)
+    # One function asked for, with a limit that keeps one row: the same runs speak.
+    narrow = await measured_costs(
+        async_session, repo.id, now=NOW, limit=1, symbol_ids=[f"{APP}::serve"]
+    )
+    narrow_runs = {r["run_id"]: r for r in narrow["measured"]["runs"]}
+    assert narrow_runs["old"]["note"] == runs["old"]["note"] and "note" not in narrow_runs["new"]
 
 
 async def test_a_function_whose_code_changed_since_the_run_is_named_on_the_run(
