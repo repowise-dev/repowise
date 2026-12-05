@@ -20,6 +20,7 @@ from repowise.core.issues import (
     IssueCommit,
     IssueRequest,
     SourceRefused,
+    SourceUnavailable,
     issue_sources,
     run_issue_fetch,
 )
@@ -473,3 +474,255 @@ def test_the_source_applies_only_to_a_github_or_gitlab_remote(
     (bare,) = [p for p in plan_sources({}, environ={}, root=tmp_path) if p.name == "forge"]
     if next_command is not None:
         assert not_configured(bare)["next_command"] == next_command
+
+
+# A token that reads the code but not the issues or pull requests must refuse,
+# never answer "no links": a complete fetch would drop every stored link.
+
+_SHA = "c" * 40
+_PULLS = {
+    "c0": {
+        "associatedPullRequests": {
+            "nodes": [{"number": 7, "merged": True, "mergeCommit": {"oid": _SHA}}]
+        }
+    }
+}
+_ISSUE = {
+    "number": 3,
+    "title": "t",
+    "url": "u",
+    "state": "CLOSED",
+    "issueType": {"name": "Bug"},
+    "repository": {"nameWithOwner": "biomejs/biome"},
+    "labels": {"nodes": []},
+}
+
+
+def _github(rounds):
+    """A GraphQL double: *rounds* maps a word of the query to its ``(repository, errors)``."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.content)["query"]
+        ((repo, errors),) = [v for k, v in rounds.items() if k in query]
+        return httpx.Response(200, json={"data": {"repository": repo}, "errors": errors})
+
+    return handle
+
+
+def _forbidden(*path):
+    return {
+        "type": "FORBIDDEN",
+        "path": ["repository", *path],
+        "message": "Resource not accessible by integration",
+    }
+
+
+def _stores(handler, subject="fix: x (closes #3)", remote=GITHUB):
+    calls: list[bool] = []
+    request = IssueRequest(
+        "r",
+        commits=[IssueCommit(_SHA, subject)],
+        remote=remote,
+        credentials={FORGE_TOKEN.key: TOKEN},
+    )
+
+    async def store(links, complete):
+        calls.append(complete)
+        return {"links": len(links)}
+
+    source = ForgeIssues(transport=httpx.MockTransport(handler))
+    return asyncio.run(run_issue_fetch(source, request, store)), calls
+
+
+@pytest.mark.parametrize(
+    ("rounds", "needs"),
+    [
+        # No Pull requests read: every commit's pull requests are FORBIDDEN.
+        (
+            {
+                "associatedPullRequests": (
+                    {"c0": {"associatedPullRequests": None}},
+                    [_forbidden("c0", "associatedPullRequests")],
+                )
+            },
+            "Pull requests: read",
+        ),
+        # No Issues read: the pull request reads, its closing issues do not.
+        (
+            {
+                "associatedPullRequests": (_PULLS, []),
+                "closingIssuesReferences": (
+                    {"p0": {"merged": True, "closingIssuesReferences": None}},
+                    [_forbidden("p0", "closingIssuesReferences")],
+                ),
+            },
+            "Issues: read",
+        ),
+        # ...or each closing issue is FORBIDDEN on its own and none reads.
+        (
+            {
+                "associatedPullRequests": (_PULLS, []),
+                "closingIssuesReferences": (
+                    {"p0": {"merged": True, "closingIssuesReferences": {"nodes": [None]}}},
+                    [_forbidden("p0", "closingIssuesReferences", "nodes", 0)],
+                ),
+            },
+            "Issues: read",
+        ),
+        # A closing mention is looked up as an issue: FORBIDDEN on the alias itself.
+        (
+            {
+                "associatedPullRequests": ({"c0": {"associatedPullRequests": {"nodes": []}}}, []),
+                "issueOrPullRequest": ({"i0": None}, [_forbidden("i0")]),
+            },
+            "Issues: read",
+        ),
+        # A null connection with no error says the same.
+        (
+            {
+                "associatedPullRequests": (_PULLS, []),
+                "closingIssuesReferences": (
+                    {"p0": {"merged": True, "closingIssuesReferences": None}},
+                    [],
+                ),
+            },
+            "Issues: read",
+        ),
+    ],
+)
+def test_a_github_token_without_issue_or_pull_request_read_is_refused(rounds, needs) -> None:
+    outcome, calls = _stores(_github(rounds))
+    assert outcome.status == "refused"
+    assert f"needs {needs}" in outcome.error
+    assert "Issues: read and Pull requests: read" in outcome.error
+    # Nothing stored as complete, so the links stored before stay.
+    assert True not in calls
+
+
+def test_a_hidden_issue_in_another_repository_is_skipped_when_others_read() -> None:
+    rounds = {
+        "associatedPullRequests": (_PULLS, []),
+        "closingIssuesReferences": (
+            {"p0": {"merged": True, "closingIssuesReferences": {"nodes": [_ISSUE, None]}}},
+            [_forbidden("p0", "closingIssuesReferences", "nodes", 1)],
+        ),
+    }
+    outcome, calls = _stores(_github(rounds), subject="fix: x")
+    assert (outcome.status, outcome.stored, calls) == ("ok", [{"links": 1}], [True])
+
+
+@pytest.mark.parametrize(
+    ("status", "where"),
+    [(403, "/repository/commits/"), (403, "/issues"), (404, "/issues")],
+)
+def test_a_gitlab_token_without_merge_request_or_issue_read_is_refused(status, where) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if where in path:
+            return httpx.Response(status, json={"message": f"{status} Forbidden"})
+        if "/repository/commits/" in path:
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"id": 1})
+
+    outcome, calls = _stores(handle, remote=GITLAB)
+    assert outcome.status == "refused"
+    assert "read access" in outcome.error
+    assert True not in calls
+
+
+def test_a_passed_deadline_sends_nothing() -> None:
+    import time
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent after the deadline")
+
+    for remote in (GITHUB, GITLAB):
+        request = IssueRequest(
+            "r",
+            commits=[IssueCommit(_SHA, "fix: x")],
+            remote=remote,
+            credentials={FORGE_TOKEN.key: TOKEN},
+            deadline=time.monotonic() - 1,
+        )
+        with pytest.raises(SourceUnavailable, match="not read in the time this sync had"):
+            list(ForgeIssues(transport=httpx.MockTransport(handle)).fetch(request))
+
+
+def test_gitlab_workers_stop_sending_at_the_deadline() -> None:
+    import threading
+    import time
+
+    sent: list[str] = []
+    lock = threading.Lock()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        with lock:
+            sent.append(request.url.path)
+        if request.url.path.endswith("/cli"):
+            return httpx.Response(200, json={"id": 1})
+        time.sleep(0.02)
+        return httpx.Response(200, json=[])
+
+    commits = [IssueCommit(f"{n:040x}", "docs: x") for n in range(400)]
+    request = IssueRequest(
+        "r",
+        commits=commits,
+        remote=GITLAB,
+        credentials={FORGE_TOKEN.key: TOKEN},
+        deadline=time.monotonic() + 0.2,
+    )
+    with pytest.raises(SourceUnavailable):
+        list(ForgeIssues(transport=httpx.MockTransport(handle)).fetch(request))
+    stopped_at = len(sent)
+    # Far fewer than one per commit, and nothing more once the fetch returned.
+    assert stopped_at < 200
+    time.sleep(0.1)
+    assert len(sent) == stopped_at
+
+
+def test_the_request_deadline_reaches_the_request(tmp_path: Path) -> None:
+    import subprocess
+
+    from repowise.core.issues.sync import issue_request
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert issue_request(tmp_path, "r", deadline=12.5).deadline == 12.5
+
+
+def test_an_issue_read_in_another_repository_does_not_excuse_a_hidden_one() -> None:
+    foreign = {**_ISSUE, "repository": {"nameWithOwner": "other/public"}}
+    rounds = {
+        "associatedPullRequests": (_PULLS, []),
+        "closingIssuesReferences": (
+            {"p0": {"merged": True, "closingIssuesReferences": {"nodes": [foreign, None]}}},
+            [_forbidden("p0", "closingIssuesReferences", "nodes", 1)],
+        ),
+    }
+    outcome, calls = _stores(_github(rounds), subject="fix: x")
+    assert outcome.status == "refused"
+    assert True not in calls
+
+
+def test_an_answer_that_arrives_after_the_deadline_is_not_a_complete_fetch() -> None:
+    import time
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.3)
+        return httpx.Response(200, json={"data": {"repository": {"c0": None}}})
+
+    calls: list[bool] = []
+    request = IssueRequest(
+        "r",
+        commits=[IssueCommit(_SHA, "docs: x")],
+        remote=GITHUB,
+        credentials={FORGE_TOKEN.key: TOKEN},
+        deadline=time.monotonic() + 0.1,
+    )
+
+    async def store(links, complete):
+        calls.append(complete)
+        return {}
+
+    source = ForgeIssues(transport=httpx.MockTransport(handle))
+    outcome = asyncio.run(run_issue_fetch(source, request, store))
+    assert (outcome.status, calls) == ("unavailable", [])
