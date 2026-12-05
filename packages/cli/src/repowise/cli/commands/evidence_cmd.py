@@ -68,6 +68,15 @@ def evidence_group() -> None:
 @click.argument("files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path))
 @click.option("--workload", "workload", required=True, help="What ran, e.g. 'cli build'.")
 @click.option(
+    "--command",
+    "command",
+    default=None,
+    help="The command line that ran it, e.g. 'black src': one program and its arguments, "
+    "no shell syntax. An entry point's verify line "
+    "reruns it under perf measure; without it, a name that does not read as a command "
+    "gets a placeholder. Defaults to the one a pyinstrument speedscope file names.",
+)
+@click.option(
     "--class",
     "workload_class",
     default=None,
@@ -125,6 +134,7 @@ def evidence_group() -> None:
 def evidence_add(
     files: tuple[Path, ...],
     workload: str,
+    command: str | None,
     workload_class: str | None,
     commit: str | None,
     checkout_root: Path | None,
@@ -166,6 +176,7 @@ def evidence_add(
 
         repowise evidence add prof.json --workload "cli build" --class entry_point
         repowise evidence add prof.speedscope.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
+        repowise evidence add prof.speedscope.json --workload "format" --command "black src" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "go bench" --class benchmark --format json
@@ -182,7 +193,7 @@ def evidence_add(
     named_environment = environment
     environment = environment or detect_environment()
     try:
-        check_options(workload, workload_class, environment, commit)
+        check_options(workload, workload_class, environment, commit, command=command)
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
 
@@ -238,6 +249,7 @@ def evidence_add(
                 repo_path=repo_path,
                 prepared=prepared,
                 workload=workload.strip(),
+                command=command,
                 workload_class=workload_class,
                 environment=environment,
                 allow_partial=allow_partial,
@@ -310,6 +322,7 @@ async def _store(
     repo_path: Path,
     prepared: PreparedEvidence,
     workload: str,
+    command: str | None,
     workload_class: str | None,
     environment: str,
     allow_partial: bool,
@@ -332,6 +345,7 @@ async def _store(
         environment=environment,
         allow_partial=allow_partial,
         caps=caps,
+        command=command,
     )
     payload = stored.payload
     conversion = payload.get("conversion")
@@ -370,6 +384,8 @@ async def _store(
         )
     else:
         notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
+    if not payload["stored"] and payload.get("remedy"):
+        notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")
     return payload
 
 
@@ -533,7 +549,13 @@ def _production_window(summary: dict[str, Any]) -> str:
 
 
 def _report_staleness(notices: Any, summary: dict[str, Any], index_commit: str | None) -> None:
-    if summary["stale"]:
+    if summary["stale"] and summary.get("commit_checked"):
+        notices.print(
+            "[yellow]Measured at another commit than HEAD: only functions whose code reads "
+            "the same at the indexed commit were joined, and read as unchanged; frames in code "
+            "changed since are counted as changed_since_profile.[/yellow]"
+        )
+    elif summary["stale"]:
         notices.print(
             "[yellow]Measured at another commit than HEAD: it is kept with its own "
             "commit and reads as stale.[/yellow]"

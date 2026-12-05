@@ -187,6 +187,18 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     assert len(_stored(root)[0]) == 1
 
 
+def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:
+    root, head = indexed
+    result = _add(
+        str(_write(root)), "--workload", "cli build", "--command", "uv run cli build --fast",
+        "--class", "entry_point", "--commit", head, "--format", "json",
+    )
+    assert result.exit_code == 0, result.output
+    assert _json(result)["command"] == "uv run cli build --fast"
+    (run,), _ = _stored(root)
+    assert (run.workload_name, run.workload_command) == ("cli build", "uv run cli build --fast")
+
+
 def _db(root: Path, work):
     async def run():
         engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
@@ -307,6 +319,7 @@ def test_production_is_never_set_by_a_flag(indexed) -> None:
         (["--class", "smoke"], "is not one of"),
         (["--class", "entry_point", "--commit", "b" * 40, "--environment", "my laptop"],
          "one word"),
+        (["--class", "entry_point", "--commit", "b" * 40, "--command", " "], "name the command"),
     ],
 )
 def test_usage_errors_exit_2(indexed, args, message) -> None:
@@ -439,6 +452,20 @@ def test_a_profile_of_only_edited_functions_still_says_what_to_do(indexed) -> No
                   "--class", "entry_point", "--commit", head)
     assert "nothing was stored" in result.output
     assert "repowise update" in result.output
+
+
+def test_a_profile_of_short_py_spy_paths_says_to_record_full_filenames(indexed) -> None:
+    root, head = indexed
+    # py-spy without --full-filenames names src/app.py as app.py (src layout).
+    profile = _frames_profile(root, [("build", "app.py", 1)])
+    data = json.loads(profile.read_text())
+    data["shared"]["frames"][0]["file"] = "app.py"
+    data["profiles"][0]["samples"] = [[0]] * 40
+    data["profiles"][0]["weights"] = [0.1] * 40
+    profile.write_text(json.dumps(data))
+    result = _add(str(profile), "--workload", "app", "--class", "entry_point", "--commit", head)
+    assert "nothing was stored" in result.output
+    assert "py-spy --full-filenames" in result.output
 
 
 def test_another_commit_is_kept_and_reads_stale(indexed) -> None:

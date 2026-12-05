@@ -271,7 +271,7 @@ def test_values_and_text_that_cannot_be_stored_are_dropped() -> None:
                 {"path": "a.py", "function": "f", "total": 10**400},
                 {"path": "a.py", "function": "g", "total": 1, "total_samples": 2**63},
                 {"path": "a.py", "function": "h" * 600, "total": 1},
-                {"path": "a.py", "function": "g", "line": 9, "total": 2},
+                {"path": "a.py", "function": "g", "total": 2},
             ],
         )
     )

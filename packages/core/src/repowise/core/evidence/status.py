@@ -181,6 +181,19 @@ def unranked_note(
     )
 
 
+#: The ``note`` of a leading run that recorded no calls inside or into any
+#: function it measured: one stored before calls were recorded, or a
+#: ``repowise-evidence-v1`` file without ``inside`` and ``drivers`` (or whose
+#: only ones sat on entries the join or the per-run cap left out). Its rows
+#: take no next step and no verdict (``evidence.verdict``), which this says,
+#: with how to get them, rather than leaving a top row silent.
+NO_CALLS_NOTE = (
+    "no calls inside or into its functions are stored for it, so no row gets a next step "
+    "or verdict; a profile taken with the recipe that repowise evidence setup prints "
+    "records them"
+)
+
+
 def window_claim(
     start: datetime | None, end: datetime | None, commit: str | None, base_commit: str | None
 ) -> str:
@@ -369,6 +382,7 @@ __all__ = [
     "ABSENT",
     "HOLDS",
     "LOW_SIGNAL_FIX",
+    "NO_CALLS_NOTE",
     "REPO_BOUND",
     "evidence_status",
     "freshness_entry",

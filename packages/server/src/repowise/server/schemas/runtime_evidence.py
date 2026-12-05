@@ -150,8 +150,10 @@ class EvidenceRunsResponse(_Strict):
     runs: list[EvidenceRunSummary]
 
 
-class NewerRun(_Strict):
+class NewerRun(_OmitAbsentWindow):
     """A workload's newer run that ranks nothing, listed in place of by an older one."""
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("note",)
 
     run_id: str
     commit: str | None
@@ -161,6 +163,9 @@ class NewerRun(_Strict):
     #: few samples in production code or no production frame. ``stale``: another
     #: commit whose function bodies changed since.
     reason: Literal["ahead_of_index", "not_ranked", "stale"]
+    #: Why a ``not_ranked`` run ranks nothing, when one is known: most of its
+    #: time outside repo code, or too few samples. Absent otherwise.
+    note: str | None = None
 
 
 class MeasuredChanged(_Strict):
@@ -222,8 +227,17 @@ class MeasuredRun(_OmitAbsentWindow):
     #: ranking for none of it: act there before the rows under them; absent
     #: when none does.
     covering: list[MeasuredCovering] | None = None
+    #: The command line stored with the run (``evidence add --command``), which
+    #: an entry point's verify reruns; absent when none was stored.
+    workload_command: str | None = None
 
-    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since", "covering")
+    _omit_absent: ClassVar[tuple[str, ...]] = (
+        "window",
+        "note",
+        "changed_since",
+        "covering",
+        "workload_command",
+    )
 
 
 class MeasuredOwner(_Strict):

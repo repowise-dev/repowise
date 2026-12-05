@@ -65,6 +65,9 @@ class RunProvenance:
     source: str = "cli"
     #: Tests that failed in the profiled suite, as the profile reports it; None when not said.
     tests_failed: int | None = None
+    #: The command line that ran the workload (``evidence add --command``, or
+    #: the profile's own); None when not said.
+    workload_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -218,8 +221,10 @@ def join_entries(
                 seen.add(key)
         if row is None:
             joined.skipped[reason or "invalid"] += 1
-            if path and len(joined.unmatched_sample) < _UNMATCHED_SAMPLE:
-                joined.unmatched_sample.append(path)
+            # A duplicate's file matched: the sample names files that did not.
+            sample = joined.unmatched_sample
+            if path and reason != "duplicate" and len(sample) < _UNMATCHED_SAMPLE:
+                sample.append(path)
             continue
         joined.rows.append(row)
         joined.matched += 1
@@ -476,6 +481,7 @@ def run_key(
         provenance.source,
         # Only when known, so a run that never reports it keeps its key.
         *(() if provenance.tests_failed is None else (f"tests_failed={provenance.tests_failed}",)),
+        *(() if provenance.workload_command is None else (f"command={provenance.workload_command}",)),
         # Only test paths are read from it (rebase_test_entries), so other kinds keep their key.
         *((f"report_dir={report_dir}",) if report_dir and kind == "test_timing" else ()),
         text,
@@ -504,6 +510,8 @@ def run_fields(
         "format": EVIDENCE_FORMAT,
         "source": provenance.source,
         "workload_name": provenance.workload_name,
+        # Only when said, so a run without one maps as before (NULL column).
+        **({"workload_command": provenance.workload_command} if provenance.workload_command else {}),
         "workload_class": provenance.workload_class,
         "value_kind": doc.value_kind,
         "unit": doc.unit,

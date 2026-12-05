@@ -142,6 +142,10 @@ _FS_METADATA = frozenset(
         "os.Lstat",
     }
 )
+# A metadata call that answers only the file's type, and one that returns its stat.
+_TYPE_CHECKS = frozenset({"is_file", "is_dir", "isfile", "isdir"})
+# Symlink-following only: an lstat describes the link, which a type check does not.
+_STATS = frozenset({"stat", "statSync", "getsize", "getmtime"})
 _DIR_WALK = frozenset(
     {
         "rglob",
@@ -235,8 +239,6 @@ _SPINE = frozenset(
 )
 _RESPONSE_WRITE = frozenset(
     {
-        "end",
-        "write",
         "writev",
         "writeHead",
         "_send",
@@ -246,7 +248,18 @@ _RESPONSE_WRITE = frozenset(
         "(*response).Write",
         "(*response).Flush",
         "(*conn).Write",
+        "ServerResponse.end",
+        "ServerResponse.write",
+        "OutgoingMessage.end",
+        "OutgoingMessage.write",
     }
+)
+# ``end`` and ``write`` also name file and archive writers (a JSON store's
+# ``write``): a response write only when its time ends in a socket write.
+# Ceiling: Node's native ``writev`` also ends a corked file stream's write.
+_WRITE_AMBIGUOUS = frozenset({"end", "write"})
+_SOCKET_WRITE = frozenset(
+    {"writev", "writevGeneric", "writeGeneric", "writeUtf8String", "writeLatin1String", "sendall"}
 )
 _SLEEP = frozenset({"sleep", "Sleep", "time.Sleep", "setTimeout"})
 # Calls that run or wait on a child process (``subprocess.run`` reads as a wait).
@@ -544,7 +557,7 @@ _MIDDLEWARE = re.compile(r"(?i)middleware")
 
 # Static finding boundaries that agree with a callee family (S2).
 _AGREES = {
-    "filesystem": frozenset({"filesystem", "template_reread", "template_include"}),
+    "filesystem": frozenset({"filesystem", "template_reread"}),
     "subprocess": frozenset({"subprocess"}),
     "db": frozenset({"db_read", "db_write_loop"}),
 }
@@ -559,6 +572,10 @@ _SILENT = frozenset(
         "wait",
         "spine",
         "response_write",
+        # The engine stats template files at each render (an include's path, or
+        # a cached template's freshness): the frames do not say which, so no
+        # lever is named.
+        "template_include",
         "db_write",
         "db_grouped",
         "unknown_native",
@@ -652,21 +669,24 @@ _INTERPRETERS = frozenset(
 _FLAG = re.compile(r"--?[A-Za-z][\w.=:/-]*")
 
 
-def workload_command(workload_name: str) -> str:
-    """*workload_name* as the command ``perf measure`` runs: the name itself when
-    it reads as a command line (it opens with a program in :data:`_LAUNCHERS`,
-    an interpreter given a script or option, or a path to a program,
+def workload_command(workload_name: str, command: str | None = None) -> str:
+    """The command ``perf measure`` runs for *workload_name*: *command*, the
+    run's stored command line (``evidence add --command`` or the profile's
+    own), when it has one. Otherwise the name itself when it reads as a
+    command line (it opens with a program in :data:`_LAUNCHERS`, an
+    interpreter given a script or option, or a path to a program,
     :data:`_PROGRAM_PATH`, or passes a flag, ``mytool load --fast``), else a
     placeholder naming it. Program names match as typed: ``Python startup`` is
     a label.
 
-    ``evidence add --workload`` takes any text ("wiki compile") and the run
-    stores no command, so a name that does not read as a command line is never
+    ``evidence add --workload`` takes any text ("wiki compile"), so without a
+    stored command a name that does not read as a command line is never
     printed as one. A unit's recipe name (``packages/cli: repowise status``)
-    reads as a name too. Ceiling: a repository's own console script by bare
-    name (``black src``) gets the placeholder. Upgrade path: store the command
-    with the run.
+    reads as a name too, and so does a repository's own console script by
+    bare name (``black src``): its run needs the command stored.
     """
+    if command:
+        return command
     placeholder = f"<command that runs {workload_name}>"
     first, *rest = workload_name.split() or [""]
     if first.endswith(":"):
@@ -685,11 +705,15 @@ def _launches(program: str, args: Sequence[str]) -> bool:
 
 
 def verify_command(
-    workload_name: str | None, workload_class: str | None, check: str | None = None
+    workload_name: str | None,
+    workload_class: str | None,
+    check: str | None = None,
+    command: str | None = None,
 ) -> str | None:
     """How to check a change against *workload_name*: ``perf measure`` for an
-    entry point (:func:`workload_command`), the load run again for a load test,
-    the next window for production.
+    entry point (:func:`workload_command`, *command* being the run's stored
+    command line), the load run again for a load test, the next window for
+    production.
 
     *check* is the command running the function's tests: ``perf measure``
     runs it on each side as its ``--check``, so a fix that changes behaviour
@@ -700,7 +724,8 @@ def verify_command(
     if workload_class == "entry_point":
         flag = f' --check "{check}"' if check else ""
         return (
-            f"repowise perf measure --save before{flag} -- {workload_command(workload_name)} "
+            f"repowise perf measure --save before{flag} -- "
+            f"{workload_command(workload_name, command)} "
             "before the change, then --against before after it"
         )
     if workload_class == "load_test":
@@ -711,6 +736,14 @@ def verify_command(
     if workload_class == "production":
         return f"compare this row in the next {workload_name} window"
     return None
+
+
+def row_verify_command(row: Mapping[str, Any]) -> str | None:
+    """:func:`verify_command` for a row carrying its run's ``workload_name``,
+    ``workload_class`` and, when stored, ``workload_command``."""
+    return verify_command(
+        row.get("workload_name"), row.get("workload_class"), command=row.get("workload_command")
+    )
 
 
 def static_finding(
@@ -1021,7 +1054,7 @@ def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -
         rule=family,
         why=f"{static['reason']} (measured: {why})" if static and static.get("reason") else why,
         next=step,
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=str(lead.get("name") or ""),
         share=round(share, 4),
         leaf=str(leaf["name"]) if leaf and family in _LEAF_RULES else None,
@@ -1051,7 +1084,7 @@ def _eager_default(
             "the lookup, so one is built on every call, even when the key is already there"
         ),
         next=_eager_next(fact["file_path"], line, call, where),
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=callee,
         share=round(share, 4),
     )
@@ -1088,7 +1121,7 @@ def _unused_import(
             f"them skips loading it; a name the module reads from {package} at import time keeps "
             "the load, so move that read too"
         ),
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=package,
         share=round(share, 4),
     )
@@ -1395,6 +1428,12 @@ def _filesystem_callee(c: _Callee) -> bool:
     return fs_leaf and (c.leaf_leads or bool(c.names & _FS_AMBIGUOUS))
 
 
+def _response_write_callee(c: _Callee) -> bool:
+    if c.names & _RESPONSE_WRITE:
+        return True
+    return bool(c.names & _WRITE_AMBIGUOUS and c.leaf_names & _SOCKET_WRITE)
+
+
 def _regex_callee(c: _Callee) -> bool:
     if c.names & _REGEX_COMPILE:
         return True
@@ -1505,7 +1544,7 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     # Before the name sets: a V8 pattern's source can end in any word (``\/end``).
     ("regex_match", _regex_match_callee),
     ("spine", lambda c: bool(c.names & _SPINE)),
-    ("response_write", lambda c: bool(c.names & _RESPONSE_WRITE)),
+    ("response_write", _response_write_callee),
     ("database", lambda c: _database(c.name, c.lang)),
     # A lazy related read counts only where a typed loop over model rows makes it.
     ("database", lambda c: c.lazy_rows and _django_related(c.name) is not None),
@@ -1806,11 +1845,40 @@ def _filesystem(ctx: _Ctx) -> tuple[str, str]:
             f"{ctx.pct} of it walks a directory tree ({ctx.split})",
             "walk once and reuse the listing, or narrow the walk to the directories that matter",
         )
+    if _type_check_then_stat(ctx.callees):
+        return _stat_twice(ctx)
     leaf = f", {ctx.leaf} below it" if ctx.leaf and ctx.leaf != ctx.callee else ""
     return (
         f"{ctx.pct} of it asks the filesystem about a path on every call ({ctx.split}{leaf})",
         "cache the answer for paths that do not change during the run, or check once up front instead of per call",
     )
+
+
+def _type_check_then_stat(callees: Sequence[Mapping[str, Any]]) -> bool:
+    """A file type check and a stat as two callees, each holding :data:`ALSO` of
+    the time: two metadata calls per path, the shape of a loop over a listing
+    (``if p.is_file(): p.stat()``). A walk frame a short run did not sample
+    leaves only this shape, so "cache the answer" would miss it."""
+    held = set(_held(callees))
+    return bool(held & _TYPE_CHECKS) and bool(held & _STATS)
+
+
+def _held(callees: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The callees holding :data:`ALSO` of the time, heaviest first, by last name."""
+    ranked = sorted(callees, key=lambda c: -(c.get("share") or 0.0))
+    return [_last(str(c.get("name"))) for c in ranked if (c.get("share") or 0.0) >= ALSO]
+
+
+def _stat_twice(ctx: _Ctx) -> tuple[str, str]:
+    held = _held(ctx.callees)
+    check = next(n for n in held if n in _TYPE_CHECKS)
+    stat = next(n for n in held if n in _STATS)
+    step = {
+        "python": f"where a path gets {check} then {stat}, stat it once and read its type from "
+        "st_mode (stat.S_ISREG; a missing path raises OSError); for paths from a directory "
+        "walk, os.scandir entries answer is_file() from the listing",
+    }.get(ctx.lang, f"where a path gets {check} then {stat}, stat it once and read its type")
+    return f"{ctx.pct} of it is a file type check and a stat ({ctx.split})", step
 
 
 def _import(ctx: _Ctx) -> tuple[str, str]:
@@ -1831,15 +1899,6 @@ def _template_reread(ctx: _Ctx) -> tuple[str, str]:
     return (
         f"{ctx.pct} of it is the template engine reading and compiling template files per render ({ctx.callee}{leaf})",
         step,
-    )
-
-
-def _template_include(ctx: _Ctx) -> tuple[str, str]:
-    return (
-        f"{ctx.pct} of it is the template engine ({ctx.callee}) checking include paths on disk "
-        f"({ctx.leaf}) at every render, even with compiled templates cached",
-        "fewer includes on the hot pages, or a cached path lookup in front of the engine's include "
-        "resolution; the template cache does not remove these checks",
     )
 
 
@@ -1991,7 +2050,6 @@ _WORDS = {
     "filesystem": _filesystem,
     "import": _import,
     "template_reread": _template_reread,
-    "template_include": _template_include,
     "etag": _etag,
     "hash": _hash,
     "db_read": _db_read,
@@ -2029,7 +2087,7 @@ _WORDS = {
 }
 
 #: Rules whose callee's leaf is part of what the row says.
-_LEAF_RULES = frozenset({"filesystem", "template_reread", "template_include", "etag", "db_read"})
+_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read"})
 
 
 __all__ = [
@@ -2056,6 +2114,7 @@ __all__ = [
     "next_step",
     "package_calls",
     "reads_at_import",
+    "row_verify_command",
     "static_finding",
     "verify_command",
     "workload_command",

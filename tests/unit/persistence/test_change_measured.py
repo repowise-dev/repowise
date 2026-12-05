@@ -164,3 +164,23 @@ async def test_an_outer_function_edited_in_its_own_body_stays_beside_a_nested_on
     found = await measured_in_change(async_session, repo.id, {APP: {3, 6}})
 
     assert [m.symbol_id for m in found] == [f"{APP}::serve", f"{APP}::inner"]
+
+
+async def test_a_run_stored_with_its_command_reruns_that_command(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    run = _run(repo.id, "r1")
+    run.workload_command = "black src"
+    async_session.add(run)
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("serve", rank=2)])
+
+    [found] = await measured_in_change(async_session, repo.id, {APP: {3}})
+
+    # The name still labels the run; the stored command is what the rerun runs.
+    assert found.as_dict()["measured"] == 'rank 2 in entry_point "w-r1"'
+    assert found.verify == (
+        "repowise perf measure --save before "
+        '--check "pytest tests/test_app.py::test_serve" -- black src '
+        "before the change, then --against before after it"
+    )

@@ -43,6 +43,8 @@ class ProfileRun:
     skipped: dict[str, int] = field(default_factory=dict)
     #: Tests that failed in a profiled test suite, when the profile says.
     tests_failed: int | None = None
+    #: The command line that ran, when the profile says (pyinstrument's own speedscope file).
+    command: str | None = None
     ordering_only: bool = False
 
 
