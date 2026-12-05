@@ -306,8 +306,7 @@ async def _measured_view(
     stored workloads it names (:func:`_asked_workloads`; none beside a
     route, which names its own rows). With workloads named, the hint is why
     they rank nothing (:func:`_workload_hint`) and no other workload's."""
-    from repowise.core.evidence.payloads import view_leads
-    from repowise.core.persistence.crud import measured_costs, profile_workload_names
+    from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
     from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR
@@ -318,19 +317,7 @@ async def _measured_view(
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
-        workloads = (
-            frozenset()
-            if _asked_routes(question)
-            else _asked_workloads(question, await profile_workload_names(session, repo_id))
-        )
-        if workloads:
-            hint = (
-                None
-                if _workload_rows(view, workloads)
-                else await _workload_hint(session, repo_id, workloads)
-            )
-        else:
-            hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
+        workloads, hint = await _asked_and_hint(session, repo_id, view, question)
         driven = await _driven_rows(session, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.
         if not scope or (view is None and not (hint or {}).get("note")):
@@ -341,6 +328,26 @@ async def _measured_view(
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
     return (None if scoped.missing else view), (), hint, not scoped.missing, driven, workloads
+
+
+async def _asked_and_hint(
+    session: Any, repo_id: str, view: dict[str, Any] | None, question: str
+) -> tuple[frozenset[str], dict[str, Any] | None]:
+    """The stored workloads *question* names (none beside a route) and the hint
+    when nothing in *view* answers it: why the named workloads rank nothing, or
+    without a named workload why the repository has no row to lead with."""
+    from repowise.core.evidence.payloads import view_leads
+    from repowise.core.persistence.crud import profile_workload_names
+
+    if _asked_routes(question):
+        workloads: frozenset[str] = frozenset()
+    else:
+        workloads = _asked_workloads(question, await profile_workload_names(session, repo_id))
+    if not workloads:
+        return workloads, None if view_leads(view) else await _no_lead_hint(session, repo_id)
+    if _workload_rows(view, workloads):
+        return workloads, None
+    return workloads, await _workload_hint(session, repo_id, workloads)
 
 
 def _workload_rows(view: dict[str, Any] | None, workloads: Collection[str]) -> bool:
