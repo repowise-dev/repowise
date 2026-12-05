@@ -294,6 +294,14 @@ def _owners(roots: Collection[str], units: BuildUnitIndex | None) -> _Owners:
     return _Owners(frozenset(roots), units if units is not None and units.units else None)
 
 
+def _elsewhere(root: str, owners: _Owners, path: str, directory: bool) -> bool:
+    """Whether *path*, under *root*, belongs to another unit (see :func:`_owned`)."""
+    held = owners.units.units_owning(path) if owners.units is not None and not directory else ()
+    if held:
+        return not any(unit.root == root for unit in held)
+    return any(r != root and _within(root, r) and _within(r, path) for r in owners.roots)
+
+
 def _owned(root: str, owners: _Owners, path: str, *, directory: bool = False) -> str | None:
     """*path* relative to the unit *root*; None outside it, in a deeper unit, or unsafe to print.
 
@@ -302,13 +310,7 @@ def _owned(root: str, owners: _Owners, path: str, *, directory: bool = False) ->
     stack's root. Without stored units, for a file they do not place, and for
     a *directory* (a Go ``main`` package), the deepest stack root holding it.
     """
-    if not _within(root, path):
-        return None
-    held = owners.units.units_owning(path) if owners.units is not None and not directory else ()
-    if held:
-        if not any(unit.root == root for unit in held):
-            return None
-    elif any(r != root and _within(root, r) and _within(r, path) for r in owners.roots):
+    if not _within(root, path) or _elsewhere(root, owners, path, directory):
         return None
     if not _SAFE_PATH.fullmatch(path) or ".." in path.split("/"):
         return None
@@ -686,7 +688,7 @@ def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
         pypi_dist_key(record.name) == "pytest-benchmark"
         for manifest in manifests
         if manifest.is_file()
-        for record in pypi.parse(manifest, repo_root)
+        for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
 
 

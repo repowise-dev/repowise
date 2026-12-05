@@ -105,7 +105,9 @@ test = ["pytest>=8", "pytest-benchmark", "httpx"]
 dev = [{include-group = "test"}, "ruff"]
 """,
     )
-    records = pypi.parse(pyproject, tmp_path)
+    # The registry, build units and workspace matching leave groups out.
+    assert [r.name for r in pypi.parse(pyproject, tmp_path)] == ["httpx"]
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
     # A package the project declares to run keeps that record; an include-group entry names none.
     assert [(r.name, r.is_dev_dep) for r in records] == [
         ("httpx", False),
@@ -122,7 +124,7 @@ def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
         '[project]\nname = "demo"\ndependencies = ["my-package>=1"]\n'
         '[dependency-groups]\ntest = ["My_Package>=2", "pytest_benchmark", "pytest-benchmark"]\n',
     )
-    records = pypi.parse(pyproject, tmp_path)
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
     assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
 
 
