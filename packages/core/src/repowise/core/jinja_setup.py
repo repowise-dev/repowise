@@ -14,13 +14,19 @@ What is read, per file:
   imports ``jinja2``: its arguments, an option not given Jinja's default (off);
 - a ``Jinja2Templates(...)`` (Starlette, FastAPI): its arguments;
 - Flask's and Quart's app environment: ``jinja_options`` assigned or updated,
-  and ``<app>.jinja_env.trim_blocks = ...``; an option never set is off.
+  and ``<app>.jinja_env.trim_blocks = ...``, in a production file that
+  imports Flask (or Quart) and builds no environment of its own; an option
+  never set is off.
 
-A value that is not a literal ``True`` or ``False``, a ``**`` splat (but
-Flask's own ``jinja_options``), or an ``env=`` handed to ``Jinja2Templates``
-reads as unknown. Any other mention of either option's name in a file (set on
-another object, a settings dict, ``setattr``, a comment) is a setting the
-reader cannot place: that option is unknown in every run of the repo.
+A run that shows a known renderer compiles under it and under every
+environment production code builds (a frame in one file does not say which
+one rendered). A value that is not a literal ``True`` or ``False``, a ``**``
+splat (but Flask's own ``jinja_options``), an ``env=`` handed to
+``Jinja2Templates``, and a Flask setting that may not hold (under an ``if``,
+``try`` or loop, or in a repo that builds more than one app) read as
+unknown. Any other mention of either option's name in a file (set on another
+object, a settings dict, ``setattr``, a comment) is a setting the reader
+cannot place: that option is unknown in every run of the repo.
 
 Ceiling: an environment built or changed outside the repo (an installed
 plugin's hook, a Flask extension, a framework this module does not know) is
@@ -68,6 +74,9 @@ class JinjaSetup:
 
     #: Per repo-relative file, each Jinja environment built there.
     environments: Mapping[str, tuple[Partial, ...]] = field(default_factory=dict)
+    #: Each Jinja environment built in production code: any may be the one that
+    #: rendered, whichever file the run's frames sit in.
+    production_environments: tuple[Partial, ...] = ()
     #: Each ``Jinja2Templates`` built anywhere in the repo.
     starlette: tuple[Partial, ...] = ()
     #: Flask's (and Quart's) app environment.
@@ -82,13 +91,17 @@ def read_jinja_setup(
     """The settings in *sources*: repo-relative path to Python source, with
     each file's ``code_origin`` in *origins* (:func:`path_origin` without).
 
-    An environment is read wherever it is built: it counts only for a run
-    that runs its file. A Flask setting outside production code (a test's
-    fixture) may or may not hold in a run, so its option reads as unknown."""
+    An environment is read wherever it is built. A Flask setting reads as
+    unknown where it may or may not hold in a run: outside production code
+    (a test's fixture), under an ``if``, ``try`` or loop, in a repo that
+    builds more than one Flask app, or in a file that does not import Flask
+    or builds a Jinja environment of its own (its ``jinja_env`` may be that one)."""
     environments: dict[str, tuple[Partial, ...]] = {}
+    production: list[Partial] = []
     starlette: list[Partial] = []
     flask: list[dict[str, bool | None]] = []
     loose: set[str] = set()
+    apps = 0
     for path, text in sorted(sources.items()):
         mentions = {o: len(re.findall(rf"\b{o}\b", text)) for o in WHITESPACE_OPTIONS}
         if not any(mentions.values()) and _SETUP_RE.search(text) is None:
@@ -100,15 +113,22 @@ def read_jinja_setup(
             continue
         found = _FileReader("jinja2" in text, _aliases(tree))
         found.visit(tree)
+        in_production = ((origins or {}).get(path) or path_origin(path)) == "production"
         if found.environments:
             environments[path] = tuple(found.environments)
+            if in_production:
+                production.extend(found.environments)
         starlette.extend(found.starlette)
-        if ((origins or {}).get(path) or path_origin(path)) == "production":
+        if in_production and _FLASK_IMPORT.search(text) and not found.environments:
             flask.extend(found.flask)
+            apps += found.apps
         else:
             loose.update(option for setting in found.flask for option in setting)
         loose.update(o for o, n in mentions.items() if n > found.placed[o])
-    return JinjaSetup(environments, tuple(starlette), _merged(flask), frozenset(loose))
+    merged = _merged(flask)
+    if apps > 1:  # which app ran is not known: a setting for one may not be the other's
+        merged = _unset(merged, flask)
+    return JinjaSetup(environments, tuple(production), tuple(starlette), merged, frozenset(loose))
 
 
 def run_layouts(
@@ -130,6 +150,9 @@ def run_layouts(
         shown.extend(setup.environments.get(rel, ()))
     if not shown:
         return ALL_LAYOUTS
+    # A frame in one file does not say its environment rendered the template:
+    # any production one may have.
+    shown.extend(setup.production_environments)
     layouts: set[Layout] = set()
     for setting in shown:
         trim, lstrip = (
@@ -157,6 +180,16 @@ def _merged(settings: list[dict[str, bool | None]]) -> Partial:
         values = {s[option] for s in settings if option in s}
         out.append(False if not values else (values.pop() if len(values) == 1 else None))
     return out[0], out[1]
+
+
+def _unset(merged: Partial, settings: list[dict[str, bool | None]]) -> Partial:
+    """*merged* with every option some setting names read as unknown."""
+    named = {option for setting in settings for option in setting}
+    trim, lstrip = (
+        None if option in named else value
+        for option, value in zip(WHITESPACE_OPTIONS, merged, strict=True)
+    )
+    return trim, lstrip
 
 
 def _aliases(tree: ast.Module) -> frozenset[str]:
@@ -187,6 +220,9 @@ def _is_jinja_env(node: ast.expr) -> bool:
 
 
 _ALL_UNKNOWN: dict[str, bool | None] = dict.fromkeys(WHITESPACE_OPTIONS)
+_FLASK_IMPORT = re.compile(r"^\s*(?:from|import)\s+(?:flask|quart)\b", re.MULTILINE)
+#: Statements whose body may not run: a Flask setting inside one may not hold.
+_BRANCHES = (ast.If, ast.IfExp, ast.Try, ast.For, ast.AsyncFor, ast.While, ast.Match, ast.TryStar)
 
 
 class _FileReader(ast.NodeVisitor):
@@ -200,6 +236,19 @@ class _FileReader(ast.NodeVisitor):
         #: Flask settings, each holding only the options it sets.
         self.flask: list[dict[str, bool | None]] = []
         self.placed = dict.fromkeys(WHITESPACE_OPTIONS, 0)
+        #: ``Flask(...)`` and ``Quart(...)`` apps built.
+        self.apps = 0
+        self._branch = 0
+
+    def visit(self, node: ast.AST) -> None:
+        branch = isinstance(node, _BRANCHES)
+        self._branch += branch
+        super().visit(node)
+        self._branch -= branch
+
+    def _flask(self, setting: dict[str, bool | None]) -> None:
+        """A Flask setting; under a branch it may not hold, so its options read as unknown."""
+        self.flask.append(dict.fromkeys(setting) if self._branch else setting)
 
     def visit_Call(self, node: ast.Call) -> None:
         func, name = node.func, _callee(node)
@@ -209,7 +258,9 @@ class _FileReader(ast.NodeVisitor):
             built = self._built(node, positional=False)
             self.starlette.append(_UNKNOWN if any(k.arg == "env" for k in node.keywords) else built)
         elif name == "update" and isinstance(func, ast.Attribute) and _is_options(func.value):
-            self.flask.append(self._options_call(node))
+            self._flask(self._options_call(node))
+        elif name in ("Flask", "Quart"):
+            self.apps += 1
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -224,14 +275,17 @@ class _FileReader(ast.NodeVisitor):
 
     def _assigned(self, target: ast.expr, value: ast.expr) -> None:
         if _is_options(target):
-            self.flask.append(self._options(value))
+            setting = self._options(value)
+            if not _inherits(value):  # the new options replace Flask's: what they omit is off
+                setting = {option: setting.get(option, False) for option in WHITESPACE_OPTIONS}
+            self._flask(setting)
         elif (
             isinstance(target, ast.Attribute)
             and target.attr in WHITESPACE_OPTIONS
             and _is_jinja_env(target.value)
         ):
             self.placed[target.attr] += 1
-            self.flask.append({target.attr: _literal(value)})
+            self._flask({target.attr: _literal(value)})
 
     def _built(self, node: ast.Call, *, positional: bool) -> Partial:
         """A constructed environment's two options; off when not given, unknown
@@ -285,6 +339,19 @@ class _FileReader(ast.NodeVisitor):
                 self.placed[keyword.arg] += 1
                 values[keyword.arg] = _literal(keyword.value)
         return dict(_ALL_UNKNOWN) if unknown else values
+
+
+def _inherits(value: ast.expr) -> bool:
+    """Whether a ``jinja_options`` value keeps the options it extends (``**x.jinja_options``)."""
+    if isinstance(value, ast.Dict):
+        return any(
+            k is None and _is_options(v) for k, v in zip(value.keys, value.values, strict=True)
+        )
+    if isinstance(value, ast.Call):
+        return any(_is_options(a) for a in value.args) or any(
+            k.arg is None and _is_options(k.value) for k in value.keywords
+        )
+    return False
 
 
 def _callee(node: ast.Call) -> str:

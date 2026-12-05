@@ -21,6 +21,11 @@ def _setup(source: str, path: str = APP) -> JinjaSetup:
     return read_jinja_setup({path: source})
 
 
+def _flask(source: str) -> JinjaSetup:
+    """*source* in a production file that imports Flask."""
+    return _setup("from flask import Flask\n" + source)
+
+
 # -- reading the code ----------------------------------------------------------
 
 
@@ -77,16 +82,36 @@ def test_an_environment_class_of_another_library_is_not_jinjas() -> None:
         ),
         ("app.jinja_options = load_options()\n", (None, None)),
         ("app.jinja_options = {**settings.JINJA}\n", (None, None)),
+        # A setting that may not run, or may be another app's: unknown.
+        ("if DEBUG:\n    app.jinja_env.trim_blocks = True\n", (None, False)),
+        (
+            "try:\n    app.jinja_options = {'lstrip_blocks': True}\nexcept E:\n    pass\n",
+            (None, None),
+        ),
+        ("a = Flask('a')\nb = Flask('b')\na.jinja_env.trim_blocks = True\n", (None, False)),
+        # New options replace Flask's: what the second omits is off.
+        (
+            "app.jinja_options = {'trim_blocks': True}\napp.jinja_options = {'autoescape': True}\n",
+            (None, False),
+        ),
+        # Set inside the app factory: it holds whenever the app is built.
+        (
+            "def create_app():\n    app = Flask(__name__)\n    app.jinja_env.trim_blocks = True\n",
+            (True, False),
+        ),
     ],
 )
 def test_flasks_environment_reads_jinja_options_and_jinja_env(source: str, flask: Any) -> None:
-    setup = _setup(source)
+    setup = _flask(source)
     assert (setup.flask, setup.loose) == (flask, frozenset())
 
 
 def test_a_flask_setting_in_a_test_is_unknown_not_the_apps() -> None:
     setup = read_jinja_setup(
-        {APP: "app = Flask(__name__)\n", "tests/conftest.py": "app.jinja_env.trim_blocks = True\n"},
+        {
+            APP: "from flask import Flask\napp = Flask(__name__)\n",
+            "tests/conftest.py": "from flask import Flask\napp.jinja_env.trim_blocks = True\n",
+        },
         {APP: "production", "tests/conftest.py": "test"},
     )
     assert (setup.flask, setup.loose) == ((False, False), frozenset({"trim_blocks"}))
@@ -100,6 +125,10 @@ def test_a_flask_setting_in_a_test_is_unknown_not_the_apps() -> None:
         "env.trim_blocks = True\n",
         "# we keep trim_blocks off\n",
         "def broken(:\n    trim_blocks\n",
+        # A jinja_env outside a Flask file, or one the file builds itself, may not be Flask's.
+        "app.jinja_env.trim_blocks = True\n",
+        "from flask import Flask\nimport jinja2\n"
+        "self.jinja_env = jinja2.Environment()\nself.jinja_env.trim_blocks = True\n",
     ],
 )
 def test_a_mention_the_reader_cannot_place_makes_the_option_unknown(source: str) -> None:
@@ -123,17 +152,18 @@ def test_without_a_setup_or_a_known_renderer_every_layout_stays() -> None:
 
 
 def test_a_run_compiles_under_the_environments_it_shows_rendering() -> None:
-    setup = read_jinja_setup(
-        {
-            APP: "app.jinja_env.trim_blocks = True\n",
-            "site/render.py": "import jinja2\nenv = jinja2.Environment(lstrip_blocks=True)\n",
-        }
-    )
-    assert run_layouts(setup, [FLASK_RENDER], []) == ((True, False),)
-    assert run_layouts(setup, ["/w/site/render.py"], ["site/render.py"]) == ((False, True),)
-    # Both renderers ran: a frame must map alike under both.
-    both = run_layouts(setup, [FLASK_RENDER, "/w/site/render.py"], ["site/render.py"])
-    assert both == ((True, False), (False, True))
+    flask = "from flask import Flask\napp.jinja_env.trim_blocks = True\n"
+    render = "import jinja2\nenv = jinja2.Environment(lstrip_blocks=True)\n"
+    assert run_layouts(read_jinja_setup({APP: flask}), [FLASK_RENDER], []) == ((True, False),)
+    alone = read_jinja_setup({"site/render.py": render})
+    assert run_layouts(alone, ["/w/site/render.py"], ["site/render.py"]) == ((False, True),)
+    # A production environment may have rendered too, whichever file the frames
+    # sit in: a frame must map alike under both.
+    both = read_jinja_setup({APP: flask, "site/render.py": render})
+    assert run_layouts(both, [FLASK_RENDER], []) == ((True, False), (False, True))
+    # One built in a test counts only for a run of its own file.
+    tested = read_jinja_setup({APP: flask, "tests/test_render.py": render})
+    assert run_layouts(tested, [FLASK_RENDER], []) == ((True, False),)
 
 
 def test_an_unknown_option_takes_both_values() -> None:
@@ -179,8 +209,8 @@ def _joined(line: int, setup: JinjaSetup | None) -> list[int | None]:
 def test_a_line_maps_under_the_apps_own_trim_blocks() -> None:
     trimmed, plain = _compiled(True), _compiled(False)
     assert trimmed[2] != plain[2]  # the two settings lay the line out differently
-    on = _setup("app.jinja_env.trim_blocks = True\n")
-    off = _setup("app = Flask(__name__)\n")
+    on = _flask("app.jinja_env.trim_blocks = True\n")
+    off = _flask("app = Flask(__name__)\n")
     assert _joined(trimmed[2], on) == [2]
     assert _joined(plain[2], off) == [2]
     # Unknown settings join a line only where every layout agrees.
@@ -204,13 +234,19 @@ async def test_the_setup_is_read_from_the_commit_that_ran(
             text=True,
         ).stdout.strip()
 
+    # A non-ASCII name: git grep must not quote it.
+    app = "café.py"
     git("init", "-q")
-    (tmp_path / "app.py").write_text("app.jinja_env.trim_blocks = True\n")
+    (tmp_path / app).write_text(
+        "from flask import Flask\napp.jinja_env.trim_blocks = True\n", encoding="utf-8"
+    )
     (tmp_path / "util.py").write_text("x = 1\n")
-    git("add", "app.py", "util.py")
+    git("add", app, "util.py")
     git("commit", "-q", "-m", "one")
     ran = git("rev-parse", "HEAD")
-    (tmp_path / "app.py").write_text("app.jinja_env.lstrip_blocks = True\n")
+    (tmp_path / app).write_text(
+        "from flask import Flask\napp.jinja_env.lstrip_blocks = True\n", encoding="utf-8"
+    )
 
     async def origins(_session: Any, _repo: str, paths: Any) -> dict[str, str]:
         return dict.fromkeys(paths, "production")
@@ -221,7 +257,12 @@ async def test_the_setup_is_read_from_the_commit_that_ran(
         None, "r", frames, tmp_path, ran, add._commit_reader(tmp_path, ran, set())
     )
     on_disk = await add._jinja_setup(
-        None, "r", frames, tmp_path, None, lambda rel: (tmp_path / rel).read_text().splitlines()
+        None,
+        "r",
+        frames,
+        tmp_path,
+        None,
+        lambda rel: (tmp_path / rel).read_text(encoding="utf-8").splitlines(),
     )
     assert (at_commit.flask, on_disk.flask) == ((True, False), (False, True))
     # A run with no Jinja frame reads nothing.

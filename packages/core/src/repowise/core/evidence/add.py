@@ -1804,14 +1804,14 @@ async def _jinja_setup(
     where = [rev] if rev is not None else ["--untracked"]
     try:
         proc = run_git(
-            ["grep", "-l", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
+            ["grep", "-l", "-z", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if proc.returncode not in (0, 1):  # 1: no file matched
         return None
     prefix = f"{rev}:" if rev is not None else ""
-    paths = [line.removeprefix(prefix) for line in proc.stdout.splitlines() if line]
+    paths = [name.removeprefix(prefix) for name in proc.stdout.split("\0") if name]
     origins = await load_origins(session, repo_id, paths)
     sources = {
         path: "\n".join(lines)
