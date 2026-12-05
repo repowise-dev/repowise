@@ -150,6 +150,7 @@ from .performance import (
     performance_facet_counts,
     performance_file_rollups,
     performance_headline,
+    rows_driven_by,
 )
 from .refactoring import (
     count_refactoring_suggestions,
@@ -248,6 +249,7 @@ __all__ = [
     "load_newest_ingest",
     "measured_callers",
     "measured_costs",
+    "rows_driven_by",
     "measured_in_change",
     "measured_status",
     "measured_test_files",

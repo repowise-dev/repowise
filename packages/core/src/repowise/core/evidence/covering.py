@@ -69,6 +69,9 @@ COVERS = 0.9
 _WHOLE = 0.999
 #: Hops the walk from a ranked row up to its covering function takes at most.
 _MAX_HOPS = 24
+#: Least share of a ranked row's time a caller drives (:func:`driven_share`)
+#: for the row to read as under that caller.
+DRIVES = 0.5
 
 
 @dataclass(frozen=True)
@@ -277,6 +280,41 @@ def _drives_up(symbol_id: str, caller: str, by_id: Mapping[str, CostRow]) -> flo
     return 0.0
 
 
+def driven_share(symbol_id: str, caller: str, by_id: Mapping[str, CostRow]) -> float:
+    """The share of *symbol_id*'s time *caller* drives, over every driver path
+    up to it: each driver's share times what *caller* drives of that driver,
+    summed. 1 for *caller* itself; 0 when no path within :data:`_MAX_HOPS`
+    reaches it (a driver with no symbol, or one under the read floor, ends a path).
+
+    Ceiling: drivers are stored per function, not per path, so through a
+    function several callers share the estimate assumes each caller's part of
+    it flowed alike. Used to order rows under a caller (``get_answer`` on a
+    route), never shown as a share and never a verdict (:func:`_drives_up` is
+    the strict walk)."""
+    # Only a value no cycle or hop limit cut short is kept: one cut on this
+    # path could be whole on another.
+    memo: dict[str, float] = {}
+
+    def walk(sid: str, depth: int, path: frozenset[str]) -> tuple[float, bool]:
+        if sid == caller:
+            return 1.0, False
+        if depth >= _MAX_HOPS or sid in path:
+            return 0.0, True
+        if sid in memo or sid not in by_id:
+            return memo.get(sid, 0.0), False
+        total, cut = 0.0, False
+        for d in by_id[sid].drivers:
+            if d.get("symbol"):
+                share, short = walk(str(d["symbol"]), depth + 1, path | {sid})
+                total += _num(d.get("share")) * share
+                cut = cut or short
+        if not cut:
+            memo[sid] = total
+        return total, cut
+
+    return min(walk(symbol_id, 0, frozenset())[0], 1.0)
+
+
 def _top_driver(row: CostRow) -> tuple[str, float] | None:
     """A row's heaviest driver as ``(symbol, share)``; ``None`` when it has no symbol."""
     top = max(row.drivers, key=lambda d: _num(d.get("share")), default=None)
@@ -302,6 +340,7 @@ def _num(value: Any) -> float:
 
 __all__ = [
     "COVERS",
+    "DRIVES",
     "ENTRY",
     "MAX_SELF",
     "MIN_BODY_TOKENS",
@@ -311,4 +350,5 @@ __all__ = [
     "CostRow",
     "Covering",
     "covering_callers",
+    "driven_share",
 ]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from repowise.core.evidence.covering import CostRow, covering_callers
+from repowise.core.evidence.covering import DRIVES, CostRow, covering_callers, driven_share
 from repowise.core.evidence.verdict import (
     ACT,
     COVERED,
@@ -232,3 +232,61 @@ def test_a_partial_hop_above_the_first_never_claims_the_caller() -> None:
     ]
     (held,) = _found(rows, ranked={f"{P}::leaf2", f"{P}::leaf3"})
     assert held.covers == {}
+
+
+def _anitya() -> dict[str, CostRow]:
+    """The r6 (anitya) shape: ``api_projects`` reaches its causes through a
+    serializer two routes share, then two partial hops."""
+    rows = [
+        _row("api_projects", 0.43, 0.0, [("proxy", 1.0)]),
+        _row("projects_v2", 0.07, 0.0, [("proxy", 1.0)]),
+        _row("json", 0.49, 0.0, [("api_projects", 0.85), ("projects_v2", 0.13)]),
+        _row("versions", 0.30, 0.0, [("json", 0.99)]),
+        _row("stable", 0.20, 0.0, [("json", 0.93), ("packages", 0.07)]),
+        _row("packages", 0.02, 0.0, [("proxy", 1.0)]),
+        _row("sorted_versions", 0.50, 0.18, [("versions", 0.6), ("stable", 0.39)]),
+        _row("get_plugins", 0.30, 0.30, [("sorted_versions", 1.0)]),
+        _row("search", 0.05, 0.05, [("projects_search", 1.0)]),
+    ]
+    return {r.symbol_id: r for r in rows}
+
+
+def test_driven_share_sums_every_path_up_to_the_caller() -> None:
+    by_id = _anitya()
+    caller = f"{P}::api_projects"
+    plugins = driven_share(f"{P}::get_plugins", caller, by_id)
+    assert plugins == driven_share(f"{P}::sorted_versions", caller, by_id)
+    assert round(plugins, 3) == round(0.6 * 0.99 * 0.85 + 0.39 * 0.93 * 0.85, 3)
+    assert plugins >= DRIVES
+    # Another route's share of the same rows stays under the bar.
+    assert driven_share(f"{P}::get_plugins", f"{P}::projects_v2", by_id) < DRIVES
+    assert driven_share(caller, caller, by_id) == 1.0
+
+
+def test_driven_share_is_zero_off_the_callers_paths() -> None:
+    by_id = _anitya()
+    caller = f"{P}::api_projects"
+    # Driven by a function the read did not hold: the path ends there.
+    assert driven_share(f"{P}::search", caller, by_id) == 0.0
+    assert driven_share(f"{P}::unknown", caller, by_id) == 0.0
+    # A cycle ends the walk instead of looping.
+    loop = {
+        f"{P}::a": _row("a", 0.5, 0.0, [("b", 1.0)]),
+        f"{P}::b": _row("b", 0.5, 0.0, [("a", 1.0)]),
+    }
+    assert driven_share(f"{P}::a", caller, loop) == 0.0
+
+
+def test_driven_share_through_a_cycle_does_not_depend_on_the_order_it_is_walked() -> None:
+    caller = f"{P}::handler"
+    # a and b call each other; both are under the handler.
+    rows = [
+        _row("a", 0.5, 0.0, [("b", 0.5), ("handler", 0.5)]),
+        _row("b", 0.5, 0.0, [("a", 0.5), ("handler", 0.5)]),
+        _row("leaf", 0.4, 0.4, [("a", 0.5), ("b", 0.5)]),
+    ]
+    forward = {r.symbol_id: r for r in rows}
+    backward = {r.symbol_id: r for r in reversed(rows)}
+    flipped = {**forward, f"{P}::leaf": _row("leaf", 0.4, 0.4, [("b", 0.5), ("a", 0.5)])}
+    got = {round(driven_share(f"{P}::leaf", caller, m), 6) for m in (forward, backward, flipped)}
+    assert got == {0.75}

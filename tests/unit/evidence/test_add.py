@@ -323,6 +323,33 @@ def test_a_worker_profile_idle_in_its_pool_gets_no_warning(indexed) -> None:
     assert "warnings" not in payload
 
 
+def test_a_profile_of_a_server_master_alone_says_to_profile_its_workers(indexed) -> None:
+    root, head = indexed
+    # gunicorn's arbiter: it forks its workers with no frame a profiler shows, then
+    # sleeps, so no frame starts or waits on a child and none is in repo code.
+    arbiter = "/usr/lib/python3.12/site-packages/gunicorn/arbiter.py"
+    master = json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "py-spy@0.4.0",
+        "shared": {"frames": [{"name": "Arbiter.run", "file": arbiter, "line": 201},
+                              {"name": "Arbiter.sleep", "file": arbiter, "line": 359}]},
+        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0, 1], [0]],
+                      "weights": [9.0, 1.0]}],
+    }).encode()
+
+    payload = _ingest(
+        root, master, workload="app", workload_class="load_test", commit=head, value_kind="wall"
+    )
+
+    assert payload["stored"] is True and payload["conversion"]["child_process_share"] == 0.0
+    (warning,) = payload["warnings"]
+    assert warning["code"] == "unprofiled_child_processes"
+    assert "No sampled frame is in repo code" in warning["message"]
+    assert "py-spy record --subprocesses" in warning["remedy"]
+    assert payload["unranked"].startswith("no sampled frame is in repo code")
+    assert "calling them less" not in payload["unranked"]
+
+
 def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     root, head = indexed
     files = [("parent.json", _parent(root)), ("w1.json", _worker(root)), ("w2.json", _worker(root, 2.0))]
@@ -582,8 +609,10 @@ def test_a_profile_with_no_frame_in_repo_code_is_stored_with_where_its_time_went
     )
 
     assert (payload["stored"], payload["rows_written"], payload["matched"]) == (True, 0, 0)
+    # No frame in the checkout: no repo code called the library, so the step is
+    # to profile the process that runs repo code, not to call the library less.
     assert payload["unranked"].startswith(
-        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
+        "no sampled frame is in repo code (repo code itself 0%, waits 0%, libraries 100%)"
     )
     (run,), costs = _stored(root)
     assert costs == []

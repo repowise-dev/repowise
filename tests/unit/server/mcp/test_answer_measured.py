@@ -462,6 +462,59 @@ def test_the_route_a_speed_question_names_leads_the_measured_rows():
     ]
 
 
+def test_the_rows_an_asked_route_drives_follow_its_row():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    def row(symbol_id, run, share, route=None):
+        out = {"symbol_id": symbol_id, "run_id": run, "share": share}
+        if route:
+            out["routes"] = {"routes": [route], "requests": 100}
+        return out
+
+    view = {
+        "measured": {
+            "rows": [
+                row("app/plugins.py::get_plugins", "p", 0.3),
+                row("app/models.py::search", "p", 0.05),
+                row("app/models.py::sorted_versions", "p", 0.18),
+            ],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        },
+        "routes": {
+            "rows": [
+                row("app/api.py::api_projects", "w", 0.65, "GET /api/projects"),
+                row("app/v2.py::ProjectsResource::get", "w", 0.13, "GET /api/v2/projects/"),
+                row("app/v2.py::PackagesResource::get", "w", 0.04, "GET /api/v2/packages/"),
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production api"}],
+        },
+    }
+    question = "What is slow in GET /api/projects with pattern and distro?"
+    driven = {("p", "app/plugins.py::get_plugins"), ("p", "app/models.py::sorted_versions")}
+
+    block = measured_block(view, (), question, driven)
+
+    assert [r["symbol_id"] for r in block["rows"]] == [
+        "app/api.py::api_projects",
+        "app/plugins.py::get_plugins",
+        "app/models.py::sorted_versions",
+    ]
+    # A scope that leaves the route's handler out keeps the reader's order.
+    scoped = measured_block(view, ("app/models.py", "app/plugins.py"), question, driven)
+    assert [r["symbol_id"] for r in scoped["rows"]] == [
+        "app/plugins.py::get_plugins",
+        "app/models.py::search",
+        "app/models.py::sorted_versions",
+    ]
+    # Without them the verb no longer names every ``get`` method: reader order.
+    plain = measured_block(view, (), question)
+    assert [r["symbol_id"] for r in plain["rows"]] == [
+        "app/api.py::api_projects",
+        "app/plugins.py::get_plugins",
+        "app/models.py::search",
+    ]
+
+
 def test_a_verb_also_written_on_its_own_stays_an_identifier():
     from repowise.server.mcp_server.tool_answer.measured import route_verbs
 

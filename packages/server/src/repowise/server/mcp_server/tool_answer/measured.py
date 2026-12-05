@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
@@ -141,11 +141,11 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes, hint, in_scope = await _measured_view(repo, scope)
+        view, prefixes, hint, in_scope, driven = await _measured_view(repo, scope, question)
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
-    block = measured_block(view, prefixes, question)
+    block = measured_block(view, prefixes, question, driven)
     if block is not None:
         _lead_with(payload, block)
     elif hint is not None:
@@ -250,12 +250,15 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
 
 
 async def _measured_view(
-    repo: str | None, scope: str | None
-) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None, bool]:
+    repo: str | None, scope: str | None, question: str = ""
+) -> tuple[
+    dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None, bool, set[tuple[str, str]]
+]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
     it, when the repository has no row a speed answer may lead with
-    (whatever the scope) why (:func:`_no_lead_hint`), and whether the index
-    holds the scope (one it does not hold answers nothing)."""
+    (whatever the scope) why (:func:`_no_lead_hint`), whether the index
+    holds the scope (one it does not hold answers nothing), and the profile
+    rows a route *question* writes drives (:func:`_driven_rows`)."""
     from repowise.core.evidence.payloads import view_leads
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
@@ -269,39 +272,84 @@ async def _measured_view(
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
+        driven = await _driven_rows(session, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.
         if not scope or (view is None and not (hint or {}).get("note")):
-            return view, (), hint, True
+            return view, (), hint, True, driven
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True, driven
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), (), hint, not scoped.missing
+    return (None if scoped.missing else view), (), hint, not scoped.missing, driven
+
+
+async def _driven_rows(
+    session: Any, view: dict[str, Any] | None, question: str
+) -> set[tuple[str, str]]:
+    """``(run id, symbol id)`` of each profile row the handler of a route the
+    *question* writes drives (``crud.rows_driven_by``): where that route's time
+    goes, which its own row does not say. Empty, with no read, when the
+    question writes no route or no stored route row serves it."""
+    asked = _asked_routes(question)
+    if not asked or not view:
+        return set()
+    from repowise.core.persistence.crud import rows_driven_by
+
+    rows = [row for row, _ in _rows_in_scope(view, ())]
+    handlers = {row["symbol_id"] for row in rows if _names_route(row, asked)}
+    profile = [(row["run_id"], row["symbol_id"]) for row in rows if not row.get("routes")]
+    if not handlers or not profile:
+        return set()
+    try:
+        return await rows_driven_by(session, profile, handlers)
+    except Exception:
+        # The route's row still leads; only the order under it is lost.
+        _log.debug("get_answer: rows under the asked route skipped", exc_info=True)
+        return set()
 
 
 def measured_block(
-    view: dict[str, Any] | None, prefixes: tuple[str, ...] = (), question: str = ""
+    view: dict[str, Any] | None,
+    prefixes: tuple[str, ...] = (),
+    question: str = "",
+    driven: Collection[tuple[str, str]] = (),
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
     to verify a fix. ``None`` when no row is in scope.
 
-    A function or file *question* names is never cut from the rows. They are
-    listed in the reader's order (within a run, by share, largest first) after
-    a function the question names: a file stem is often a plain word ("CLI",
+    A route the question writes leads, then the profile rows that route's
+    handler drives (*driven*, ``(run id, symbol id)``: where its time goes,
+    which other routes' rows do not say). Otherwise a function or file the
+    question names is never cut from the rows. They are listed in the
+    reader's order (within a run, by share, largest first) after a function
+    the question names: a file stem is often a plain word ("CLI",
     "Z-machine"), so it keeps its row in but never moves the measured order.
     Shares of different runs or groups have different wholes, so rows are
     never sorted by share across them."""
-    words = {w.lower() for w in _NAME.findall(question)}
+    # The verb of a route the question writes is not a function name: read
+    # as one, ``GET /api/projects`` named every ``get`` method's row.
+    verbs = {v.lower() for v in route_verbs(question)}
+    words = {w.lower() for w in _NAME.findall(question)} - verbs
     asked = _asked_routes(question)
     candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
+    # Rows sit under a route only beside its row: a scope that leaves the
+    # handler out keeps the reader's order.
+    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
+        driven = ()
+
+    def under(row: dict[str, Any]) -> bool:
+        return (row["run_id"], row["symbol_id"]) in driven
+
     # Stable: the reader's order holds within each part. A route the question
-    # writes leads; a named function outranks a named file, so a file with
-    # many rows never crowds it out.
+    # writes leads, then the rows its handler drives (the question is about
+    # that route: its path and parameters are not function names); a named
+    # function outranks a named file, so a file with many rows never crowds it out.
     candidates.sort(
         key=lambda item: (
             not _names_route(item[1][0], asked),
+            not under(item[1][0]),
             _named_rank(item[1][0]["symbol_id"], words),
         )
     )
@@ -311,6 +359,7 @@ def measured_block(
     kept.sort(
         key=lambda item: (
             not _names_route(item[1][0], asked),
+            not under(item[1][0]),
             not _names_function(item[1][0]["symbol_id"], words),
             item[0],
         )

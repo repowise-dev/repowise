@@ -2274,6 +2274,37 @@ async def _coverings(
     return out
 
 
+async def rows_driven_by(
+    session: AsyncSession, rows: Iterable[tuple[str, str]], callers: Collection[str]
+) -> set[tuple[str, str]]:
+    """Of *rows* (``(run id, symbol id)`` of ranked profile rows), those one of
+    *callers* drives at least ``evidence.covering.DRIVES`` of, over the stored
+    driver paths (``evidence.covering.driven_share``). Each run's functions are
+    read with :func:`_run_cost_rows` at its least floor (``_WALK_FLOOR`` of the
+    run): a row or a function on its path cheaper than that ends the path, so
+    such a row reads as under no caller. The route row and the profile rows
+    may come from different runs: the handler's code is what drives them."""
+    from ....evidence.covering import DRIVES, driven_share
+    from ...models import EvidenceRun
+
+    by_run: dict[str, list[str]] = {}
+    for run_id, symbol_id in rows:
+        by_run.setdefault(run_id, []).append(symbol_id)
+    out: set[tuple[str, str]] = set()
+    for run_id, symbol_ids in sorted(by_run.items()):
+        run = await session.get(EvidenceRun, run_id)
+        if run is None or run.kind != "profile" or not run.total_value:
+            continue
+        costs, _ = await _run_cost_rows(session, run, [])
+        by_id = {c.symbol_id: c for c in costs}
+        out.update(
+            (run_id, sid)
+            for sid in symbol_ids
+            if any(driven_share(sid, caller, by_id) >= DRIVES for caller in callers)
+        )
+    return out
+
+
 async def _run_cost_rows(
     session: AsyncSession, run: Any, rows: list[Any]
 ) -> tuple[list[Any], dict[str, str | None]]:
@@ -2484,4 +2515,5 @@ __all__ = [
     "opportunity_details",
     "performance_facet_counts",
     "performance_headline",
+    "rows_driven_by",
 ]

@@ -1505,7 +1505,10 @@ writes nothing.
 - A single profile that spent at least 1% of its time starting or waiting on other processes
   (Python multiprocessing, process pools and subprocess; Go `os/exec`; Node `child_process`,
   `cluster` and worker threads) is stored with a warning that their work is not in it, also under
-  `warnings` in the JSON payload (`code: unprofiled_child_processes`).
+  `warnings` in the JSON payload (`code: unprofiled_child_processes`). A run in which no sampled
+  frame is in the checkout (a prefork server's master such as gunicorn's arbiter, profiled
+  without its workers) gets the same warning, and its "Ranks no function" line says to re-record
+  with `py-spy record --subprocesses` or profile the worker processes.
 - Evidence from another commit than HEAD is stored with its commit and reads as stale; it is never
   re-mapped. The same file added again with the same flags against the same index restamps the
   stored run; after `repowise update` it is joined afresh.

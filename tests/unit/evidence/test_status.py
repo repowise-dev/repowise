@@ -242,6 +242,35 @@ def test_a_run_that_ranks_nothing_says_why() -> None:
                          min_samples=30) is None
 
 
+def test_a_run_that_sampled_no_repo_frame_says_to_profile_the_workers() -> None:
+    """A gunicorn master profiled alone: every frame outside the checkout, so no
+    repo code called the libraries and "calling them less" is no step."""
+    master = _run("r1", "w", None, total_value=182.6, repo_self_value=0.0, wait_value=0.0,
+                  library_value=182.6, total_samples=9131, units_total=57, units_matched=0,
+                  units_outside_repo=57, skipped_json='{"outside_repo": 57}')
+    note = unranked_note(master, top_samples=None, min_samples=30)
+    assert note.startswith(
+        "no sampled frame is in repo code (repo code itself 0%, waits 0%, libraries 100%), "
+        "so no function ranks. It sampled a process that runs none of it"
+    )
+    assert "py-spy record --subprocesses" in note and "calling them less" not in note
+    # A frame in the checkout that did not resolve, or one in generated code: it ran there.
+    for skipped in ('{"outside_repo": 50, "generated": 7}', '{"outside_repo": 50, "unknown_symbol": 7}'):
+        ran = _run("r1", "w", None, total_value=182.6, repo_self_value=0.0, wait_value=0.0,
+                   library_value=182.6, total_samples=9131, units_matched=0, skipped_json=skipped)
+        assert "calling them less" in unranked_note(ran, top_samples=None, min_samples=30)
+
+
+def test_sampled_no_repo_code_reads_matched_and_skipped() -> None:
+    from repowise.core.evidence.status import sampled_no_repo_code
+
+    assert sampled_no_repo_code({"outside_repo": 57}, 0)
+    assert not sampled_no_repo_code({"outside_repo": 57}, 3)
+    assert not sampled_no_repo_code({"outside_repo": 57, "vendored": 1}, 0)
+    assert not sampled_no_repo_code({}, 0)
+    assert not sampled_no_repo_code({"outside_repo": 0}, None)
+
+
 def test_a_workload_that_ranks_nothing_says_why_in_its_line() -> None:
     run = run_status(_run("r1", "w", "a" * 40, total_value=4.0, repo_self_value=0.0,
                           wait_value=0.0, library_value=4.0), "a" * 40)
