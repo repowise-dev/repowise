@@ -1566,7 +1566,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
-  file retrieval only guessed points at the top row instead. When the newest
+  file retrieval only guessed, or on another function of the top row's file, points at
+  the top row's function instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
   `{status: not_ranked, note}` and `answer` opens with the note's first sentence,

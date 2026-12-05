@@ -453,6 +453,15 @@ def test_a_verify_step_already_on_the_measured_file_stays():
     _lead_with(payload, block)
     assert payload["next_action_hint"] == own
 
+    # Another function of the same file is not the row: the step moves to the row.
+    other = "Verify by reading `api` at app/api/public.py:36; if that falls short, search_codebase."
+    payload = {"answer": f"x. {other}", "next_action_hint": other}
+    _lead_with(payload, block)
+    assert payload["next_action_hint"] == (
+        "Verify by reading `products` at app/api/public.py; if that falls short, search_codebase."
+    )
+    assert "`api`" not in payload["answer"]
+
 
 def test_the_route_a_speed_question_names_leads_the_measured_rows():
     from repowise.server.mcp_server.tool_answer.measured import measured_block

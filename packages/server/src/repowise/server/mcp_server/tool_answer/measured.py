@@ -230,15 +230,20 @@ def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
 
     The rows answer the question; a verify step resting on retrieval's weak
     guess (a script whose name shares a word with the question) sends the
-    agent away from them. A step already on the row's file stays.
+    agent away from them, and so does a step on another function of the
+    row's file (``api`` beside the row's ``api_projects``). A step already on
+    the row's function stays.
     """
     path, _, name = symbol_id.partition("::")
-    step = verify_line(Anchor(path, name.replace("::", ".") or None), "low")
+    shown = name.replace("::", ".") or None
+    step = verify_line(Anchor(path, shown), "low")
 
     on_path = re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])")
 
     def swap(match: re.Match[str]) -> str:
-        return match.group() if on_path.search(match.group()) else step
+        text = match.group()
+        on_row = on_path.search(text) and (shown is None or f"`{shown}`" in text)
+        return text if on_row else step
 
     for key in ("answer", "next_action_hint"):
         text = payload.get(key)
