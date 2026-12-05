@@ -34,6 +34,7 @@ from repowise.core.analysis.health.rows import detail_map, field, json_field
 from repowise.core.analysis.health.worth import LOW_PRIORITY_LABEL, STATIC_COSTS
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from .actionability import to_investigate
 from .opportunities import PERFORMANCE_MODEL_VERSION
 from .opportunity_rank import NON_LEADING_MARKERS, evidence_state
 
@@ -685,6 +686,9 @@ def serialize(
         # Why it can wait; the stored rank already orders by loop size.
         "lower_priority": LOW_PRIORITY_LABEL.get(perf_low_priority(row) or ""),
     }
+    if to_investigate(payload["biomarker_type"], details):
+        # Only on such a row, so every other row reads as before.
+        payload["investigate"] = True
     if workloads is not None and (
         mark := evidence_mark(details.get("facets") or {}, workloads)
     ):

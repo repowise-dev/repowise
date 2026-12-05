@@ -878,6 +878,9 @@ relationship and listed after the function rows (theirs never move): the same nu
 (`Project.versions`), where it is `defined` (`file:line`) and `read_from`, up
 to ten functions whose code reads the attribute (`read_from_total` counts them all). `read_from` is where to look for the
 loop, not who sent the statement: a template or a serializer may read it too.
+Readers a leading run measured come first, by the self share it measured, so
+the reader the measured work goes through is named before an admin view that
+only reads the attribute; the rest keep the order the index stored.
 Such a row has no lines, callers, owner, tests or next step, and never leads or
 confirms a Fix first item. `get_answer` names it as ``relationship
 `Project.versions` `` in its lead; `get_health` and `repowise health` show the
@@ -1649,7 +1652,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   the question writes (`GET /api/v1/products`, read as the join reads routes)
   first, then the profile rows that route's handler drives (at least half of
   a row's time over the run's stored caller paths: where the route's time
-  goes), then a function it names, and a file it names kept among the 3, with the runs
+  goes), then a relationship row one of those functions reads (the N+1 under
+  the route, in the same 3 slots, so it shows only when they leave room), then
+  a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a

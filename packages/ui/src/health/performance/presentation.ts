@@ -292,6 +292,17 @@ export function opportunityEvidenceLine(opportunity: PerformanceOpportunity): st
 }
 
 /**
+ * The actionability a row shows: a measured hotspot with no next step reads
+ * as needing investigation (Fix first's `investigate`), whatever its stored
+ * generic plan made of it.
+ */
+export function shownActionability(
+  opportunity: Pick<PerformanceOpportunity, "actionability_state" | "investigate">,
+): PerformanceActionabilityState {
+  return opportunity.investigate ? "investigate" : opportunity.actionability_state;
+}
+
+/**
  * A cause a leading run measured above the lead bar with no static finding
  * behind it. Its stored observations are empty: the run is its evidence.
  */
@@ -386,6 +397,14 @@ export interface PlanPresentation {
  * chooses the heading it sits under.
  */
 export function planPresentation(opportunity: PerformanceOpportunity): PlanPresentation {
+  // Its stored plan is the generic one no rule backs, so it is not offered.
+  if (opportunity.investigate) {
+    return {
+      label: "No rule names a fix yet",
+      detail: "Read where its run spent the time before changing anything.",
+      actionable: false,
+    };
+  }
   if (opportunity.plan_status === "available" && opportunity.plan_id) {
     return {
       label: PLAN_STATE_LABEL.available!,
@@ -417,9 +436,9 @@ function asSentence(text: string): string {
 export function causeStandingText(opportunity: PerformanceOpportunity): string {
   const plan = planPresentation(opportunity);
   return [
-    opportunity.actionability_reason
+    opportunity.actionability_reason && !opportunity.investigate
       ? `${ACTIONABILITY_LABEL[opportunity.actionability_state]}: ${humanizeToken(opportunity.actionability_reason)}`
-      : ACTIONABILITY_LABEL[opportunity.actionability_state],
+      : ACTIONABILITY_LABEL[shownActionability(opportunity)],
     plan.detail.trim() ? `${plan.label}: ${plan.detail}` : plan.label,
     `The call path resolved with ${CONFIDENCE_LABEL[opportunity.confidence].toLowerCase()} confidence`,
   ]

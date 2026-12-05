@@ -326,7 +326,8 @@ def measured_block(
 
     A route the question writes leads, then the profile rows that route's
     handler drives (*driven*, ``(run id, symbol id)``: where its time goes,
-    which other routes' rows do not say). Otherwise a function or file the
+    which other routes' rows do not say), then a relationship row one of
+    those functions reads. Otherwise a function or file the
     question names is never cut from the rows. They are listed in the
     reader's order (within a run, by share, largest first) after a function
     the question names: a file stem is often a plain word ("CLI",
@@ -343,8 +344,16 @@ def measured_block(
     if not any(_names_route(row, asked) for _, (row, _run) in candidates):
         driven = ()
 
+    # A relationship's own loads sit under the route too when a function the
+    # route drives reads it: the N+1 that function's time carries. Listed
+    # after the profile rows (the reader's group order), in the same slots.
+    driven_ids = {symbol_id for _, symbol_id in driven}
+
     def under(row: dict[str, Any]) -> bool:
-        return (row["run_id"], row["symbol_id"]) in driven
+        if (row["run_id"], row["symbol_id"]) in driven:
+            return True
+        rel = row.get("relationship")
+        return isinstance(rel, dict) and any(f in driven_ids for f in rel.get("read_from") or ())
 
     # Stable: the reader's order holds within each part. A route the question
     # writes leads, then the rows its handler drives (the question is about

@@ -136,3 +136,41 @@ async def test_a_measured_hotspot_with_no_step_is_counted_to_investigate_not_now
     )
     assert (agent.now, agent.investigate, agent.production, agent.all) == (0, 0, 1, 2)
     assert "investigate" not in agent.as_dict()
+
+
+async def test_the_performance_tab_marks_and_counts_that_hotspot_to_investigate(
+    async_session, tmp_path
+) -> None:
+    """F-L53-1: the tab's ``now`` scope still lists it, now marked
+    ``investigate`` and counted apart (``scopes.investigate``), in its area as
+    ``investigate`` too; the agent surface's page reads as before."""
+    from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
+    from repowise.core.analysis.health.perf.serving import parse_query
+    from repowise.server.services.performance_health import PerformanceHealthService
+
+    repo = await _seed(async_session, tmp_path)
+    query, _ = parse_query(lift_defaults=True)
+    before = await PerformanceHealthService(
+        async_session, repo.id, repo.id, include_measured_hotspots=False
+    ).page(query, with_facets=True, scoped_facets=True)
+    await async_session.execute(
+        update(PerformanceOpportunity)
+        .where(
+            PerformanceOpportunity.repository_id == repo.id,
+            PerformanceOpportunity.file_path == "src/queued.py",
+        )
+        .values(biomarker_type=MEASURED_HOTSPOT)
+    )
+    await async_session.flush()
+    page = await PerformanceHealthService(async_session, repo.id, repo.id).page(
+        query, with_facets=True, scoped_facets=True
+    )
+    assert page.scopes == {"now": 1, "production": 2, "all": 3, "investigate": 1}
+    (row,) = page.items
+    assert row["investigate"] is True
+    assert [a["actionability"] for a in page.areas["items"]] == [{"investigate": 1}]
+    agent = await PerformanceHealthService(
+        async_session, repo.id, repo.id, include_measured_hotspots=False
+    ).page(query, with_facets=True, scoped_facets=True)
+    assert "investigate" not in agent.scopes
+    assert all("investigate" not in item for item in agent.items + before.items)

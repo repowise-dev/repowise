@@ -84,6 +84,9 @@ describe("performance grouping", () => {
     });
     expect(verdictOf("production", 1, groups.slice(0, 1)).unit).toBe("production cause");
     expect(verdictOf("all", 938, []).areas).toBeNull();
+    // Measured hotspots with no next step in `now`: the unit names both.
+    expect(verdictOf("now", 3, [], 3).unit).toBe("causes to act on or investigate");
+    expect(verdictOf("production", 3, [], 3).unit).toBe("production causes");
   });
 });
 
@@ -108,6 +111,21 @@ describe("scope accounting", () => {
       [938, null],
       [430, "production"],
       [4, "now"],
+    ]);
+  });
+
+  it("counts a measured hotspot with no next step to investigate, not worth doing now", () => {
+    const withInvestigate = { now: 3, production: 8, all: 9, investigate: 3 };
+    expect(scopeAccount("now", withInvestigate)).toEqual([
+      { count: 0, text: "worth doing now", scope: null },
+      { count: 3, text: "to investigate before acting", scope: null },
+      { count: 5, text: "more production causes are not ready to act on", scope: "production" },
+      { count: 1, text: "is outside production code", scope: "all" },
+    ]);
+    expect(scopeAccount("production", withInvestigate).map((c) => [c.count, c.scope])).toEqual([
+      [8, null],
+      [3, "now"],
+      [1, "all"],
     ]);
   });
 

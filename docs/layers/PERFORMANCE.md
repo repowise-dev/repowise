@@ -289,6 +289,12 @@ lead with `now`. A measured hotspot with no next step, which Fix first labels
 `investigate`, is not in `now`: `repowise health`, the Overview card and the
 Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
 and the summary's `investigate` field holds that count when it is not 0.
+The Performance tab lists it in its `now` scope marked "Needs investigation",
+with no fix offered (its generic plan is no rule's fix), and the `now`
+sentence counts it apart (`0 worth doing now. 3 to investigate before
+acting`); the REST queue's `scopes.investigate` and the row's `investigate`
+say so when true. Fix first offers no "Open the performance fix" link on such
+an item.
 `production` and `all` still count it. The agent surfaces leave it out, so their
 counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.
