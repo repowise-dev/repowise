@@ -153,6 +153,7 @@ ones; a new reason also needs the list in
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
 | `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
 | `nested_def` | `_python` | a Python frame named only by its own name (`_do`, a bare `<lambda>`) inside an indexed function's body, where that body holds a `def` of the name; kept in `FrameResolution.nested` with that function, so a caller chain can pass through it |
+| `unmapped_template` | `_template` | a Jinja template's frame (an unsupported language whose function Jinja writes: `root`, `block_*`, `macro`, `loop`) whose compiled line maps to no one template line (`jinja_template_line`) |
 
 ### Generated and vendored code
 
