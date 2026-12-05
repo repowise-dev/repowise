@@ -72,7 +72,9 @@ def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | 
 
 def _said_or_ran(value: datetime | str | None) -> tuple[datetime | None, datetime | None]:
     """``--measured-at`` as ``add_run``'s *measured_at* (a time given) or *ran_at* (``now``)."""
-    return (None, datetime.now(UTC)) if value == "now" else (value, None)  # type: ignore[return-value]
+    if isinstance(value, datetime) or value is None:
+        return value, None
+    return None, datetime.now(UTC)
 
 
 def _resolve_repo(path: str | None, notices: Any, command: str = "evidence") -> Path:
