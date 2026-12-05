@@ -283,7 +283,7 @@ package is downloaded and no build tool runs.
 | Ecosystem | Manifests read |
 |-----------|----------------|
 | npm | `package.json` |
-| PyPI | `pyproject.toml` (PEP 621, optional dependencies, Poetry groups), `requirements*.txt` |
+| PyPI | `pyproject.toml` (PEP 621, optional dependencies, PEP 735 `[dependency-groups]`, Poetry groups), `requirements*.txt` |
 | Cargo | `Cargo.toml` |
 | Go | `go.mod` |
 | NuGet | `*.csproj` |

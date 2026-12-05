@@ -46,7 +46,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from repowise.core.evidence.statement_join import (
     UNREAD_FILTER,
@@ -58,6 +58,7 @@ from repowise.core.evidence.statement_join import (
     statement_shape,
 )
 from repowise.core.pyparse import parse_python
+from repowise.core.symbol_spans import symbol_at
 
 from .orm_queries import _string, read_orm_sites
 
@@ -340,10 +341,17 @@ def _callee_name(call: ast.Call) -> str | None:
 class _Repo:
     """Every parsed module, and the lookups across them."""
 
-    def __init__(self, texts: Mapping[str, str], graph: GraphCalls | None = None) -> None:
+    def __init__(
+        self,
+        texts: Mapping[str, str],
+        graph: GraphCalls | None = None,
+        origins: Mapping[str, str] | None = None,
+    ) -> None:
         self.texts = texts
         #: The stored code graph's calls (see :func:`graph_calls`); empty without one.
         self.graph: GraphCalls = graph or {}
+        #: Stored ``code_origin`` per path (see :meth:`origin`); empty without an index.
+        self.origins: Mapping[str, str] = origins or {}
         self.modules: dict[str, _Module] = {}
         self.by_dotted: dict[str, str | None] = {}
         for path in texts:
@@ -355,6 +363,12 @@ class _Repo:
         self._unparsed: set[str] = set()
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
+
+    def origin(self, path: str) -> str:
+        """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
+        from repowise.core.code_origin import path_origin
+
+        return self.origins.get(path) or path_origin(path)
 
     def module(self, path: str) -> _Module | None:
         if path not in self.modules:
@@ -1772,6 +1786,7 @@ def read_python_sites(
     texts: Mapping[str, str],
     inputs: dict[str, list[str]] | None = None,
     graph: GraphCalls | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Every statement site the Python files of *texts* (``rel path -> source``) hold.
 
@@ -1780,9 +1795,10 @@ def read_python_sites(
     ``files`` it parsed and the ``names`` (helpers, models, SQL constants)
     whose new callers or readers would add a site. *graph*: the stored code
     graph's calls (:func:`graph_calls`), which place a helper's callers the
-    module's own imports do not (a package re-export).
+    module's own imports do not (a package re-export). *origins*: the stored
+    ``code_origin`` of *texts*' paths; a path without one reads its origin from the path.
     """
-    repo = _Repo(texts, graph)
+    repo = _Repo(texts, graph, origins)
     wanted, names = _parse_wanted(repo, texts)
     mods = [repo.modules[path] for path in dict.fromkeys(wanted) if path in repo.modules]
     # A helper's callers may sit in files the prefilter passed over:
@@ -1973,22 +1989,29 @@ def attach_functions(
     return out
 
 
+class _Span(NamedTuple):
+    start_line: int
+    end_line: int
+    symbol_id: str
+
+
 def _holding(spans: Mapping[str, list[tuple[int, int, str]]], path: str, line: int) -> str | None:
-    """The innermost function of *spans* holding *path*'s *line*."""
-    holding = [s for s in spans.get(path, ()) if s[0] <= line <= s[1]]
-    return min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2] if holding else None
+    """The innermost function of *spans* holding *path*'s *line* (:func:`symbol_at`)."""
+    held = symbol_at((_Span(*span) for span in spans.get(path, ())), line)
+    return held.symbol_id if held is not None else None
 
 
 def read_sites(
     texts: Mapping[str, str],
     inputs: dict[str, list[str]] | None = None,
     graph: GraphCalls | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Code and schedule sites of *texts* (``rel path -> source``), no functions attached.
 
-    *inputs*, *graph*: see :func:`read_python_sites`; schedule files join ``files``.
+    *inputs*, *graph*, *origins*: see :func:`read_python_sites`; schedule files join ``files``.
     """
-    sites = read_python_sites(texts, inputs, graph)
+    sites = read_python_sites(texts, inputs, graph, origins)
     scheduled = []
     for path, text in texts.items():
         if "cron.schedule" in text.lower():
@@ -2087,7 +2110,7 @@ async def read_statement_sites(
             )
         ).all()
     )
-    sites = await asyncio.to_thread(read_sites, texts, inputs, graph)
+    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
     reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
     files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
@@ -2103,6 +2126,8 @@ async def read_statement_sites(
                 WikiSymbol.file_path.in_(files[i : i + 400]),
                 WikiSymbol.kind.in_(("function", "method")),
             )
+            # A stable order, so two identical spans always give the same one (symbol_at keeps the last).
+            .order_by(WikiSymbol.file_path, WikiSymbol.start_line, WikiSymbol.end_line, WikiSymbol.symbol_id)
         )
         for row in result:
             spans.setdefault(row.file_path, []).append(

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
+from repowise.core.persistence.crud.repository import as_utc
 
 
 def run_share(total: float | None, value: float | None) -> float | None:
@@ -257,7 +258,7 @@ def production_window(run: Any) -> dict[str, Any] | None:
     so they do not grow."""
     if run.workload_class != "production":
         return None
-    start, end = _utc(run.window_start), _utc(run.window_end)
+    start, end = as_utc(run.window_start), as_utc(run.window_end)
     start = start.astimezone(UTC) if start else None
     end = end.astimezone(UTC) if end else None
     return {
@@ -288,12 +289,7 @@ def run_status(run: Any, reference_commit: str | None) -> dict[str, Any]:
         "commit_sha": run.commit_sha,
         "freshness": coverage_freshness(run.commit_sha, reference_commit),
         "dirty": run.dirty,
-        # SQLite hands back the stored UTC time without its zone.
-        "ingested_at": (
-            run.ingested_at.replace(tzinfo=run.ingested_at.tzinfo or UTC).isoformat()
-            if run.ingested_at
-            else None
-        ),
+        "ingested_at": _iso(run.ingested_at),
         "units": {
             "total": run.units_total,
             "matched": run.units_matched,
@@ -347,9 +343,9 @@ def evidence_status(runs: Iterable[Any], reference_commit: str | None) -> dict[s
     }
 
 
-def _utc(when: datetime | None) -> datetime | None:
-    # SQLite hands back the stored UTC time without its zone.
-    return when.replace(tzinfo=when.tzinfo or UTC) if when else None
+def _iso(when: datetime | None) -> str | None:
+    at = as_utc(when)
+    return at.isoformat() if at else None
 
 
 def freshness_entry(
@@ -361,7 +357,7 @@ def freshness_entry(
     """One stored measurement: the commit it measured, when it was ingested,
     its age in whole days, and ``current``/``stale``/``unknown`` against
     *reference_commit* (``coverage_freshness``)."""
-    at = _utc(ingested_at)
+    at = as_utc(ingested_at)
     return {
         "present": True,
         "commit_sha": commit_sha,

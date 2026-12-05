@@ -91,6 +91,30 @@ local = { path = "../local" }
     assert [(r.name, r.is_dev_dep) for r in records] == [("pytest", True)]
 
 
+def test_dependency_groups_are_dev_dependencies(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = ["httpx"]
+
+[dependency-groups]
+test = ["pytest>=8", "pytest-benchmark", "httpx"]
+dev = [{include-group = "test"}, "ruff"]
+""",
+    )
+    records = pypi.parse(pyproject, tmp_path)
+    # A package the project declares to run keeps that record; an include-group entry names none.
+    assert [(r.name, r.is_dev_dep) for r in records] == [
+        ("httpx", False),
+        ("pytest", True),
+        ("pytest-benchmark", True),
+        ("ruff", True),
+    ]
+
+
 def test_requirements_txt(tmp_path):
     p = _write(
         tmp_path,

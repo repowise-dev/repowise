@@ -78,11 +78,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
 from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.persistence.crud.repository import as_utc
 from repowise.core.stats import Interval, wilson_interval
 
 from .status import run_share, time_split
@@ -311,7 +312,7 @@ def _ranking_runs(runs: Iterable[RunFacts]) -> dict[tuple[str, str], list[RunFac
     for run in runs:
         out.setdefault((run.workload_name, run.environment), []).append(run)
     for group in out.values():
-        group.sort(key=_age_key, reverse=True)
+        group.sort(key=run_age_key, reverse=True)
     return out
 
 
@@ -344,7 +345,9 @@ def _newest_per_workload(
         if decider is None:
             kept += group
             continue
-        older = [r for r in group if r.run.id != decider.id and _age_key(r.run) < _age_key(decider)]
+        older = [
+            r for r in group if r.run.id != decider.id and run_age_key(r.run) < run_age_key(decider)
+        ]
         kept += [r for r in group if not any(r is o for o in older)]
         dropped += older
     return kept, dropped
@@ -366,7 +369,7 @@ def newest_runs(runs: Iterable[Any]) -> set[str]:
     newest: dict[tuple[str, str], Any] = {}
     for run in runs:
         key = (run.workload_name, run.environment)
-        if key not in newest or _age_key(run) > _age_key(newest[key]):
+        if key not in newest or run_age_key(run) > run_age_key(newest[key]):
             newest[key] = run
     return {run.id for run in newest.values()}
 
@@ -404,17 +407,20 @@ def _history(run: Any) -> tuple[Any, ...]:
 
 
 def _ingest_time(run: Any) -> float:
-    at = getattr(run, "ingested_at", None) or run.measured_at
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).timestamp() if at else 0.0
+    """When *run* was stored (its measured time only when that is unknown): the
+    commit-position estimate of :func:`commit_position`, not the run's age."""
+    at = as_utc(getattr(run, "ingested_at", None) or run.measured_at)
+    return at.timestamp() if at else 0.0
 
 
-def _age_key(run: Any) -> tuple[float, str]:
-    at = run.measured_at or getattr(run, "ingested_at", None)
-    if at is None:
-        return (0.0, run.id)
-    # SQLite hands back the stored UTC time without its zone.
-    return (at.replace(tzinfo=at.tzinfo or UTC).timestamp(), run.id)
+def run_age_key(run: Any) -> tuple[float, str]:
+    """Sort key for "newest run": when it was measured, else when it was stored, then its id.
+
+    The one precedence between ``measured_at`` and ``ingested_at``; a reader
+    ordering runs by age sorts by this, never by its own pick of the two.
+    """
+    at = as_utc(run.measured_at or getattr(run, "ingested_at", None))
+    return (at.timestamp() if at else 0.0, run.id)
 
 
 def _workload_row(row: _Row) -> dict[str, Any]:
@@ -611,7 +617,7 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
     unit-test run never becomes the basis over a leading run that ranks the
     function.
     """
-    newest = _age_key(row.run)[0]
+    newest = run_age_key(row.run)[0]
     tier = TIERS.index(row.tier)
     if row.run.workload_class not in LEAD_CLASSES:
         tier = min(tier, TIERS.index("ranked"))

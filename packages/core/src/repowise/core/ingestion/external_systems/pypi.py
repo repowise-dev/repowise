@@ -1,7 +1,9 @@
 """Parse Python manifests: ``pyproject.toml`` (PEP 621) and ``requirements*.txt``.
 
 ``pyproject.toml`` covers PEP 621 (``[project] dependencies``,
-``[project.optional-dependencies]``) and the older Poetry layout
+``[project.optional-dependencies]``), PEP 735 ``[dependency-groups]`` (each a
+dev dependency: a group is never installed with the package; an
+``{include-group = ...}`` entry names no package) and the older Poetry layout
 (``[tool.poetry.dependencies]``, ``[tool.poetry.group.*.dependencies]``).
 ``requirements*.txt`` is parsed line-by-line.
 
@@ -93,6 +95,13 @@ def _parse_pyproject(manifest_path: Path, repo_root: Path) -> list[ExternalSyste
                 if _is_path_dep(spec):
                     continue
                 _add_simple(records, seen, str(raw_name), _spec_version(spec), declared_in, is_dev=is_dev)
+
+    # Last, so a package the project also declares to run keeps that record.
+    groups = data.get("dependency-groups")
+    if isinstance(groups, dict):
+        for entries in groups.values():
+            for entry in entries if isinstance(entries, list) else ():
+                _add_pep508(records, seen, entry, declared_in, is_dev=True)
 
     return records
 

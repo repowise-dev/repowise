@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
@@ -34,6 +33,7 @@ from ...models import (
     _now_utc,
 )
 from .._shared import _BATCH_SIZE
+from ..repository import as_utc
 
 if TYPE_CHECKING:
     from ....evidence.hotness import CostFacts, RunFacts
@@ -1043,7 +1043,9 @@ async def ranked_by_workload(
     runs = (
         await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(sorted(by_run))))
     ).scalars()
-    found = sorted(runs, key=lambda r: (r.measured_at or r.ingested_at, r.id), reverse=True)
+    from ....evidence.hotness import run_age_key
+
+    found = sorted(runs, key=run_age_key, reverse=True)
     return [(run, by_run[run.id]) for run in found]
 
 
@@ -1379,7 +1381,7 @@ async def newer_unranked(
     nothing. Two statements, none of a run's rows; three more only when a
     ``not_ranked`` run is named.
     """
-    from ....evidence.hotness import _age_key, commit_position
+    from ....evidence.hotness import commit_position, run_age_key
 
     listed = list(listed)
     if not listed:
@@ -1393,11 +1395,11 @@ async def newer_unranked(
             for r in runs
             if (r.kind, r.workload_name, r.environment) == same
             and not r.mapping_partial
-            and _age_key(r) > _age_key(run)
+            and run_age_key(r) > run_age_key(run)
         ]
         if not newer:
             continue
-        top = max(newer, key=_age_key)
+        top = max(newer, key=run_age_key)
         position = commit_position(top, runs, head)
         out[run.id] = {
             "run_id": top.id,
@@ -1439,8 +1441,8 @@ _SKIPPED_REASON = {"ahead": "ahead_of_index", "indexed": "not_ranked"}
 
 
 def _utc_iso(at: Any) -> str | None:
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).isoformat() if at else None
+    at = as_utc(at)
+    return at.isoformat() if at else None
 
 
 async def _run_marks(session: AsyncSession, repository_id: str) -> tuple[list[Any], str | None]:
@@ -1595,7 +1597,7 @@ async def newest_unranked_note(
     for the program's runs. Without it, the newest run of such a class is
     read when one is stored, and the newest of any class only when none is,
     as :func:`unranked_reason` decides."""
-    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
+    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, rank_floor, run_age_key
     from ...models import Repository
 
     which = (
@@ -1615,7 +1617,7 @@ async def newest_unranked_note(
     ).scalars()
     runs = list(runs)
     lead = [r for r in runs if r.workload_class in LEAD_CLASSES]
-    newest = max(lead or runs, key=_age_key, default=None)
+    newest = max(lead or runs, key=run_age_key, default=None)
     if newest is None:
         return None
     repository = await session.get(Repository, repository_id)
