@@ -1740,12 +1740,15 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   differing in one path component (`/work/base` and `/work/head`, or `/w/a/pkg` and `/w/b/pkg`),
   on one filesystem. The A/A control repeats a checkout in its own directory, so it cannot see what
   the directory itself does to a run (another filesystem or image layer, a deeper path that module
-  lookups walk): an identical, unpatched copy of a Node CLI in `/work` against its install in
-  `/usr/lib` read 2.3% slower, past the 2% band. Placed apart, the verdict is `noise` whatever the
-  interval says (`too_cheap` still comes first), the result is never extended, a warning before
-  the runs and a `placed` line after them (not under `too_cheap`) say where to put the base, and the JSON carries
-  `placed_apart` (the reason). Siblings written differently (one in an image layer, one copied at
-  run time) are taken as equal.
+  lookups walk). Measured on a Node CLI: an identical, unpatched copy made at run time in `/work`
+  against its install in an image layer under `/usr/lib` ran about 2% apart (head/base 0.978,
+  95% interval 0.959 to 0.981, over 40 rounds) while the control's median read 1.000; on another
+  machine the same kind of comparison read `slower` (1.023, interval 1.022 to 1.046). Placed
+  apart, the verdict is `noise` whatever the interval says (`too_cheap` still comes first), the
+  result is never extended, a warning before the runs and a `placed` line after them (not under
+  `too_cheap`) say where to put the base, and the JSON carries `placed_apart` (the reason).
+  Siblings written differently (one in an image layer, one copied at run time) are taken as
+  equal: give both sides the same history, such as two copies made the same way.
 - A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
   rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
   first (a pair starts only when it fits at the pace so far), and is decided once more over every

@@ -359,8 +359,9 @@ def placed_apart(base_cwd: Path, head_cwd: Path) -> str | None:
     own directory, so a cost that comes from where a checkout sits (another
     filesystem or image layer, a deeper path that module lookups walk) is
     invisible to it: an identical, unpatched copy in ``/work`` against an
-    install in ``/usr/lib`` read 2.3% slower, past the 2% band, while side by
-    side it read noise. Ceiling: siblings on one filesystem are taken as equal;
+    install in an image layer under ``/usr/lib`` ran about 2% apart (interval
+    0.959 to 0.981) while the control read 1.000, and once read slower (1.023,
+    past the 2% band); side by side the same copies read noise. Ceiling: siblings on one filesystem are taken as equal;
     a sibling copy that differs by how it was written (one in an image layer,
     one copied at run time) is not detected.
     """
