@@ -124,6 +124,11 @@ _ARGS_REASON = (
 )
 
 
+#: Classes of a profile that ran the program itself, so it measures an entry
+#: point of the same name (``production`` windows and benchmarks do not).
+_ENTRY_RUN_CLASSES = frozenset({"entry_point", "load_test"})
+
+
 @dataclass(frozen=True)
 class RuntimeInputs:
     """What the index knows that runtime targets need."""
@@ -137,6 +142,10 @@ class RuntimeInputs:
     #: ``(workload, commit)`` of every stored run, so a workload measured at
     #: HEAD is not asked for again.
     measured: frozenset[tuple[str, str]] = frozenset()
+    #: ``(workload, commit)`` of every stored profile of the program (an
+    #: ``entry_point`` or ``load_test`` run): only one of these named ``app`` or
+    #: ``app build`` is a run of the entry point ``app``, never a benchmark ``app bench``.
+    entry_measured: frozenset[tuple[str, str]] = frozenset()
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
@@ -197,6 +206,11 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
         benchmarks=tuple(sorted(b for b in benchmarks if b[0] in ours)),
         test_files=tuple(sorted(p for p in tests if p in ours)),
         measured=frozenset((run.workload_name, run.commit_sha) for run in runs),
+        entry_measured=frozenset(
+            (run.workload_name, run.commit_sha)
+            for run in runs
+            if run.kind == "profile" and run.workload_class in _ENTRY_RUN_CLASSES
+        ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
     )
 

@@ -532,3 +532,15 @@ def test_a_workload_that_dropped_the_function_lends_it_no_run() -> None:
     # A dirty newest run that does not hold f says nothing: the run before still decides.
     dirty = [*runs[:2], _run("new", day=8, workload="status", total=4000, dirty=True)]
     assert _derive(dirty, costs)["src/m.py::f"]["tier"] == "lead_candidate"
+
+
+def test_a_run_stored_without_a_measurement_time_orders_by_ingest_and_claims_no_date() -> None:
+    # Two equal runs of different workloads, neither stored with a measurement time:
+    # the later-added one is the newest basis, and the row says no date it ran.
+    runs = [
+        RunFacts(**{**_run(rid).__dict__, "measured_at": None,
+                    "ingested_at": datetime(2026, 11, day, tzinfo=UTC)})
+        for rid, day in (("r1", 2), ("r2", 1))
+    ]
+    row = _derive(runs, {"r1": [_cost("parse", 200)], "r2": [_cost("parse", 200)]})["src/m.py::parse"]
+    assert (row["run_id"], row["measured_at"]) == ("r1", None)

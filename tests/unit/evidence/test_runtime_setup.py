@@ -189,7 +189,8 @@ def test_with_no_run_that_leads_the_entry_point_comes_before_the_tests(tmp_path:
     )["next_call"]
     assert "fallback" not in last and last["purpose"].endswith("if the program cannot run here, stop.")
     # Measured under filled arguments, the program's run leads and the loop moves on.
-    filled = RuntimeInputs(measured=frozenset({("app build", SHA)}), leads=True)
+    build = frozenset({("app build", SHA)})
+    filled = RuntimeInputs(measured=build, entry_measured=build, leads=True)
     moved = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=filled)["next_call"]
     assert moved["purpose"].startswith("Profile python tests") and "fallback" not in moved
 
@@ -870,7 +871,8 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
                 await session.flush()
                 first = await load_runtime_inputs(session, "r1")
                 # A test run is measured but leads no speed answer; a run of the program does.
-                for run_id, cls in (("t", "unit_test"), ("e", "entry_point")):
+                # A production window leads too, but it is no profile of the program.
+                for run_id, cls in (("t", "unit_test"), ("p", "production"), ("e", "entry_point")):
                     session.add(
                         EvidenceRun(
                             id=run_id,
@@ -896,8 +898,10 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     assert inputs.entry_files == ("app/__main__.py",)
     assert inputs.benchmarks == (("work/work_test.go", "BenchmarkCrunch"),)
     assert inputs.test_files == ("work/work_test.go",)
-    assert [i.leads for i in (inputs, *seen)] == [False, False, True]
+    assert [i.leads for i in (inputs, *seen)] == [False, False, True, True]
     assert seen[0].measured == frozenset({("t", SHA)})
+    # Only the entry point's profile is a run of the program.
+    assert [i.entry_measured for i in seen] == [frozenset(), frozenset(), frozenset({("e", SHA)})]
 
 
 def test_a_workload_measured_at_head_is_not_asked_for_again(tmp_path: Path) -> None:
@@ -907,7 +911,11 @@ def test_a_workload_measured_at_head_is_not_asked_for_again(tmp_path: Path) -> N
     plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured)
 
     assert plan["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
-    done = RuntimeInputs(measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}), leads=True)
+    done = RuntimeInputs(
+        measured=frozenset({("app", SHA), ("python tests", SHA), ("pytest tests", SHA)}),
+        entry_measured=frozenset({("app", SHA)}),
+        leads=True,
+    )
     last = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=done, coverage_commit=SHA)
     assert last["next_call"] is None
     assert last["reason"].startswith("Evidence at this commit is ingested")
@@ -1012,28 +1020,44 @@ def test_entry_points_waiting_for_arguments_are_named_in_next_call(tmp_path: Pat
     assert left["next_call"]["optional"]["workloads"] == ["app", "tool"]
     # Once a run of an entry point is stored at this commit under filled arguments, it is
     # not asked for again; a run stored under the unfilled name does not count.
+    entry_runs = frozenset({("app build", SHA), ("tool <args>", SHA)})
     measured = RuntimeInputs(
-        measured=frozenset(
-            {
-                ("python tests", SHA),
-                ("pytest tests", SHA),
-                ("app build", SHA),
-                ("tool <args>", SHA),
-            }
-        ),
+        measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}) | entry_runs,
+        entry_measured=entry_runs,
         leads=True,
     )
     left = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert left["next_call"]["optional"]["workloads"] == ["tool"]
+    entry_runs = frozenset({("app build", SHA), ("tool x", SHA)})
     measured = RuntimeInputs(
-        measured=frozenset(
-            {("python tests", SHA), ("pytest tests", SHA), ("app build", SHA), ("tool x", SHA)}
-        ),
+        measured=frozenset({("python tests", SHA), ("pytest tests", SHA)}) | entry_runs,
+        entry_measured=entry_runs,
         leads=True,
     )
     done = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=measured, coverage_commit=SHA)
     assert done["next_call"] is None
     assert done["reason"] == "Evidence at this commit is ingested; nothing left to run."
+
+
+def test_a_benchmark_sharing_an_entry_points_name_does_not_measure_it(tmp_path: Path) -> None:
+    _python(tmp_path, scripts='app = "app.cli:main"\ntool = "app.cli:main"\n')
+    tests =frozenset({("python tests", SHA), ("pytest tests", SHA)})
+
+    def optional(stored: set[str], entry: set[str]) -> list[str]:
+        inputs = RuntimeInputs(
+            measured=tests | {(w, SHA) for w in stored},
+            entry_measured=frozenset((w, SHA) for w in entry),
+            leads=True,
+        )
+        plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=inputs, coverage_commit=SHA)
+        return plan["next_call"]["optional"]["workloads"]
+
+    # `app bench` and a benchmark named exactly `app`: the program never ran, so it is asked for.
+    assert optional({"app bench"}, set()) == ["app", "tool"]
+    assert optional({"app"}, set()) == ["app", "tool"]
+    # A profile of the program as `app build` or `app` is its run.
+    assert optional({"app build"}, {"app build"}) == ["tool"]
+    assert optional({"app"}, {"app"}) == ["tool"]
 
 
 def test_a_server_waiting_for_requests_is_named_in_next_call_until_measured(tmp_path: Path) -> None:
@@ -1048,7 +1072,10 @@ def test_a_server_waiting_for_requests_is_named_in_next_call_until_measured(tmp_
 
     assert left["next_call"]["steps"] == [] and left["next_call"]["optional"]["workloads"] == ["serve app.main:app"]
     inputs = RuntimeInputs(
-        entry_files=("app/main.py",), measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)}), leads=True
+        entry_files=("app/main.py",),
+        measured=frozenset({("python tests", SHA), ("pytest tests", SHA), ("serve app.main:app", SHA)}),
+        entry_measured=frozenset({("serve app.main:app", SHA)}),
+        leads=True,
     )
     assert evidence_setup(tmp_path, indexed=True, head=SHA, runtime=inputs, coverage_commit=SHA)["next_call"] is None
 

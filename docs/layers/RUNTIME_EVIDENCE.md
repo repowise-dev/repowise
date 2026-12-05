@@ -292,7 +292,10 @@ sampling every 10 ms, written as a sampled Speedscope profile (one sample per
 pyinstrument sample, weighted by the wall time it covered), so every run
 carries its sample count and each share gets an interval. Its ingest line names
 the workload `app <args>`: the agent fills both, so an `app build` run and an
-`app serve` run keep separate histories. A unit that runs under `uv` gets `uv
+`app serve` run keep separate histories. `app` counts as run once a profile
+of the program (an `entry_point` or `load_test` run) named `app` or
+`app <something>` is stored at this commit: a benchmark named `app bench` is
+not a run of `app`. A unit that runs under `uv` gets `uv
 run --with pyinstrument python -c ...` and no install step.
 
 pyinstrument's in-process hook runs on every Python call and return, so a run
@@ -1410,7 +1413,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     function and an older run of it still does, the older run's rows are
     listed and the run names the newer one in `newer_run`: its commit, the day
     it ran (`measured_on` in `get_health` and `get_answer`, `measured_at` in
-    the REST view), why it ranks nothing (`ahead_of_index`, `not_ranked`,
+    the REST view; left out, or null, when the run stored no measurement time,
+    since the day it was added is not the day it ran), why it ranks nothing (`ahead_of_index`, `not_ranked`,
     `stale`) and, for `not_ranked`, the run's `note` when one is known (most of
     its time outside repo code, or too few samples to rank). The rows then read
     as the older run's, not the program's current state.

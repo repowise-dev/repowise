@@ -246,7 +246,9 @@ def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") ->
 
 def _entry_measured(target: dict[str, Any], done: Collection[str]) -> bool:
     """Whether a run of the entry point *target* is stored under filled arguments
-    (``app`` or ``app build``); one stored under the unfilled name (``app <args>``) does not count."""
+    (``app`` or ``app build``); one stored under the unfilled name (``app <args>``) does not count.
+    *done* holds only runs of the program (:func:`_measured_at` with *entry*), so a
+    benchmark named ``app bench`` is not one."""
     workload = target["workload"]
     return any(
         (d == workload or d.startswith(workload + " ")) and ARGS_PLACEHOLDER not in d for d in done
@@ -413,7 +415,8 @@ def evidence_setup(
     )
     # The entry point a call leads with is its steps, so ``optional`` names only the others.
     led = None if leads or not _holds_args(first) else _lead_target(planned)
-    next_call = _with_optional(first, _optional_entry_points(planned, done, led))
+    entry_done = _measured_at(runtime, head, entry=True)
+    next_call = _with_optional(first, _optional_entry_points(planned, entry_done, led))
     if next_call is not None:
         reason = None
     elif indexed and covered and not coverage_only and not _offers_runtime(planned):
@@ -552,9 +555,10 @@ def _optional_entry_points(
     """Entry points waiting for their arguments, or servers waiting for requests,
     not measured here, by workload.
 
-    Never a step, so named here. An entry point counts as measured once any
-    run of it is stored at this commit (``app`` or ``app build``), but not one
-    stored under the unfilled name (``app <args>``). Only names,
+    Never a step, so named here. An entry point counts as measured once a
+    profile of the program (an ``entry_point`` or ``load_test`` run, *done*) is
+    stored at this commit as ``app`` or ``app build``, but not a benchmark
+    named ``app bench`` nor a run stored under the unfilled name (``app <args>``). Only names,
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
@@ -585,11 +589,12 @@ def _add_runtime(
         )
 
 
-def _measured_at(runtime: RuntimeInputs | None, head: str | None) -> set[str]:
-    """Workloads with a stored run at *head*."""
+def _measured_at(runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False) -> set[str]:
+    """Workloads with a stored run at *head*; with *entry*, only profiles of the program."""
     if runtime is None or head is None:
         return set()
-    return {workload for workload, commit in runtime.measured if commit == head}
+    runs = runtime.entry_measured if entry else runtime.measured
+    return {workload for workload, commit in runs if commit == head}
 
 
 def _next_call(
