@@ -570,3 +570,46 @@ def test_sources_whose_names_read_alike_keep_apart_files(installed, root) -> Non
     fourth = type(planned)(planned.seam, "sync_test", planned.source, {}, None)
     names = {_source_path(root, p, ".lock").name.lower() for p in (planned, other, third, fourth)}
     assert len(names) == 4
+
+
+def _ledger_path(root: Path):
+    from repowise.core.source_sync import _source_path
+
+    (planned,) = [p for p in plan_sources({}) if p.name == "synctest"]
+    return _source_path(root, planned, ".json")
+
+
+def test_an_unreadable_ledger_fails_the_source_before_it_fetches(
+    installed, root, monkeypatch
+) -> None:
+    _configure(root, monkeypatch)
+    _sync(root)
+    path = _ledger_path(root)
+    path.write_text("{torn", encoding="utf-8")
+    requests = len(installed.requests)
+    code, out = _sync(root, "--source", "synctest")
+    (r,) = out["sources"]
+    assert (code, r["state"], r["message"]) == (1, "failed", "JSONDecodeError")
+    assert len(installed.requests) == requests  # never fetched from no cursor
+    assert path.read_text(encoding="utf-8") == "{torn"  # and wrote nothing
+    assert len(_stored(root)[0]) == 2
+
+
+def test_a_ledger_replace_that_never_lands_still_moves_the_cursor(
+    installed, root, monkeypatch
+) -> None:
+    import repowise.core.fsutils as fsutils
+
+    _configure(root, monkeypatch)
+
+    def held_open(src, dst):  # a reader kept the file open past every retry
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(fsutils, "replace_with_retry", held_open)
+    code, out = _sync(root, "--source", "synctest")
+    assert (code, out["sources"][0]["state"]) == (0, "stored")
+    assert not _ledger_path(root).exists()
+    assert _entry(root)["cursor"] == "2"  # read from the whole .tmp
+    _sync(root)
+    assert installed.requests[-1].cursor == "2"  # the window is not stored again
+    assert len(_stored(root)[0]) == 2

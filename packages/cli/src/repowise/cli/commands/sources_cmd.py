@@ -69,7 +69,7 @@ async def _sync(
                 with source_lock(repo_path, p) as held:
                     # Skipped, it writes nothing: the sync holding the lock keeps the cursor.
                     results.append(await _sync_one(repo_path, p, factory) if held else busy(p))
-            except OSError as exc:  # its lock or ledger file: this source only
+            except (OSError, ValueError) as exc:  # its lock or ledger: this source only
                 _log.warning("source %s not synced: %s", p.ledger_id, type(exc).__name__)
                 results.append(_failed(p, exc))
         return results
@@ -83,7 +83,8 @@ async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.source_sync import ledger_cursor, ledger_entry, record_result, sync_source
 
-    cursor = ledger_cursor(ledger_entry(repo_path, p), p)
+    # Strict: a ledger that cannot be read fails the source before it fetches.
+    cursor = ledger_cursor(ledger_entry(repo_path, p, strict=True), p)
     try:
         async with get_session(factory) as session:
             repo = await get_repository_by_path(session, str(repo_path))

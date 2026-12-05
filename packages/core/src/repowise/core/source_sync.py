@@ -453,22 +453,58 @@ def _masked(message: str | None, credentials: Mapping[str, Any] | None) -> str |
     return message
 
 
-def ledger_entry(repo_path: Path, planned: PlannedSource) -> dict[str, Any]:
+def ledger_entry(
+    repo_path: Path, planned: PlannedSource, *, strict: bool = False
+) -> dict[str, Any]:
     """*planned*'s ledger entry, ``{}`` before its first sync.
 
-    Its own file, else the entry 0.63 kept in ``state.json``.
+    Its own file, else the entry 0.63 kept in ``state.json``. A ``.tmp`` entry
+    that parses wins over the file: it is a newer entry whose replace did not
+    finish (a reader held the file open on Windows), so the cursor it keeps
+    still moves past the batches already committed.
+
+    With *strict* (a sync, which holds the source's lock), an entry that exists
+    but cannot be read raises ``OSError`` or ``ValueError`` instead of reading
+    as no entry: starting over from no cursor would store again what was stored.
     """
     path = _source_path(repo_path, planned, ".json")
-    try:
-        entry = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        from repowise.core.workspace.state import read_repo_state
+    for candidate in (path.with_suffix(".tmp"), path):
+        try:
+            entry = json.loads(candidate.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            # A torn .tmp is a write that never finished: the file still holds the entry.
+            if strict and candidate == path:
+                raise
+            continue
+        if isinstance(entry, dict):
+            return entry
+        if strict and candidate == path:
+            raise ValueError(f"{path.name} does not hold a ledger entry")
+    if path.exists():
+        return {}  # unreadable, and not strict: shown as no entry
+    return _legacy_entry(repo_path, planned, strict=strict)
 
-        legacy = read_repo_state(repo_path).get(LEDGER_KEY)
-        entry = legacy.get(planned.ledger_id) if isinstance(legacy, dict) else None
+
+def _legacy_entry(repo_path: Path, planned: PlannedSource, *, strict: bool) -> dict[str, Any]:
+    """The entry 0.63 kept under ``state.json``'s :data:`LEDGER_KEY`, ``{}`` when none.
+
+    Deliberately left in ``state.json`` once the source has a file of its own:
+    clearing it would mean writing ``state.json``, the race the files remove.
+    """
+    state_path = repo_path / ".repowise" / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
-        entry = None
-    return entry if isinstance(entry, dict) else {}
+        if strict:  # read mid-write: try again next sync, never from no cursor
+            raise
+        return {}
+    legacy = state.get(LEDGER_KEY) if isinstance(state, dict) else None
+    entry = legacy.get(planned.ledger_id) if isinstance(legacy, dict) else None
+    return dict(entry) if isinstance(entry, dict) else {}
 
 
 def ledger_cursor(entry: Mapping[str, Any], planned: PlannedSource) -> str | None:
@@ -489,7 +525,7 @@ def record_result(
     """Keep *cursor* and how the sync ended in *planned*'s ledger file; hold its lock."""
     from repowise.core.fsutils import replace_with_retry
 
-    entry = ledger_entry(repo_path, planned)
+    entry = ledger_entry(repo_path, planned, strict=True)
     at = datetime.now(UTC).isoformat(timespec="seconds")
     entry.update(
         cursor=cursor,
@@ -506,9 +542,11 @@ def record_result(
     # One fixed temp name is safe: only the holder of this source's lock writes it.
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(entry, indent=2), encoding="utf-8")
-    # Retried: a reader (``repowise plugins``) holding the file open on Windows
-    # must not leave a committed batch behind its cursor.
-    replace_with_retry(tmp, path)
+    # Retried while a reader (``repowise plugins``) holds the file open on Windows.
+    # Past that, the .tmp is whole and :func:`ledger_entry` reads it first, so the
+    # cursor still moves past the committed batches; the next write lands it.
+    with contextlib.suppress(PermissionError):
+        replace_with_retry(tmp, path)
 
 
 def unsynced_sources(root: Path) -> tuple[str, ...]:
