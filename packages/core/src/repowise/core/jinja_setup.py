@@ -103,16 +103,9 @@ def read_jinja_setup(
     loose: set[str] = set()
     apps = 0
     for path, text in sorted(sources.items()):
-        mentions = {o: len(re.findall(rf"\b{o}\b", text)) for o in WHITESPACE_OPTIONS}
-        if not any(mentions.values()) and _SETUP_RE.search(text) is None:
+        found = _read_file(text)
+        if found is None:
             continue
-        try:
-            tree = parse_python(text)
-        except (SyntaxError, ValueError):
-            loose.update(o for o, n in mentions.items() if n)
-            continue
-        found = _FileReader("jinja2" in text, _aliases(tree))
-        found.visit(tree)
         in_production = ((origins or {}).get(path) or path_origin(path)) == "production"
         if found.environments:
             environments[path] = tuple(found.environments)
@@ -120,15 +113,32 @@ def read_jinja_setup(
                 production.extend(found.environments)
         starlette.extend(found.starlette)
         apps += found.apps if in_production else 0
-        if in_production and _FLASK_IMPORT.search(text) and not found.environments:
+        if in_production and found.imports_flask and not found.environments:
             flask.extend(found.flask)
         else:
             loose.update(option for setting in found.flask for option in setting)
-        loose.update(o for o, n in mentions.items() if n > found.placed[o])
+        loose.update(found.unplaced)
     merged = _merged(flask)
     if apps > 1:  # which app ran is not known: a setting for one may not be the other's
         merged = _unset(merged, flask)
     return JinjaSetup(environments, tuple(production), tuple(starlette), merged, frozenset(loose))
+
+
+def _read_file(text: str) -> _FileReader | None:
+    """One file's settings, or None when it holds none."""
+    mentions = {o: len(re.findall(rf"\b{o}\b", text)) for o in WHITESPACE_OPTIONS}
+    if not any(mentions.values()) and _SETUP_RE.search(text) is None:
+        return None
+    try:
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
+        found = _FileReader(text, frozenset())
+        found.unplaced = {o for o, n in mentions.items() if n}
+        return found
+    found = _FileReader(text, _aliases(tree))
+    found.visit(tree)
+    found.unplaced = {o for o, n in mentions.items() if n > found.placed[o]}
+    return found
 
 
 def run_layouts(
@@ -140,14 +150,7 @@ def run_layouts(
     All four when the run shows no environment the repo's code describes."""
     if setup is None:
         return ALL_LAYOUTS
-    shown: list[Partial] = []
-    paths = tuple(frame_paths)
-    if any(_names(p, _FLASK_RENDER) for p in paths):
-        shown.append(setup.flask)
-    if any(_names(p, _STARLETTE_RENDER) for p in paths):
-        shown.extend(setup.starlette or (_UNKNOWN,))
-    for rel in sorted(set(repo_paths)):
-        shown.extend(setup.environments.get(rel, ()))
+    shown = _shown(setup, tuple(frame_paths), repo_paths)
     if not shown:
         return ALL_LAYOUTS
     # A frame in one file does not say its environment rendered the template:
@@ -165,6 +168,18 @@ def run_layouts(
             for s in ((False, True) if lstrip is None else (lstrip,))
         )
     return tuple(layout for layout in ALL_LAYOUTS if layout in layouts)
+
+
+def _shown(setup: JinjaSetup, paths: tuple[str, ...], repo_paths: Iterable[str]) -> list[Partial]:
+    """The environments a run's frames show rendering."""
+    shown: list[Partial] = []
+    if any(_names(p, _FLASK_RENDER) for p in paths):
+        shown.append(setup.flask)
+    if any(_names(p, _STARLETTE_RENDER) for p in paths):
+        shown.extend(setup.starlette or (_UNKNOWN,))
+    for rel in sorted(set(repo_paths)):
+        shown.extend(setup.environments.get(rel, ()))
+    return shown
 
 
 def _names(path: str, modules: tuple[str, ...]) -> bool:
@@ -229,9 +244,12 @@ _BRANCHES = (ast.If, ast.IfExp, ast.Try, ast.For, ast.AsyncFor, ast.While, ast.M
 class _FileReader(ast.NodeVisitor):
     """One file's settings, and per option how many of its mentions they account for."""
 
-    def __init__(self, imports_jinja: bool, aliases: frozenset[str]) -> None:
-        self.imports_jinja = imports_jinja
+    def __init__(self, text: str, aliases: frozenset[str]) -> None:
+        self.imports_jinja = "jinja2" in text
+        self.imports_flask = _FLASK_IMPORT.search(text) is not None
         self.aliases = aliases
+        #: Options the file names that no setting read accounts for.
+        self.unplaced: set[str] = set()
         self.environments: list[Partial] = []
         self.starlette: list[Partial] = []
         #: Flask settings, each holding only the options it sets.

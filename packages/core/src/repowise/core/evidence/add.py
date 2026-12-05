@@ -1789,6 +1789,24 @@ _JINJA_SETUP_GREP = (
 )
 
 
+def _jinja_setup_files(root: Path, rev: str | None) -> list[str] | None:
+    """The Python files at *rev* (on disk when None) that may set up Jinja;
+    None when git cannot list them."""
+    from repowise.core.analysis.git_cli import run_git
+
+    where = [rev] if rev is not None else ["--untracked"]
+    try:
+        proc = run_git(
+            ["grep", "-l", "-z", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 1):  # 1: no file matched
+        return None
+    prefix = f"{rev}:" if rev is not None else ""
+    return [name.removeprefix(prefix) for name in proc.stdout.split("\0") if name]
+
+
 async def _jinja_setup(
     session: Any,
     repo_id: str,
@@ -1805,24 +1823,14 @@ async def _jinja_setup(
     the app's settings."""
     if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
         return None
-    from repowise.core.analysis.git_cli import run_git
     from repowise.core.jinja_setup import read_jinja_setup
 
     from .ingest import load_origins
 
-    rev = code.ran_at
-    where = [rev] if rev is not None else ["--untracked"]
-    try:
-        proc = run_git(
-            ["grep", "-l", "-z", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if proc.returncode not in (0, 1):  # 1: no file matched
-        return None
-    prefix = f"{rev}:" if rev is not None else ""
-    paths = [name.removeprefix(prefix) for name in proc.stdout.split("\0") if name]
-    if rev is None and (code.changed is None or not code.changed.isdisjoint(paths)):
+    paths = _jinja_setup_files(root, code.ran_at)
+    if paths is None or (
+        code.ran_at is None and (code.changed is None or not code.changed.isdisjoint(paths))
+    ):
         return None
     origins = await load_origins(session, repo_id, paths)
     sources = {
