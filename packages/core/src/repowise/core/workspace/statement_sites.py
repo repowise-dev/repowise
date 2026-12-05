@@ -887,21 +887,42 @@ def _handed_on_filters(repo: _Repo, mod: _Module, top: ast.AST) -> list[str] | N
     as a literal. None (the builder stays open) when the helper may do
     anything else with it.
     """
-    lam = mod.parents.get(top)
-    call = mod.parents.get(lam) if lam is not None else None
-    if not (
-        isinstance(lam, ast.Lambda)
-        and lam.body is top
-        and not _has_params(lam.args)
-        and isinstance(call, ast.Call)
-        and lam in call.args
-        and not any(isinstance(a, ast.Starred) for a in call.args)
-    ):
+    handed = _lambda_call(mod, top)
+    helper = _helper_of(repo, mod, handed[0]) if handed is not None else None
+    if handed is None or helper is None:
         return None
-    helper = _helper_of(repo, mod, call)
-    params = helper.params() if helper is not None else []
-    index = call.args.index(lam)
-    if helper is None or index >= len(params) or _assigned(helper, params[index]):
+    call, index = handed
+    links = _helper_run(helper, index)
+    if links is None:
+        return None
+    columns = []
+    for name, link in links:
+        column = _helper_column(repo, mod, call, helper, link) if name in _FILTER_METHODS else None
+        if column is None:
+            return None
+        columns.append(column)
+    return columns
+
+
+def _lambda_call(mod: _Module, top: ast.AST) -> tuple[ast.Call, int] | None:
+    """The call *top* is handed to as the whole body of a ``lambda`` with no
+    parameters, and the lambda's position among its arguments."""
+    lam = mod.parents.get(top)
+    if not (isinstance(lam, ast.Lambda) and lam.body is top and not _has_params(lam.args)):
+        return None
+    call = mod.parents.get(lam)
+    if not isinstance(call, ast.Call) or lam not in call.args:
+        return None
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return None
+    return call, call.args.index(lam)
+
+
+def _helper_run(helper: _Function, index: int) -> list[tuple[str, ast.Call]] | None:
+    """The links *helper* adds before running the builder its *index*-th parameter
+    makes (``make().in_(...).execute()``, called once), without the ``execute``."""
+    params = helper.params()
+    if index >= len(params) or _assigned(helper, params[index]):
         return None
     uses = [
         n
@@ -909,18 +930,12 @@ def _handed_on_filters(repo: _Repo, mod: _Module, top: ast.AST) -> list[str] | N
         if isinstance(n, ast.Name) and n.id == params[index] and isinstance(n.ctx, ast.Load)
     ]
     made = helper.module.parents.get(uses[0]) if len(uses) == 1 else None
-    if not (isinstance(made, ast.Call) and made.func is uses[0] and not made.args):
+    if not (isinstance(made, ast.Call) and made.func is uses[0]):
         return None
     links, _ = _chain(helper.module, made)
-    if not links or links[-1][0] != "execute" or made.keywords:
+    if made.args or made.keywords or not links or links[-1][0] != "execute":
         return None
-    columns = []
-    for name, link in links[:-1]:
-        column = _helper_column(repo, mod, call, helper, link) if name in _FILTER_METHODS else None
-        if column is None:
-            return None
-        columns.append(column)
-    return columns
+    return links[:-1]
 
 
 def _has_params(args: ast.arguments) -> bool:
@@ -934,17 +949,22 @@ def _helper_column(
     *call* passes a literal or constant for."""
     first = link.args[0] if link.args else None
     column = _string(first)
-    if (
-        column is None
-        and isinstance(first, ast.Name)
-        and first.id in helper.params()
-        and not _assigned(helper, first.id)
-    ):
-        arg = _argument(call, helper, first.id, bound=False)
-        value = _name_value(repo, mod, mod.enclosing(call), arg) if arg is not None else None
-        if value is not None and value.kind in ("literal", "constant") and len(value.names) == 1:
-            column = value.names[0]
+    if column is None and isinstance(first, ast.Name):
+        column = _passed_string(repo, mod, call, helper, first.id)
     return column.split("->")[0].strip().lower() if column else None
+
+
+def _passed_string(
+    repo: _Repo, mod: _Module, call: ast.Call, helper: _Function, param: str
+) -> str | None:
+    """The one string *call* passes for *helper*'s parameter *param*, else None."""
+    if param not in helper.params() or _assigned(helper, param):
+        return None
+    arg = _argument(call, helper, param, bound=False)
+    value = _name_value(repo, mod, mod.enclosing(call), arg) if arg is not None else None
+    if value is None or value.kind not in ("literal", "constant") or len(value.names) != 1:
+        return None
+    return value.names[0]
 
 
 def _helper_of(repo: _Repo, mod: _Module, call: ast.Call) -> _Function | None:
