@@ -528,7 +528,8 @@ decided with the performance queue's in `analysis/health/queue/`:
    importers). A performance fix's value is its cost; production, entry-reachable,
    data-growing DB or network calls are the top band.
 2. **Tier** `now` / `next` / `later`; at most `HEAD_PER_KIND` (3) of the first `HEAD` (5)
-   per kind.
+   per kind. A measured hotspot with no next step ranks by its value tier but is labelled
+   `investigate` (`fix_first.model.INVESTIGATE_TIER`), which is never due.
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead

@@ -679,7 +679,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `items` | Up to 5: `id`, `tier`, `kind`, `title`, `target`, `why`, `gain`, `effort`, `confidence` |
 | `items_total`, `cursor` | Eligible items, and the page start |
 | `counts` | The funnel; see below |
-| `tier` | `now` (safe to start), `next` (needs judgment), `later` |
+| `tier` | `now` (safe to start), `next` (needs judgment), `later`. The REST queue also labels a measured hotspot with no next step `investigate`; `get_health` leaves those out |
 | `kind` | `refactor` (one file's composed refactoring), `perf_fix` (one intervention and its sinks), `finding` (code-shape, no plan) |
 | `totals` | `candidates`, `eligible`, `shown`, `dormant` (functions kept out as `gated_off`) |
 | `by_improves`, `detail_call` | Rollup; call that opens the lead |

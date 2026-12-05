@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.queue.eligibility import perf_low_priority
 from repowise.core.analysis.health.queue.value import (
     perf_confidence,
@@ -77,6 +78,9 @@ def _perf_unit(
         # (``opportunities._statement_led``).
         measured_share=None if window else share,
         window_share=share if window and may_lead else None,
+        # The rule ``crud.agent_hidden`` keeps out of get_health: a measured
+        # hotspot with no step, whether or not its row loaded.
+        investigate=field(lead, "biomarker_type") == MEASURED_HOTSPOT and not may_lead,
         source_id=f"{path}::{cause.symbol or path}",
         value=perf_value(lead, cause.facets),
         ready=perf_ready(lead, cause.plan),

@@ -183,6 +183,13 @@ describe("Fix first items", () => {
     expect(screen.queryByText(later.action.steps[0]!.text)).toBeNull();
   });
 
+  it("labels a measured hotspot with no next step Investigate, not Now", () => {
+    const investigate: FixItem = { ...PERF, tier: "investigate" };
+    renderList({ queue: { ...FIX_FIRST_QUEUE, items: [investigate], lead: investigate } });
+    expect(screen.getByText("Investigate")).toBeTruthy();
+    expect(screen.queryByText("Now")).toBeNull();
+  });
+
   it("names the plan by its unit, and offers none for a bare finding", () => {
     expect(fixPlanLabel(REFACTOR)).toBe("Open the refactoring plan");
     expect(fixPlanLabel(PERF)).toBe("Open the performance fix");

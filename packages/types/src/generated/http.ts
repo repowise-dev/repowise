@@ -2591,7 +2591,7 @@ export interface FixHistoryResponse {
 export interface FixItem {
   id: string;
   rank: number;
-  tier: "now" | "next" | "later";
+  tier: "now" | "next" | "later" | "investigate";
   kind: "refactor" | "perf_fix" | "finding";
   improves: "defect" | "maintainability" | "performance";
   title: string;

@@ -772,6 +772,40 @@ def test_share_never_moves_a_stepless_item_across_tiers() -> None:
     unsure = _hotspot("perf4_unsure", "unsure", 0.10, False)
     unsure["details"]["facets"]["actionability_confidence"] = "low"
     queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[sure, unsure])
-    tiers = {i.target.symbol: i.tier for i in queue.items}
-    assert tiers["sure"] != tiers["unsure"]
+    reasons = {
+        i.target.symbol: next(f.value for f in i.why_ranked if f.factor == "tier")
+        for i in queue.items
+    }
+    assert reasons["sure"].endswith("ranked as now")
+    assert reasons["unsure"].endswith("ranked as next")
     assert [i.target.symbol for i in queue.items] == ["sure", "unsure"]
+    assert {i.tier for i in queue.items} == {"investigate"}
+
+
+def test_a_measured_hotspot_without_a_step_is_labelled_investigate_where_it_ranks() -> None:
+    # F-L46-2: no rule names what its time is, so it is no "now" work and not
+    # due; get_health leaves the same item out. Only the label moves.
+    big = _finding("src/core.py", ccn=40, nloc=300)
+    queue = build_fix_first(
+        metrics=[_metric(), _metric("src/repo.py")], findings=[big],
+        performance=[_hotspot("perf4_s", "stepped", 0.2, True),
+                     _hotspot("perf4_n", "nostep", 0.5, False)],
+    )
+    assert [(i.target.symbol, i.tier) for i in queue.items] == [
+        ("stepped", "now"),
+        ("run", "next"),
+        ("nostep", "investigate"),
+    ]
+    assert queue.counts(0).due == 2
+    # Not due, so the compact row carries no inline plan.
+    assert "first_step" not in queue.items[2].compact()
+
+
+def test_a_measured_hotspot_whose_row_did_not_load_still_reads_investigate() -> None:
+    # A failed read of the run leaves the hotspot without its row (and its
+    # share); get_health still leaves it out, so it is no now item here either.
+    rowless = _hotspot("perf4_r", "rowless", 0.5, False)
+    del rowless["details"]["measured_row"]
+    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[rowless])
+    assert [i.tier for i in queue.items] == ["investigate"]
+    assert queue.counts(0).due == 0

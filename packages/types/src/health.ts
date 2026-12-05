@@ -1631,7 +1631,7 @@ export interface ImpactEffortPoint {
   /** Health points. */
   recoverable_health: number;
   /** The tier of the file's first Fix-first item, when it holds one. */
-  tier?: "now" | "next" | "later" | null;
+  tier?: "now" | "next" | "later" | "investigate" | null;
   /** That item's place in the Fix-first list, from 1. */
   fix_rank?: number | null;
 }

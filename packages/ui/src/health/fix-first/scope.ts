@@ -18,6 +18,7 @@ export const TIER_LABEL: Record<FixTier, string> = {
   now: "Now",
   next: "Next",
   later: "Later",
+  investigate: "Investigate",
 };
 
 /** Core's own reason for the tier, from `why_ranked`. */

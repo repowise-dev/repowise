@@ -700,7 +700,9 @@ def _ancestors(path: str) -> list[str]:
     return ["/".join(parts[: i + 1]) for i in range(len(parts))]
 
 
-#: Fix-first tiers that become actions; ``later`` stays on the Code Health page.
+#: Fix-first tiers that become actions; ``later`` and ``investigate`` (a
+#: measured hotspot no rule names a step for, which the agent's Do next leaves
+#: out too) stay on the Code Health page.
 #: Both are due, so both are listed this week as well as this quarter.
 _FIX_FIRST_TIER = {"now": "act_now", "next": "plan"}
 
