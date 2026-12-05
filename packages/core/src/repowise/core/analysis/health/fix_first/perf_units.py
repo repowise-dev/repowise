@@ -79,8 +79,10 @@ def _perf_unit(
         measured_share=None if window else share,
         window_share=share if window and may_lead else None,
         # The rule ``crud.agent_hidden`` keeps out of get_health: a measured
-        # hotspot with no step, whether or not its row loaded.
-        investigate=field(lead, "biomarker_type") == MEASURED_HOTSPOT and not may_lead,
+        # hotspot with no step to lead with, whether or not its row loaded
+        # (a row stored before hotspots carried one has no ``may_lead`` either).
+        investigate=field(lead, "biomarker_type") == MEASURED_HOTSPOT
+        and not (may_lead and row.get("next_step")),
         source_id=f"{path}::{cause.symbol or path}",
         value=perf_value(lead, cause.facets),
         ready=perf_ready(lead, cause.plan),

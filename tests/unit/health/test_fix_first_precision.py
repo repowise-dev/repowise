@@ -806,6 +806,9 @@ def test_a_measured_hotspot_whose_row_did_not_load_still_reads_investigate() -> 
     # share); get_health still leaves it out, so it is no now item here either.
     rowless = _hotspot("perf4_r", "rowless", 0.5, False)
     del rowless["details"]["measured_row"]
-    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[rowless])
-    assert [i.tier for i in queue.items] == ["investigate"]
+    # Stored before hotspots carried a row: no ``may_lead`` key either.
+    older = _hotspot("perf4_o", "older", 0.4, False)
+    del older["details"]["measured_row"], older["details"]["may_lead"]
+    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[rowless, older])
+    assert [i.tier for i in queue.items] == ["investigate", "investigate"]
     assert queue.counts(0).due == 0
