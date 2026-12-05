@@ -150,6 +150,34 @@ def test_without_an_index_nothing_runs(tmp_path: Path, monkeypatch) -> None:
     assert doc["status"] == "no_index" and "repowise init" in doc["message"]
 
 
+def test_profiling_another_command_never_replaces_the_first_ones_baseline(
+    repo, monkeypatch
+) -> None:
+    _stand_in(monkeypatch, repo)
+    first = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "build").stdout)
+    assert first["baseline"]["name"] == "before"
+    stored = (repo / ".repowise" / "perf" / "before.json").read_text(encoding="utf-8")
+
+    plan = perf_profile_cmd._plan(("app", "test"), repo, None, None, None)
+    other = (sys.executable, "-c", "pass  # another command")
+    monkeypatch.setattr(
+        perf_profile_cmd,
+        "_plan",
+        lambda *_a, **_k: replace(plan, workload="app test", timed=other),
+    )
+    second = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "test").stdout)
+
+    name = second["baseline"]["name"]
+    assert name.startswith("before-app-test-") and second["baseline"]["kept"] is False
+    assert not any("Replaced baseline" in n for n in second.get("notes") or ())
+    assert (repo / ".repowise" / "perf" / "before.json").read_text(encoding="utf-8") == stored
+    (step,) = second["next_call"]["steps"]
+    assert step["run"].startswith(f"repowise perf measure --against {name} -- ")
+    # Profiled again, the second command finds and keeps its own baseline.
+    again = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "test").stdout)
+    assert again["baseline"]["name"] == name and again["baseline"]["kept"] is True
+
+
 def test_a_baseline_saved_without_the_check_asked_for_is_replaced(repo, monkeypatch) -> None:
     _stand_in(monkeypatch, repo)
     first = _profile("--runs", "4", "--format", "json", "--", "app", "build")

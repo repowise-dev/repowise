@@ -11,6 +11,7 @@ It installs nothing: a missing profiler is named with its install line.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 from functools import partial
@@ -77,7 +78,12 @@ BASELINE = "before"
     "Default: pyinstrument for python script.py, python -m and this repository's console "
     "scripts, py-spy for any other Python command.",
 )
-@click.option("--save", "save_name", metavar="NAME", help="Baseline name. Default: before.")
+@click.option(
+    "--save",
+    "save_name",
+    metavar="NAME",
+    help="Baseline name. Default: before, or a name of its own when before holds another command.",
+)
 @click.option(
     "--no-baseline", is_flag=True, default=False, help="Profile and store only; time nothing."
 )
@@ -138,8 +144,9 @@ def perf_profile_command(
     command without the profiler), then the run's measured rows are printed as
     repowise health prints them: the next step, why, the verdict and the
     verify line. Last, the command runs --runs more times without the profiler
-    and is saved as the perf measure baseline before; after a fix,
-    the printed perf measure --against line says Faster, Slower or Noise. An
+    and is saved as the perf measure baseline before (when before holds
+    another command, under a name of this command's own); after a fix, the
+    printed perf measure --against line says Faster, Slower or Noise. An
     existing baseline of the same command is kept unless --save names one.
 
     Exit codes: 0 stored (and the baseline saved, kept or skipped); 1 the
@@ -573,7 +580,7 @@ class _Profile:
         from repowise.cli.commands.perf_cmd import save_runs
         from repowise.core.perf_measure import BaselineError, CommandFailedError
 
-        name = save_name or BASELINE
+        name = save_name or self._default_name(job.command)
         save_line = _measure_line("--save", name, job.check, self.plan.timed)
         kept = None if save_name else self._saved(name)
         if kept is not None and _same_baseline(kept, job):
@@ -597,6 +604,17 @@ class _Profile:
         if kept is not None:
             self.notes.append(f"Replaced baseline {name!r}, which timed `{kept.command}`.")
         return _baseline_doc(baseline, path, kept=False), None
+
+    def _default_name(self, command: str) -> str:
+        """``before``, unless it holds another command's runs: then a name of this
+        command's own, so profiling commands in turn keeps each one's baseline."""
+        from repowise.core.perf_measure import baseline_name
+
+        kept = self._saved(BASELINE)
+        if kept is None or kept.command == command:
+            return BASELINE
+        digest = hashlib.sha1(command.encode("utf-8")).hexdigest()[:8]
+        return f"{baseline_name(self.plan.workload)[:55].rstrip('-.')}-{digest}"
 
     def _saved(self, name: str) -> Any:
         """Baseline *name* as stored, or None when there is none to read."""

@@ -32,6 +32,7 @@ from repowise.core.perf_measure import (
     machine_mismatch,
     machine_probe,
     machine_scope,
+    placed_apart,
     round_orders,
     save_baseline,
     spawn_cost,
@@ -615,3 +616,41 @@ def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
     name = baseline_name(label)
     assert name == expected
     assert baseline_path(tmp_path, name).name == f"{name}.json"
+
+
+def test_side_by_side_is_one_directory_apart_at_the_same_depth(tmp_path: Path) -> None:
+    for name in ("base", "head", "a/pkg", "b/pkg", "deeper/base"):
+        (tmp_path / name).mkdir(parents=True)
+    assert placed_apart(tmp_path / "base", tmp_path / "head") is None
+    # Subdirectories of two sibling checkouts sit side by side too.
+    assert placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "pkg") is None
+    # Another depth, or more than one directory apart: module lookups walk another path.
+    deeper = placed_apart(tmp_path / "deeper" / "base", tmp_path / "head")
+    assert deeper is not None and "not beside the head" in deeper
+    assert placed_apart(tmp_path / "a" / "pkg", tmp_path / "head" / "pkg") is not None
+
+
+def test_siblings_on_two_filesystems_are_placed_apart(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "base").mkdir()
+    (tmp_path / "head").mkdir()
+    devices = {str(tmp_path / "base"): 1, str(tmp_path / "head"): 2}
+    monkeypatch.setattr(
+        "repowise.core.perf_measure._device", lambda path: devices[str(path)]
+    )
+    reason = placed_apart(tmp_path / "base", tmp_path / "head")
+    assert reason is not None and "another filesystem" in reason
+
+
+def test_placed_apart_holds_any_verdict_at_noise_and_is_never_extended() -> None:
+    head = _scaled(0.80)
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))
+    ]
+    assert _paired(_STEADY, control, head).verdict == "faster"
+    held = _paired(_STEADY, control, head, apart="the base runs in /usr/lib/x")
+    assert held.verdict == "noise" and not straddles(held)
+    assert held.to_json()["placed_apart"] == "the base runs in /usr/lib/x"
+    # Too cheap still comes first; a side-by-side document gains no key.
+    assert _paired(_STEADY, control, head, apart="x", spawn_s=0.9).verdict == "too_cheap"
+    assert "placed_apart" not in _paired(_STEADY, control, head).to_json()

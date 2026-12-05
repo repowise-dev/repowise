@@ -295,6 +295,37 @@ def test_paired_text_names_the_control_and_the_aa_band(
     assert any("A/A band 2.0%" in line for line in lines)
 
 
+def test_a_base_placed_apart_from_the_head_reads_noise_and_says_where_to_put_it(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    # An install elsewhere (a deeper path, another parent): a 20% speedup still
+    # cannot be told from what the place does to a run.
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    calls = _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "noise" and doc["ratio"]["estimate"] == pytest.approx(0.8)
+    assert "not beside the head" in doc["placed_apart"]
+    assert "beside the head" in result.stderr
+    assert len(calls) == 2 + 4 * 3  # never extended: more rounds cannot move a placement
+    text = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "make").stdout
+    assert any(line.startswith("Noise (interleaved") for line in text.splitlines())
+    assert any(line.startswith("  placed  ") for line in text.splitlines())
+
+
+def test_a_base_beside_the_head_keeps_its_document(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = tmp_path_factory.mktemp("base").resolve()
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "faster" and "placed_apart" not in doc
+    assert "beside" not in result.stderr
+
+
 def test_a_command_quicker_than_twice_an_empty_shell_gets_no_speed_verdict(
     repo: Path, tmp_path_factory, monkeypatch
 ) -> None:

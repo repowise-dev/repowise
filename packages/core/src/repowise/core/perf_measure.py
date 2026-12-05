@@ -21,7 +21,10 @@ comparison shows, so more rounds narrow what a verdict needs. The
 verdict is ``faster`` only when the whole interval sits below ``1 - band``,
 ``slower`` only when it sits above ``1 + band``, else ``noise``. Machine drift
 during the session lands on every run of a round alike, so the per-round
-ratios cancel it.
+ratios cancel it. The control repeats a checkout in its own directory, so it
+cannot see what the directory itself does to a run (another filesystem,
+another depth for module lookups): base and head must sit side by side
+(:func:`placed_apart`), or the verdict is ``noise`` whatever the interval says.
 
 Before and after (``--save`` then ``--against``, unpaired): the two sides run
 in different sessions, so nothing pairs them. The speed is the ratio of the two
@@ -240,8 +243,9 @@ def extend_rounds(
 def straddles(result: Comparison) -> bool:
     """A paired ``noise`` that looks like a change: the estimate sits past the
     band but the interval does not clear it. More rounds may decide it. A noise
-    whose estimate sits inside the band is a clean noise and is left alone."""
-    if not result.paired or result.verdict != "noise":
+    whose estimate sits inside the band is a clean noise and is left alone, and
+    so is one held by placement, which no number of rounds changes."""
+    if not result.paired or result.verdict != "noise" or result.apart:
         return False
     estimate, band = result.interval.estimate, result.threshold
     return estimate > 1.0 + band or estimate < 1.0 - band
@@ -346,6 +350,39 @@ def aa_band(control_ratios: Sequence[float]) -> float:
     return max(INTERLEAVED_FLOOR, abs(statistics.median(control_ratios) - 1.0))
 
 
+def placed_apart(base_cwd: Path, head_cwd: Path) -> str | None:
+    """Why base and head do not run side by side, or ``None`` when they do.
+
+    Side by side: two directories at the same depth that differ in one path
+    component (``/work/base`` and ``/work/head``, or ``/w/a/pkg`` and
+    ``/w/b/pkg``), on one filesystem. The A/A control repeats a checkout in its
+    own directory, so a cost that comes from where a checkout sits (another
+    filesystem or image layer, a deeper path that module lookups walk) is
+    invisible to it: an identical, unpatched copy in ``/work`` against an
+    install in ``/usr/lib`` read 2.3% slower, past the 2% band, while side by
+    side it read noise. Ceiling: siblings on one filesystem are taken as equal;
+    a sibling copy that differs by how it was written (one in an image layer,
+    one copied at run time) is not detected.
+    """
+    base_parts = Path(os.path.normcase(base_cwd)).parts
+    head_parts = Path(os.path.normcase(head_cwd)).parts
+    if len(base_parts) != len(head_parts) or (
+        sum(a != b for a, b in zip(base_parts, head_parts, strict=True)) != 1
+    ):
+        return f"the base runs in {base_cwd}, not beside the head in {head_cwd}"
+    if _device(base_cwd) != _device(head_cwd):
+        return f"the base in {base_cwd} sits on another filesystem than the head in {head_cwd}"
+    return None
+
+
+def _device(path: Path) -> int | None:
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        # A directory that cannot be read fails its runs anyway; no reason here.
+        return None
+
+
 def verdict(interval: RatioInterval, limit: float) -> Verdict:
     """``faster`` or ``slower`` only when the whole interval clears ``1 -/+ limit``."""
     if interval.high < 1.0 - limit:
@@ -416,6 +453,9 @@ class Comparison:
     #: Rounds asked for (``--runs``); fewer than were run when a straddling
     #: result was extended (paired only).
     planned_rounds: int | None = None
+    #: Why base and head do not sit side by side (:func:`placed_apart`), which
+    #: holds the verdict at ``noise`` (paired only).
+    apart: str | None = None
 
     @property
     def paired(self) -> bool:
@@ -509,15 +549,26 @@ class Comparison:
             "threshold": self.threshold,
             "threshold_rule": self.threshold_rule,
             **unpaired,
+            # Only when it holds the verdict, so a side-by-side document keeps its keys.
+            **({"placed_apart": self.apart} if self.apart else {}),
             "too_cheap": self.verdict == "too_cheap",
             "spawn_s": self.spawn_s,
             "cpu": self.cpu_json(),
         }
 
 
-def _decide(interval: RatioInterval, limit: float, base: Side, spawn_s: float | None) -> Verdict:
+def _decide(
+    interval: RatioInterval,
+    limit: float,
+    base: Side,
+    spawn_s: float | None,
+    apart: str | None = None,
+) -> Verdict:
     # Too cheap first: a run that is mostly start-up reads about 1 either way.
-    return "too_cheap" if too_cheap(base.median, spawn_s) else verdict(interval, limit)
+    if too_cheap(base.median, spawn_s):
+        return "too_cheap"
+    # Placed apart, a change and where the checkouts sit cannot be told apart.
+    return "noise" if apart else verdict(interval, limit)
 
 
 def compare(base: Side, head: Side, *, spawn_s: float | None = None) -> Comparison:
@@ -551,12 +602,14 @@ def compare_paired(
     *,
     spawn_s: float | None = None,
     planned_rounds: int | None = None,
+    apart: str | None = None,
 ) -> Comparison:
     """Paired: run *i* of each side is round *i* of :func:`collect_rounds`.
 
     Rounds past *planned_rounds* mean the result was extended
     (:func:`extend_rounds`): the interval is then held to
-    :data:`EXTENDED_CONFIDENCE`.
+    :data:`EXTENDED_CONFIDENCE`. *apart* (:func:`placed_apart`) holds the
+    verdict at ``noise``.
     """
     extended = planned_rounds is not None and len(base.samples) > planned_rounds
     confidence = EXTENDED_CONFIDENCE if extended else CONFIDENCE
@@ -573,13 +626,14 @@ def compare_paired(
         head,
         interval,
         limit,
-        _decide(interval, limit, base, spawn_s),
+        _decide(interval, limit, base, spawn_s, apart),
         control=control,
         spread=quartiles(ratios),
         control_spread=quartiles(control_ratios),
         control_median=statistics.median(control_ratios),
         spawn_s=spawn_s,
         planned_rounds=planned_rounds,
+        apart=apart,
     )
 
 
@@ -797,6 +851,7 @@ __all__ = [
     "machine_mismatch",
     "machine_probe",
     "machine_scope",
+    "placed_apart",
     "quartiles",
     "round_orders",
     "save_baseline",
