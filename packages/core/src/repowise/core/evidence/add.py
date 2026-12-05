@@ -703,6 +703,17 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _measured_field(said: datetime | None, recorded: datetime | None) -> dict[str, datetime]:
+    """The run row's ``measured_at``: the sender's time, else the file's; none when neither says.
+
+    Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC.
+    """
+    at = said if said is not None else recorded
+    if at is None:
+        return {}
+    return {"measured_at": at.astimezone(UTC) if at.tzinfo is not None else at}
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -850,12 +861,7 @@ async def store_evidence(
         mapping_partial=partial,
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
-    measured_at = measured_at if measured_at is not None else prepared.measured_at
-    if measured_at is not None:
-        # Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC.
-        fields["measured_at"] = (
-            measured_at.astimezone(UTC) if measured_at.tzinfo is not None else measured_at
-        )
+    fields.update(_measured_field(measured_at, prepared.measured_at))
     write = await save_evidence_run(
         session,
         repo.id,
