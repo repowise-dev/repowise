@@ -51,7 +51,9 @@ measures the function), and `get_context` on the function adds the `why` and
 `driven by` parts to its `measured` line. A `get_answer` question about speed
 (what is slow, what to make faster, where the time goes) leads with the top three
 rows, with or without a model, and the generated `CLAUDE.md` / `AGENTS.md` block
-says so in one line while a stored run ranks a function. The `measured` line reads each workload's newest
+says so in one line while it has evidence to lead with. A run of the program
+whose time is outside repo code, or too short to rank, is that evidence too:
+the answer opens with why it ranks nothing and where its time went. The `measured` line reads each workload's newest
 run, so after a fix the next run closes the loop: a function it no longer
 measures reads `dropped:` with the older numbers as history, never the older
 rank. The rules for each field are under
@@ -1323,14 +1325,21 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   `get_health` form in that order (a run's rows by share), a function the
   question names first and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share. A `scope` keeps
+  its time). `answer` opens with the rows by name and share. When the newest
+  entry-point, load-test or production run ranks nothing and says why (most of
+  its time outside repo code, or too few samples), `measured` is
+  `{status: not_ranked, note}` and `answer` opens with the note's first sentence,
+  `Stored runtime evidence for <workload>: <why it ranks nothing>.`, so an I/O- or library-bound program reads "the time
+  is in libraries: calling them less moves it" instead of best-guess files. A `scope` keeps
   the rows under it. Words that also name other things stay out: `hotspot`
   (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
   hyphenated name (`faster-whisper`), the slow query log, and latency or
   throughput naming a metric, config or chart. On 914 agent questions with no speed intent, 3 were
   routed. Read per call, never cached.
 - **Agent files**: the generated `CLAUDE.md` / `AGENTS.md` block adds one
-  speed-work line while a stored run ranks a function, pointing at `get_answer`.
+  speed-work line pointing at `get_answer` while a stored run ranks a function,
+  or the newest run of the program ranks none and says why (outside repo code,
+  too few samples).
   `repowise evidence add` refreshes the block after it stores a run.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,

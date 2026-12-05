@@ -9,7 +9,7 @@
 {% set lean = 'how_to_work' in s and 'how_to_work_full' not in s %}
 {#- `get_answer` is listed to every client and leads a speed question with the measured rows; `get_health` is not listed to every client. -#}
 {% set measured = data.measured_evidence and (listed is none or 'get_answer' in listed) %}
-{% set measured_rows = 'stored runtime evidence ranks functions here. Ask `get_answer` what is slow and it leads with them.' %}
+{% set measured_rows = 'runtime evidence is stored here. Ask `get_answer` what is slow and it leads with what that evidence measured.' %}
 {% set checks = '- **Before an edit:** `get_risk(targets=["<file>"])`, plus `get_why(query="why ...", targets=["<file>"])` before changing a pattern. **Before finishing:** `get_change_risk(revspec="<base>..HEAD")` once for the whole range, then `get_health(targets=["<each file you touched>"])`.' %}
 ## Codebase Intelligence for {{ data.repo_name }} (Repowise)
 
