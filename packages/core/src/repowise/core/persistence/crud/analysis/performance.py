@@ -1378,6 +1378,7 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    no_calls = await _runs_without_calls(session, whole)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
     newer = await newer_unranked(session, repository_id, listed)
@@ -1395,6 +1396,7 @@ async def measured_costs(
                         changed.get(run.id),
                         windows=_names_calls(run, windows) if key == "measured" else None,
                         covering=coverings.get(run.id),
+                        calls_recorded=run.id not in no_calls,
                     )
                     for run, rows in groups[key]
                 ],
@@ -1929,6 +1931,7 @@ def _measured_run(
     *,
     windows: bool | None = None,
     covering: list[Any] | None = None,
+    calls_recorded: bool = True,
 ) -> dict[str, Any]:
     """A run's basis: workload, commit, age, samples and where its time went.
 
@@ -1940,11 +1943,19 @@ def _measured_run(
     itself says why in ``note``; *changed* (:func:`_changed_since`) names the
     functions it measured whose code changed since, as ``changed_since``;
     *covering* (:func:`_coverings`) the functions that hold its time through
-    one path while ranking for none of it, as ``covering``. Each key only when
-    it holds something, so other runs do not grow.
+    one path while ranking for none of it, as ``covering``. A leading run
+    that stored no calls (*calls_recorded* false, :func:`_runs_without_calls`)
+    says so in ``note`` too (``evidence.status.NO_CALLS_NOTE``). Each key only
+    when it holds something, so other runs do not grow.
     """
     from ....evidence.hotness import run_samples
-    from ....evidence.status import production_window, run_note, time_split, unattributed_share
+    from ....evidence.status import (
+        NO_CALLS_NOTE,
+        production_window,
+        run_note,
+        time_split,
+        unattributed_share,
+    )
 
     measured_at = run.measured_at or run.ingested_at
     if measured_at is not None and measured_at.tzinfo is None:
@@ -1968,14 +1979,47 @@ def _measured_run(
     window = production_window(run)
     if window is not None:
         out["window"] = window
-    note = run_note(out, window_evidence=windows) if windows is not None else None
-    if note:
-        out["note"] = note
+    notes = [
+        run_note(out, window_evidence=windows) if windows is not None else None,
+        None if calls_recorded else NO_CALLS_NOTE,
+    ]
+    if any(notes):
+        out["note"] = "; ".join(n for n in notes if n)
     if changed:
         out["changed_since"] = changed
     if covering:
         out["covering"] = [c.as_dict() for c in covering]
     return out
+
+
+async def _runs_without_calls(
+    session: AsyncSession, whole: list[tuple[Any, list[Any]]]
+) -> set[str]:
+    """The leading runs that ranked a function and stored no call inside or
+    into any function they measured (no ``inside_json`` and no
+    ``drivers_json`` on any of their cost rows): a run stored before calls were
+    recorded, or a format file without them. Read per run, not per ranked row,
+    so a function renamed since (its hotness row under the new id, its cost
+    row under the old) never reads as silent, and a limit or a *symbol_ids*
+    filter never moves it. One statement over the leading runs' primary key."""
+    from ...models import EvidenceSymbolCost
+
+    ids = sorted(run.id for run, rows in whole if rows)
+    if not ids:
+        return set()
+    cost = EvidenceSymbolCost
+    recorded: set[str] = set()
+    for batch in chunked(ids):
+        result = await session.execute(
+            select(cost.run_id)
+            .where(
+                cost.run_id.in_(batch),
+                or_(cost.inside_json.is_not(None), cost.drivers_json.is_not(None)),
+            )
+            .distinct()
+        )
+        recorded.update(result.scalars())
+    return set(ids) - recorded
 
 
 def _names_calls(run: Any, windows: bool) -> bool:
