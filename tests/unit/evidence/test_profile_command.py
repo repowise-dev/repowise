@@ -310,7 +310,7 @@ def test_java_runs_under_async_profiler_when_asprof_is_on_path(tmp_path: Path) -
     assert plan.profile == ".repowise/java-app-jar-build.collapsed"
     lib = (tmp_path / "lib" / "libasyncProfiler.so").resolve()
     assert plan.run[1] == (
-        f"-agentpath:{lib}=start,event=cpu,collapsed,lines,"
+        f"-agentpath:{lib}=start,event=cpu,collapsed,sig,"
         f"file={(ROOT / plan.profile).as_posix()}"
     )
     assert plan.run[0] == "java" and plan.run[2:] == plan.timed[1:]

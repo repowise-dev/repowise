@@ -162,3 +162,65 @@ def test_a_baseline_saved_without_the_check_asked_for_is_replaced(repo, monkeypa
     # Kept, --against would skip the check this run passed.
     assert again["baseline"]["kept"] is False and again["baseline"]["check"] == check
     assert any("Replaced baseline 'before'" in n for n in again["notes"])
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch, root: Path, script_text: str) -> Path:
+    """Plan a run that writes a recording and a convert step that prints *script_text*
+    as ``perf script`` would, folded before it is stored (the Rust path)."""
+    recording = root / ".repowise" / "app-build.perf.data"
+    printed = root / "printed.txt"
+    printed.write_text(script_text, encoding="utf-8")
+    plan = ProfilePlan(
+        language="rust",
+        profiler="stand-in perf",
+        run=(sys.executable, "-c", "import sys;open(sys.argv[1],'w').write('data')", str(recording)),
+        profile=".repowise/app-build.collapsed",
+        input_format="collapsed",
+        value_kind="cpu",
+        workload="app build",
+        workload_class="entry_point",
+        timed=(sys.executable, "-c", "pass"),
+        scratch=(".repowise/app-build.perf.data",),
+        convert=(sys.executable, "-c", "import sys;sys.stdout.write(open(sys.argv[1]).read())", str(printed)),
+        fold_perf_script=True,
+    )
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: plan)
+    return recording
+
+
+def _perf_sample(comm: str, pid: int, frames: list[tuple[str, str]]) -> str:
+    """One ``perf script -F comm,pid,ip,sym,srcline`` sample block, leaf first."""
+    chain = "".join(f"\t    55d5c0b1c2d{i} {sym}\n  {src}\n" for i, (sym, src) in enumerate(frames))
+    return f"{comm:>16} {pid:5d} \n{chain}\n"
+
+
+def test_a_converted_recording_is_folded_stored_and_removed(repo, monkeypatch) -> None:
+    app = (repo / "src" / "app.py").as_posix()
+    text = _perf_sample("app", 41, [("build", f"{app}:2"), ("main", "??:0")]) * 40 + _perf_sample(
+        "cargo", 40, [("cargo::ops::run", "/root/.cargo/src/run.rs:9")]
+    )
+    recording = _recorded(monkeypatch, repo, text)
+
+    result = _profile("--no-baseline", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    doc = json.loads(result.stdout)
+    assert doc["status"] == "profiled" and doc["evidence"]["matched"] == 1, doc
+    (row,) = doc["measured"]["measured"]["rows"]
+    assert row["symbol_id"] == "src/app.py::build"
+    # cargo ran no checkout code: its samples stay out and the notes name it.
+    assert any("cargo" in note for note in doc["notes"])
+    folded = (repo / ".repowise" / "app-build.collapsed").read_text(encoding="utf-8")
+    assert folded == f"main;build ({app}:2) 40\n"
+    assert not recording.exists()
+
+
+def test_a_binary_without_line_tables_is_refused_with_the_build_setting(repo, monkeypatch) -> None:
+    _recorded(monkeypatch, repo, _perf_sample("app", 41, [("app::build", "??:0")]))
+
+    result = _profile("--no-baseline", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 2
+    doc = json.loads(result.stdout)
+    assert doc["status"] == "no_profile" and "line-tables-only" in doc["message"]
+    assert not (repo / ".repowise" / "app-build.collapsed").exists()

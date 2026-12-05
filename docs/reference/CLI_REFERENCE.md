@@ -1621,6 +1621,8 @@ repowise perf profile -- python app.py build
 repowise perf profile --check "pytest tests/test_build.py" -- mytool build
 repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
 repowise perf profile -- node bin/cli.js build
+repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
+repowise perf profile -- cargo run --release -- build
 # after the fix:
 repowise perf measure --against before -- mytool build
 ```
@@ -1631,11 +1633,13 @@ repowise perf measure --against before -- mytool build
 | Any other Python command (`pytest`, an installed tool, `python -c`) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
 | `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
 | `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
+| `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
+| `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test` and `go test`; `benchmark` for `go test -bench` and `pytest --benchmark-only`; else `entry_point` |
-| `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`) |
+| `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test`, `go test` and `cargo test`; `benchmark` for `go test -bench`, `cargo bench` and `pytest --benchmark-only`; else `entry_point` |
+| `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`; `java app.jar build` or `java com.acme.Main build`; `cargo run app build` with `--bin app`, `cargo test parse`) |
 | `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
 | `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command |
 | `--no-baseline` | Profile and store only. | off |
@@ -1646,17 +1650,27 @@ repowise perf measure --against before -- mytool build
 
 - The profiler follows the command's shape, never what is installed, so one workload's runs keep one clock. A
   missing profiler is named with its install line (`python -m pip install pyinstrument` where the program
-  runs, `python -m pip install py-spy`) and nothing runs; nothing is ever installed. On macOS py-spy needs
-  root: run it with `sudo`, or use `--profiler pyinstrument`.
+  runs, `python -m pip install py-spy`, `sudo apt-get install linux-perf` and its Ubuntu and Fedora lines for
+  Rust, a JDK 11 or later for `jfr`) and nothing runs; nothing is ever installed. On macOS py-spy needs
+  root: run it with `sudo`, or use `--profiler pyinstrument`. Rust is profiled on Linux only (perf); elsewhere
+  the refusal points to an in-process pprof profile and `evidence add`.
 - Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
   it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
-  `node` command they run), and the JVM, .NET and other languages (`evidence setup` prints their recipe;
-  `evidence add` stores the profile).
+  `node` command they run), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
+  take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
+  of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
+  languages (`evidence setup` prints their recipe; `evidence add` stores the profile).
 - The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.
+- A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
+  text it becomes is the stored profile. `perf record` follows every process the command starts, so a process
+  none of whose frames lies in the checkout (cargo, the compiler) is left out of the profile and named in
+  the notes. A Rust binary built without line tables names no file in any frame, so nothing is stored and
+  the refusal names the setting: `debug = "line-tables-only"` under `[profile.release]`, or
+  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` in the environment of the run and of the baseline.
 - The profile is stored as `evidence add` stores it, at HEAD, under the workload and class, with the command
   without the profiler (`--command`) when a verify line can print it as one program. The run's rows are then
   printed as `repowise health` prints them: the run's basis and notes, where to start, and up to 5 rows with
@@ -1669,7 +1683,7 @@ repowise perf measure --against before -- mytool build
   was stored, `2` when nothing could run (a usage error, no index, a missing profiler, a failed run) or the
   baseline could not be saved. With `--format json`, stdout is one document: `status` (`profiled`,
   `not_stored`, or the refusal: `usage`, `no_index`, `unsupported`, `profiler_missing`, `command_failed`,
-  `timed_out`, `profiler_failed`, `no_profile`, `head_moved`), `command`, `workload`, `class`,
+  `timed_out`, `profiler_failed`, `convert_failed`, `no_profile`, `head_moved`), `command`, `workload`, `class`,
   `class_inferred`, `language`, `profiler`, `profile`, `evidence` (`stored`, `run_id`, `matched`, `skipped`,
   `unranked`, `remedy`, the run's split), `measured` (the run's block as `repowise health --format json`
   gives it), `baseline` (`name`, `kept`, `command`, `check`, `median_s`, `runs`, `too_cheap`), `next_call`

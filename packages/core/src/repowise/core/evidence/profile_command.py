@@ -19,7 +19,7 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
 - Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
   profiler flag.
 - JavaScript: ``node --cpu-prof``.
-- JVM: ``java`` under async-profiler (collapsed stacks with lines) when its
+- JVM: ``java`` under async-profiler (collapsed stacks with method signatures) when its
   ``asprof`` is on ``PATH``, else under JDK Flight Recorder, converted with
   ``jfr print`` (the text ``evidence add`` reads).
 - Rust: ``cargo run``, ``cargo test``, ``cargo bench`` or a binary the
@@ -847,9 +847,11 @@ def _jvm_plan(
     lib = _async_profiler_lib(which, platform)
     if lib is not None:
         profile = f"{PROFILE_DIR}/{_slug(head)}.collapsed"
-        # CPU samples as collapsed stacks with each frame's line (``Cache.get:42``),
-        # which joins a frame to its method's span; written when the JVM exits.
-        agent = f"-agentpath:{lib}=start,event=cpu,collapsed,lines,file={(repo_root / profile).as_posix()}"
+        # CPU samples as collapsed stacks with each method's descriptor
+        # (``Cache.get(Ljava/lang/String;)V``), whose parameter types pick one
+        # overload; written when the JVM exits. async-profiler writes no line
+        # numbers in collapsed output, so a lambda's frame stays unjoined.
+        agent = f"-agentpath:{lib}=start,event=cpu,collapsed,sig,file={(repo_root / profile).as_posix()}"
         return replace(
             base,
             profiler="async-profiler",
