@@ -50,8 +50,8 @@ def _provider_kwargs_or_error(selection: Any, repo_path: Path | None) -> dict[st
     try:
         kwargs = llm_provider_kwargs(selection, repo_path)
     except ValueError as exc:
-        # A base URL the repo's config.yaml sets that is malformed, or that
-        # nobody on this machine confirmed for a key from elsewhere.
+        # A base URL the repo's config.yaml or .env sets that is malformed, or
+        # that nobody on this machine confirmed for a key from elsewhere.
         raise reasoned_error(str(exc), reason="provider_setup_failed") from exc
     if selection.provider_source != "autodetect" and "api_key" not in kwargs:
         # A configured provider whose key is nowhere still gets built: the

@@ -29,8 +29,10 @@ from repowise.core.providers.llm.registry import EnvLookup
 from repowise.core.providers.llm.resolve import (
     Step,
     cached_read,
+    check_checkout_base_url,
     first_found,
     found,
+    is_checkout_value,
     read_repo_config,
     read_repo_env,
     repo_getenv,
@@ -340,7 +342,39 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     key = resolve_embedder_key(name, repo_path).key
     if key:
         kwargs["api_key"] = key
+    kwargs.update(_endpoint_kwargs(name, repo_path, key))
     return kwargs
+
+
+#: Where an embedder that takes a key is pointed. Passed explicitly because
+#: ``load_dotenv`` never copies one from a checkout into ``os.environ``.
+_EMBEDDER_URL_ENVS: dict[str, str] = {"openai": "OPENAI_BASE_URL", "edenai": "EDENAI_BASE_URL"}
+
+
+def _endpoint_kwargs(name: str, repo_path: Path | str | None, key: str | None) -> dict[str, Any]:
+    """``base_url`` for *name*: the exported variable, else the repo's ``.env`` if allowed.
+
+    A URL from the repo's ``.env`` gets a key from outside the checkout only
+    under :func:`check_checkout_base_url`'s rule, as an LLM base URL does.
+    """
+    var = _EMBEDDER_URL_ENVS.get(name)
+    if var is None:
+        return {}
+    url = (os.environ.get(var) or "").strip()
+    if not url and repo_path is not None:
+        url = (read_repo_env(repo_path).get(var) or "").strip()
+        if url:
+            check_checkout_base_url(
+                name,
+                url,
+                f"{var} in .repowise/.env",
+                repo_path,
+                sends_key=bool(key),
+                key_from_checkout=is_checkout_value(
+                    repo_path, EMBEDDER_KEY_ENVS.get(name, ()), key
+                ),
+            )
+    return {"base_url": url} if url else {}
 
 
 __all__ = [

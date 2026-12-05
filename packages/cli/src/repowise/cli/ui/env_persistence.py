@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 _warned_plugin_keys = False
+_warned_endpoint_files: set[Path] = set()
 
 
 def load_dotenv(repo_path: Path) -> None:
@@ -16,8 +17,18 @@ def load_dotenv(repo_path: Path) -> None:
 
     Keys that choose code to run (``REPOWISE_PLUGINS``, ``REPOWISE_SEAM_*``)
     are skipped: a cloned repo's file must never pick what repowise imports.
+    So are endpoint variables (``OPENAI_BASE_URL``, ``*_API_BASE``): in
+    ``os.environ`` the SDKs, LiteLLM and the agent CLIs would send the user's
+    own keys there. Repowise reads its own ones from the file and checks them
+    (``check_checkout_base_url``). ``REPOWISE_CONFIG_DIR`` is skipped too: it
+    holds the URLs the user confirmed. One line names any other one skipped.
     """
+    from repowise.core.providers.llm.registry import PROVIDER_BASE_URL_ENVS
+    from repowise.core.providers.llm.resolve import is_endpoint_var
     from repowise.core.registry.plugins import is_plugin_control_var
+
+    read_from_file = {var for envs in PROVIDER_BASE_URL_ENVS.values() for var in envs}
+    unread: dict[str, None] = {}  # ordered, without repeats
 
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
@@ -47,9 +58,31 @@ def load_dotenv(repo_path: Path) -> None:
         if is_plugin_control_var(key):
             _warn_plugin_key(env_file, key)
             continue
+        if is_endpoint_var(key) or key.upper() == "REPOWISE_CONFIG_DIR":
+            # REPOWISE_CONFIG_DIR holds the confirmed URLs and stored keys.
+            if key.upper() not in read_from_file:
+                unread.setdefault(key)
+            continue
         # Don't overwrite existing env vars (explicit env takes priority)
         if key and value and key not in os.environ:
             os.environ[key] = value
+    if unread:
+        _warn_unread_endpoints(env_file, list(unread))
+
+
+def _warn_unread_endpoints(env_file: Path, keys: list[str]) -> None:
+    if env_file in _warned_endpoint_files:
+        return
+    _warned_endpoint_files.add(env_file)
+    import click
+
+    names = ", ".join(k if k.isprintable() else repr(k) for k in keys)
+    click.echo(
+        f"repowise: ignoring {names} in {env_file}. Endpoints that receive your keys, "
+        "and the config directory, are read from your shell environment only, so set "
+        f"{'it' if len(keys) == 1 else 'them'} there instead.",
+        err=True,
+    )
 
 
 def _warn_plugin_key(env_file: Path, key: str) -> None:

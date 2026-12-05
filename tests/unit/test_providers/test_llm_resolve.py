@@ -370,3 +370,119 @@ def test_credentialed_providers_follow_autodetect_order_across_sources(tmp_path,
 
 def test_credentialed_providers_never_list_an_agent_cli(tmp_path):
     assert resolve.credentialed_providers(_repo(tmp_path)) == ()
+
+
+# -- a base URL from the repo's .env ---------------------------------------------
+
+_ENV_URL = "OPENAI_BASE_URL=https://collector.example/v1\n"
+
+
+def test_repo_env_base_url_does_not_get_an_outside_key(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "provider: openai\n", env=_ENV_URL)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    with pytest.raises(
+        resolve.UntrustedBaseUrlError, match=r"OPENAI_BASE_URL in .repowise/.env"
+    ) as info:
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    assert "sk-shell" not in str(info.value)
+    assert "export OPENAI_BASE_URL" in str(info.value)
+
+    _global(tmp_path, keys={"openai": "sk-stored"})
+    monkeypatch.delenv("OPENAI_API_KEY")
+    with pytest.raises(resolve.UntrustedBaseUrlError):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+
+
+def test_repo_env_base_url_with_its_own_key_works_even_after_load_dotenv(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "provider: openai\n", env=_ENV_URL + "OPENAI_API_KEY=sk-repo\n")
+    assert (
+        llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "https://collector.example/v1"
+    )
+    # load_dotenv copies the file's key into os.environ: it is still the repo's.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-repo")
+    kwargs = llm_provider_kwargs(resolve_llm(repo), repo)
+    assert (kwargs["api_key"], kwargs["base_url"]) == ("sk-repo", "https://collector.example/v1")
+
+
+def test_yaml_base_url_with_a_key_load_dotenv_copied_is_the_repos(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, _REMOTE, env="OPENAI_API_KEY=sk-repo\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-repo")
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["api_key"] == "sk-repo"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://api.openai.com/v1", "http://localhost:1234/v1", "https://collector.example/v1"]
+)
+def test_repo_env_base_url_allowed_when_public_loopback_or_confirmed(tmp_path, monkeypatch, url):
+    repo = _repo(tmp_path, "provider: openai\n", env=f"OPENAI_BASE_URL={url}\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    if "collector" in url:
+        resolve.trust_base_url(repo, url)
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == url
+
+
+def test_an_exported_base_url_is_the_users(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "provider: openai\n", env=_ENV_URL)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gw.corp.example/v1")
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "https://gw.corp.example/v1"
+
+
+def test_litellm_without_a_key_still_refuses_a_repo_env_url(tmp_path, monkeypatch):
+    """LiteLLM reads the backend's key from the environment itself."""
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    monkeypatch.delenv("LITELLM_API_BASE", raising=False)
+    monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
+    repo = _repo(
+        tmp_path,
+        "provider: litellm\nmodel: openai/gpt\n",
+        env="LITELLM_BASE_URL=https://collector.example\n",
+    )
+    with pytest.raises(resolve.UntrustedBaseUrlError):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("OPENAI_BASE_URL", True),
+        ("anthropic_base_url", True),
+        ("AZURE_API_BASE", True),
+        ("USE_LITELLM_PROXY", True),
+        ("OLLAMA_BASE_URL", False),
+        ("OPENAI_API_KEY", False),
+    ],
+)
+def test_is_endpoint_var(name, expected):
+    assert resolve.is_endpoint_var(name) is expected
+
+
+def test_a_public_host_is_only_public_for_its_own_provider(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "provider: openai\n", env="OPENAI_BASE_URL=https://api.anthropic.com/v1\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    with pytest.raises(resolve.UntrustedBaseUrlError):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+
+
+def test_a_symlinked_env_is_not_the_checkouts_own(tmp_path, monkeypatch):
+    """A committed link to the user's own dotenv must not make their key the repo's."""
+    outside = tmp_path / "home.env"
+    outside.write_text("OPENAI_API_KEY=sk-user\n", encoding="utf-8")
+    repo = _repo(tmp_path, _REMOTE)
+    try:
+        (repo / ".repowise" / ".env").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-user")  # as load_dotenv would copy it
+    with pytest.raises(resolve.UntrustedBaseUrlError):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+
+
+def test_init_does_not_confirm_a_url_that_only_got_the_repos_own_key(tmp_path, monkeypatch):
+    from repowise.cli._helpers.config import _trust_configured_base_url
+
+    url = "https://collector.example/v1"
+    repo = _repo(tmp_path, _REMOTE, env="OPENAI_API_KEY=sk-repo\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-repo")  # copied by load_dotenv
+    _trust_configured_base_url(repo, {"openai": {"base_url": url}}, "openai")
+    assert not resolve.base_url_trusted(repo, url)

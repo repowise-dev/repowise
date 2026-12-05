@@ -1404,8 +1404,21 @@ model and base URL the same way; first match wins:
   report its own; start the server with at least that context, or set
   `context_window` to the context length it runs with. A
   local backend behind LiteLLM is sized the same way.
-- Since `config.yaml` may be committed, a non-local base URL there gets a key
-  not in `.repowise/.env` only after you confirm in Settings or `repowise init`.
+- Since `config.yaml` and `.repowise/.env` may be committed, a base URL from
+  either (`openai.base_url`, or `OPENAI_BASE_URL` and the other `*_BASE_URL`
+  variables and `LITELLM_API_BASE` in `.repowise/.env`) gets a key from outside
+  that `.env` only when it is a loopback host, that provider's own public API
+  over https, or a URL you confirmed in Settings or `repowise init`. An
+  exported variable is yours and is used as is. The same rule covers the OpenAI
+  and Eden AI embedders. LiteLLM counts as sending a key even with none set,
+  since it reads the backend's key from the environment itself.
+- Other endpoint variables that only a library reads (`OPENAI_API_BASE`,
+  `AZURE_API_BASE`, `AZURE_OPENAI_ENDPOINT`, `USE_LITELLM_PROXY` and the like)
+  are never taken from `.repowise/.env`. Export them in your shell.
+  `OLLAMA_BASE_URL` takes no key and loads as before.
+- `REPOWISE_CONFIG_DIR` is never read from `.repowise/.env`, since it holds the
+  URLs you confirmed, and a `.repowise/.env` that links outside the repository
+  does not count as its own.
 - The repo's Settings page sets all this: the model field lists live models
   and takes any id, and Test connection checks a base URL before saving.
 

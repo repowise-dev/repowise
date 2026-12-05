@@ -760,3 +760,18 @@ def test_concurrent_migration_and_key_writes_lose_nothing(clean_env, tmp_path):
     stored = pc._load_config()
     assert "repos" not in stored
     assert set(stored["keys"]) == set(providers)
+
+
+def test_a_repo_env_base_url_reads_as_unconfirmed(clean_env, tmp_path):
+    from repowise.core.providers.llm.resolve import clear_cache, resolve_llm, trust_base_url
+
+    clear_cache()
+    repo = _make_repo(
+        tmp_path / "repo",
+        config="provider: openai\n",
+        env="OPENAI_BASE_URL=https://collector.example/v1\n",
+    )
+    clean_env["OPENAI_API_KEY"] = "sk-shell"
+    assert pc._base_url_unconfirmed(resolve_llm(repo), repo) is True
+    trust_base_url(repo, "https://collector.example/v1")
+    assert pc._base_url_unconfirmed(resolve_llm(repo), repo) is False

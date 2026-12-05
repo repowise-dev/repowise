@@ -19,6 +19,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -111,10 +112,19 @@ def _build_embedder():
         embedder_kwargs,
         resolve_embedder_name,
     )
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 
     name, _source = resolve_embedder_name(detect=False)
     if name in list_embedders() and name != DEFAULT_EMBEDDER:
-        return get_embedder(name, **embedder_kwargs(name))
+        # ``repowise serve`` runs from the repo it serves. Its .repowise/.env
+        # endpoint is read from the file, never copied into os.environ.
+        cwd = Path.cwd()
+        repo_path = cwd if (cwd / ".repowise").is_dir() else None
+        try:
+            return get_embedder(name, **embedder_kwargs(name, repo_path))
+        except UntrustedBaseUrlError as exc:
+            logger.warning("embedder.base_url_refused: %s", exc)
+            return KeylessEmbedder()
     logger.warning(
         "embedder.mock_active: set REPOWISE_EMBEDDER=gemini, openai, openrouter, "
         "ollama, fastembed, or edenai for real RAG"
