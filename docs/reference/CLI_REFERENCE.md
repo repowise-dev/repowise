@@ -1590,13 +1590,21 @@ repowise sources sync --source postgres-statements --format json
 | `--path` | Repo path. | cwd |
 | `--format` | `table` or `json`. | `table` |
 
-- JSON: one row per source with `source`, `seam`, `state` (`stored`, `unavailable`, `refused`, `failed`,
-  `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command that
-  sets it).
+- JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
+  `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
+  that sets it).
+- `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
+  `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
+  `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.
+- `busy`: another sync of the same source (a cron job, `repowise update`) held it for 15 seconds, so this one
+  skipped it and wrote nothing. Each source syncs under a lock in `.repowise/locks/` from reading its cursor to
+  saving the new one, so two syncs at once never store the same window twice. A sync that waits reads the cursor
+  the first one saved.
 - Each source's cursor is saved under `source_sync` in `.repowise/state.json`. Credentials are never saved.
 - The built-in `forge` issue source (GitHub and GitLab issues) is always listed and runs once
   `REPOWISE_PLUGIN_FORGE_TOKEN` is set. See [the plugin reference](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
-- Exits non-zero only when `--source` names an unknown source or one that did not store.
+- Exits non-zero only when `--source` names an unknown source or one that did not store. `not_due` and `busy`
+  exit 0.
 - `repowise update` runs the same sync for configured sources after its own work. A failing source prints one line
   and never fails the update; with none configured, update does exactly what it did before.
 

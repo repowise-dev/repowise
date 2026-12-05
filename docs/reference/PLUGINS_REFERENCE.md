@@ -311,7 +311,7 @@ module in the last column and call `.register(name, impl)`, for example
 | `change-outcome` | `change_outcome_providers` | every | when a change record's outcomes are read | `OutcomeUnknownError` marks the outcome unknown; any other exception propagates, and in `repowise report` it marks the outcomes item unavailable | `packages/core/src/repowise/core/changes/outcomes.py` |
 | `change-metadata` | `change_metadata_sources` | one | when change records are stored, and by the `changes` report section | if a plugin source fails, repowise logs `change_metadata_failed` and stores the records with metadata from the built-in `git` source, marked `git`. If no implementation is registered under the configured name, it logs `changes_refresh_failed` and stores no new records. In the report, the `report-section` rule applies | `packages/core/src/repowise/core/changes/source.py` |
 | `profile-format` | `profile_formats` | every, sniffed in registration order (built-in formats first); `evidence add --input-format` picks one | `repowise evidence add` reads a profile or benchmark results that are not `repowise-evidence-v1` | `EvidenceFormatError` refuses the file with its hint, and any other exception (including from `sniff`) propagates; a format gives `read` (a profile run) or `to_v1` (a v1 document of another kind, such as benchmark results, from the bytes; with `needs_checkout=True` it also gets the checkout the run used, for a tool that names packages, not files) | `packages/core/src/repowise/core/evidence/profile_formats/__init__.py` |
-| `evidence-source` | `evidence_sources` | every; repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host calls `run_fetch` | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | `SourceUnavailable` keeps the cursor to retry from; `SourceRefused` returns its message for the user; any other exception fails that fetch. Batches stored before the failure stay, and a failing batch leaves nothing of itself | `packages/core/src/repowise/core/evidence/sources.py` |
+| `evidence-source` | `evidence_sources` | every; repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host calls `run_fetch` | `repowise sources sync`, the end of `repowise update`, or a host calling `run_fetch` | `SourceNotDue` (nothing to read yet) keeps the cursor with one quiet line, no failure; `SourceUnavailable` keeps the cursor to retry from; `SourceRefused` returns its message for the user; any other exception fails that fetch. Batches stored before the failure stay, and a failing batch leaves nothing of itself | `packages/core/src/repowise/core/evidence/sources.py` |
 | `issue-source` | `issue_sources` | every (built in: `forge`, see [Issues from GitHub and GitLab](#issues-from-github-and-gitlab)); repowise syncs a source that declares `settings` once the required ones have values, and any other runs only when a host fetches itself | `repowise sources sync`, the start of `repowise update`, or a host calling `run_issue_fetch` with its own store | `SourceUnavailable` and `SourceRefused` as for `evidence-source`; any other exception, or a link that breaks the contract, fails that fetch. Links read before a failure are stored; only a complete fetch removes links it no longer returns | `packages/core/src/repowise/core/issues/sources.py` |
 | `suspect-signal` | `suspect_signals` | every | `repowise suspects` ranks candidate changes | that signal does not fire; the others still rank | `packages/core/src/repowise/core/suspects/rank.py` |
 | `advisory-source` | `advisory_sources` | one | `repowise packages import` reads an advisory file | propagates | `packages/core/src/repowise/core/inventory/advisories.py` |
@@ -407,6 +407,14 @@ The rules a source follows, which the contract tests in
   batches may carry `production` where the kind allows it. A production-only
   kind (`route_latency`, `statement_stats`) needs no class. `evidence add
   --class production` stays refused.
+- **Not due.** Raise `SourceNotDue` when there is nothing to read yet, such
+  as a window shorter than the source's minimum. Pass `due_at` (a
+  timezone-aware `datetime`) and repowise prints when the next window is due
+  (`next window due in 7 h, after 2026-12-05 18:00 UTC`), else your message.
+  The cursor stays, it is no failure (`sources sync --source` exits 0) and
+  `repowise update` prints no warning. Raised after a stored batch, the fetch
+  simply ends there. It subclasses `SourceUnavailable`, so a host that only
+  knows that one keeps the cursor too.
 - **Failure.** Raise `SourceUnavailable` when the far side is down, times out
   or rate limits: the fetch stops, keeps what it stored and returns the
   cursor to retry from. Raise `SourceRefused` when it refuses the credentials
@@ -503,7 +511,15 @@ are never written down. A secret that shows up in a failure message is printed
 as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
-prints one line and the update still succeeds. With no configured source the
+prints one line and the update still succeeds.
+
+Each source syncs under its own lock (`.repowise/locks/`), held from reading
+its cursor to saving the new one. A second sync of the same source at once (a
+cron job and `repowise update`) waits up to 15 seconds and then reads the
+cursor the first one saved, or skips the source as `busy` and writes nothing,
+so a source that stores the difference since its cursor never stores one
+window twice. A host calling `run_fetch` itself keeps its own cursors and
+serialises its own syncs. With no configured source the
 update does exactly what it did before.
 
 A source can also define `not_applicable(repo_path)`, returning

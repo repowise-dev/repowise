@@ -86,6 +86,11 @@ class Window:
 class NotDueError(Exception):
     """The window since the last sync is shorter than the minimum; its message says when."""
 
+    def __init__(self, message: str, due: datetime) -> None:
+        super().__init__(message)
+        #: When the window reaches the minimum.
+        self.due = due
+
 
 def fingerprint(queryid: int) -> str:
     """``queryid`` as 16 hex digits (two's complement), as ``evidence add`` names it."""
@@ -177,7 +182,8 @@ def _check_due(at: datetime, start: datetime, min_hours: float, what: str) -> No
         due = start + timedelta(hours=min_hours)
         raise NotDueError(
             f"the window since {what} ({_when(start)}) is shorter than "
-            f"{min_hours:g} hours; the next sync after {_when(due)} stores it"
+            f"{min_hours:g} hours; the next sync after {_when(due)} stores it",
+            due,
         )
 
 

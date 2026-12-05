@@ -17,14 +17,22 @@ keyed by setting key (``credentials`` is ``None`` for a source with no secret).
 Credentials are read from the environment when the source runs and are never
 written to ``state.json``, a log or a result.
 
+A sync of one source holds that source's lock (:func:`source_lock`) from
+reading its cursor to writing the new one, so two syncs at once (a cron job
+and ``repowise update``) never fetch from the same cursor and store one window
+twice.
+
 A new fetching seam is one more entry in :func:`fetching_seams`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Mapping
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,11 +42,13 @@ __all__ = [
     "LEDGER_KEY",
     "FetchingSeam",
     "PlannedSource",
+    "busy",
     "fetching_seams",
     "ledger_cursor",
     "not_configured",
     "plan_sources",
     "record_result",
+    "source_lock",
     "sync_command",
     "sync_source",
     "unsynced_sources",
@@ -291,10 +301,12 @@ def _result(
     }
 
 
-def _next_command(planned: PlannedSource, status: str) -> str:
-    """The one command that follows a fetch that ended in *status*."""
+def _next_command(planned: PlannedSource, status: str) -> str | None:
+    """The one command that follows a fetch that ended in *status*; none when not due."""
     if status == "ok":
         return planned.seam.review
+    if status == "not_due":
+        return None
     if status == "unavailable":
         return sync_command(planned.name)
     if status == "refused":
@@ -332,15 +344,86 @@ async def sync_source(
     state = "stored" if outcome.status == "ok" else outcome.status
     # A fetch that stored everything may still say something about its runs.
     notes = " ".join(getattr(outcome, "notes", None) or ()) or None
+    message = _not_due_text(outcome) if state == "not_due" else outcome.error or notes
     result = _result(
         planned,
         state,
-        message=_masked(outcome.error or notes, planned.credentials),
+        message=_masked(message, planned.credentials),
         next_command=_next_command(planned, outcome.status),
         batches=len(outcome.stored),
         counts=planned.seam.tally(outcome.stored),
     )
     return result, outcome.cursor
+
+
+def _not_due_text(outcome: Any, now: datetime | None = None) -> str:
+    """When the next window is due: ``next window due in 7 h, after 2026-12-05 18:00 UTC``.
+
+    Both, since the line is printed now and the panel shows it hours later.
+    Without a time, the source's own message.
+    """
+    due = getattr(outcome, "due_at", None)
+    if not isinstance(due, datetime) or due.tzinfo is None:
+        return outcome.error or "nothing is due yet"
+    seconds = (due - (now or datetime.now(UTC))).total_seconds()
+    if seconds >= 3600:
+        wait = f"in {round(seconds / 3600)} h"
+    elif seconds >= 60:
+        wait = f"in {round(seconds / 60)} min"
+    else:
+        wait = "in under a minute"
+    at = due.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    return f"next window due {wait}, after {at}"
+
+
+#: How long a sync waits for another sync of the same source before skipping it.
+LOCK_WAIT_SECONDS = 15.0
+_LOCK_POLL_SECONDS = 0.1
+
+
+def _lock_path(repo_path: Path, planned: PlannedSource) -> Path:
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", planned.ledger_id)
+    return repo_path / ".repowise" / "locks" / f"source-{name}.lock"
+
+
+@contextlib.contextmanager
+def source_lock(
+    repo_path: Path, planned: PlannedSource, *, wait: float | None = None
+) -> Iterator[bool]:
+    """Hold *planned*'s sync lock; yields False when another sync kept it past *wait* seconds.
+
+    Held from reading the cursor to writing the new one, so a second sync of
+    the same source waits and then reads the cursor the first one kept. The
+    operating system's file lock, so a crashed sync never leaves it held.
+
+    Ceiling: a crash after the commit and before ``state.json`` is written
+    still fetches again from the old cursor; the cursor kept in the index,
+    committed with the batch, would close that too.
+    """
+    from repowise.core.procutils import try_lock_file, unlock_file
+
+    path = _lock_path(repo_path, planned)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as fh:
+        deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait is None else wait)
+        while not try_lock_file(fh):
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(_LOCK_POLL_SECONDS)
+        try:
+            yield True
+        finally:
+            unlock_file(fh)
+
+
+def busy(planned: PlannedSource) -> dict[str, Any]:
+    """The result for a sync skipped because another sync of the same source held its lock."""
+    return _result(
+        planned,
+        "busy",
+        message="another sync of this source is running, so this one stored nothing",
+    )
 
 
 def _masked(message: str | None, credentials: Mapping[str, Any] | None) -> str | None:

@@ -70,8 +70,10 @@ difference since the previous sync, and every run covers a real window:
 - **Each later sync** stores what ran since the one before. A statement that
   did not run in the window is left out.
 - **A sync sooner than `min_window_hours`** after the last one stores nothing
-  and says when the next window is due, so frequent updates never store
-  windows of a few minutes.
+  and prints one quiet line saying when the next window is due
+  (`next window due in 7 h, after ...`), so frequent updates never store
+  windows of a few minutes. It is not a failure: `sources sync --source
+  postgres` exits 0 and `repowise update` prints no warning.
 - **A reset between two syncs** starts that window at the reset.
 
 Only the database in the URL is read, and only top-level statements (a

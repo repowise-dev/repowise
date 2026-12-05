@@ -8,13 +8,16 @@ statement batches from its cursor and fails on request (``SyncSource.fail``).
 from __future__ import annotations
 
 import importlib.metadata
+import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from repowise.core.evidence.sources import (
     SourceBatch,
+    SourceNotDue,
     SourceRefused,
     SourceRequest,
     SourceUnavailable,
@@ -46,11 +49,21 @@ class SyncSource:
     def __init__(self) -> None:
         self.requests: list[SourceRequest] = []
         self.batches = 2
-        #: ``None``, ``"unavailable"``, ``"refused"`` or ``"leaky"`` (an error quoting the token).
+        #: ``None``, ``"not_due"``, ``"unavailable"``, ``"refused"`` or ``"leaky"``
+        #: (an error quoting the token).
         self.fail: str | None = None
+        #: Set, a fetch waits for it (after setting ``fetching``): a sync held mid-fetch.
+        self.hold: threading.Event | None = None
+        self.fetching = threading.Event()
 
     def fetch(self, request: SourceRequest) -> Iterator[SourceBatch]:
         self.requests.append(request)
+        if self.hold is not None:
+            self.fetching.set()
+            self.hold.wait(30)
+        if self.fail == "not_due":
+            due = datetime.now(UTC) + timedelta(hours=7, minutes=1)
+            raise SourceNotDue("the window is too short", due_at=due)
         if self.fail == "unavailable":
             raise SourceUnavailable("timed out")
         if self.fail == "refused":

@@ -11,6 +11,7 @@ from repowise_postgres.snapshot import connection_params
 
 from repowise.core.evidence.format_v1 import parse_evidence
 from repowise.core.evidence.sources import (
+    SourceNotDue,
     SourceRefused,
     SourceRequest,
     SourceUnavailable,
@@ -140,8 +141,9 @@ def test_a_reset_too_recent_waits_for_the_minimum_window(db):
     [first] = _fetch(db, _request())
     db.at += timedelta(hours=24)
     db.reset = db.at - timedelta(minutes=5)
-    with pytest.raises(SourceUnavailable, match="since the counters' reset"):
+    with pytest.raises(SourceNotDue, match="since the counters' reset") as raised:
         _fetch(db, _request(cursor=first.next_cursor))
+    assert raised.value.due_at == db.reset + timedelta(hours=12)
 
 
 def test_dropped_statements_in_the_window_are_named(db):
@@ -184,8 +186,9 @@ def test_too_soon_keeps_the_cursor_and_says_when(db):
     db.rows = [SELECT_USERS]
     [first] = _fetch(db, _request())
     db.at += timedelta(hours=2)
-    with pytest.raises(SourceUnavailable, match="shorter than 12 hours"):
+    with pytest.raises(SourceNotDue, match="shorter than 12 hours") as raised:
         _fetch(db, _request(cursor=first.next_cursor))
+    assert raised.value.due_at == first.measured_at + timedelta(hours=12)
     [later] = _fetch(db, _request(cursor=first.next_cursor, **{MIN_WINDOW_HOURS.key: 1}))
     assert later.note is None
 

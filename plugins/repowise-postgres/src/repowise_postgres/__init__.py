@@ -18,6 +18,7 @@ from typing import Any
 
 from repowise.core.evidence.sources import (
     SourceBatch,
+    SourceNotDue,
     SourceRefused,
     SourceRequest,
     SourceUnavailable,
@@ -86,7 +87,7 @@ class StatementSource:
             )
         except NotDueError as exc:
             # Not a failure: the cursor stays, so the next sync stores the longer window.
-            raise SourceUnavailable(str(exc)) from None
+            raise SourceNotDue(str(exc), due_at=exc.due) from None
         yield SourceBatch(
             kind="statement_stats",
             workload=str(settings.get(WORKLOAD.key) or WORKLOAD.default),

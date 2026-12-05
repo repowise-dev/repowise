@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -409,3 +410,106 @@ def test_forge_on_a_repo_with_no_remote_is_quiet_unless_named(root, monkeypatch,
     capsys.readouterr()
     sources_cmd.sync_after_update(root, before=True)
     assert capsys.readouterr().out == ""
+
+
+def test_a_source_with_nothing_due_keeps_its_cursor_and_says_when_quietly(
+    installed, root, monkeypatch, capsys
+) -> None:
+    _configure(root, monkeypatch)
+    _sync(root)
+    installed.fail = "not_due"
+    code, out = _sync(root, "--source", "synctest")
+    assert code == 0  # not a failure, even named
+    (r,) = out["sources"]
+    assert (r["state"], r["batches"], r["next_command"]) == ("not_due", 0, None)
+    assert r["message"].startswith("next window due in 7 h, after ")
+    entry = _state(root)[LEDGER_KEY]["evidence-source:synctest"]
+    assert (entry["cursor"], entry["last_state"]) == ("2", "not_due")
+    assert entry["last_stored_at"]  # the last stored sync is still known
+    capsys.readouterr()
+    sources_cmd.sync_after_update(root)
+    line = " ".join(capsys.readouterr().out.split())
+    assert "synctest: next window due in 7 h" in line
+    assert "unavailable" not in line and "Next:" not in line
+    assert "[dim]next window due in 7 h" in sources_cmd._line(r, in_update=True)
+
+
+def test_the_due_time_reads_in_hours_minutes_or_under_a_minute() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from repowise.core.source_sync import _not_due_text
+
+    now = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
+
+    def text(due):
+        return _not_due_text(SimpleNamespace(due_at=due, error="too soon"), now)
+
+    assert text(now + timedelta(hours=6, minutes=40)) == (
+        "next window due in 7 h, after 2026-12-05 17:40 UTC"
+    )
+    assert text(now + timedelta(minutes=25)).startswith("next window due in 25 min, ")
+    assert text(now + timedelta(seconds=5)).startswith("next window due in under a minute, ")
+    assert text(None) == "too soon"
+    assert _not_due_text(SimpleNamespace(due_at=None, error=None), now) == "nothing is due yet"
+
+
+def _sync_in_thread(root: Path, results: list) -> threading.Thread:
+    import asyncio
+
+    from repowise.core.repo_config import load_repo_config
+
+    planned = [p for p in plan_sources(load_repo_config(root), root=root) if p.configured]
+
+    def run() -> None:
+        results.append(asyncio.run(sources_cmd._sync(root, planned, named=True)))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread
+
+
+def test_a_second_sync_while_one_runs_skips_and_never_stores_the_window_twice(
+    installed, root, monkeypatch
+) -> None:
+    _configure(root, monkeypatch)
+    monkeypatch.setattr("repowise.core.source_sync.LOCK_WAIT_SECONDS", 0.2)
+    installed.hold = threading.Event()
+    first: list = []
+    holder = _sync_in_thread(root, first)
+    assert installed.fetching.wait(30)
+    second: list = []
+    _sync_in_thread(root, second).join(30)
+    installed.hold.set()
+    holder.join(30)
+
+    (skipped,) = second[0]
+    assert (skipped["state"], skipped["batches"], skipped["next_command"]) == ("busy", 0, None)
+    assert "another sync of this source is running" in skipped["message"]
+    assert len(installed.requests) == 1  # the skipped sync never fetched
+    assert first[0][0]["state"] == "stored"
+    entry = _state(root)[LEDGER_KEY]["evidence-source:synctest"]
+    assert (entry["cursor"], entry["last_state"]) == ("2", "stored")  # the skip wrote nothing
+    assert len(_stored(root)[0]) == 2
+    assert "busy" not in sources_cmd._line(skipped)
+
+
+def test_a_second_sync_that_waits_reads_the_cursor_the_first_one_kept(
+    installed, root, monkeypatch
+) -> None:
+    _configure(root, monkeypatch)
+    installed.hold = threading.Event()
+    first: list = []
+    holder = _sync_in_thread(root, first)
+    assert installed.fetching.wait(30)
+    second: list = []
+    waiter = _sync_in_thread(root, second)
+    waiter.join(0.5)
+    assert waiter.is_alive() and len(installed.requests) == 1  # waiting for the lock
+    installed.hold.set()
+    holder.join(30)
+    waiter.join(30)
+
+    assert [r.cursor for r in installed.requests] == [None, "2"]
+    assert (second[0][0]["state"], second[0][0]["batches"]) == ("stored", 0)
+    assert len(_stored(root)[0]) == 2  # one window, stored once

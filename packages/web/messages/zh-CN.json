@@ -1399,6 +1399,7 @@
       "neverSynced": "从未同步",
       "stored": "已存储 {batches} 批",
       "syncStates": {
+        "not_due": "尚未到期",
         "unavailable": "不可用",
         "refused": "被拒绝",
         "failed": "失败"

@@ -19,7 +19,15 @@ from repowise.cli.output import emit_json, emit_refusal, format_option, notice_c
 
 _log = logging.getLogger("repowise.sources")
 
-_COLORS = {"stored": "green", "unavailable": "yellow", "not_configured": "yellow"}
+_COLORS = {
+    "stored": "green",
+    "not_due": "dim",
+    "busy": "dim",
+    "unavailable": "yellow",
+    "not_configured": "yellow",
+}
+#: Ended with nothing wrong: stored, nothing due yet, or another sync of it running.
+_FINE = frozenset({"stored", "not_due", "busy"})
 
 
 @click.group(name="sources")
@@ -32,20 +40,17 @@ async def _sync(
 ) -> list[dict[str, Any]] | None:
     """Run each configured source in *planned* into the index; ``None`` with no index.
 
-    Each source runs in its own session, committed before its cursor is kept,
-    and a source that raises past ``run_fetch`` costs only its own row. With
-    *named* (``--source``), a source whose settings are set runs even where it
-    does not apply, so its own refusal says why.
+    Each source runs under its lock (:func:`~repowise.core.source_sync.source_lock`;
+    another sync of it still running after a short wait skips it as ``busy``)
+    and in its own session, committed before its cursor is kept, and a source
+    that raises past ``run_fetch`` costs only its own row. With *named*
+    (``--source``), a source whose settings are set runs even where it does not
+    apply, so its own refusal says why.
     """
-    from repowise.cli.helpers import (
-        get_db_url_for_repo,
-        load_state,
-        reconcile_schema_best_effort,
-        save_state,
-    )
+    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.source_sync import ledger_cursor, not_configured, record_result, sync_source
+    from repowise.core.source_sync import busy, not_configured, source_lock
 
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
@@ -60,40 +65,52 @@ async def _sync(
             if not (p.configured or (named and p.settings_ready)):
                 results.append(not_configured(p))
                 continue
-            cursor = ledger_cursor(load_state(repo_path), p)
-            try:
-                async with get_session(factory) as session:
-                    repo = await get_repository_by_path(session, str(repo_path))
-                    result, fetched = await sync_source(
-                        p,
-                        session=session,
-                        repo=repo,
-                        repo_path=repo_path,
-                        cursor=cursor,
-                    )
-                # Only now, with the batches committed, may the cursor move past them.
-                cursor = fetched
-            except Exception as exc:  # one source must not cost the others
-                _log.warning("source %s failed: %s", p.ledger_id, type(exc).__name__)
-                result = {
-                    "source": p.name,
-                    "seam": p.seam.name,
-                    "state": "failed",
-                    "batches": 0,
-                    "counts": {},
-                    "message": type(exc).__name__,
-                    "next_command": "repowise plugins",
-                    "missing": [],
-                }
-            # Read again just before the write: a fetch can take a while, and
-            # this keeps whatever else wrote state.json meanwhile.
-            state = load_state(repo_path)
-            record_result(state, p, result, cursor)
-            save_state(repo_path, state)
-            results.append(result)
+            with source_lock(repo_path, p) as held:
+                # Skipped, it writes nothing: the sync holding the lock keeps the cursor.
+                results.append(await _sync_one(repo_path, p, factory) if held else busy(p))
         return results
     finally:
         await engine.dispose()
+
+
+async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
+    """Sync *p* from the cursor ``state.json`` keeps and keep the new one; the caller holds its lock."""
+    from repowise.cli.helpers import load_state, save_state
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.source_sync import ledger_cursor, record_result, sync_source
+
+    cursor = ledger_cursor(load_state(repo_path), p)
+    try:
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            result, fetched = await sync_source(
+                p,
+                session=session,
+                repo=repo,
+                repo_path=repo_path,
+                cursor=cursor,
+            )
+        # Only now, with the batches committed, may the cursor move past them.
+        cursor = fetched
+    except Exception as exc:  # one source must not cost the others
+        _log.warning("source %s failed: %s", p.ledger_id, type(exc).__name__)
+        result = {
+            "source": p.name,
+            "seam": p.seam.name,
+            "state": "failed",
+            "batches": 0,
+            "counts": {},
+            "message": type(exc).__name__,
+            "next_command": "repowise plugins",
+            "missing": [],
+        }
+    # Read again just before the write: a fetch can take a while, and
+    # this keeps whatever else wrote state.json meanwhile.
+    state = load_state(repo_path)
+    record_result(state, p, result, cursor)
+    save_state(repo_path, state)
+    return result
 
 
 def _plural(n: int, noun: str) -> str:
@@ -123,6 +140,8 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
         what = _stored_text(r)
         if r["message"]:  # the source's note about the runs it stored
             what += f". {r['message']}"
+    elif r["state"] in ("not_due", "busy") and r["message"]:
+        what = r["message"]  # a quiet line of its own: when it is due, or who is syncing it
     else:
         what = r["state"].replace("_", " ")
         if r["message"]:
@@ -206,7 +225,7 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
     else:
         for r in results:
             console.print(_line(r))
-    if only is not None and any(r["state"] != "stored" for r in results):
+    if only is not None and any(r["state"] not in _FINE for r in results):
         raise click.exceptions.Exit(1)
 
 
