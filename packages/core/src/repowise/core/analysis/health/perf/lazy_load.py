@@ -1,7 +1,9 @@
 """A lazy relationship attribute read inside a loop over model rows.
 
 Typed against the cross-file model index (:mod:`orm_models`): the loop's
-iterable must resolve to one SQLAlchemy/Django model, and the accessed
+iterable must resolve to one SQLAlchemy/Django model (a SQLAlchemy one through
+the loop module's own names and imports, so two classes of one name stay
+apart), and the accessed
 attribute must be a ``lazy=True`` relation of it, not already eager-loaded on
 the producer or a refinement. Python only.
 """
@@ -98,7 +100,28 @@ class _FileScan:
     dialect: BasePerfDialect
     io_names: dict[str, str]
     has_db_import: bool
+    types: _Types
+
+
+@dataclass(frozen=True, slots=True)
+class _Types:
+    """The model a name spells in one file: a SQLAlchemy model by where it is
+    declared (``path::Class``), a Django model by its class name."""
+
     index: ModelIndex
+    path: str
+
+    def sqlalchemy(self, name: str | None) -> str | None:
+        return self.index.sqlalchemy_model(self.path, name) if name else None
+
+    def django(self, name: str | None) -> str | None:
+        typed = name in self.index.models and name not in self.index.custom_managers
+        return name if typed else None
+
+    def relations(self, model: str, orm: str) -> dict[str, Relation]:
+        if orm == "sqlalchemy":
+            return self.index.sqlalchemy_relations(model)
+        return self.index.relations.get(model, {})
 
 
 def collect_lazy_loads(
@@ -154,7 +177,7 @@ def _file_hits(
         dialect=dialect,
         io_names=io_names,
         has_db_import=any(v == "db" for v in io_names.values()),
-        index=index,
+        types=_Types(index, info.path),
     )
     functions = _collect_function_nodes(root, lmap)
     named = [(fn, _find_function_entry_name(fn, lmap)) for fn in functions]
@@ -247,15 +270,14 @@ def _target_reassigned(nodes: list[Node], target: str) -> bool:
 # -- typing: resolving the iterable to one model -----------------------------------
 
 
-def _single_model_arg(call: Node, index: ModelIndex) -> str | None:
+def _single_model_arg(call: Node, index: _Types) -> str | None:
     positional, _kwargs = _call_args(call)
     if len(positional) != 1:
         return None
-    name = _target_name(positional[0])
-    return name if name in index.models else None
+    return index.sqlalchemy(_target_name(positional[0]))
 
 
-def _match_select_chain(expr: Node, index: ModelIndex) -> str | None:
+def _match_select_chain(expr: Node, index: _Types) -> str | None:
     """``select(M)<chain>`` -> ``M``, walking the SQLAlchemy chain allowlist."""
     if expr.type != "call":
         return None
@@ -272,7 +294,7 @@ def _match_select_chain(expr: Node, index: ModelIndex) -> str | None:
     return None
 
 
-def _select_model(arg: Node | None, fn: Node, index: ModelIndex) -> str | None:
+def _select_model(arg: Node | None, fn: Node, index: _Types) -> str | None:
     if arg is None:
         return None
     if arg.type == "identifier":
@@ -284,7 +306,7 @@ def _select_model(arg: Node | None, fn: Node, index: ModelIndex) -> str | None:
 def _match_producer(
     expr: Node | None,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None = None,
     self_value: tuple[str, str] | None = None,
 ) -> tuple[str, str] | None:
@@ -316,7 +338,7 @@ def _match_self_producer(
 def _match_slice_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -343,7 +365,7 @@ def _one_row_slice(piece: Node) -> bool:
 def _match_attribute_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -352,12 +374,11 @@ def _match_attribute_producer(
     if obj is None:
         return None
     if method == "query":
-        model = ident(obj)
-        return (model, "sqlalchemy") if model in index.models else None
+        model = index.sqlalchemy(ident(obj))
+        return (model, "sqlalchemy") if model else None
     if method == "objects":
-        model = ident(obj)
-        typed = model in index.models and model not in index.custom_managers
-        return (model, "django") if typed else None
+        model = index.django(ident(obj))
+        return (model, "django") if model else None
     if method == "items" and obj.type == "call":
         inner_fn = obj.child_by_field_name("function")
         if inner_fn is not None and field_text(inner_fn, "attribute") == "paginate":
@@ -368,7 +389,7 @@ def _match_attribute_producer(
 def _match_call_producer(
     expr: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -392,7 +413,7 @@ def _match_call_producer(
 
 
 def _match_scalars_producer(
-    expr: Node, fn: Node, index: ModelIndex, receiver: Node | None
+    expr: Node, fn: Node, index: _Types, receiver: Node | None
 ) -> tuple[str, str] | None:
     positional, _kw = _call_args(expr)
     if len(positional) == 1:
@@ -412,7 +433,7 @@ def _match_chain_producer(
     method: str,
     receiver: Node,
     fn: Node,
-    index: ModelIndex,
+    index: _Types,
     self_name: str | None,
     self_value: tuple[str, str] | None,
 ) -> tuple[str, str] | None:
@@ -480,7 +501,7 @@ def _assignments_before(fn: Node, name: str, before: int) -> list[Node]:
 
 
 def _model_of_iterable(
-    iterable: Node, loop: Node, fn: Node, index: ModelIndex
+    iterable: Node, loop: Node, fn: Node, index: _Types
 ) -> tuple[str, str] | None:
     if iterable.type != "identifier":
         return _match_producer(iterable, fn, index)
@@ -754,7 +775,7 @@ def _find_access(
 
 
 def _fix_text(model: str, attr: str, relation: Relation, query: str | None) -> tuple[str, str]:
-    subject = f"{model}.{attr}"
+    subject = f"{model.rsplit('::', 1)[-1]}.{attr}"
     if relation.orm == "sqlalchemy":
         return subject, f"selectinload({subject})"
     if relation.kind == "object":
@@ -813,11 +834,11 @@ def _loop_hit(
     if target_info is None:
         return None
     target, iterable_expr = target_info
-    typed = _model_of_iterable(iterable_expr, loop, fn, scan.index)
+    typed = _model_of_iterable(iterable_expr, loop, fn, scan.types)
     if typed is None:
         return None
     model, orm = typed
-    relations = scan.index.relations.get(model, {})
+    relations = scan.types.relations(model, orm)
     if not relations:
         return None
     scan_nodes = _scan_scope(loop)

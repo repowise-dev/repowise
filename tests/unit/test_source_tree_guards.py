@@ -1795,21 +1795,15 @@ _ORM_MARKERS = (
 # Ordinary text can hold it: counted only as the whole literal (a callee name
 # matched against source bytes), never inside a sentence.
 _ORM_WHOLE_MARKERS = frozenset({"relationship("})
-_MODEL_READER_HOME = _CORE + "workspace/orm_queries.py"
+_MODEL_READER_HOME = _CORE + "workspace/sqlalchemy_models.py"
 # Repowise's own schema: its models and the code that reads their table names
 # at run time, never a repository's source.
 _OWN_SCHEMA = _CORE + "persistence/"
 
 _KNOWN_MODEL_READERS: dict[str, str] = {
-    _CORE + "analysis/health/perf/orm_models.py": (
-        "static N+1 and table scale, keyed by bare class name; row 'SQLAlchemy model reading'"
-        " (its Django half stays)"
-    ),
-    _CORE + "workspace/statement_sites.py": (
-        "_read_models, a bare-name model map for fallback attribution; row 'SQLAlchemy model reading'"
-    ),
     _CORE + "workspace/extractors/data/orm_models.py": (
-        "contract table names by regex; row 'SQLAlchemy model reading'"
+        "contract table names by regex, per file and beside the other languages' ORM dialects;"
+        " the reader would move every contract's line (row 'SQLAlchemy models')"
     ),
     # Permanent, like the "not a commit id" entries above: no row removes it.
     _CORE + "analysis/health/refactoring/extract_helper.py": (
@@ -1849,10 +1843,10 @@ class TestNoNewModelReader:
     def test_no_new_model_reader(self) -> None:
         new = sorted(_model_readers() - _KNOWN_MODEL_READERS.keys())
         assert not new, (
-            "A SQLAlchemy model reader outside workspace/orm_queries.py"
+            "A SQLAlchemy model reader outside workspace/sqlalchemy_models.py"
             " (docs/architecture/single-sources.md, 'SQLAlchemy models'):\n"
             + "\n".join(f"  {rel}" for rel in new)
-            + "\n\nRead models, columns and relationships through orm_queries._Models."
+            + "\n\nRead models, columns and relationships through sqlalchemy_models.Models."
         )
 
     def test_known_model_readers_still_exist(self) -> None:

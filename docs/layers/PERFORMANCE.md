@@ -64,6 +64,14 @@ A few shapes are deliberately quiet:
 - An awaited call on a line that an ESLint `no-await-in-loop` suppression covers
   is not reported: the comment states that the sequential await is intended.
 
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
 #### Across functions
 
 The loop and the I/O call do not have to be in the same function. Repowise
