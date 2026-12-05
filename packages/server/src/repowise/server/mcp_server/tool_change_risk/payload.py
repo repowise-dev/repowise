@@ -21,6 +21,9 @@ from repowise.server.mcp_server._change_health import (
     health_delta_block as _health_delta_block,
 )
 from repowise.server.mcp_server._change_health import (
+    new_duplication_block as _new_duplication_block,
+)
+from repowise.server.mcp_server._change_health import (
     patch_coverage_action as _patch_coverage_action,
 )
 from repowise.server.mcp_server._helpers import (
@@ -153,6 +156,7 @@ def _attach_health(
     ordered = {
         "directive": directive,
         "health_delta": block,
+        "new_duplication": _new_duplication_block(delta),
     }
     for key, value in payload.items():
         ordered[key] = value
