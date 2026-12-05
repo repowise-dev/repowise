@@ -1503,3 +1503,9 @@ def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
     assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
     assert _add_import_check("tests/conftest.py", chosen, scope) is None
     assert chosen == {"tests/a.test": "conftest-import-check"}
+
+
+@pytest.mark.parametrize("path", ["src/Button.stories.tsx", "packages/ui/.storybook/preview.ts"])
+def test_storybook_material_does_not_force_a_full_run(path: str) -> None:
+    assert full_run_reason(path) is None
+    assert full_run_reason(path, extra=[path]) == "it matches tests.full_run_on"
