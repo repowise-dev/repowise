@@ -681,8 +681,17 @@ The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
 SQL against literal SQL, a model or a schedule), table or function, verb, and
-columns and filter columns as far as each side knows them. The row's `issuer`
-says what it found:
+columns and filter columns as far as each side knows them. When sites in more
+than one function still match a PostgREST statement, what the client chain
+says beyond that settles it where it can: the `ORDER BY` columns (one
+`.order("col")` call), `*` against a spelled-out column list, an exact count
+(`count="exact"`), an upsert (`ON CONFLICT`) and `returning="minimal"`. The
+sites whose chain says otherwise drop out, and the statement names a function
+only when every site left sits in that one and says which columns it reads or
+writes (for a delete, its whole filter). A site that agrees only because it
+says nothing (a column list held in a variable) never settles a statement on
+its own, as code outside the index may send it. A clause either side does not
+know rules nothing out. The row's `issuer` says what it found:
 
 | `issuer` | Meaning |
 |---|---|
