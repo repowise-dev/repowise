@@ -293,14 +293,19 @@ def _join(
     return spec.row(entry, symbol_id), reason, path
 
 
+#: Languages whose test cases are callbacks passed to ``it(...)`` / ``test(...)``.
+#: C++ case macros are too (``test_case.runs_module_callbacks``), but the graph
+#: reads ``TEST(...)`` as a function of its own, so its cases keep the name lookup.
+_CALLBACK_CASE_LANGUAGES = frozenset({"javascript", "typescript"})
+
+
 def _cases_are_callbacks(path: str) -> bool:
     """Whether *path*'s language writes its test cases as callbacks (``it("adds", () => ...)``)."""
     from pathlib import PurePosixPath
 
-    from repowise.core.analysis.health.complexity.test_case import runs_module_callbacks
     from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
 
-    return runs_module_callbacks(EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix))
+    return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix.lower()) in _CALLBACK_CASE_LANGUAGES
 
 
 def _test_file_case(

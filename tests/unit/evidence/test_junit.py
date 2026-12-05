@@ -430,3 +430,18 @@ def test_a_pytest_case_still_joins_its_own_function() -> None:
     joined = join_entries(doc, _lookup(path, *functions), {path: "test"}, frozenset())
 
     assert {r["symbol_id"] for r in joined.rows} == {f"{path}::{f}" for f in functions}
+
+
+def test_only_javascript_and_typescript_cases_join_their_file() -> None:
+    report = b"""<testsuite>
+<testcase classname="src/calc_test.cc" name="parse" time="0.1"/>
+<testcase classname="web/Cart.Test.TS" name="adds" time="0.1"/>
+</testsuite>"""
+    lookup = {**_lookup("src/calc_test.cc", "parse"), **_lookup("web/Cart.Test.TS", "adds")}
+
+    joined = join_entries(_doc(report), lookup, {}, frozenset())
+
+    # A C++ case keeps the name lookup; an upper-case TypeScript suffix is still TypeScript.
+    assert [r["symbol_id"] for r in joined.rows] == [
+        "src/calc_test.cc::parse", "web/Cart.Test.TS::__module__",
+    ]
