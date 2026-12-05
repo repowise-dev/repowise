@@ -1507,7 +1507,7 @@ async def _convert(
             symbols.update(original_symbols)
             origins.update(original_origins)
         working_tree = _working_tree_files(root, symbols, code)
-        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code.ran_at, reader)
+        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code, reader)
         conversion = convert_profile(
             mapped,
             root=str(root),
@@ -1784,16 +1784,25 @@ def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] 
 
 
 #: What a Python file that sets up Jinja holds (:mod:`repowise.core.jinja_setup`).
-_JINJA_SETUP_GREP = r"jinja2|Jinja2Templates|jinja_options|jinja_env|trim_blocks|lstrip_blocks"
+_JINJA_SETUP_GREP = (
+    r"jinja2|Jinja2Templates|jinja_options|jinja_env|trim_blocks|lstrip_blocks|\b(Flask|Quart)\("
+)
 
 
 async def _jinja_setup(
-    session: Any, repo_id: str, frames: Sequence[Any], root: Path, rev: str | None, reader: Any
+    session: Any,
+    repo_id: str,
+    frames: Sequence[Any],
+    root: Path,
+    code: _CodeState,
+    reader: Any,
 ) -> Any:
-    """The repo's Jinja whitespace settings, read from its Python at *rev* (on
-    disk when None), for a run that rendered Jinja; None otherwise, or when
-    git cannot list the files: a template frame then maps under all four.
-    Vendored and generated files are not the app's settings."""
+    """The repo's Jinja whitespace settings, read from its Python as *code*
+    ran it, for a run that rendered Jinja; None otherwise: a template frame
+    then maps under all four. None too when git cannot list the files, or
+    when a file read from disk differs from the commit (or git cannot say):
+    the run may have had either text. Vendored and generated files are not
+    the app's settings."""
     if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
         return None
     from repowise.core.analysis.git_cli import run_git
@@ -1801,6 +1810,7 @@ async def _jinja_setup(
 
     from .ingest import load_origins
 
+    rev = code.ran_at
     where = [rev] if rev is not None else ["--untracked"]
     try:
         proc = run_git(
@@ -1812,6 +1822,8 @@ async def _jinja_setup(
         return None
     prefix = f"{rev}:" if rev is not None else ""
     paths = [name.removeprefix(prefix) for name in proc.stdout.split("\0") if name]
+    if rev is None and (code.changed is None or not code.changed.isdisjoint(paths)):
+        return None
     origins = await load_origins(session, repo_id, paths)
     sources = {
         path: "\n".join(lines)

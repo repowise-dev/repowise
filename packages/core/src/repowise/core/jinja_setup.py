@@ -61,7 +61,7 @@ _ENVIRONMENTS = frozenset(
 _POSITION = {"trim_blocks": 8, "lstrip_blocks": 9}
 _UNKNOWN: Partial = (None, None)
 #: What a file must hold to set up an environment without naming either option.
-_SETUP_RE = re.compile(r"Environment|Jinja2Templates|jinja_options")
+_SETUP_RE = re.compile(r"Environment|Jinja2Templates|jinja_options|\b(?:Flask|Quart)\(")
 #: Framework modules that render through the app's Flask (or Quart)
 #: environment, or through a ``Jinja2Templates`` one.
 _FLASK_RENDER = ("flask/templating.py", "quart/templating.py")
@@ -119,9 +119,9 @@ def read_jinja_setup(
             if in_production:
                 production.extend(found.environments)
         starlette.extend(found.starlette)
+        apps += found.apps if in_production else 0
         if in_production and _FLASK_IMPORT.search(text) and not found.environments:
             flask.extend(found.flask)
-            apps += found.apps
         else:
             loose.update(option for setting in found.flask for option in setting)
         loose.update(o for o, n in mentions.items() if n > found.placed[o])
@@ -221,6 +221,7 @@ def _is_jinja_env(node: ast.expr) -> bool:
 
 _ALL_UNKNOWN: dict[str, bool | None] = dict.fromkeys(WHITESPACE_OPTIONS)
 _FLASK_IMPORT = re.compile(r"^\s*(?:from|import)\s+(?:flask|quart)\b", re.MULTILINE)
+_APPS = frozenset({"Flask", "Quart"})
 #: Statements whose body may not run: a Flask setting inside one may not hold.
 _BRANCHES = (ast.If, ast.IfExp, ast.Try, ast.For, ast.AsyncFor, ast.While, ast.Match, ast.TryStar)
 
@@ -239,16 +240,28 @@ class _FileReader(ast.NodeVisitor):
         #: ``Flask(...)`` and ``Quart(...)`` apps built.
         self.apps = 0
         self._branch = 0
+        #: Per enclosing function, whether it builds an app (an app factory).
+        self._functions: list[bool] = []
 
     def visit(self, node: ast.AST) -> None:
         branch = isinstance(node, _BRANCHES)
+        function = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
         self._branch += branch
+        if function:
+            self._functions.append(
+                any(isinstance(n, ast.Call) and _callee(n) in _APPS for n in ast.walk(node))
+            )
         super().visit(node)
+        if function:
+            self._functions.pop()
         self._branch -= branch
 
     def _flask(self, setting: dict[str, bool | None]) -> None:
-        """A Flask setting; under a branch it may not hold, so its options read as unknown."""
-        self.flask.append(dict.fromkeys(setting) if self._branch else setting)
+        """A Flask setting. One that may not hold reads as unknown: under a
+        branch, or in a function that does not build the app (it may never be
+        called); a class body and an app factory hold whenever the app is built."""
+        holds = not self._branch and (not self._functions or self._functions[-1])
+        self.flask.append(setting if holds else dict.fromkeys(setting))
 
     def visit_Call(self, node: ast.Call) -> None:
         func, name = node.func, _callee(node)
@@ -259,7 +272,7 @@ class _FileReader(ast.NodeVisitor):
             self.starlette.append(_UNKNOWN if any(k.arg == "env" for k in node.keywords) else built)
         elif name == "update" and isinstance(func, ast.Attribute) and _is_options(func.value):
             self._flask(self._options_call(node))
-        elif name in ("Flask", "Quart"):
+        elif name in _APPS:
             self.apps += 1
         self.generic_visit(node)
 
@@ -291,8 +304,10 @@ class _FileReader(ast.NodeVisitor):
         """A constructed environment's two options; off when not given, unknown
         when not given beside a ``*args`` or ``**kwargs`` that may carry it."""
         values: dict[str, bool | None] = {}
+        # After a ``*args`` no argument's position is known.
+        known = not any(isinstance(a, ast.Starred) for a in node.args)
         for option, at in _POSITION.items():
-            if positional and len(node.args) > at:
+            if positional and known and len(node.args) > at:
                 values[option] = _literal(node.args[at])
         for keyword in node.keywords:
             if keyword.arg in WHITESPACE_OPTIONS:
@@ -316,7 +331,9 @@ class _FileReader(ast.NodeVisitor):
         for key, item in zip(node.keys, node.values, strict=True):
             if key is None:
                 unknown = unknown or not _is_options(item)
-            elif isinstance(key, ast.Constant) and (option := key.value) in WHITESPACE_OPTIONS:
+            elif not isinstance(key, ast.Constant):  # a computed key may name either option
+                unknown = True
+            elif (option := key.value) in WHITESPACE_OPTIONS:
                 self.placed[str(option)] += 1
                 values[str(option)] = _literal(item)
         return dict(_ALL_UNKNOWN) if unknown else values

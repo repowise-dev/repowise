@@ -1120,10 +1120,13 @@ is counted there as `unplaced`.
   Quart's) `jinja_options` and `app.jinja_env.trim_blocks = ...` when the run
   shows Flask rendering, a `Jinja2Templates(...)` when it shows Starlette.
   The template then compiles with exactly those settings. An option the code
-  does not spell as a literal (a `**` splat, a config value, a setting in a
-  test fixture or one the reader cannot tie to an environment) and a run that
-  shows none of those renderers keep the line mapping the same under every
-  setting it may have. Anything else counts as `unmapped_template`: a
+  does not spell as a literal (a `**` splat, a config value), a setting that
+  may not hold (under an `if` or `try`, in a function that does not build the
+  app, in a test fixture, in a repo with two Flask apps), one the reader
+  cannot tie to an environment, and a run that shows none of those renderers
+  keep the line mapping the same under every setting it may have. Every
+  environment production code builds counts for such a run too, since a
+  frame in one file does not say which environment rendered. Anything else counts as `unmapped_template`: a
   template that does not compile here, a function that disagrees, a line
   whose mapping moves with settings the code does not say (often one next to
   a block tag). A template has no indexed symbols, so it is ranked
@@ -1140,8 +1143,9 @@ is counted there as `unplaced`.
   custom delimiters, an app filter Jinja folds into a constant, or a form
   feed or Unicode line separator in the template map to another line inside
   the same function (the function check catches a shift across functions);
-  so does an environment an installed plugin or extension changes, which the
-  repo's code does not show. Django templates do not
+  so does an environment an installed plugin or extension builds or changes,
+  which the repo's code does not show, in a run that also renders through one
+  it does. Django templates do not
   compile to Python, so their frames are Django's own and stay
   `outside_root`.
 - **Nested code.** Lambdas, generator expressions and nested functions with no

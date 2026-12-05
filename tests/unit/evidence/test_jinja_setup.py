@@ -46,6 +46,12 @@ def _flask(source: str) -> JinjaSetup:
         # A splat may carry either option; one given beside it is known.
         ("import jinja2\nenv = jinja2.Environment(**options)\n", (None, None)),
         ("import jinja2\nenv = jinja2.Environment(trim_blocks=True, **o)\n", (True, None)),
+        # After a *args no position is known.
+        (
+            "import jinja2\n"
+            "env = jinja2.Environment(*d, '{{', '}}', '{#', '#}', None, None, True, False)\n",
+            (None, None),
+        ),
         # Positional: the ninth and tenth arguments.
         (
             "import jinja2\nenv = jinja2.Environment('{%', '%}', '{{', '}}', '{#', '#}', None, None, True)\n",
@@ -94,6 +100,10 @@ def test_an_environment_class_of_another_library_is_not_jinjas() -> None:
             "app.jinja_options = {'trim_blocks': True}\napp.jinja_options = {'autoescape': True}\n",
             (None, False),
         ),
+        # A function that does not build the app may never be called.
+        ("def configure(app):\n    app.jinja_env.trim_blocks = True\n", (None, False)),
+        # A computed key may name either option.
+        ("app.jinja_options = {'trim_' + 'blocks': True}\n", (None, None)),
         # Set inside the app factory: it holds whenever the app is built.
         (
             "def create_app():\n    app = Flask(__name__)\n    app.jinja_env.trim_blocks = True\n",
@@ -104,6 +114,16 @@ def test_an_environment_class_of_another_library_is_not_jinjas() -> None:
 def test_flasks_environment_reads_jinja_options_and_jinja_env(source: str, flask: Any) -> None:
     setup = _flask(source)
     assert (setup.flask, setup.loose) == (flask, frozenset())
+
+
+def test_a_second_app_in_another_file_makes_a_setting_unknown() -> None:
+    setup = read_jinja_setup(
+        {
+            APP: "from flask import Flask\napp = Flask('a')\napp.jinja_env.trim_blocks = True\n",
+            "admin/app.py": "from flask import Flask\nadmin = Flask('b')\n",
+        }
+    )
+    assert setup.flask == (None, False)
 
 
 def test_a_flask_setting_in_a_test_is_unknown_not_the_apps() -> None:
@@ -214,7 +234,7 @@ def test_a_line_maps_under_the_apps_own_trim_blocks() -> None:
     assert _joined(trimmed[2], on) == [2]
     assert _joined(plain[2], off) == [2]
     # Unknown settings join a line only where every layout agrees.
-    assert _joined(trimmed[2], None) in ([], [2])
+    assert _joined(trimmed[2], None) == []
 
 
 # -- reading the repo at the commit that ran -----------------------------------
@@ -253,17 +273,31 @@ async def test_the_setup_is_read_from_the_commit_that_ran(
 
     monkeypatch.setattr(ingest, "load_origins", origins)
     frames = [SYNC_RENDER]
+    on_disk = add._CodeState(changed=frozenset())
+
+    def disk(rel: str) -> list[str]:
+        return (tmp_path / rel).read_text(encoding="utf-8").splitlines()
+
     at_commit = await add._jinja_setup(
-        None, "r", frames, tmp_path, ran, add._commit_reader(tmp_path, ran, set())
-    )
-    on_disk = await add._jinja_setup(
         None,
         "r",
         frames,
         tmp_path,
-        None,
-        lambda rel: (tmp_path / rel).read_text(encoding="utf-8").splitlines(),
+        add._CodeState(changed=frozenset({app}), ran_at=ran),
+        add._commit_reader(tmp_path, ran, set()),
     )
-    assert (at_commit.flask, on_disk.flask) == ((True, False), (False, True))
+    assert at_commit.flask == (True, False)
+    # Read from disk, a settings file that differs from the commit may not be
+    # what ran (an edit made after the profile), nor may one git cannot compare.
+    edited = add._CodeState(changed=frozenset({app}))
+    assert await add._jinja_setup(None, "r", frames, tmp_path, edited, disk) is None
+    unknown = add._CodeState(changed=None)
+    assert await add._jinja_setup(None, "r", frames, tmp_path, unknown, disk) is None
+    git("add", app)
+    git("commit", "-q", "-m", "two")
+    assert (await add._jinja_setup(None, "r", frames, tmp_path, on_disk, disk)).flask == (
+        False,
+        True,
+    )
     # A run with no Jinja frame reads nothing.
-    assert await add._jinja_setup(None, "r", [], tmp_path, None, None) is None
+    assert await add._jinja_setup(None, "r", [], tmp_path, on_disk, disk) is None
