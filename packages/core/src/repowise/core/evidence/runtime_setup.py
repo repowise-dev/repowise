@@ -195,7 +195,9 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     entries = [r.node_id for r in rows if r.is_entry_point]
     tests = [r.node_id for r in rows if r.is_test]
     benchmarks = await _stored_benchmarks(session, repository_id)
-    origins = await load_origins(session, repository_id, [*entries, *tests, *(p for p, _ in benchmarks)])
+    origins = await load_origins(
+        session, repository_id, [*entries, *tests, *(p for p, _ in benchmarks)]
+    )
     # A copied library's or a generator's tests and benchmarks measure code nobody here maintains.
     ours = {p for p, origin in origins.items() if origin not in _NOT_OURS}
     runs = await list_evidence_runs(session, repository_id)
@@ -439,7 +441,11 @@ def _env_prefix(stack: Stack) -> list[str]:
     while rest and rest[0].startswith("-"):
         option, rest = rest[0], rest[1:]
         # An option's value is the next word, unless that word starts the command.
-        value = [] if "=" in option or not rest or rest[0].startswith("-") or rest[0] in _COMMAND_WORDS else [rest.pop(0)]
+        value = (
+            []
+            if "=" in option or not rest or rest[0].startswith("-") or rest[0] in _COMMAND_WORDS
+            else [rest.pop(0)]
+        )
         # ``--with pytest-cov`` adds the coverage plugin, which a profile does not need.
         if [option, *value] != ["--with", "pytest-cov"]:
             out += [option, *value]
@@ -502,14 +508,26 @@ def _python_targets(
     ) -> dict[str, Any]:
         workload, profile = _named(root, name, ".speedscope.json")
         suite = cls == "unit_test"
-        command = _pyinstrument(launcher, _from(root, profile), run, _TEST_EXITS if suite else _CLEAN_EXITS)
-        return _target(cls, workload, cwd=cwd, command=command, profile=profile, commit=commit,
-                       input_format="speedscope", prerequisites=[*needs, *extra],
-                       note=SUBSET_NOTE if suite else None,
-                       timed=_rerun(root, f"{plain} {rerun}".strip()) if rerun else None)
+        command = _pyinstrument(
+            launcher, _from(root, profile), run, _TEST_EXITS if suite else _CLEAN_EXITS
+        )
+        return _target(
+            cls,
+            workload,
+            cwd=cwd,
+            command=command,
+            profile=profile,
+            commit=commit,
+            input_format="speedscope",
+            prerequisites=[*needs, *extra],
+            note=SUBSET_NOTE if suite else None,
+            timed=_rerun(root, f"{plain} {rerun}".strip()) if rerun else None,
+        )
 
     for name, (module, function) in sorted(console_scripts(repo_root / root).items()):
-        out.append(profiled("entry_point", name, console_script_run(name, module, function), rerun=name))
+        out.append(
+            profiled("entry_point", name, console_script_run(name, module, function), rerun=name)
+        )
     for path in inputs.entry_files:
         rel = _owned(root, roots, path)
         if rel is None or not rel.endswith("/__main__.py"):
@@ -517,7 +535,14 @@ def _python_targets(
         module = rel.removeprefix("src/").removesuffix("/__main__.py").replace("/", ".")
         if not _MODULE.fullmatch(module):
             continue
-        out.append(profiled("entry_point", f"python -m {module}", module_run(module), rerun=f"python -m {module}"))
+        out.append(
+            profiled(
+                "entry_point",
+                f"python -m {module}",
+                module_run(module),
+                rerun=f"python -m {module}",
+            )
+        )
     out += _served_apps(stack, repo_root, inputs, commit, roots)
     out = out[:PER_CLASS]
 
@@ -547,15 +572,31 @@ def _python_targets(
         # A launcher outside uv whose installs do not bring pytest installs it here.
         extra = (
             [f"{launcher} -m pip install pytest"]
-            if needs and not any(_PYTEST_WORD.search(n) for n in stack.requires) else []
+            if needs and not any(_PYTEST_WORD.search(n) for n in stack.requires)
+            else []
         )
         out.append(profiled("unit_test", "python tests", run, extra))
     return out
 
 
 #: pytest options whose value is the next word: a path after one is that option's, not one to run.
-_VALUE_OPTIONS = frozenset({"-k", "-m", "-p", "-c", "-o", "--ignore", "--ignore-glob", "--deselect",
-                            "--rootdir", "--confcutdir", "--basetemp", "--cov", "--junitxml"})
+_VALUE_OPTIONS = frozenset(
+    {
+        "-k",
+        "-m",
+        "-p",
+        "-c",
+        "-o",
+        "--ignore",
+        "--ignore-glob",
+        "--deselect",
+        "--rootdir",
+        "--confcutdir",
+        "--basetemp",
+        "--cov",
+        "--junitxml",
+    }
+)
 #: A module-level ASGI application: ``app = FastAPI(...)`` or ``Starlette(...)``, annotated or not.
 _ASGI_APP = re.compile(
     r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:fastapi\.|starlette\.applications\.)?(?:FastAPI|Starlette)\s*\("
@@ -614,9 +655,16 @@ def _served_apps(
     for module, app in _asgi_apps(repo_root, root, roots, inputs.entry_files):
         workload, profile = _named(root, f"serve {module}:{app}", ".speedscope.json")
         run = f"import uvicorn;uvicorn.run('{module}:{app}')"
-        target = _target("entry_point", workload, cwd=str(repo_root / root) if root else str(repo_root),
-                         command=_pyinstrument(server, _from(root, profile), run), profile=profile,
-                         commit=commit, input_format="speedscope", prerequisites=[*needs, *install])
+        target = _target(
+            "entry_point",
+            workload,
+            cwd=str(repo_root / root) if root else str(repo_root),
+            command=_pyinstrument(server, _from(root, profile), run),
+            profile=profile,
+            commit=commit,
+            input_format="speedscope",
+            prerequisites=[*needs, *install],
+        )
         out.append({**target, "reason": target["reason"] or _SERVE_REASON, "serves": True})
     return out
 
@@ -640,9 +688,17 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
     # follows the change. (``--benchmark-disable`` is refused with ``--benchmark-only``.)
     timed = " ".join([*run, "--benchmark-max-time=0", "--benchmark-min-rounds=10"])
     command = " ".join([*run, f"--benchmark-json={profile}"])
-    return _target("benchmark", name, cwd=str(repo_root), command=command, profile=profile, commit=commit,
-                   input_format="pytest-benchmark",
-                   prerequisites=[*(() if root else stack.requires), _fresh(profile)], timed=timed)
+    return _target(
+        "benchmark",
+        name,
+        cwd=str(repo_root),
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="pytest-benchmark",
+        prerequisites=[*(() if root else stack.requires), _fresh(profile)],
+        timed=timed,
+    )
 
 
 def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
@@ -676,13 +732,23 @@ def _go_profiled(root: str, rel_dir: str, flags: str, name: str) -> tuple[str, s
     path, and the same line without the profile (what ``perf measure`` times)."""
     workload, profile = _named(root, name, ".pprof")
     binary = profile.removesuffix(".pprof") + ".test"
-    parts = ["go test", flags, "-count=1", f"-o {_from(root, binary)}",
-             f"-cpuprofile {_from(root, profile)}", _go_package_arg(rel_dir)]
+    parts = [
+        "go test",
+        flags,
+        "-count=1",
+        f"-o {_from(root, binary)}",
+        f"-cpuprofile {_from(root, profile)}",
+        _go_package_arg(rel_dir),
+    ]
     # ``-bench`` runs each benchmark for about a second whatever one call costs, so
     # wall time is timed over a fixed iteration count instead. Ceiling: one count
     # for every benchmark; a per-benchmark count needs its measured cost.
-    timed = ["go test", flags.replace("-bench .", "-bench . -benchtime=10x"), "-count=1",
-             _go_package_arg(rel_dir)]
+    timed = [
+        "go test",
+        flags.replace("-bench .", "-bench . -benchtime=10x"),
+        "-count=1",
+        _go_package_arg(rel_dir),
+    ]
     return workload, " ".join(p for p in parts if p), profile, " ".join(p for p in timed if p)
 
 
@@ -699,8 +765,15 @@ def _go_bench_results(root: str, rel_dir: str, cwd: str, commit: str | None) -> 
         f"go test '-run=^$' -bench . -benchmem -count=1 {_go_package_arg(rel_dir)} "
         f"> {_from(root, results)}"
     )
-    return _target("benchmark", name, cwd=cwd, command=command, profile=results, commit=commit,
-                   input_format="go-bench")
+    return _target(
+        "benchmark",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=results,
+        commit=commit,
+        input_format="go-bench",
+    )
 
 
 def _go_targets(
@@ -721,27 +794,48 @@ def _go_targets(
         if rel is None:
             continue
         workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
-        out.append(_target(
-            "entry_point", workload, cwd=cwd, command=None, profile=None,
-            commit=commit,
-            reason="go run takes no profiler flag; profile this program through a benchmark or test.",
-        ))
+        out.append(
+            _target(
+                "entry_point",
+                workload,
+                cwd=cwd,
+                command=None,
+                profile=None,
+                commit=commit,
+                reason="go run takes no profiler flag; profile this program through a benchmark or test.",
+            )
+        )
     out = out[:PER_CLASS]
-    bench_dirs = sorted({
-        posixpath.dirname(rel) for p, _ in inputs.benchmarks
-        if p.endswith("_test.go") and (rel := _owned(root, roots, p)) is not None
-    })
+    bench_dirs = sorted(
+        {
+            posixpath.dirname(rel)
+            for p, _ in inputs.benchmarks
+            if p.endswith("_test.go") and (rel := _owned(root, roots, p)) is not None
+        }
+    )
     for rel_dir in bench_dirs[:PER_CLASS]:
         # Benchmarks only: no unit test runs inside the profile.
         name, command, profile, timed = _go_profiled(
             root, rel_dir, "'-run=^$' -bench . -benchmem", f"go bench {_go_package_arg(rel_dir)}"
         )
-        out.append(_target("benchmark", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                           input_format="pprof", prerequisites=[_fresh(_from(root, profile))], timed=timed))
+        out.append(
+            _target(
+                "benchmark",
+                name,
+                cwd=cwd,
+                command=command,
+                profile=profile,
+                commit=commit,
+                input_format="pprof",
+                prerequisites=[_fresh(_from(root, profile))],
+                timed=timed,
+            )
+        )
         out.append(_go_bench_results(root, rel_dir, cwd, commit))
     # The package with the most test files runs the most code; depth breaks ties.
     test_counts = Counter(
-        posixpath.dirname(rel) for p in inputs.test_files
+        posixpath.dirname(rel)
+        for p in inputs.test_files
         if p.endswith("_test.go") and (rel := _owned(root, roots, p)) is not None
     )
     test_dirs = sorted(test_counts, key=lambda d: (-test_counts[d], d.count("/") + bool(d), d))
@@ -749,8 +843,18 @@ def _go_targets(
         name, command, profile, _ = _go_profiled(
             root, test_dirs[0], "", f"go test {_go_package_arg(test_dirs[0])}"
         )
-        out.append(_target("unit_test", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                           input_format="pprof", prerequisites=[_fresh(_from(root, profile))]))
+        out.append(
+            _target(
+                "unit_test",
+                name,
+                cwd=cwd,
+                command=command,
+                profile=profile,
+                commit=commit,
+                input_format="pprof",
+                prerequisites=[_fresh(_from(root, profile))],
+            )
+        )
     return out
 
 
@@ -760,8 +864,10 @@ def _go_targets(
 
 
 #: Why a TypeScript program or suite gets no profile.
-_TS_REASON = ("A TypeScript profile's positions are in the compiled JavaScript; "
-              "repowise does not map them back yet.")
+_TS_REASON = (
+    "A TypeScript profile's positions are in the compiled JavaScript; "
+    "repowise does not map them back yet."
+)
 #: Each JavaScript test runner's own script, which ``node`` runs with the profiler flags.
 _RUNNER_SCRIPTS = {
     "mocha": "node_modules/mocha/bin/mocha.js",
@@ -790,12 +896,26 @@ def _node_suite(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     name, profile = _named(root, "node tests", "")
-    tests = [p for p in inputs.test_files if _owned(root, roots, p) is not None and p.endswith((*_TS, *_JS))]
+    tests = [
+        p
+        for p in inputs.test_files
+        if _owned(root, roots, p) is not None and p.endswith((*_TS, *_JS))
+    ]
     if sum(p.endswith(_TS) for p in tests) * 2 > len(tests):
-        return _target("unit_test", name, cwd=cwd, command=None, profile=None, commit=commit, reason=_TS_REASON)
+        return _target(
+            "unit_test", name, cwd=cwd, command=None, profile=None, commit=commit, reason=_TS_REASON
+        )
     command = " ".join(["node --cpu-prof", f"--cpu-prof-dir={_from(root, profile)}", script, *args])
-    return _target("unit_test", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                   input_format="cpuprofile", prerequisites=[*stack.requires, _fresh(_from(root, profile))])
+    return _target(
+        "unit_test",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="cpuprofile",
+        prerequisites=[*stack.requires, _fresh(_from(root, profile))],
+    )
 
 
 def _node_targets(
@@ -824,15 +944,34 @@ def _node_targets(
         # into one run. Cleaned first, so an older run's files never join it.
         name, profile = _named(root, f"node {rel}", "")
         if path.endswith(_TS):
-            out.append(_target("entry_point", name, cwd=cwd, command=None, profile=None, commit=commit,
-                               reason=_TS_REASON))
+            out.append(
+                _target(
+                    "entry_point",
+                    name,
+                    cwd=cwd,
+                    command=None,
+                    profile=None,
+                    commit=commit,
+                    reason=_TS_REASON,
+                )
+            )
             continue
         if not path.endswith(_JS):
             continue
         command = f"node --cpu-prof --cpu-prof-dir={_from(root, profile)} {rel}"
-        out.append(_target("entry_point", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                           input_format="cpuprofile", prerequisites=[_fresh(_from(root, profile))],
-                           timed=_rerun(root, f"node {rel}")))
+        out.append(
+            _target(
+                "entry_point",
+                name,
+                cwd=cwd,
+                command=command,
+                profile=profile,
+                commit=commit,
+                input_format="cpuprofile",
+                prerequisites=[_fresh(_from(root, profile))],
+                timed=_rerun(root, f"node {rel}"),
+            )
+        )
     suite = _node_suite(stack, repo_root, inputs, commit, roots)
     return [*out, suite] if suite else out
 
@@ -863,8 +1002,7 @@ def _jvm_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, 
         f"{_from(root, recording)} > {_from(root, profile)}"
     )
     options = (
-        "-XX:StartFlightRecording=filename="
-        f"{(repo_root / recording).as_posix()},settings=profile"
+        f"-XX:StartFlightRecording=filename={(repo_root / recording).as_posix()},settings=profile"
     )
     ingest = evidence_ingest_line(profile, name, "load_test", commit) if commit else None
     reason = (
@@ -874,8 +1012,16 @@ def _jvm_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, 
         "build tool's own JVM would write the same file when it exits. When the run ends, run this command"
         + (f", then: {ingest}" if ingest else "; evidence needs a git checkout for the commit.")
     )
-    target = _target("entry_point", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                     input_format="jfr", reason=reason)
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="jfr",
+        reason=reason,
+    )
     # Takes no arguments: the run it converts is the one the agent started.
     return {**target, "serves": True}
 
@@ -920,7 +1066,8 @@ def offered_targets(
     """
     roots = {s.root for s in stacks}
     return [
-        t for stack in stacks
+        t
+        for stack in stacks
         for t in _unit_targets(stack, repo_root, inputs, commit, go_mains, roots)
         if is_offered(t)
     ]
@@ -966,7 +1113,9 @@ def _awaiting_args(target: dict[str, Any]) -> dict[str, Any]:
     ingest, why = target["ingest"], _ARGS_REASON
     if ingest:
         workload = target["workload"]
-        ingest = ingest.replace(f'--workload "{workload}"', f'--workload "{workload} {ARGS_PLACEHOLDER}"')
+        ingest = ingest.replace(
+            f'--workload "{workload}"', f'--workload "{workload} {ARGS_PLACEHOLDER}"'
+        )
         stored = f'--command "{target.get("timed")}"'
         if stored in ingest:
             ingest = ingest.replace(stored, f'{stored[:-1]} {ARGS_PLACEHOLDER}"')
@@ -1012,7 +1161,9 @@ def timed_target(
     from ..analysis.health.refactoring.language_family import language_family
 
     family = language_family(path)
-    owners = [s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)]
+    owners = [
+        s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)
+    ]
     if not owners:
         return None
     root = max(len(s.root) for s in owners)
