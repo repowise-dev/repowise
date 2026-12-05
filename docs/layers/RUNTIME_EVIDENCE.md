@@ -689,11 +689,37 @@ at run time is kept as a site with no name. `cron.schedule(...)` jobs in SQL or
 Python files are sites with no function. Test, docs-example, vendored and build
 files issue nothing.
 
+A SQLAlchemy query (Core or ORM, 1.4 or 2.0 style) is often built in one
+function and sent in another, so its site sits where it is sent: `execute`,
+`scalar`, `scalars`, `stream`, `exec`, `session.get(Model, pk)`, a `Query`'s
+`all`, `first`, `one`, `count`, `paginate` or a loop over it. The index follows
+the query through names (`stmt = stmt.where(...)`), branches, a helper that
+returns one and a helper it is passed to (up to six calls deep), and records
+what the statement will say: its first table (the first column's model, the
+join's left side, `select_from`), its column list (a model's mapped columns,
+`Model.col`, `.label()`, `with_only_columns`, `add_columns`, `load_only`,
+`contains_eager`, a subquery's `.c.name`), and its form: how many items, whether
+one is a call (`count(...)`, `CASE`), and whether it reads through a subquery
+(`SELECT count(*) FROM (SELECT ...) AS anon_1`, with that subquery's columns).
+Models are found the way Python finds them: defined in the module or imported
+(at the top or inside the function). A model whose base class comes from
+outside the repo reads its own columns as a floor. Whatever the index cannot
+follow keeps an open site where the query was built (its table only): a query
+stored on an object, handed to a library, returned to a caller it cannot place,
+a union, or a send whose first table it cannot read (then every table its
+function names gets an open site there). A relationship loads on its own (a
+lazy or `selectin` load from a template or a serializer the index cannot see),
+so each one adds a site with no function on its target table: such a statement
+stays `ambiguous`. A literal SQL site carries the same form (items, a call, `*`)
+when its column list is all there.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
-SQL against literal SQL, a model or a schedule), table or function, verb, and
-columns and filter columns as far as each side knows them. When sites in more
+SQL against literal SQL, a model or a schedule), table or function, verb,
+columns and filter columns as far as each side knows them, and for plain SQL
+the column list's form (through a subquery or not, how many items, a call or
+plain columns, `*`) when both sides know it. When sites in more
 than one function still match a PostgREST statement, what the client chain
 says beyond that settles it where it can: the `ORDER BY` columns (one
 `.order("col")` call), `*` against a spelled-out column list, an exact count
@@ -1031,7 +1057,8 @@ is counted there as `unplaced`.
   disk at each render (an include's path or a cached template's freshness), a database write per request, or
   `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
-  driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
+  driver and the loop's function has a row in the same run (a loop that never
+  ran in the window repeats nothing there), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names

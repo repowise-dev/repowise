@@ -111,7 +111,7 @@ def test_a_statement_reads_as_its_verb_table_columns_and_filters(text, shape) ->
         "",
         "SET statement_timeout = ?",
         "WITH x AS (SELECT 1) SELECT * FROM x",  # a CTE that is not PostgREST's
-        "SELECT count(*) FROM (SELECT 1 FROM a) s",
+        "SELECT count(*) FROM (SET x) s",  # a subquery that is no select
         # Cut short before the function's name: nothing to join, never a guess.
         'WITH pgrst_source AS (SELECT "pgrst_call".* FROM (SELECT $1 AS json_data) pgrst_payload, LA',
     ],
@@ -373,8 +373,11 @@ _UPSERT = (
         (_DELETE, Clauses(returns=False)),
         # An insert cut short before ON CONFLICT could still carry one.
         ('WITH pgrst_source AS (INSERT INTO "public"."events"("event") SELECT', Clauses()),
-        # Literal SQL: nothing read.
-        ("SELECT a FROM t ORDER BY a", Clauses()),
+        # Literal SQL: only the form of its column list.
+        (
+            "SELECT a FROM t ORDER BY a",
+            Clauses(star=False, derived=False, computed=False, width=1),
+        ),
     ],
 )
 def test_a_postgrest_statement_reads_its_clauses(text, clauses) -> None:

@@ -258,29 +258,64 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
 
     def finding(path: str, loop_path: list[str]) -> HealthFinding:
         return HealthFinding(
-            repository_id=repo_id, file_path=path, biomarker_type="io_in_loop", severity="medium",
-            function_name=loop_path[0].rsplit("::", 1)[-1], dimension="performance", status="open",
+            repository_id=repo_id,
+            file_path=path,
+            biomarker_type="io_in_loop",
+            severity="medium",
+            function_name=loop_path[0].rsplit("::", 1)[-1],
+            dimension="performance",
+            status="open",
             reason="a database call is reached once per loop iteration",
-            details_json=json.dumps({"boundary_kind": "db", "cross_function": True, "path": loop_path}),
+            details_json=json.dumps(
+                {"boundary_kind": "db", "cross_function": True, "path": loop_path}
+            ),
         )
 
     async with session_factory() as session:
-        await replace_symbol_hotness(session, repo_id, [{
-            "symbol_id": LOAD, "tier": "ranked", "run_id": "r1", "freshness": "current",
-            "workload_name": "w-r1", "workload_class": "entry_point",
-            "inside_json": json.dumps(inside), "drivers_json": json.dumps(drivers),
-        }])
+        await replace_symbol_hotness(
+            session,
+            repo_id,
+            [
+                {
+                    "symbol_id": LOAD,
+                    "tier": "ranked",
+                    "run_id": "r1",
+                    "freshness": "current",
+                    "workload_name": "w-r1",
+                    "workload_class": "entry_point",
+                    "inside_json": json.dumps(inside),
+                    "drivers_json": json.dumps(drivers),
+                }
+            ],
+        )
         # A loop in a test calls the driver: never an N+1 in the product.
-        session.add(finding("tests/test_api.py", ["tests/test_api.py::test_many", "src/api.py::list_users"]))
+        session.add(
+            finding("tests/test_api.py", ["tests/test_api.py::test_many", "src/api.py::list_users"])
+        )
         await session.commit()
     base = f"/api/repos/{repo_id}/evidence/functions"
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
     assert load["next_step"]["rule"] == "db_read"
     assert "N+1" not in load["next_step"]["next"]
-    assert load["next_step"]["verify"].startswith("repowise perf measure --save before -- <command that runs w-r1>")
+    assert load["next_step"]["verify"].startswith(
+        "repowise perf measure --save before -- <command that runs w-r1>"
+    )
 
     async with session_factory() as session:
         session.add(finding("src/jobs.py", ["src/jobs.py::sync_all", "src/api.py::list_users"]))
+        await session.commit()
+    # A production loop that never ran in the measured run repeats nothing there.
+    load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
+    assert "N+1" not in load["next_step"]["next"]
+
+    from repowise.core.persistence.models import EvidenceSymbolCost
+
+    async with session_factory() as session:
+        session.add(
+            EvidenceSymbolCost(
+                run_id="r1", symbol_id="src/jobs.py::sync_all", repository_id=repo_id
+            )
+        )
         await session.commit()
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
     assert "loop in sync_all (N+1)" in load["next_step"]["next"]
@@ -364,8 +399,13 @@ async def test_tests_lists_slow_tests_with_their_basis_run(
     assert (empty["status"], empty["command"]) == ("no_test_timings", "repowise evidence setup")
     async with session_factory() as session:
         run = {
-            "run_key": "t1", "kind": "test_timing", "format": "junit", "source": "cli",
-            "workload_name": "pytest", "workload_class": "unit_test", "commit_sha": HEAD,
+            "run_key": "t1",
+            "kind": "test_timing",
+            "format": "junit",
+            "source": "cli",
+            "workload_name": "pytest",
+            "workload_class": "unit_test",
+            "commit_sha": HEAD,
         }
         rows = [{"test_id": f"tests/test_a.py::test_{i}", "duration_s": float(i)} for i in range(3)]
         await save_evidence_run(session, repo_id, run, rows, history_runs=5, max_runs=20)
@@ -374,11 +414,18 @@ async def test_tests_lists_slow_tests_with_their_basis_run(
     out = (await ev_client.get(f"/api/repos/{repo_id}/evidence/tests", params={"limit": 2})).json()
 
     assert out["status"] == "measured"
-    assert [t["test_id"] for t in out["slow_tests"]] == ["tests/test_a.py::test_2", "tests/test_a.py::test_1"]
+    assert [t["test_id"] for t in out["slow_tests"]] == [
+        "tests/test_a.py::test_2",
+        "tests/test_a.py::test_1",
+    ]
     assert out["runs"][0]["freshness"] == "current"
     assert out["cost"] == {
-        "verdict": "small_suite", "seconds": 3.0, "timed": 3,
-        "concentration": {"tests": 1, "share": round(2 / 3, 4)}, "clusters": [], "command": None,
+        "verdict": "small_suite",
+        "seconds": 3.0,
+        "timed": 3,
+        "concentration": {"tests": 1, "share": round(2 / 3, 4)},
+        "clusters": [],
+        "command": None,
     }
 
 
@@ -452,21 +499,39 @@ def test_the_measured_row_schema_holds_the_action_row_json_form() -> None:
     fn = "src/app.py::scan"
     inside = [{"name": "is_file", "kind": "library", "share": 0.8}]
     measured = SimpleNamespace(
-        symbol_id=fn, run_id="r1", rank=1, self_share=0.2, share_low=0.1, share_high=0.3,
-        total_share=0.4, samples=50, freshness="current",
+        symbol_id=fn,
+        run_id="r1",
+        rank=1,
+        self_share=0.2,
+        share_low=0.1,
+        share_high=0.3,
+        total_share=0.4,
+        samples=50,
+        freshness="current",
     )
     slower = Comparison(
-        kind="profile", workload="w", environment="local", verdict="slower", band_runs=3,
-        head_run_id="r1", current_runs=1, base_commit="a" * 40, head_commit="b" * 40,
+        kind="profile",
+        workload="w",
+        environment="local",
+        verdict="slower",
+        band_runs=3,
+        head_run_id="r1",
+        current_runs=1,
+        base_commit="a" * 40,
+        head_commit="b" * 40,
         slower=(Slower("self_seconds", fn, 1.0, 2.0, 2.0, "s", symbol_id=fn),),
         cause=Cause("a" * 40, "b" * 40, 1, (ChangedCommit("c" * 40, None, None, (fn,)),)),
     )
     row = action_row(
-        measured, lines=(1, 9), workload_name="w", workload_class="entry_point",
+        measured,
+        lines=(1, 9),
+        workload_name="w",
+        workload_class="entry_point",
         next_step=row_step(fn, inside, None, "w", "entry_point"),
         tests=RowTests(["tests/test_app.py::test_scan"], "per_test_map"),
         history={"owner": {"name": "Ada", "line_pct": 1.0}, "last_change": None},
-        compare=[slower], static_causes={"perf3_x"},
+        compare=[slower],
+        static_causes={"perf3_x"},
     ).as_dict()
 
     parsed = MeasuredRow.model_validate(row)
@@ -491,23 +556,45 @@ async def test_production_statements_are_measured_rows_on_the_measured_route(
     async with session_factory() as session:
         session.add(
             EvidenceRun(
-                id="s1", repository_id=repo_id, run_key="s1", kind="statement_stats",
-                format="repowise-evidence-v1", source="plugin", workload_name="orders-db",
-                workload_class="production", value_kind="wall", unit="ms", environment="prod",
-                commit_sha=HEAD, measured_at=MEASURED_AT,
-                window_start=datetime(2026, 11, 1, tzinfo=UTC), window_end=MEASURED_AT,
+                id="s1",
+                repository_id=repo_id,
+                run_key="s1",
+                kind="statement_stats",
+                format="repowise-evidence-v1",
+                source="plugin",
+                workload_name="orders-db",
+                workload_class="production",
+                value_kind="wall",
+                unit="ms",
+                environment="prod",
+                commit_sha=HEAD,
+                measured_at=MEASURED_AT,
+                window_start=datetime(2026, 11, 1, tzinfo=UTC),
+                window_end=MEASURED_AT,
             )
         )
         await session.flush()
         session.add_all(
             [
                 EvidenceStatementStats(
-                    run_id="s1", statement_fp="a" * 16, repository_id=repo_id, symbol_id=LOGIN,
-                    issuer="function", calls=8, total_ms=80.0, mean_ms=10.0,
+                    run_id="s1",
+                    statement_fp="a" * 16,
+                    repository_id=repo_id,
+                    symbol_id=LOGIN,
+                    issuer="function",
+                    calls=8,
+                    total_ms=80.0,
+                    mean_ms=10.0,
                 ),
                 EvidenceStatementStats(
-                    run_id="s1", statement_fp="b" * 16, repository_id=repo_id, symbol_id=None,
-                    issuer="ambiguous", calls=2, total_ms=20.0, mean_ms=10.0,
+                    run_id="s1",
+                    statement_fp="b" * 16,
+                    repository_id=repo_id,
+                    symbol_id=None,
+                    issuer="ambiguous",
+                    calls=2,
+                    total_ms=20.0,
+                    mean_ms=10.0,
                 ),
             ]
         )
@@ -544,7 +631,9 @@ def test_a_statement_row_reads_as_statements_in_every_form() -> None:
 
     cost = StatementCost("src/app.py::save", "s1", 1, 0.25, 500.0, 1000, 2)
     row = action_row(
-        cost, workload_name="orders-db", workload_class="production",
+        cost,
+        workload_name="orders-db",
+        workload_class="production",
         statements=statement_facts(cost),
     ).as_dict()
     parsed = StatementRow.model_validate(row)
@@ -552,7 +641,10 @@ def test_a_statement_row_reads_as_statements_in_every_form() -> None:
     assert parsed.model_dump(exclude_unset=True).keys() == row.keys()
     assert row["sources"] == {"share": "statement_stats", "verify": "workload"}
     assert row_compact(row) == {
-        "symbol_id": "src/app.py::save", "run_id": "s1", "share": 0.25, "calls": 1000,
+        "symbol_id": "src/app.py::save",
+        "run_id": "s1",
+        "share": 0.25,
+        "calls": 1000,
         "mean_ms": 0.5,
     }
     assert row_text(row) == [
@@ -575,25 +667,49 @@ async def test_production_routes_are_handler_rows_on_the_measured_route(
     async with session_factory() as session:
         session.add(
             EvidenceRun(
-                id="q1", repository_id=repo_id, run_key="q1", kind="route_latency",
-                format="repowise-evidence-v1", source="plugin", workload_name="api",
-                workload_class="production", value_kind="wall", unit="ms", environment="prod",
-                commit_sha=HEAD, measured_at=MEASURED_AT,
-                window_start=datetime(2026, 11, 1, tzinfo=UTC), window_end=MEASURED_AT,
+                id="q1",
+                repository_id=repo_id,
+                run_key="q1",
+                kind="route_latency",
+                format="repowise-evidence-v1",
+                source="plugin",
+                workload_name="api",
+                workload_class="production",
+                value_kind="wall",
+                unit="ms",
+                environment="prod",
+                commit_sha=HEAD,
+                measured_at=MEASURED_AT,
+                window_start=datetime(2026, 11, 1, tzinfo=UTC),
+                window_end=MEASURED_AT,
             )
         )
         await session.flush()
         session.add_all(
             [
                 EvidenceRouteLatency(
-                    run_id="q1", method="GET", route="/login", repository_id=repo_id,
-                    handler_symbol_id=LOGIN, request_count=8, p50_ms=5.0, p95_ms=30.0,
-                    total_ms=80.0, error_count=1,
+                    run_id="q1",
+                    method="GET",
+                    route="/login",
+                    repository_id=repo_id,
+                    handler_symbol_id=LOGIN,
+                    request_count=8,
+                    p50_ms=5.0,
+                    p95_ms=30.0,
+                    total_ms=80.0,
+                    error_count=1,
                 ),
                 EvidenceRouteLatency(
-                    run_id="q1", method="GET", route="/elsewhere", repository_id=repo_id,
-                    handler_symbol_id=None, request_count=2, p50_ms=None, p95_ms=None,
-                    total_ms=20.0, error_count=None,
+                    run_id="q1",
+                    method="GET",
+                    route="/elsewhere",
+                    repository_id=repo_id,
+                    handler_symbol_id=None,
+                    request_count=2,
+                    p50_ms=None,
+                    p95_ms=None,
+                    total_ms=20.0,
+                    error_count=None,
                 ),
             ]
         )
@@ -606,7 +722,11 @@ async def test_production_routes_are_handler_rows_on_the_measured_route(
     (row,) = body["routes"]["rows"]
     assert (row["symbol_id"], row["share"], row["freshness"]) == (LOGIN, 0.8, None)
     assert row["routes"] == {
-        "requests": 8, "total_ms": 80.0, "mean_ms": 10.0, "p95_ms": 30.0, "errors": 1,
+        "requests": 8,
+        "total_ms": 80.0,
+        "mean_ms": 10.0,
+        "p95_ms": 30.0,
+        "errors": 1,
         "routes": ["GET /login"],
     }
     assert row["verify"] == "compare this row in the next api window"
@@ -633,8 +753,13 @@ def test_a_route_row_reads_as_requests_in_every_form() -> None:
     assert parsed.model_dump(exclude_unset=True).keys() == row.keys()
     assert row["sources"] == {"share": "route_latency", "verify": "workload"}
     assert row_compact(row) == {
-        "symbol_id": "src/app.py::serve", "run_id": "q1", "share": 0.25,
-        "route": "GET /x/{id}", "requests": 1000, "mean_ms": 0.5, "p95_ms": 12.5,
+        "symbol_id": "src/app.py::serve",
+        "run_id": "q1",
+        "share": 0.25,
+        "route": "GET /x/{id}",
+        "requests": 1000,
+        "mean_ms": 0.5,
+        "p95_ms": 12.5,
     }
     assert row_text(row) == [
         "GET /x/{id} · 25% of the window's request time · 1,000 requests · 0.5 ms mean"
