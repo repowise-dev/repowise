@@ -210,10 +210,16 @@ def _coverage_call(
             *(_step(repo_root, unit["root"], p) for p in cov["prerequisites"]),
             _test_run(repo_root, unit),
             _step(repo_root, "", cov["ingest"]),
-            *([_step(repo_root, "", timings["ingest"])] if timings else []),
+            *([_step(repo_root, "", _just_ran(timings["ingest"]))] if timings else []),
             _step(repo_root, "", COVERAGE_STATUS_COMMAND),
         ],
     }
+
+
+def _just_ran(ingest: str) -> str:
+    """*ingest* as the step right after the run that wrote its file: the run
+    finished now, which the stored run keeps as its time (``--measured-at``)."""
+    return f"{ingest} --measured-at now"
 
 
 def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict[str, Any] | None:
@@ -238,7 +244,7 @@ def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") ->
         "steps": [
             *({**cwd, "run": p} for p in target["prerequisites"]),
             {**cwd, "run": target["command"]},
-            _step(repo_root, "", target["ingest"]),
+            _step(repo_root, "", _just_ran(target["ingest"])),
             _step(repo_root, "", EVIDENCE_STATUS_COMMAND),
         ],
     }

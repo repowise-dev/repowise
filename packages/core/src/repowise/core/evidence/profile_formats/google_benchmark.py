@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 # Google Benchmark writes ``context`` as the first key of its object.
 _FIRST_KEY = re.compile(rb'\{\s*"context"\s*:')
@@ -104,4 +106,15 @@ def _entry(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-__all__ = ["sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When the run started: ``context.date``, read only with its UTC offset
+    (Google Benchmark 1.6 on writes one; older releases wrote local time without it)."""
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    context = doc.get("context") if isinstance(doc, dict) else None
+    return wall_time(context.get("date")) if isinstance(context, dict) else None
+
+
+__all__ = ["run_time", "sniff", "to_v1"]

@@ -7,6 +7,7 @@ import gzip
 import json
 import shutil
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,42 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     )
     assert _json(again)["restamped"] is True
     assert len(_stored(root)[0]) == 1
+
+
+def test_add_stores_the_time_measured_at_names(indexed) -> None:
+    root, head = indexed
+    base = [str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+            "--commit", head]
+
+    refused = _add(*base, "--measured-at", "2026-11-20T10:00:00")
+    assert refused.exit_code == 2
+    assert "UTC offset" in refused.stderr
+
+    result = _add(*base, "--measured-at", "2026-11-20T10:00:00+05:30")
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 20, 4, 30)
+
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    assert _add(*base, "--environment", "ci", "--measured-at", "now").exit_code == 0
+    latest = max(_stored(root)[0], key=lambda run: run.ingested_at)
+    assert latest.measured_at >= before
+
+
+def test_measured_at_now_gives_way_to_the_time_the_file_records(indexed) -> None:
+    root, head = indexed
+    report = root / "junit.xml"
+    report.write_bytes(
+        b'<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00Z">'
+        b'<testcase classname="t" name="test_a" time="1.0" /></testsuite></testsuites>'
+    )
+
+    result = _add(str(report), "--workload", "tests", "--class", "unit_test", "--commit", head,
+                  "--measured-at", "now")
+
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 20, 10)
 
 
 def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:

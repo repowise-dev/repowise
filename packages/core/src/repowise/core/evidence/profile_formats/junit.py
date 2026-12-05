@@ -35,6 +35,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -51,6 +52,7 @@ from repowise.core.test_paths import (
 )
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 # The root element, after an optional XML declaration and comments.
 _ROOT = re.compile(rb"^(?:<\?xml[^>]*\?>|<!--.*?-->|\s)*<testsuites?[\s>/]", re.S)
@@ -238,4 +240,19 @@ def _outcome(case: ET.Element) -> str:
     return "passed"
 
 
-__all__ = ["combine", "sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When the earliest suite started: its ``timestamp``, read only with its UTC
+    offset (pytest 9, Vitest). Surefire writes none; pytest before 8 and Ant write
+    local time and jest-junit and Gradle UTC, all without an offset, so those name
+    no instant and are not read."""
+    try:
+        root = _parse(data)
+    except EvidenceFormatError:
+        return None
+    # Parsed, so a suite quoted in a comment or in captured output is never read.
+    suites = [root, *root.iter("testsuite")] if root.tag == "testsuites" else root.iter("testsuite")
+    times = [t for t in (wall_time(s.get("timestamp")) for s in suites) if t is not None]
+    return min(times, default=None)
+
+
+__all__ = ["combine", "run_time", "sniff", "to_v1"]

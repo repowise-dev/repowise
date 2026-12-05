@@ -99,6 +99,8 @@ class PreparedEvidence:
     #: The repo-relative directory the file (or every file) was read from
     #: (:func:`evidence_report_dir`); ``""`` when unknown or the root.
     report_dir: str = ""
+    #: When the run was measured, as the file records it (:func:`_file_time`); None when it does not.
+    measured_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +423,7 @@ def prepare_evidence(
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    run_time: datetime | None = None
     try:
         if not data.strip():
             # Every reader would name a format the file lacks; the run that writes it never finished.
@@ -440,6 +443,7 @@ def prepare_evidence(
             if reader.to_v1 is not None:
                 text = json.dumps(reader.convert_to_v1(data, name, checkout_root), sort_keys=True)
                 doc = parse_evidence(text)
+                run_time = reader.run_time(data) if reader.run_time is not None else None
             else:
                 # Compiled positions are refused at conversion, which reads the
                 # index: TypeScript a runtime ran itself joins as it is
@@ -466,7 +470,22 @@ def prepare_evidence(
         text=text,
         doc=doc,
         run=run,
+        measured_at=_file_time(doc, run, run_time),
     )
+
+
+def _file_time(
+    doc: EvidenceDocument | None, run: Any, run_time: datetime | None
+) -> datetime | None:
+    """When the run was measured, from the file alone: a profile's own start
+    (:attr:`ProfileRun.measured_at`), a report format's ``run_time``, else the
+    end of the window a v1 document covers. Never the file's mtime, which is
+    when it was copied as often as when it was written."""
+    if run is not None:
+        return run.measured_at
+    if run_time is not None:
+        return run_time
+    return doc.window_end if doc is not None else None
 
 
 def prepare_evidence_files(
@@ -547,7 +566,10 @@ def prepare_evidence_files(
         run = merge_runs([p.run for p in parts])
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
-    return replace(parts[0], run=run, profiles=len(parts))
+    # The earliest process started the run; known only when every profile says when it started.
+    times = [p.measured_at for p in parts]
+    started = None if None in times else min(t for t in times if t is not None)
+    return replace(parts[0], run=run, profiles=len(parts), measured_at=started)
 
 
 def evidence_report_dir(paths: Sequence[Path], checkout_root: Path) -> str:
@@ -681,6 +703,11 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _utc(at: datetime | None) -> datetime | None:
+    """Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC."""
+    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else at
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -696,6 +723,7 @@ async def store_evidence(
     verified: bool = False,
     measured_at: datetime | None = None,
     command: str | None = None,
+    ran_at: datetime | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -703,7 +731,11 @@ async def store_evidence(
     stale, and its settings rank the refreshed read model. *workload_class*
     None takes the class from the kind; *verified* lets a host that verified
     the sender store ``production`` (:func:`~.ingest.run_class`).
-    *measured_at* is when the run was measured, when the sender knows.
+    *measured_at* is when the run was measured, when the sender knows: it
+    wins, and corrects a stored run's time on a re-add. Else the time the file
+    records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
+    caller ran the workload, ``perf profile``'s start); those only fill a time
+    a re-added run lacks.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -828,15 +860,13 @@ async def store_evidence(
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
     if measured_at is not None:
-        # Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC.
-        fields["measured_at"] = (
-            measured_at.astimezone(UTC) if measured_at.tzinfo is not None else measured_at
-        )
+        fields["measured_at"] = _utc(measured_at)
     write = await save_evidence_run(
         session,
         repo.id,
         fields,
         rows,
+        inferred_measured_at=_utc(prepared.measured_at or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )
