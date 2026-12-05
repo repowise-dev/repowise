@@ -248,17 +248,8 @@ async def run_fetch(
                 outcome.notes.append(batch.note)
             if batch.next_cursor is not None:
                 outcome.cursor = batch.next_cursor
-    except SourceNotDue as exc:
-        # After a stored batch it only means the rest is not due: the fetch is ok.
-        if not outcome.stored:
-            outcome.status, outcome.error = "not_due", str(exc) or None
-            outcome.due_at = exc.due_at
-    except SourceUnavailable as exc:
-        outcome.status, outcome.error = "unavailable", str(exc) or "the source is unavailable"
-    except SourceRefused as exc:
-        outcome.status, outcome.error = "refused", str(exc) or "the source refused the request"
     except Exception as exc:
-        outcome.status, outcome.error = "failed", f"{type(exc).__name__}: {exc}"
+        _stopped(outcome, exc)
     finally:
         # Let a generator's ``with`` blocks (a connection) close now, not at collection.
         close = getattr(batches, "close", None)
@@ -266,6 +257,21 @@ async def run_fetch(
             with contextlib.suppress(Exception):
                 close()
     return outcome
+
+
+def _stopped(outcome: FetchOutcome, exc: Exception) -> None:
+    """Record on *outcome* why the fetch stopped, under the failure contract."""
+    if isinstance(exc, SourceNotDue):
+        # After a stored batch it only means the rest is not due: the fetch is ok.
+        if not outcome.stored:
+            outcome.status, outcome.error = "not_due", str(exc) or None
+            outcome.due_at = exc.due_at
+    elif isinstance(exc, SourceUnavailable):
+        outcome.status, outcome.error = "unavailable", str(exc) or "the source is unavailable"
+    elif isinstance(exc, SourceRefused):
+        outcome.status, outcome.error = "refused", str(exc) or "the source refused the request"
+    else:
+        outcome.status, outcome.error = "failed", f"{type(exc).__name__}: {exc}"
 
 
 __all__ = [

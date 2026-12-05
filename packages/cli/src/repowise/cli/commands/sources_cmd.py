@@ -129,6 +129,18 @@ def _stored_text(r: dict[str, Any]) -> str:
     return f"stored {r['batches']} batch{'es' if r['batches'] != 1 else ''}"
 
 
+def _what(r: dict[str, Any]) -> str:
+    """How the sync of one source ended, in words."""
+    if r["state"] == "stored":
+        what = _stored_text(r)
+        # The source's note about the runs it stored.
+        return f"{what}. {r['message']}" if r["message"] else what
+    if r["state"] in ("not_due", "busy") and r["message"]:
+        return r["message"]  # a quiet line of its own: when it is due, or who is syncing it
+    what = r["state"].replace("_", " ")
+    return f"{what}: {r['message']}" if r["message"] else what
+
+
 def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     """One source's result, ending with the command to run next.
 
@@ -136,18 +148,8 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     the update running is that command.
     """
     color = _COLORS.get(r["state"], "red")
-    if r["state"] == "stored":
-        what = _stored_text(r)
-        if r["message"]:  # the source's note about the runs it stored
-            what += f". {r['message']}"
-    elif r["state"] in ("not_due", "busy") and r["message"]:
-        what = r["message"]  # a quiet line of its own: when it is due, or who is syncing it
-    else:
-        what = r["state"].replace("_", " ")
-        if r["message"]:
-            what += f": {r['message']}"
     # A message is a sentence of its own; the line adds its one period.
-    what = what.rstrip(". ")
+    what = _what(r).rstrip(". ")
     head = f"{r['seam']} [bold]{escape(r['source'])}[/bold]: [{color}]{escape(what)}[/{color}]"
     command = r.get("next_command")
     if not command or (in_update and command == "repowise update"):
