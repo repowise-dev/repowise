@@ -121,37 +121,42 @@ def _secrets(url: str) -> list[str]:
     return [s for s in (url, password) if s]
 
 
+#: Words a driver uses when the login or the database name is wrong.
+_LOGIN_WORDS = ("password authentication failed", "no pg_hba.conf entry", "does not exist")
+#: Timed out, a lock wait, too many connections.
+_BUSY_STATES = ("57014", "55P03", "53300")
+
+
 def classify(exc: Exception, url: str) -> Exception:
     """*exc* as the seam's failure: refused for a login or a privilege, unavailable
     when the database is down or slow; anything else is returned as it is."""
     first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
     text = _scrub(first, _secrets(url))
     sqlstate = getattr(exc, "sqlstate", None) or ""
+    refused = _refusal(text, sqlstate)
+    if refused is not None:
+        return refused
+    if sqlstate in _BUSY_STATES or type(exc).__name__ in ("OperationalError", "ConnectionTimeout"):
+        return SourceUnavailable(f"the database did not answer: {text}")
+    return exc
+
+
+def _refusal(text: str, sqlstate: str) -> SourceRefused | None:
+    """The refusal *text* reads as: a privilege, the login, or no TLS; None otherwise."""
     lowered = text.lower()
     if sqlstate == "42501":
         return SourceRefused(
             f"the role may not read pg_stat_statements ({text}); connect as a role like "
             f"this one, made by an administrator: {ROLE_SQL}"
         )
-    if (
-        sqlstate.startswith("28")
-        or "password authentication failed" in lowered
-        or "no pg_hba.conf entry" in lowered
-        or "does not exist" in lowered  # the role or the database in the URL
-    ):
+    if sqlstate.startswith("28") or any(word in lowered for word in _LOGIN_WORDS):
         return SourceRefused(f"the database refused the login or the database name: {text}")
     if "ssl" in lowered and ("not support" in lowered or "required" in lowered):
         return SourceRefused(
             f"the server does not offer TLS ({text}); turn TLS on for it, or allow plain "
             "text on a trusted network with `repowise config set plugins.postgres.allow_insecure true`"
         )
-    if sqlstate in ("57014", "55P03", "53300") or type(exc).__name__ in (
-        "OperationalError",
-        "ConnectionTimeout",
-    ):
-        # Timed out, a lock wait, too many connections, or down.
-        return SourceUnavailable(f"the database did not answer: {text}")
-    return exc
+    return None
 
 
 @contextmanager

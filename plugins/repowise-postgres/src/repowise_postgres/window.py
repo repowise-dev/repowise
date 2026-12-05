@@ -80,7 +80,7 @@ class Window:
     note: str | None
 
 
-class NotDue(Exception):  # noqa: N818 - read as a state, not an error
+class NotDueError(Exception):
     """The window since the last sync is shorter than the minimum; its message says when."""
 
 
@@ -132,7 +132,7 @@ def _when(at: datetime) -> str:
 def build_window(snapshot: Snapshot, previous: Previous | None, min_hours: float) -> Window:
     """The statements that ran since *previous* (or since the reset, on a first sync).
 
-    Raises :class:`NotDue` when *previous* is younger than *min_hours*, so the
+    Raises :class:`NotDueError` when *previous* is younger than *min_hours*, so the
     cursor stays put and the next sync stores the longer window.
     """
     if previous is None or previous.database != snapshot.database:
@@ -149,7 +149,7 @@ def build_window(snapshot: Snapshot, previous: Previous | None, min_hours: float
         return Window(_entries(snapshot.statements, None), snapshot.reset, snapshot.at, note)
     if snapshot.at - previous.at < timedelta(hours=min_hours):
         due = previous.at + timedelta(hours=min_hours)
-        raise NotDue(
+        raise NotDueError(
             f"the window since the last sync ({_when(previous.at)}) is shorter than "
             f"{min_hours:g} hours; the next sync after {_when(due)} stores it"
         )

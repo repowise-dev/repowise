@@ -74,8 +74,40 @@ class StatementSource:
         self._connect = connect
 
     def fetch(self, request: SourceRequest) -> Iterator[SourceBatch]:
+        from .window import NotDueError, build_window, decode_cursor, encode_cursor
+
+        settings = request.settings
+        snapshot = self._read(request)
+        try:
+            window = build_window(
+                snapshot,
+                decode_cursor(request.cursor),
+                float(settings.get(MIN_WINDOW_HOURS.key, MIN_WINDOW_HOURS.default)),
+            )
+        except NotDueError as exc:
+            # Not a failure: the cursor stays, so the next sync stores the longer window.
+            raise SourceUnavailable(str(exc)) from None
+        yield SourceBatch(
+            kind="statement_stats",
+            workload=str(settings.get(WORKLOAD.key) or WORKLOAD.default),
+            workload_class=None,
+            commit=None,
+            measured_at=window.end,
+            entries=window.entries,
+            document={
+                "tool": {"name": "pg_stat_statements"},
+                "window": {
+                    "start": window.start.isoformat() if window.start else None,
+                    "end": window.end.isoformat(),
+                },
+            },
+            next_cursor=encode_cursor(snapshot),
+            note=window.note,
+        )
+
+    def _read(self, request: SourceRequest) -> Any:
+        """One read of the counters, with every driver failure as the seam's own."""
         from .snapshot import classify, connection_params, psycopg_connect, read_only, read_snapshot
-        from .window import NotDue, build_window, decode_cursor, encode_cursor
 
         url = (request.credentials or {}).get(URL.key)
         if not url:
@@ -85,7 +117,7 @@ class StatementSource:
         role = (settings.get(ROLE.key) or "").strip() or None
         try:
             with read_only(self._connect or psycopg_connect, params) as cur:
-                snapshot = read_snapshot(cur, role)
+                return read_snapshot(cur, role)
         except (SourceRefused, SourceUnavailable):
             raise
         except Exception as exc:
@@ -93,33 +125,6 @@ class StatementSource:
             if failure is exc:
                 raise
             raise failure from None
-        try:
-            window = build_window(
-                snapshot,
-                decode_cursor(request.cursor),
-                float(settings.get(MIN_WINDOW_HOURS.key, MIN_WINDOW_HOURS.default)),
-            )
-        except NotDue as exc:
-            # Not a failure: the cursor stays, so the next sync stores the longer window.
-            raise SourceUnavailable(str(exc)) from None
-        document: dict[str, Any] = {
-            "tool": {"name": "pg_stat_statements"},
-            "window": {
-                "start": window.start.isoformat() if window.start else None,
-                "end": window.end.isoformat(),
-            },
-        }
-        yield SourceBatch(
-            kind="statement_stats",
-            workload=str(settings.get(WORKLOAD.key) or WORKLOAD.default),
-            workload_class=None,
-            commit=None,
-            measured_at=window.end,
-            entries=window.entries,
-            document=document,
-            next_cursor=encode_cursor(snapshot),
-            note=window.note,
-        )
 
 
 def register() -> None:
