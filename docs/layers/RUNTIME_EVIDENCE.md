@@ -709,8 +709,23 @@ join's left side, `select_from`), its column list (a model's mapped columns,
 `contains_eager`, a subquery's `.c.name`), and its form: how many items, whether
 one is a call (`count(...)`, `CASE`), and whether it reads through a subquery
 (`SELECT count(*) FROM (SELECT ...) AS anon_1`, with that subquery's columns).
-Models are found the way Python finds them: defined in the module or imported
-(at the top or inside the function). A model whose base class comes from
+It also records the columns the query's `WHERE` tests, from `.where`,
+`.filter` and `.filter_by`: a condition that starts with a mapped column
+(`Model.col == x`, `<`, `>=`, `!=`, `in_`, `is_`, `like`, `ilike`, `between`,
+`startswith`, and `and_` / `or_` / `not_` of those) names that column; anything
+else (`func.lower(Model.col) == x`, a bare boolean column, a condition held in
+a variable) leaves room for more. A condition added in one branch only may be
+there or not. `session.get`, `Query.get`, `with_parent`, a joined load, a
+select over a subquery and a polymorphic or inheriting model say nothing about
+the `WHERE`, and in a repo that adds conditions of its own to every statement
+(`with_loader_criteria`, a `do_orm_execute` hook, a custom `Query` class) every
+filter list is a floor. Models and helper functions are found the way Python
+finds them: defined in the module or imported (at the top or inside the
+function). A helper call the module's own imports do not place (a package
+re-export: `from app.db import paginate` where `app/db/__init__.py` imports it
+from `app/db/meta.py`) is placed from the stored code graph when its call edge
+was resolved through an import, a package or an ancestor (confidence 0.85 or
+higher), never from a name match alone. A model whose base class comes from
 outside the repo reads its own columns as a floor. Whatever the index cannot
 follow keeps an open site where the query was built (its table only): a query
 stored on an object, handed to a library, returned to a caller it cannot place,
@@ -732,7 +747,12 @@ channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
 SQL against literal SQL, a model or a schedule), table or function, verb,
 columns and filter columns as far as each side knows them, and for plain SQL
 the column list's form (through a subquery or not, how many items, a call or
-plain columns, `*`) when both sides know it. When sites in more
+plain columns, `*`) when both sides know it. A statement's filter columns are
+the ones its own `WHERE` tests, never a subquery's (a count around a query
+carries that query's); in plain SQL, a `WHERE` part that does not start with a
+column (`lower(t.name) = $1`, `EXISTS (...)`) or a `UNION` means a site that
+tests exactly some columns did not send it. A send whose first table the index
+cannot read still says what its `WHERE` tests. When sites in more
 than one function still match a PostgREST statement, what the client chain
 says beyond that settles it where it can: the `ORDER BY` columns (one
 `.order("col")` call), `*` against a spelled-out column list, an exact count
