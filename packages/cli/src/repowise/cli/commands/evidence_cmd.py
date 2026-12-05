@@ -334,17 +334,12 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
         from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
         from repowise.cli.editor_integrations.codex import CodexSetup
         from repowise.cli.editor_setup import refresh_editor_project_files
-        from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
 
-        written = (
-            (ClaudeCodeSetup(), ClaudeMdGenerator().has_managed_section(repo_path / ".claude")),
-            (CodexSetup(), AgentsMdGenerator().has_managed_section(repo_path)),
+        # The agent instruction files only: no editor config, no hooks. Each
+        # refresh skips a file that has no repowise section.
+        refresh_editor_project_files(
+            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
         )
-        integrations = tuple(integration for integration, there in written if there)
-        if not integrations:
-            return
-        # The agent instruction files only: no editor config, no hooks.
-        refresh_editor_project_files(notices, repo_path, integrations=integrations, heal_hooks=False)
     except Exception:  # the run is stored; a stale agent file never fails the add
         logging.getLogger(__name__).debug(
             "evidence add: agent file refresh skipped", exc_info=True
