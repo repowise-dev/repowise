@@ -1038,24 +1038,19 @@ def timed_target(
     """The workload ``perf measure`` times for a change to *path*, or None.
 
     The first benchmark :func:`runtime_targets` lists for the deepest unit of
-    *path*'s language that holds it (the build units' owner of *path* when
-    *units* name one), without the profiler:
+    *path*'s language that holds it, without the profiler:
     ``{workload, class, command, cwd}``, *cwd* repo-relative (``""`` the root).
+    Which unit holds *path* is read by directory (``timed_targets`` caches by
+    it); *units* place the files the targets name (:func:`runtime_targets`).
     """
     from ..analysis.health.refactoring.language_family import language_family
 
     family = language_family(path)
-    owners = _owners({s.root for s in stacks}, units)
-    held = [
-        s for s in stacks
-        if _STACK_FAMILY.get(s.language) == family and _owned(s.root, owners, path) is not None
-    ] if owners.units is not None else []
-    candidates = held or [
-        s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)
-    ]
+    candidates = [s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)]
     if not candidates:
         return None
     root = max(len(s.root) for s in candidates)
+    owners = _owners({s.root for s in stacks}, units)
     for stack in (s for s in candidates if len(s.root) == root):
         for target in _unit_targets(stack, repo_root, inputs, None, go_mains, owners):
             if target["class"] in TIMED_CLASSES and target.get("timed"):

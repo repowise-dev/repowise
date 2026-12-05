@@ -96,12 +96,17 @@ def _parse_pyproject(manifest_path: Path, repo_root: Path) -> list[ExternalSyste
                     continue
                 _add_simple(records, seen, str(raw_name), _spec_version(spec), declared_in, is_dev=is_dev)
 
-    # Last, so a package the project also declares to run keeps that record.
+    # Last, so a package the project also declares to run keeps that record,
+    # in any spelling (PEP 503: ``my_pkg`` in a group is the project's ``my-pkg``).
     groups = data.get("dependency-groups")
     if isinstance(groups, dict):
+        declared = {_dist_key(r.name) for r in records}
         for entries in groups.values():
             for entry in entries if isinstance(entries, list) else ():
-                _add_pep508(records, seen, entry, declared_in, is_dev=True)
+                match = _REQ_LINE.match(entry) if isinstance(entry, str) else None
+                if match is not None and _dist_key(match.group("name")) not in declared:
+                    declared.add(_dist_key(match.group("name")))
+                    _add_pep508(records, seen, entry, declared_in, is_dev=True)
 
     return records
 
@@ -111,7 +116,7 @@ def _parse_requirements(
 ) -> list[ExternalSystemRecord]:
     try:
         text = manifest_path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return []
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
@@ -169,6 +174,10 @@ def _add_simple(
             is_dev_dep=is_dev,
         )
     )
+
+
+def _dist_key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _spec_version(spec: object) -> str | None:

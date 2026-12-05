@@ -115,6 +115,23 @@ dev = [{include-group = "test"}, "ruff"]
     ]
 
 
+def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["my-package>=1"]\n'
+        '[dependency-groups]\ntest = ["My_Package>=2", "pytest_benchmark", "pytest-benchmark"]\n',
+    )
+    records = pypi.parse(pyproject, tmp_path)
+    assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
+
+
+def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
+    p = tmp_path / "requirements-dev.txt"
+    p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
+    assert pypi.parse(p, tmp_path) == []
+
+
 def test_requirements_txt(tmp_path):
     p = _write(
         tmp_path,
