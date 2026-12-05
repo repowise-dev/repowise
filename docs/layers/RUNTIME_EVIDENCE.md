@@ -821,8 +821,27 @@ is counted there as `unplaced`.
   file's module body, a JavaScript frame (joined by position alone) and a file
   that cannot be parsed count as `dirty`. The command says to commit, run
   `repowise update` and add the profile again.
+- **Another commit than the indexed one.** When `--commit` is not the indexed
+  commit, every file whose text differs between the two (the profiled commit
+  read from git, or the files on disk when it is HEAD and the tree is not
+  `--clean`) is parsed as the
+  profiled code had it and at the indexed commit, and a frame joins only a
+  function whose body reads the same at both: the same lines, or the same
+  normalized body (comments and layout aside). The frame's line is read in the
+  profiled code, so a function that moved still joins. Anything else in such
+  a file counts as `changed_since_profile`. Files that read the same at both
+  commits join as usual, their source lines read at the profiled commit. A
+  profile whose commit git cannot read in the checkout, or one with no commit
+  against an index that has one, joins as before and the add result carries
+  the warning `profile_commit_unchecked`; the result says `commit_checked`
+  (true or false) whenever the commits differ. A source map placed from a
+  file git does not hold at the profiled commit (a bundle rebuilt since)
+  leaves the run unchecked too. A v1 profile's entries in a file that differs
+  count as `changed_since_profile` whole. Other kinds (benchmarks, tests,
+  statements) are not checked this way.
 - **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
-  `unsupported_language`, `bad_line`, `dirty`, `edited`, `generated`, `vendored`,
+  `unsupported_language`, `bad_line`, `dirty`, `edited`, `changed_since_profile`,
+  `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
   `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
   its file's end and whose method no name singles out).
@@ -910,7 +929,8 @@ is counted there as `unplaced`.
   manager frame for `prefetch_related`): the step then names
   that eager load; a lone foreign key read with no such loop stays silent. So
   does one grouped or `IN` read that no loop repeats: the run sampled its
-  GROUP BY or `IN` builder, or, in Go, the function's source in the checkout
+  GROUP BY or `IN` builder, or, in Go, the function's source at the indexed
+  commit (read from the checkout's git, so later edits never shift its lines)
   builds it (a `GROUP BY <column>` or `<column> IN ?` string passed to the
   function's one query or builder call). A JVM regular expression
   step whose time is mostly `Pattern.matcher` (a Matcher built per call) says
@@ -947,7 +967,10 @@ refused unless `--allow-partial`; stored that way it is flagged
 
 Evidence keeps the commit it measured. A run from another commit than the
 checkout's HEAD is stored with its own commit and reads as `stale`; it is never
-re-mapped onto newer code. When the run measured HEAD but the index is at an
+re-mapped onto newer code. Its frames join only functions whose body reads the
+same at the indexed commit (see Another commit than the indexed one above),
+so those rows keep the indexed body digest and read `earlier commit, same
+body` instead of stale. When the run measured HEAD but the index is at an
 older commit, `add` says to run `repowise update` and add the file again. The same
 file added again with the same flags against the same index restamps the stored
 run instead of adding a second one; after `repowise update` it is joined afresh.
@@ -1165,8 +1188,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   add the files together.
 - Test timing includes fixtures, so it orders tests and files and never gates.
   Benchmark time per operation is not exact; allocations and bytes per operation are.
-- Evidence is never re-mapped onto newer code: a run from another commit reads as
-  `stale`.
+- Evidence is never re-mapped onto newer code: a run from another commit joins
+  only functions whose body is the same at the indexed commit, and the rest of
+  it is counted as `changed_since_profile`.
 
 ## Where it shows up
 
