@@ -26,10 +26,10 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ..resolvers.jvm_gradle import _PACKAGE_RE
+from ..resolvers.jvm_workspace import kotlin_file_class
 from ..type_names import bare_type_name
 from .base import DetectionContext, FrameworkHandler, _add_edge_if_new, add_symbol_edge, source_text
 
@@ -322,8 +322,7 @@ def _jni_import_keys(sym: Symbol, file: SourceFile) -> tuple[str, ...]:
         if not kotlin:
             return ()
         # A top-level Kotlin function compiles onto the file's ``<Stem>Kt`` class.
-        stem = PurePosixPath(file.path).stem
-        chain = [stem[:1].upper() + stem[1:] + "Kt"]
+        chain = [kotlin_file_class(file.path)]
     package = file.jvm_package
     owner = (package + "." if package else "") + "$".join(chain)
     short = f"Java_{_jni_mangle(owner)}_{_jni_mangle(sym.name)}"

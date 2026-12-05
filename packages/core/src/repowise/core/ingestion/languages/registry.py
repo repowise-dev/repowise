@@ -19,6 +19,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from collections.abc import Iterable
+from pathlib import PurePosixPath
 
 from .spec import LanguageSpec
 from .specs import ALL_SPECS as _SPECS
@@ -122,6 +123,12 @@ class LanguageRegistry:
     def from_filename(self, name: str) -> str | None:
         """Return the language tag for a special filename, or None."""
         return self._filename_map.get(name)
+
+    def from_path(self, path: str) -> str:
+        """The language tag of *path*: by its special file name, else by its extension in
+        any case, else ``'unknown'``."""
+        name = PurePosixPath(path.replace("\\", "/")).name
+        return self.from_filename(name) or self.from_extension(PurePosixPath(name).suffix.lower())
 
     # -- Aggregated lookups ----------------------------------------------
 

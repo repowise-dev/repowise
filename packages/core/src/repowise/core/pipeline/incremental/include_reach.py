@@ -55,10 +55,9 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
+from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, HERITAGE_EDGE_TYPES
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
-_HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
 # Drawn by the whole-graph dispatch pass from heritage, never by resolving a site.
 _DERIVED_EDGE_TYPES = frozenset({"dispatches_to", "method_implements"})
 _FUNCTION_KINDS = frozenset({"function", "method"})
@@ -121,7 +120,7 @@ def _scan(
         if edge_type in CONTAINMENT_EDGE_TYPES or "::" not in target:
             continue
         owner, user = _file_of(target), _file_of(source)
-        if edge_type in _HERITAGE_EDGE_TYPES:
+        if edge_type in HERITAGE_EDGE_TYPES:
             scan.bases.setdefault(user, set()).add((source, target, edge_type))
         if owner != user and edge_type not in _DERIVED_EDGE_TYPES:
             scan.users.setdefault(owner, set()).add(user)
