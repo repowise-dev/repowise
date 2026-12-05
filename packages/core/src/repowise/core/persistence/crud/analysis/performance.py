@@ -930,9 +930,17 @@ class PerformanceHeadline(NamedTuple):
     all: int
     per_10k_loc: float | None
     """Every cause per 10K lines a performance detector ran on; ``None`` with none."""
+    investigate: int = 0
+    """Causes in the default queue a person reads before acting: measured
+    hotspots with no next step (:func:`agent_hidden`), which Fix first labels
+    ``investigate``. Not in ``now``; 0 on a surface that leaves them out."""
 
     def as_dict(self) -> dict[str, Any]:
-        return self._asdict()
+        out = self._asdict()
+        # Only when there are some, so a surface without them reads as before.
+        if not self.investigate:
+            del out["investigate"]
+        return out
 
 
 async def measured_hotspot_ids(
@@ -999,26 +1007,35 @@ async def performance_headline(
     grouped aggregate, so a headline never states a number that view
     contradicts. *covered_nloc* is the caller's ``PerfCoverage.covered_nloc``.
     ``include_measured_hotspots=False`` leaves out the causes an agent surface
-    does not show (:func:`agent_hidden`).
+    does not show (:func:`agent_hidden`). Otherwise the default queue's such
+    causes are counted as ``investigate``, not ``now``, as Fix first labels
+    them; ``production`` and ``all`` still count them.
     """
     from ....analysis.health.perf.serving import scope_counts
     from .queue_counts import any_unjudged
 
-    groups = await performance_facet_counts(
-        session,
-        repository_id,
-        include_unverified=include_unverified,
-        scoped=True,
-        include_measured_hotspots=include_measured_hotspots,
-    )
     judged = not await any_unjudged(session, repository_id, "causes")
-    scopes = scope_counts(groups, judged=judged)
+
+    async def scopes_of(with_hotspots: bool) -> dict[str, int]:
+        groups = await performance_facet_counts(
+            session,
+            repository_id,
+            include_unverified=include_unverified,
+            scoped=True,
+            include_measured_hotspots=with_hotspots,
+        )
+        return scope_counts(groups, judged=judged)
+
+    leading = await scopes_of(False)
+    scopes = await scopes_of(True) if include_measured_hotspots else leading
     every = scopes["all"]
     return PerformanceHeadline(
-        now=scopes["now"],
+        now=leading["now"],
         production=scopes["production"],
         all=every,
         per_10k_loc=round(10000.0 * every / covered_nloc, 2) if covered_nloc > 0 else None,
+        # Two reads: a write between them must not make the difference negative.
+        investigate=max(0, scopes["now"] - leading["now"]),
     )
 
 

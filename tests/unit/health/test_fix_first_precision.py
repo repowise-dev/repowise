@@ -812,3 +812,24 @@ def test_a_measured_hotspot_whose_row_did_not_load_still_reads_investigate() -> 
     queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[rowless, older])
     assert [i.tier for i in queue.items] == ["investigate", "investigate"]
     assert queue.counts(0).due == 0
+
+
+def test_an_investigate_item_offers_what_its_run_says_not_the_plan_fix() -> None:
+    # No rule names a fix, so the plan's generic "find the work and cut it"
+    # is no step to offer: the item says what the run measured inside it, as
+    # the measured table prints it, else to profile it.
+    said = _hotspot("perf4_v", "said", 0.5, False)
+    said["details"]["measured_row"]["verdict"] = {
+        "kind": "investigate",
+        "reason": "96% of its time is its own code, and no callee names the cost",
+    }
+    silent = _hotspot("perf4_q", "silent", 0.4, False)
+    stepped = _hotspot("perf4_s", "stepped", 0.2, True)
+    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[said, silent, stepped])
+    by = {i.target.symbol: i for i in queue.items}
+    note = "96% of its time is its own code, and no callee names the cost"
+    assert by["said"].action.summary == note
+    assert [(s.order, s.text, s.mechanical) for s in by["said"].action.steps] == [(1, note, False)]
+    assert by["silent"].action.steps[0].text == "Profile it to find the repeated work"
+    # A hotspot that leads keeps its row's step.
+    assert by["stepped"].action.steps[0].text == "Use scandir"
