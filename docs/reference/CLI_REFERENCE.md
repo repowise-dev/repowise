@@ -1475,7 +1475,7 @@ writes nothing.
 |------|--------------|---------|
 | `--workload` | What ran, e.g. `cli build`. Required. | |
 | `--command` | The command line that ran it, e.g. `black src`: one program and its arguments, one line of up to 1,000 characters, no shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`). An entry point's `verify` reruns it under `perf measure`; without it, a name that does not read as a command gets `<command that runs NAME>`. The `evidence setup` ingest line passes it for an entry point of a unit at the repository root. | the script a pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument), else none |
-| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
+| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a test report (JUnit XML, `go test -json`), stored as `unit_test` unless a class is named, and a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
 | `--commit` | The full SHA measured. Required when the file has no `commit_sha` and for a converted file, except a production file (its window spans deploys); must agree with the file's commit otherwise. | the file's `commit_sha` |
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
@@ -1564,7 +1564,8 @@ writes nothing.
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
   no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript positions are in the compiled JavaScript; this build does not read the
+  profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
@@ -1624,6 +1625,7 @@ repowise perf profile -- python app.py build
 repowise perf profile --check "pytest tests/test_build.py" -- mytool build
 repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
 repowise perf profile -- node bin/cli.js build
+repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
 # after the fix:
@@ -1636,6 +1638,7 @@ repowise perf measure --against before -- mytool build
 | Any other Python command (`pytest`, an installed tool, `python -c`) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
 | `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
 | `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
+| `bun [run] <script>` (`.ts`, `.js` and their kin) | `bun --cpu-prof` into one directory. Bun runs TypeScript itself; `evidence add` joins its positions after the run's functions agree with the index. `bun test` (it writes no profile) and package scripts are refused | `wall` |
 | `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
 | `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
 
@@ -1661,7 +1664,7 @@ repowise perf measure --against before -- mytool build
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
   it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
-  `node` command they run), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
+  `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
   of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
   languages (`evidence setup` prints their recipe; `evidence add` stores the profile).

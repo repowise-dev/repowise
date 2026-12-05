@@ -16,7 +16,9 @@ and ingest places it on the indexed file that name leads to
 (:func:`repowise.core.evidence.ingest.place_test_entries`). The test id is
 ``path::qualname`` (the ``test_coverage`` namespace), and the entry names the
 test function by its id after the file, parameters cut, so ingest joins it
-exactly or keeps the timing without its function.
+exactly or keeps the timing without its function. A JavaScript or TypeScript
+case (an ``it`` callback, no symbol of its own) names the file's module
+(``__module__``), so it joins its test file.
 
 Timing is not exact evidence: a test's time includes its fixtures. A
 fixture shared by a class or module runs once, inside the first test that
@@ -33,10 +35,13 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Iterator
+from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
+from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
+from repowise.core.ingestion.symbol_identity import MODULE_SYMBOL_NAME
 from repowise.core.interchange import repo_relative_path
 from repowise.core.test_paths import (
     dotted_name_file,
@@ -179,11 +184,25 @@ def _entry(case: ET.Element, classname: str, suite_file: str | None) -> dict[str
         entry["id"] = name
     elif path:
         test_id = f"{path}::{_qualname(classname, path, name)}"
-        entry.update(id=test_id, path=path, function=nodeid_function(test_id), exact=True)
+        # A JavaScript case is a callback with no symbol, and its name a string a
+        # helper of the file may share: the case is the file's module.
+        function = MODULE_SYMBOL_NAME if _cases_are_callbacks(path) else nodeid_function(test_id)
+        entry.update(id=test_id, path=path, function=function, exact=True)
     else:
         # Placed on a file at ingest, from the indexed files the classname leads to.
         entry.update(id=f"{classname}::{name}" if classname else name, classname=classname or None)
     return entry
+
+
+#: Languages whose test cases are callbacks passed to ``it(...)`` / ``test(...)``.
+#: C++ case macros are too (``test_case.runs_module_callbacks``), but the graph
+#: reads ``TEST(...)`` as a function of its own, so its cases keep their names.
+_CALLBACK_CASE_LANGUAGES = frozenset({"javascript", "typescript"})
+
+
+def _cases_are_callbacks(path: str) -> bool:
+    """Whether *path*'s language writes its test cases as callbacks (``it("adds", () => ...)``)."""
+    return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix.lower()) in _CALLBACK_CASE_LANGUAGES
 
 
 def _test_file(case: ET.Element, classname: str, suite_file: str | None) -> tuple[str | None, bool]:

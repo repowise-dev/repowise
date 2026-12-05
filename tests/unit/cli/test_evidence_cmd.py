@@ -1044,6 +1044,22 @@ def test_a_directory_of_junit_reports_is_one_run(indexed) -> None:
     assert (payload["input_format"], payload["kind"], payload["entries"]) == ("junit", "test_timing", 2)
 
 
+def test_a_junit_report_is_unit_test_unless_a_class_is_named(indexed) -> None:
+    root, head = indexed
+    report = root / "junit.xml"
+    report.write_text('<testsuite><testcase classname="tests.test_x" name="test_a" time="0.5"/></testsuite>')
+
+    result = _add(str(report), "--workload", "tests", "--commit", head, "--format", "json")
+
+    assert result.exit_code == 0, result.output
+    assert _json(result)["class"] == "unit_test"
+    named = _add(str(report), "--workload", "load", "--class", "load_test", "--commit", head,
+                 "--format", "json")
+    assert _json(named)["class"] == "load_test"
+    text = _add(str(report), "--workload", "more tests", "--commit", head)
+    assert "repowise evidence tests" in text.stdout + text.stderr
+
+
 def test_several_profiles_and_a_directory_merge_into_one_tagged_run(
     indexed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
