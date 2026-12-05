@@ -477,6 +477,11 @@ def _form(text: str, from_at: int, columns: frozenset[str] | None, derived: bool
     items = [i.strip() for i in _split_top(text[head.end() : from_at])]
     if not all(items):
         return Clauses(derived=derived)
+    return _items_form(items, columns, derived)
+
+
+def _items_form(items: list[str], columns: frozenset[str] | None, derived: bool) -> Clauses:
+    """The form of a column list read into its items (see :func:`_form`)."""
     star = any(i == "*" or i.endswith(".*") for i in items)
     computed: bool | None = False if columns is not None else None
     if not star and columns is None and any("(" in i for i in items):

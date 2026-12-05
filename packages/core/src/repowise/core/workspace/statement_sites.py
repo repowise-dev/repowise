@@ -58,7 +58,7 @@ from repowise.core.evidence.statement_join import (
 )
 from repowise.core.pyparse import parse_python
 
-from .orm_queries import read_orm_sites
+from .orm_queries import _string, read_orm_sites
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
@@ -370,10 +370,6 @@ class _Repo:
             if other is not None and other is not mod:
                 return other.tables.get(original)
         return None
-
-
-def _string(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _name_value(repo: _Repo, mod: _Module, fn: _Function | None, expr: ast.expr) -> _Value | None:
@@ -1564,22 +1560,33 @@ def _open_sites(repo: _Repo, builders: Mapping[ast.AST, str | None]) -> list[Sta
     :mod:`.orm_queries` does not follow: the table only, as read before it."""
     out = []
     for node, table in builders.items():
-        mod = next((m for m in repo.modules.values() if node in m.parents), None)
-        if mod is None:
-            continue
-        site = None
-        if isinstance(node, ast.Call):
-            site = _orm_site(repo, mod, node)
-        elif isinstance(node, ast.Attribute):
-            site = _query_property_site(repo, mod, node)
-        if site is None and table is not None:
-            site = StatementSite(mod.path, node.lineno, "sql", "table", table, "select", "model")
-        if site is not None and site.verb == "select":
-            # Built here, sent who knows where: a candidate, never the named sender.
-            site = replace(site, via="open")
+        site = _open_site(repo, node, table)
         if site is not None:
             out.append(site)
     return out
+
+
+def _open_site(repo: _Repo, node: ast.AST, table: str | None) -> StatementSite | None:
+    """One builder's open site, None when no module holds it or nothing names its table."""
+    mod = next((m for m in repo.modules.values() if node in m.parents), None)
+    if mod is None:
+        return None
+    site = _builder_site(repo, mod, node)
+    if site is None and table is not None:
+        site = StatementSite(mod.path, node.lineno, "sql", "table", table, "select", "model")
+    if site is not None and site.verb == "select":
+        # Built here, sent who knows where: a candidate, never the named sender.
+        site = replace(site, via="open")
+    return site
+
+
+def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
+    """The site a builder call or ``Model.query`` gave before :mod:`.orm_queries` read it."""
+    if isinstance(node, ast.Call):
+        return _orm_site(repo, mod, node)
+    if isinstance(node, ast.Attribute):
+        return _query_property_site(repo, mod, node)
+    return None
 
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:

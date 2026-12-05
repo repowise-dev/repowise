@@ -199,20 +199,21 @@ class _Models:
                 self.classes.setdefault(cls.name, []).append((mod, cls))
         backrefs: list[tuple[str | None, _Relationship]] = []
         for mod in list(repo.modules.values()):
-            for cls in mod.classes:
-                table = _tablename(cls)
-                if table is not None:
-                    self._add(self._read_class(mod, cls, table, backrefs))
-            for node in mod.nodes:
-                if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                    target = node.targets[0]
-                    model = _read_table(mod, node.value) if isinstance(target, ast.Name) else None
-                    if model is not None and isinstance(target, ast.Name):
-                        model.name = target.id
-                        self._add(model)
+            self._read_module(mod, backrefs)
         for owner, rel in backrefs:
             for model in self.targets(rel.path, owner):
                 model.relationships.setdefault(rel.attr, replace(rel, path=model.path))
+
+    def _read_module(self, mod: _Module, backrefs: list[tuple[str | None, _Relationship]]) -> None:
+        """The mapped classes of *mod*, then the ``Table`` objects it assigns to a name."""
+        for cls in mod.classes:
+            table = _tablename(cls)
+            if table is not None:
+                self._add(self._read_class(mod, cls, table, backrefs))
+        for node in mod.nodes:
+            model = _table_assign(mod, node)
+            if model is not None:
+                self._add(model)
 
     def _add(self, model: _Model) -> None:
         self.by_key[model.key] = model
@@ -257,18 +258,25 @@ class _Models:
         """The model *expr* spells: ``Offer``, ``models.Offer``, or ``cls`` in a model's method."""
         mod = fn.module if fn is not None else None
         if isinstance(expr, ast.Name):
-            if expr.id == "cls" and fn is not None and fn.in_class:
-                return self.get(
-                    f"{fn.module.path}::{fn.qualname.rsplit('.', 1)[0].rsplit('.', 1)[-1]}"
-                )
-            return (
-                self.named(mod, expr.id, at=expr) if mod is not None else self.by_name.get(expr.id)
-            )
+            return self._of_name(expr, fn)
         if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and mod is not None:
-            alias = _module_of(mod, expr, expr.value.id)
-            other = self.repo.module_named(alias) if alias else None
-            if other is not None:
-                return self.named(other, expr.attr)
+            return self._of_module(mod, expr, expr.value.id)
+        return None
+
+    def _of_name(self, expr: ast.Name, fn: _Function | None) -> _Model | None:
+        """The model a bare name spells: ``cls`` in a model's method, else the name's model."""
+        if expr.id == "cls" and fn is not None and fn.in_class:
+            return self.get(f"{fn.module.path}::{fn.qualname.rsplit('.', 1)[0].rsplit('.', 1)[-1]}")
+        if fn is None:
+            return self.by_name.get(expr.id)
+        return self.named(fn.module, expr.id, at=expr)
+
+    def _of_module(self, mod: _Module, expr: ast.Attribute, alias_name: str) -> _Model | None:
+        """``models.Offer``: the model of that name in the repo module the alias stands for."""
+        alias = _module_of(mod, expr, alias_name)
+        other = self.repo.module_named(alias) if alias else None
+        if other is not None:
+            return self.named(other, expr.attr)
         return None
 
     def relationships(self) -> Iterator[tuple[_Model, _Relationship]]:
@@ -310,10 +318,20 @@ class _Models:
             model.complete = False  # two classes of that name, and no import says which
             return
         if not found:
-            if name not in _EMPTY_BASES and not _declarative_assign(mod, name):
+            if _outside_base(mod, name):
                 model.complete = False  # a base outside the repo may carry columns
             return
-        base_mod, base_cls = found[0]
+        self._read_repo_base(found[0], model, backrefs, depth)
+
+    def _read_repo_base(
+        self,
+        found: tuple[_Module, ast.ClassDef],
+        model: _Model,
+        backrefs: list[tuple[str | None, _Relationship]],
+        depth: int,
+    ) -> None:
+        """A base class of the repo: a mapped one is inheritance, a mixin adds its members."""
+        base_mod, base_cls = found
         if _tablename(base_cls) is not None:
             model.inherits = True
             model.complete = False
@@ -333,12 +351,16 @@ class _Models:
             return own[:1]
         source = mod.imports.get(name) if isinstance(base, ast.Name) else None
         if source is not None:
-            other = self.repo.module_named(source[0])
-            if other is not None:
-                return [(other, c) for c in other.classes if c.name == source[1]][:1]
-            return []
+            return self._imported_class(source)
         found = self.classes.get(name, [])
         return found if len(found) <= 1 else None
+
+    def _imported_class(self, source: tuple[str, str]) -> list[tuple[_Module, ast.ClassDef]]:
+        """The class an import names, when its module is in the repo."""
+        other = self.repo.module_named(source[0])
+        if other is not None:
+            return [(other, c) for c in other.classes if c.name == source[1]][:1]
+        return []
 
     def _read_body(
         self, cls: ast.ClassDef, model: _Model, backrefs: list[tuple[str | None, _Relationship]]
@@ -362,29 +384,42 @@ class _Models:
         annotation: ast.expr | None,
         backrefs: list[tuple[str | None, _Relationship]],
     ) -> None:
-        if attr.startswith("__"):
+        if attr.startswith("__") or attr in _SETTINGS:
             if attr in ("__table__", "__mapper_args__"):
                 model.complete = False
             return
-        if attr in _SETTINGS:
+        if isinstance(value, ast.Call):
+            self._read_called(model, attr, value, annotation, backrefs)
+        elif value is None and annotation is not None:
+            self._read_annotated(model, attr, annotation)
+
+    def _read_annotated(self, model: _Model, attr: str, annotation: ast.expr) -> None:
+        """``x: Mapped[int]``: a column named by the attribute (2.0 declarative)."""
+        if not _mapped(annotation):
             return
+        if self._names_model(annotation):
+            model.complete = False
+        else:
+            model.columns[attr] = attr.lower()
+
+    def _read_called(
+        self,
+        model: _Model,
+        attr: str,
+        value: ast.Call,
+        annotation: ast.expr | None,
+        backrefs: list[tuple[str | None, _Relationship]],
+    ) -> None:
+        """A class attribute set by a call: a column, a relationship, or one that may add columns."""
         called = _callee(value)
-        if called in _COLUMN_CALLS and isinstance(value, ast.Call):
+        if called in _COLUMN_CALLS:
             _read_column(model, attr, value)
-        elif called in _RELATIONSHIP_CALLS and isinstance(value, ast.Call):
+        elif called in _RELATIONSHIP_CALLS:
             self._read_relationship(model, attr, value, annotation, backrefs)
         elif called in ("column_property", "query_expression"):
             model.adds = True
-        elif called in _NOT_COLUMNS:
-            return
-        elif isinstance(value, ast.Call):
+        elif called not in _NOT_COLUMNS:
             model.complete = False  # deferred(), composite(), or a call that may make a column
-        elif value is None and annotation is not None and _mapped(annotation):
-            # ``x: Mapped[int]``: a column named by the attribute (2.0 declarative).
-            if self._names_model(annotation):
-                model.complete = False
-            else:
-                model.columns[attr] = attr.lower()
 
     def _names_model(self, annotation: ast.expr) -> bool:
         for node in ast.walk(annotation):
@@ -411,14 +446,7 @@ class _Models:
         backref = _keyword(call, "backref")
         if backref is None:
             return
-        name, back_lazy = None, "select"
-        if isinstance(backref, ast.Constant) and isinstance(backref.value, str):
-            name = backref.value
-        elif isinstance(backref, ast.Call) and backref.args:
-            first = backref.args[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                name = first.value
-            back_lazy = _lazy(_keyword(backref, "lazy"))
+        name, back_lazy = _backref(backref)
         # The reverse side is an attribute of the target that loads this model.
         backrefs.append((target, _Relationship(name or "?", model.name, back_lazy, model.path)))
 
@@ -427,6 +455,41 @@ def _lazy(node: ast.expr | None) -> object:
     if node is None:
         return "select"
     return node.value if isinstance(node, ast.Constant) else "?"
+
+
+def _backref(backref: ast.expr) -> tuple[str | None, object]:
+    """The name and ``lazy=`` of the reverse side ``backref=`` declares."""
+    if isinstance(backref, ast.Constant) and isinstance(backref.value, str):
+        return backref.value, "select"
+    if isinstance(backref, ast.Call) and backref.args:
+        return _string(backref.args[0]), _lazy(_keyword(backref, "lazy"))
+    return None, "select"
+
+
+def _string(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _is_true(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _outside_base(mod: _Module, name: str) -> bool:
+    """Whether a base no repo class defines may carry columns (not a library's empty base)."""
+    return name not in _EMPTY_BASES and not _declarative_assign(mod, name)
+
+
+def _table_assign(mod: _Module, node: ast.AST) -> _Model | None:
+    """``users = Table(...)`` at module level: the table, named by the name it is assigned to."""
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+        return None
+    target = node.targets[0]
+    if not isinstance(target, ast.Name):
+        return None
+    model = _read_table(mod, node.value)
+    if model is not None:
+        model.name = target.id
+    return model
 
 
 def _tablename(cls: ast.ClassDef) -> str | None:
@@ -473,32 +536,37 @@ def _mapped(annotation: ast.expr) -> bool:
 
 
 def _read_column(model: _Model, attr: str, call: ast.Call) -> None:
-    first = call.args[0] if call.args else None
-    column = attr
-    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-        column = first.value
-    deferred = _keyword(call, "deferred")
-    if deferred is not None and not (
-        isinstance(deferred, ast.Constant) and deferred.value is False
-    ):
-        model.complete = False  # left out of an entity select
-    if any(kw.arg is None for kw in call.keywords):
-        model.complete = False
+    named = _string(call.args[0] if call.args else None)
+    column = named if named is not None else attr
+    if _defers(call) or any(kw.arg is None for kw in call.keywords):
+        model.complete = False  # left out of an entity select, or keywords not read
     model.columns[attr] = column.lower()
-    pk = _keyword(call, "primary_key")
-    if isinstance(pk, ast.Constant) and pk.value is True:
+    if _is_true(_keyword(call, "primary_key")):
         model.pk.add(column.lower())
+
+
+def _defers(call: ast.Call) -> bool:
+    """Whether a column says ``deferred=`` anything but ``False``."""
+    deferred = _keyword(call, "deferred")
+    return deferred is not None and not (
+        isinstance(deferred, ast.Constant) and deferred.value is False
+    )
 
 
 def _relationship_target(call: ast.Call, annotation: ast.expr | None) -> str | None:
     first = call.args[0] if call.args else _keyword(call, "argument")
-    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-        return first.value.split(".")[-1].strip()
+    named = _string(first)
+    if named is not None:
+        return named.split(".")[-1].strip()
     if isinstance(first, ast.Name):
         return first.id
     if first is not None or not isinstance(annotation, ast.Subscript):
         return None
-    # ``Mapped[list["B"]]``, ``Mapped[B | None]``, ``Mapped[Optional[B]]``.
+    return _annotation_target(annotation)
+
+
+def _annotation_target(annotation: ast.Subscript) -> str | None:
+    """``Mapped[list["B"]]``, ``Mapped[B | None]``, ``Mapped[Optional[B]]``: the one class named."""
     names = set()
     for node in ast.walk(annotation.slice):
         if isinstance(node, ast.Name) and node.id not in _COLLECTIONS:
@@ -512,27 +580,44 @@ def _read_table(mod: _Module, value: ast.expr) -> _Model | None:
     """``users = Table("users", metadata, Column("id", ...), ...)``."""
     if not (isinstance(value, ast.Call) and _last(value.func) == "Table" and value.args):
         return None
-    name = value.args[0]
-    if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
+    name = _string(value.args[0])
+    if name is None:
         return None
-    model = _Model("", name.value.lower(), path=mod.path, line=value.lineno)
+    model = _Model("", name.lower(), path=mod.path, line=value.lineno)
     for arg in value.args[1:]:
-        called = _callee(arg)
-        first = arg.args[0] if isinstance(arg, ast.Call) and arg.args else None
-        if called == "Column" and isinstance(first, ast.Constant) and isinstance(first.value, str):
-            model.columns[first.value] = first.value.lower()
-            pk = _keyword(arg, "primary_key")  # type: ignore[arg-type]
-            if isinstance(pk, ast.Constant) and pk.value is True:
-                model.pk.add(first.value.lower())
-        elif called is not None and (called.endswith("Constraint") or called == "Index"):
-            continue
-        elif _last(arg) != "metadata" and not (
-            isinstance(arg, ast.Name) and arg.id.lower().endswith("metadata")
-        ):
-            model.complete = False
+        _read_table_arg(model, arg)
     if any(kw.arg is None for kw in value.keywords):
         model.complete = False
     return model
+
+
+def _read_table_arg(model: _Model, arg: ast.expr) -> None:
+    """One argument of ``Table(...)`` after its name: a column, a constraint or
+    index, the metadata, or anything else (then the columns are not all read)."""
+    if isinstance(arg, ast.Call) and _read_table_column(model, arg):
+        return
+    called = _callee(arg)
+    if called is not None and (called.endswith("Constraint") or called == "Index"):
+        return
+    if not _metadata(arg):
+        model.complete = False
+
+
+def _read_table_column(model: _Model, arg: ast.Call) -> bool:
+    """``Column("id", ...)``: its column (and key) on *model*, False when *arg* is not one."""
+    column = _string(arg.args[0]) if arg.args else None
+    if _callee(arg) != "Column" or column is None:
+        return False
+    model.columns[column] = column.lower()
+    if _is_true(_keyword(arg, "primary_key")):
+        model.pk.add(column.lower())
+    return True
+
+
+def _metadata(arg: ast.expr) -> bool:
+    return _last(arg) == "metadata" or (
+        isinstance(arg, ast.Name) and arg.id.lower().endswith("metadata")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -633,6 +718,12 @@ def _merge(a: _Value | None, b: _Value | None) -> _Value | None:
         return a or b
     if a == b:
         return a
+    return _merge_values(a, b)
+
+
+def _merge_values(a: _Value, b: _Value) -> _Value:
+    """Two different values: tuples of one length element by element, values of
+    two kinds (or two opaque ones) opaque, else every variant of both."""
     if a.kind == b.kind == "tuple" and len(a.elements) == len(b.elements):
         return _Value("tuple", elements=tuple(map(_merge, a.elements, b.elements)))
     if a.kind != b.kind or a.kind in ("tuple", "opaque"):
@@ -667,18 +758,28 @@ def _first(v: _Variant) -> _Source | None:
     if v.explicit is not None:
         return v.explicit
     item = v.items[0] if v.items else None
-    lead = item.source if item else None
-    if lead is None and item is not None and item.tables is not None:
-        # An expression over joined tables reads from the join; over one table, from it.
-        if v.chain:
-            return v.chain_left if item.tables <= v.chain else None
-        return (next(iter(item.tables)), False) if len(item.tables) == 1 else None
-    if lead is None:
+    if item is None:
+        return None
+    if item.source is None:
+        return _expression_first(v, item.tables)
+    if v.chain:
+        return _chain_first(v, item.source)
+    return item.source
+
+
+def _expression_first(v: _Variant, tables: frozenset[str] | None) -> _Source | None:
+    """An expression over joined tables reads from the join; over one table, from it."""
+    if tables is None:
         return None
     if v.chain:
-        joined = lead == v.chain_left or (not lead[1] and lead[0] in v.chain)
-        return v.chain_left if joined else None
-    return lead
+        return v.chain_left if tables <= v.chain else None
+    return (next(iter(tables)), False) if len(tables) == 1 else None
+
+
+def _chain_first(v: _Variant, lead: _Source) -> _Source | None:
+    """A column's FROM under a join chain: the chain's left table when the column joins it."""
+    joined = lead == v.chain_left or (not lead[1] and lead[0] in v.chain)
+    return v.chain_left if joined else None
 
 
 def _width(v: _Variant) -> int | None:
@@ -743,16 +844,20 @@ def _load_only(v: _Variant, model: _Model | None, columns: list[str] | None) -> 
         return replace(v, items=None)
     if not any(i.model == model.key for i in v.items):
         return replace(v, items=None)
-    keep = set(columns) | model.pk
+    return replace(v, items=_kept(v.items, model.key, set(columns) | model.pk))
+
+
+def _kept(items: tuple[_Item, ...], key: str, keep: set[str]) -> tuple[_Item, ...] | None:
+    """The items left when the entity *key* sends only the *keep* columns, None when one is unread."""
     kept: list[_Item] = []
-    for item in v.items:
-        if item.model != model.key:
+    for item in items:
+        if item.model != key:
             kept.append(item)
         elif item.column is None:
-            return replace(v, items=None)
+            return None
         elif item.column in keep:
             kept.append(item)
-    return replace(v, items=tuple(kept))
+    return tuple(kept)
 
 
 def _sub_source(value: _Value) -> _Source | None:
@@ -798,16 +903,91 @@ def _plain_target(stmt: ast.Assign | ast.AnnAssign, node: ast.Name) -> bool:
 
 def _label(expr: ast.expr) -> str | None:
     """The name ``.label("x")`` gives an expression (what a subquery exposes it as)."""
+    return _unlabelled(expr)[0]
+
+
+def _unlabelled(expr: ast.expr) -> tuple[str | None, ast.expr]:
+    """``x.label("name")`` as ("name", x), any other expression as (None, itself)."""
     if (
         isinstance(expr, ast.Call)
         and isinstance(expr.func, ast.Attribute)
         and expr.func.attr == "label"
         and len(expr.args) == 1
-        and isinstance(expr.args[0], ast.Constant)
-        and isinstance(expr.args[0].value, str)
     ):
-        return expr.args[0].value
+        label = _string(expr.args[0])
+        if label is not None:
+            return label, expr.func.value
+    return None, expr
+
+
+def _unwrapped(expr: ast.expr) -> ast.expr:
+    """*expr* under any ``.label()`` or window ``.over()``."""
+    while (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr in ("label", "over")
+    ):
+        expr = expr.func.value
+    return expr
+
+
+def _assigns(stmt: ast.Assign | ast.AnnAssign, name: str) -> bool:
+    """Whether *stmt* assigns *name* as one of its plain targets."""
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    return any(isinstance(t, ast.Name) and t.id == name for t in targets)
+
+
+def _sent_by(node: ast.Call, name: str) -> bool | None:
+    """How a session method sends its first argument: counted then plain
+    (``paginate``, True), plain (``execute`` and the like, False), or not at all (None)."""
+    if not node.args:
+        return None
+    if name in _SEND:
+        return False
+    if name == _PAGINATE:
+        return True
     return None
+
+
+def _lazy_site(model: _Model, rel: _Relationship, target: _Model) -> StatementSite:
+    """The site with no function a relationship's own load gives on its target."""
+    columns = None
+    if target.complete and not target.adds and rel.lazy not in ("dynamic", "write_only"):
+        # At least the target's columns; a selectin load adds the key it groups by.
+        columns = Columns(frozenset(target.columns.values()), frozenset(), False)
+    # A lazy, selectin or immediate load selects from the target itself.
+    plain = rel.lazy in ("select", True, "selectin", "immediate")
+    return StatementSite(
+        model.path, model.line, "sql", "table", target.table, "select", "lazy",
+        columns=columns, clauses=Clauses(derived=False) if plain else None,
+    )  # fmt: skip
+
+
+def _send_site(path: str, line: int, v: _Variant) -> StatementSite:
+    """The site one variant of a described send gives."""
+    first = _first(v)
+    assert first is not None
+    columns, clauses = _send_shape(v, first)
+    return StatementSite(
+        path, line, "sql", "table", first[0], "select", "model",
+        columns=columns, clauses=clauses,
+    )  # fmt: skip
+
+
+def _send_shape(v: _Variant, first: _Source) -> tuple[Columns | None, Clauses | None]:
+    """The columns and clauses a send of *v* says, from its first FROM."""
+    if v.adds:
+        # A joined load may wrap a limited query in a subquery, and adds columns.
+        return None, None
+    if v.counted:
+        own = _columns(replace(v, counted=False))
+        inner = tuple(sorted(own.required)) if own is not None and own.closed else None
+        return None, Clauses(derived=True, computed=True, width=1, inner=inner)
+    derived = first[1]
+    inner = first[2] if derived and len(first) > 2 else None
+    return _columns(v), Clauses(
+        derived=derived, computed=_computed(v), width=_width(v), inner=inner
+    )
 
 
 def _params(fn: _Function) -> list[str]:
@@ -855,15 +1035,7 @@ class _Reader:
             for mod in pending:
                 self._read_module(mod)
                 done.add(mod.path)
-            # A helper that returns a query: its callers' files decide its fate,
-            # even when nothing in them names SQLAlchemy.
-            pending = []
-            for fid, origins in self.returned:
-                fn = self.functions.get(fid)
-                if origins and fn is not None:
-                    for mod, _call in self.calls.of(self.repo, fn)[0]:
-                        if mod.path not in done and all(m is not mod for m in pending):
-                            pending.append(mod)
+            pending = self._caller_files(done)
             if not pending:
                 break
         # A builder counts only when a described send carries it and nothing
@@ -872,6 +1044,21 @@ class _Reader:
         for fid, origins in self.returned:
             if origins and not self._callers_read(fid):
                 self.escaped |= origins
+
+    def _caller_files(self, done: set[str]) -> list[_Module]:
+        """A helper that returns a query: its callers' files decide its fate,
+        even when nothing in them names SQLAlchemy. The ones not read yet."""
+        pending: list[_Module] = []
+        for fid, origins in self.returned:
+            fn = self.functions.get(fid)
+            if origins and fn is not None:
+                self._add_callers(fn, done, pending)
+        return pending
+
+    def _add_callers(self, fn: _Function, done: set[str], pending: list[_Module]) -> None:
+        for mod, _call in self.calls.of(self.repo, fn)[0]:
+            if mod.path not in done and all(m is not mod for m in pending):
+                pending.append(mod)
 
     def _read_module(self, mod: _Module) -> None:
         for fn in mod.functions:
@@ -933,29 +1120,7 @@ class _Reader:
             return
         self.sent |= value.every_origin()
         for v in value.variants:
-            first = _first(v)
-            assert first is not None
-            table, derived = first[0], first[1]
-            if v.adds:
-                # A joined load may wrap a limited query in a subquery, and adds columns.
-                columns, clauses = None, None
-            elif v.counted:
-                own = _columns(replace(v, counted=False))
-                inner = tuple(sorted(own.required)) if own is not None and own.closed else None
-                columns = None
-                clauses = Clauses(derived=True, computed=True, width=1, inner=inner)
-            else:
-                columns = _columns(v)
-                inner = first[2] if derived and len(first) > 2 else None
-                clauses = Clauses(
-                    derived=derived, computed=_computed(v), width=_width(v), inner=inner
-                )
-            self.sites.add(
-                StatementSite(
-                    mod.path, line, "sql", "table", table, "select", "model",
-                    columns=columns, clauses=clauses,
-                )
-            )  # fmt: skip
+            self.sites.add(_send_site(mod.path, line, v))
 
     def open_tables(self) -> dict[ast.AST, str | None]:
         """Each escaped builder and the table its open site names (None: unknown)."""
@@ -1007,22 +1172,7 @@ class _Reader:
             if rel.lazy in _NO_LOAD or rel.lazy in _JOINED_LAZY:
                 continue
             for target in self.models.targets(rel.path, rel.target):
-                columns = None
-                if (
-                    target.complete
-                    and not target.adds
-                    and rel.lazy not in ("dynamic", "write_only")
-                ):
-                    # At least the target's columns; a selectin load adds the key it groups by.
-                    columns = Columns(frozenset(target.columns.values()), frozenset(), False)
-                # A lazy, selectin or immediate load selects from the target itself.
-                plain = rel.lazy in ("select", True, "selectin", "immediate")
-                out.append(
-                    StatementSite(
-                        model.path, model.line, "sql", "table", target.table, "select", "lazy",
-                        columns=columns, clauses=Clauses(derived=False) if plain else None,
-                    )
-                )  # fmt: skip
+                out.append(_lazy_site(model, rel, target))
         return out
 
 
@@ -1076,10 +1226,10 @@ class _Walker:
                 if item.optional_vars is not None:
                     self.bind(item.optional_vars, None)
             self.body(s.body)
-        elif isinstance(s, ast.Try) or type(s).__name__ == "TryStar":
-            handlers = [h.body for h in s.handlers]  # type: ignore[attr-defined]
-            self.branches([s.body, *handlers, s.orelse])  # type: ignore[attr-defined]
-            self.body(s.finalbody)  # type: ignore[attr-defined]
+        elif isinstance(s, (ast.Try, ast.TryStar)):
+            handlers = [h.body for h in s.handlers]
+            self.branches([s.body, *handlers, s.orelse])
+            self.body(s.finalbody)
         elif isinstance(s, ast.Match):
             self.expr(s.subject)
             self.branches([c.body for c in s.cases] + [[]])
@@ -1106,17 +1256,22 @@ class _Walker:
         if isinstance(target, ast.Name):
             self.env[target.id] = value
         elif isinstance(target, (ast.Tuple, ast.List)):
-            elements = value.elements if value is not None and value.kind == "tuple" else None
-            if value is not None and (elements is None or len(elements) != len(target.elts)):
-                self.r.escape(value)
-                elements = None
-            for i, t in enumerate(target.elts):
-                self.bind(t, elements[i] if elements is not None else None)
+            self.bind_elements(target, value)
         else:
             self.r.escape(value)  # stored on an object or in a container
             for child in ast.iter_child_nodes(target):
                 if isinstance(child, ast.expr):
                     self.expr(child)
+
+    def bind_elements(self, target: ast.Tuple | ast.List, value: _Value | None) -> None:
+        """``a, b = helper()``: each name its element of a tuple of that length.
+        Any other value escapes and every name is unknown."""
+        elements = value.elements if value is not None and value.kind == "tuple" else None
+        if value is not None and (elements is None or len(elements) != len(target.elts)):
+            self.r.escape(value)
+            elements = None
+        for i, t in enumerate(target.elts):
+            self.bind(t, elements[i] if elements is not None else None)
 
     def iterate(self, node: ast.expr) -> None:
         """``for x in query``: a ``Query`` runs when iterated."""
@@ -1189,13 +1344,16 @@ class _Walker:
         for part in ast.iter_child_nodes(node):
             if not (generators and part is generators[0]):
                 self.captured(part)
-        if generators:
-            for gen in generators:
-                self.captured(gen.target)
-                for cond in gen.ifs:
-                    self.captured(cond)
-            for gen in generators[1:]:
-                self.captured(gen.iter)
+        self.captured_generators(generators)
+
+    def captured_generators(self, generators: list[ast.comprehension]) -> None:
+        """Each generator's target and conditions, and every iterable after the first, run elsewhere."""
+        for gen in generators:
+            self.captured(gen.target)
+            for cond in gen.ifs:
+                self.captured(cond)
+        for gen in generators[1:]:
+            self.captured(gen.iter)
 
     def attribute(self, node: ast.Attribute) -> _Value | None:
         if node.attr == "query":
@@ -1227,31 +1385,52 @@ class _Walker:
         if self.is_select(func):
             return self.select(node, "select")
         if isinstance(func, ast.Attribute):
-            if func.attr == "query" and node.args and self.reads_model(node.args[0]):
-                self.expr(func.value)
-                return self.select(node, "query")
-            receiver = self.value(func.value)
-            if (
-                func.attr == "get"
-                and node.args
-                and (receiver is None or receiver.kind == "hole")
-                and self.r.models.of(node.args[0], self.fn) is not None
-            ):
-                return self.get(node)  # ``session.get(Model, pk)``
-            if receiver is not None and receiver.kind == "hole":
-                if func.attr in _SEND and node.args:
-                    return self.send(node, counted=False, receiver_read=True)
-                if func.attr == _PAGINATE and node.args:
-                    return self.send(node, counted=True, receiver_read=True)
-                receiver = self.parameter_call(node, receiver, func.attr)
-                if receiver is None:
-                    return self.call_outside(node)
-            if receiver is not None:
-                return self.method(node, receiver, func.attr)
-            if func.attr in _SEND and node.args:
-                return self.send(node, counted=False, receiver_read=True)
-            if func.attr == _PAGINATE and node.args:
-                return self.send(node, counted=True, receiver_read=True)
+            return self.attribute_call(node, func)
+        return self.other_call(node)
+
+    def attribute_call(self, node: ast.Call, func: ast.Attribute) -> _Value | None:
+        """``x.name(...)``: ``session.query(Model)``, ``session.get(Model, pk)``, a
+        method of a query value or a parameter, or a send of its first argument."""
+        if self.model_query(node, func.attr):
+            self.expr(func.value)
+            return self.select(node, "query")
+        receiver = self.value(func.value)
+        if self.session_get(node, func.attr, receiver):
+            return self.get(node)  # ``session.get(Model, pk)``
+        if receiver is not None and receiver.kind == "hole":
+            return self.hole_call(node, receiver, func.attr)
+        if receiver is not None:
+            return self.method(node, receiver, func.attr)
+        counted = _sent_by(node, func.attr)
+        if counted is not None:
+            return self.send(node, counted=counted)
+        return self.other_call(node)
+
+    def model_query(self, node: ast.Call, name: str) -> bool:
+        """``session.query(Model)`` or ``session.query(Model.col)``."""
+        return name == "query" and bool(node.args) and self.reads_model(node.args[0])
+
+    def session_get(self, node: ast.Call, name: str, receiver: _Value | None) -> bool:
+        """``x.get(Model, ...)`` on a receiver that is no query value."""
+        return (
+            name == "get"
+            and bool(node.args)
+            and (receiver is None or receiver.kind == "hole")
+            and self.r.models.of(node.args[0], self.fn) is not None
+        )
+
+    def hole_call(self, node: ast.Call, param: _Value, name: str) -> _Value | None:
+        """A method of a parameter: a send makes it a session, a builder method a query."""
+        counted = _sent_by(node, name)
+        if counted is not None:
+            return self.send(node, counted=counted)
+        receiver = self.parameter_call(node, param, name)
+        if receiver is None:
+            return self.call_outside(node)
+        return self.method(node, receiver, name)
+
+    def other_call(self, node: ast.Call) -> _Value | None:
+        """A repo function the helper-caller rule places, else code the reader does not follow."""
         target = self.target(node)
         if target is not None:
             return self.repo_call(node, target)
@@ -1362,62 +1541,67 @@ class _Walker:
         model = self.r.models.of(arg, self.fn)
         if model is not None:
             return model.entity()
-        label = None
-        if (
-            isinstance(arg, ast.Call)
-            and isinstance(arg.func, ast.Attribute)
-            and arg.func.attr == "label"
-            and len(arg.args) == 1
-            and isinstance(arg.args[0], ast.Constant)
-            and isinstance(arg.args[0].value, str)
-        ):
-            label, arg = arg.args[0].value, arg.func.value
+        label, arg = _unlabelled(arg)
         if isinstance(arg, ast.Attribute):
-            owner = self.r.models.of(arg.value, self.fn)
-            if owner is not None and not owner.inherits and arg.attr in owner.columns:
-                column = owner.columns[arg.attr]
-                return [_Item(owner.key, column, label or column, (owner.table, False))]
-            if owner is not None:
-                return None
-            sub = self.sub_column(arg, acc)
-            if sub is not None:
-                return [replace(sub, out=label or sub.out)]
+            return self.column_item(arg, label, acc)
         if label is None and isinstance(arg, ast.Name):
-            value = self.env.get(arg.id)
-            if value is not None and value.kind == "sub":
-                acc.add(value, structural=True)
-                return self.sub_entity(value)
-            if value is not None and value.kind == "embedded":
-                acc.add(value)  # a scalar subquery or an expression over one: one column
-                return [_Item(None, None, None, None)]
-            if value is None and self.local_expression(arg.id):
-                return [_Item(None, None, None, None, self.tables_of(arg), single=True)]
+            return self.name_item(arg, acc)
+        return None
+
+    def column_item(self, arg: ast.Attribute, label: str | None, acc: _Acc) -> list[_Item] | None:
+        """``Model.col`` or a subquery's ``sub.c.name``, under the label it is given."""
+        owner = self.r.models.of(arg.value, self.fn)
+        if owner is not None:
+            if owner.inherits or arg.attr not in owner.columns:
+                return None
+            column = owner.columns[arg.attr]
+            return [_Item(owner.key, column, label or column, (owner.table, False))]
+        sub = self.sub_column(arg, acc)
+        if sub is not None:
+            return [replace(sub, out=label or sub.out)]
+        return None
+
+    def name_item(self, arg: ast.Name, acc: _Acc) -> list[_Item] | None:
+        """A name holding a subquery, an expression over one, or a local column expression."""
+        value = self.env.get(arg.id)
+        if value is not None and value.kind == "sub":
+            acc.add(value, structural=True)
+            return self.sub_entity(value)
+        if value is not None and value.kind == "embedded":
+            acc.add(value)  # a scalar subquery or an expression over one: one column
+            return [_Item(None, None, None, None)]
+        if value is None and self.local_expression(arg.id):
+            return [_Item(None, None, None, None, self.tables_of(arg), single=True)]
         return None
 
     def local_expression(self, name: str, depth: int = 0) -> bool:
         """Whether every value this function gives *name* is one SQL column
         expression (``fingerprint = func.coalesce(...)``, ``key = a if x else Offer.id``)."""
+        values = self.plain_values(name)
+        if not values or name in _params(self.fn):
+            return False
+        return all(self.one_column(v, depth) for v in values)
+
+    def plain_values(self, name: str) -> list[ast.expr] | None:
+        """Every value a plain ``name = ...`` of this function assigns, None when
+        it binds *name* any other way (a loop, ``+=``, a tuple target): no one expression."""
         from .statement_sites import _own_nodes
 
         values: list[ast.expr] = []
         for node in _own_nodes(self.fn):
             if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                if _assigns(node, name):
                     values.append(node.value)
-                    continue
-            elif not isinstance(node, ast.Name | ast.AugAssign | ast.NamedExpr | ast.For):
-                continue
-            # Bound any other way (a loop, ``+=``, a tuple target): no one expression.
-            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
-                parent = self.mod.parents.get(node)
-                if not (
-                    isinstance(parent, ast.Assign | ast.AnnAssign) and _plain_target(parent, node)
-                ):
-                    return False
-        if not values or name in _params(self.fn):
+            elif self.rebinds(node, name):
+                return None
+        return values
+
+    def rebinds(self, node: ast.AST, name: str) -> bool:
+        """Whether *node* stores *name* other than as a plain assignment's target."""
+        if not (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)):
             return False
-        return all(self.one_column(v, depth) for v in values)
+        parent = self.mod.parents.get(node)
+        return not (isinstance(parent, ast.Assign | ast.AnnAssign) and _plain_target(parent, node))
 
     def one_column(self, expr: ast.expr, depth: int) -> bool:
         if isinstance(expr, ast.IfExp):
@@ -1434,19 +1618,23 @@ class _Walker:
         None when it names anything else (a local, a subquery, a call result)."""
         tables: set[str] = set()
         for node in ast.walk(expr):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                owner = self.r.models.of(node.value, self.fn)
-                if owner is not None:
-                    if owner.inherits:
-                        return None
-                    tables.add(owner.table)
-            elif isinstance(node, ast.Name):
-                parent_ok = self.r.models.of(node, self.fn) is not None or self.sql_name(
-                    node.id, node
-                )
-                if not parent_ok:
-                    return None
+            if not self.add_table(node, tables):
+                return None
         return frozenset(tables)
+
+    def add_table(self, node: ast.AST, tables: set[str]) -> bool:
+        """Add the table of the model whose column *node* names, False when *node*
+        names something else the reader cannot place (an inherited model, a local)."""
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            owner = self.r.models.of(node.value, self.fn)
+            if owner is not None and owner.inherits:
+                return False
+            if owner is not None:
+                tables.add(owner.table)
+            return True
+        if isinstance(node, ast.Name):
+            return self.r.models.of(node, self.fn) is not None or self.sql_name(node.id, node)
+        return True
 
     def single_expr(self, expr: ast.expr) -> bool:
         """Whether an unread select item is one column of the statement: a
@@ -1465,17 +1653,17 @@ class _Walker:
     def renders_call(self, expr: ast.expr) -> bool:
         """Whether a select item is certainly written as a call: ``func.x(...)``,
         ``case(...)``, ``cast(...)``, a window ``.over(...)``, under any ``.label()``."""
-        while (
-            isinstance(expr, ast.Call)
-            and isinstance(expr.func, ast.Attribute)
-            and expr.func.attr in ("label", "over")
-        ):
-            expr = expr.func.value
+        expr = _unwrapped(expr)
         if not isinstance(expr, ast.Call):
             return False
         func = expr.func
         if isinstance(func, ast.Name):
             return func.id in ("case", "cast", "extract") and self.sql_name(func.id, func)
+        return self.sql_chain_call(func)
+
+    def sql_chain_call(self, func: ast.expr) -> bool:
+        """``func.x``, ``sa.func.x``, ``sa.case``, ``sa.cast``: a callee from
+        SQLAlchemy that renders as a call."""
         names = []
         node: ast.expr = func
         while isinstance(node, ast.Attribute):
@@ -1529,35 +1717,46 @@ class _Walker:
     def method(self, node: ast.Call, value: _Value, name: str) -> _Value | None:
         acc = _Acc()
         if value.kind == "query" and (name in _QUERY_RUN or name in ("count", _PAGINATE)):
-            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
-                self.embed(arg, acc)
-            sent = value.absorb(acc)
-            if name in ("count", _PAGINATE):
-                self.r.send(
-                    self.mod, node.lineno, _map(sent, "query", lambda v: replace(v, counted=True))
-                )
-            if name != "count":
-                self.r.send(self.mod, node.lineno, sent)
+            self.run_query(node, value, name, acc)
             return None
         if value.kind in ("select", "query"):
             out = self.transform(node, value, name, acc)
             if out is not None:
                 return out.absorb(acc)
-        elif value.kind == "hole":
-            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
-                self.embed(arg, acc)
-            sub = name in ("subquery", "alias", "cte")
-            return replace(value, kind="sub" if sub else "hole").absorb(acc)
-        elif value.kind == "sub" and name == "alias":
-            return value
-        elif value.kind in ("embedded", "sub"):
-            # ``sub.c.x.desc()``, ``expr.in_(...)``: still an expression over it.
-            args = [*node.args, *(kw.value for kw in node.keywords)]
-            return _expression([value, *(self.value(a) for a in args)])
+        elif value.kind in ("hole", "sub", "embedded"):
+            return self.expression_method(node, value, name, acc)
         self.r.escape(value.absorb(acc))
         for arg in [*node.args, *(kw.value for kw in node.keywords)]:
             self.expr(arg)
         return None
+
+    def run_query(self, node: ast.Call, value: _Value, name: str, acc: _Acc) -> None:
+        """``query.all()`` and the like send the query, ``count()`` sends it
+        counted, ``paginate()`` counted and then plain."""
+        for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+            self.embed(arg, acc)
+        sent = value.absorb(acc)
+        if name in ("count", _PAGINATE):
+            self.r.send(
+                self.mod, node.lineno, _map(sent, "query", lambda v: replace(v, counted=True))
+            )
+        if name != "count":
+            self.r.send(self.mod, node.lineno, sent)
+
+    def expression_method(
+        self, node: ast.Call, value: _Value, name: str, acc: _Acc
+    ) -> _Value | None:
+        """A method of a parameter, a subquery, or an expression over one."""
+        if value.kind == "hole":
+            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                self.embed(arg, acc)
+            sub = name in ("subquery", "alias", "cte")
+            return replace(value, kind="sub" if sub else "hole").absorb(acc)
+        if value.kind == "sub" and name == "alias":
+            return value
+        # ``sub.c.x.desc()``, ``expr.in_(...)``: still an expression over it.
+        args = [*node.args, *(kw.value for kw in node.keywords)]
+        return _expression([value, *(self.value(a) for a in args)])
 
     def transform(self, node: ast.Call, value: _Value, name: str, acc: _Acc) -> _Value | None:
         args = list(node.args)
@@ -1638,28 +1837,35 @@ class _Walker:
         return v
 
     def option(self, v: _Variant, opt: ast.expr) -> _Variant:
-        names = _option_names(opt) if isinstance(opt, ast.Call) else None
+        if not isinstance(opt, ast.Call):
+            return replace(v, items=None)
+        names = _option_names(opt)
         if not names:
             return replace(v, items=None)
         if all(n in _SEPARATE_LOADS for n in names):
             return v  # each loads in a statement of its own
         if len(names) > 1 or v.items is None:
             return replace(v, items=None)
-        assert isinstance(opt, ast.Call)
         if names[0] in _JOINED_LOADS:
-            target = self.relationship_target(opt.args[0]) if len(opt.args) == 1 else None
-            if target is None or not target.complete or target.inherits:
-                return replace(v, items=None)
-            return replace(v, items=v.items + tuple(target.entity()), adds=v.adds or target.adds)
+            return self.joined_load(v, v.items, opt)
         if names[0] == "load_only":
-            owners = {self.column_of(a) for a in opt.args}
-            models = {o[0] for o in owners if o is not None}
-            model = (
-                self.r.models.get(models.pop()) if len(models) == 1 and None not in owners else None
-            )
-            columns = [o[1] for o in owners if o is not None] if model else None
-            return _load_only(v, model, columns)
+            return self.load_only(v, opt)
         return replace(v, items=None)
+
+    def joined_load(self, v: _Variant, items: tuple[_Item, ...], opt: ast.Call) -> _Variant:
+        """``joinedload(A.b)`` / ``contains_eager(A.b)``: the related model's columns join the list."""
+        target = self.relationship_target(opt.args[0]) if len(opt.args) == 1 else None
+        if target is None or not target.complete or target.inherits:
+            return replace(v, items=None)
+        return replace(v, items=items + tuple(target.entity()), adds=v.adds or target.adds)
+
+    def load_only(self, v: _Variant, opt: ast.Call) -> _Variant:
+        """``load_only(M.a, M.b)``: the columns of one model it names."""
+        owners = {self.column_of(a) for a in opt.args}
+        models = {o[0] for o in owners if o is not None}
+        model = self.r.models.get(models.pop()) if len(models) == 1 and None not in owners else None
+        columns = [o[1] for o in owners if o is not None] if model else None
+        return _load_only(v, model, columns)
 
     def relationship_target(self, expr: ast.expr) -> _Model | None:
         if not isinstance(expr, ast.Attribute):
@@ -1676,22 +1882,16 @@ class _Walker:
                 return owner.key, owner.columns[expr.attr]
         return None
 
-    def send(self, node: ast.Call, *, counted: bool, receiver_read: bool = False) -> None:
-        """``db.execute(stmt)`` and the like; ``db.paginate(stmt)`` sends a count and the page."""
-        if not receiver_read:
-            self.expr(node.func.value)  # type: ignore[attr-defined]
+    def send(self, node: ast.Call, *, counted: bool) -> None:
+        """``db.execute(stmt)`` and the like; ``db.paginate(stmt)`` sends a count and
+        the page. The caller has read the receiver (``db``)."""
         value = self.value(node.args[0])
         for arg in [*node.args[1:], *(kw.value for kw in node.keywords)]:
             self.expr(arg)
         if value is None or value.every_hole():
             return None  # a caller's query: each caller's read sends it whole
-        if value.kind != "select" and self.writes(node.args[0]):
-            # ``update(M).where(M.id.in_(select(...)))``: the select is part of
-            # that one statement, which the write's own site covers.
-            self.r.sent |= value.every_origin()
-            return None
         if value.kind != "select":
-            self.r.escape(value)
+            self.not_select(node.args[0], value)
             return None
         if counted:
             self.r.send(
@@ -1699,6 +1899,15 @@ class _Walker:
             )
         self.r.send(self.mod, node.lineno, value)
         return None
+
+    def not_select(self, expr: ast.expr, value: _Value) -> None:
+        """A query value sent as something other than a select."""
+        if self.writes(expr):
+            # ``update(M).where(M.id.in_(select(...)))``: the select is part of
+            # that one statement, which the write's own site covers.
+            self.r.sent |= value.every_origin()
+        else:
+            self.r.escape(value)
 
     def writes(self, expr: ast.expr) -> bool:
         """Whether *expr* is a SQLAlchemy ``update`` / ``delete`` / ``insert`` (and its chain)."""
@@ -1717,7 +1926,7 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
-        from .statement_sites import _calls, _import_of
+        from .statement_sites import _calls
 
         func = node.func
         name = _last(func)
@@ -1725,49 +1934,64 @@ class _Walker:
             return None
         candidates: list[_Function] = []
         if isinstance(func, ast.Name):
-            source = _import_of(self.mod, node, name)
-            if source is None:
-                candidates = [f for f in self.mod.functions if f.qualname == name]
-            else:
-                other = self.r.repo.module_named(source[0])
-                candidates = (
-                    [f for f in other.functions if f.qualname == source[1]] if other else []
-                )
+            candidates = self.named_functions(node, name)
         elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            owner = func.value.id
-            if owner in ("self", "cls"):
-                candidates = [f for f in self.mod.functions if f.in_class and f.name == name]
-            else:
-                alias = _module_of(self.mod, func, owner)
-                other = self.r.repo.module_named(alias) if alias else None
-                candidates = [f for f in other.functions if f.qualname == name] if other else []
+            candidates = self.member_functions(func, func.value.id, name)
         placed = [f for f in candidates if _calls(self.r.repo, self.mod, node, f)]
         return placed[0] if len(placed) == 1 else None
 
+    def named_functions(self, node: ast.Call, name: str) -> list[_Function]:
+        """The functions a bare callee name may be: this module's, or the one it imports."""
+        from .statement_sites import _import_of
+
+        source = _import_of(self.mod, node, name)
+        if source is None:
+            return [f for f in self.mod.functions if f.qualname == name]
+        other = self.r.repo.module_named(source[0])
+        return [f for f in other.functions if f.qualname == source[1]] if other else []
+
+    def member_functions(self, func: ast.Attribute, owner: str, name: str) -> list[_Function]:
+        """The functions ``owner.name`` may be: a method of ``self`` / ``cls``, or a module's."""
+        if owner in ("self", "cls"):
+            return [f for f in self.mod.functions if f.in_class and f.name == name]
+        alias = _module_of(self.mod, func, owner)
+        other = self.r.repo.module_named(alias) if alias else None
+        return [f for f in other.functions if f.qualname == name] if other else []
+
     def repo_call(self, node: ast.Call, target: _Function) -> _Value | None:
         """A repo function called with what it is passed; its returned value."""
-        from .statement_sites import _argument
-
         self.r.visited.add(node)
         read: dict[ast.AST, _Value | None] = {}
         for arg in [*node.args, *(kw.value for kw in node.keywords)]:
             inner = arg.value if isinstance(arg, ast.Starred) else arg
             read[inner] = self.value(inner)
-        spread = any(isinstance(a, ast.Starred) for a in node.args) or any(
-            kw.arg is None for kw in node.keywords
-        )
-        bound = isinstance(node.func, ast.Attribute)
-        binding: dict[str, _Value | None] = {}
-        placed: set[int] = set()
-        for param in _params(target):
-            arg = None if spread else _argument(node, target, param, bound=bound)
-            if arg is not None:
-                binding[param] = read.get(arg)
-                placed.add(id(arg))
+        binding, placed = _bind_arguments(node, target, read)
         for arg, value in read.items():
             if value is not None and id(arg) not in placed:
                 self.r.escape(value)  # handed to a parameter the reader cannot place
         return self.r.run(target, binding, self.depth + 1)
+
+
+def _bind_arguments(
+    node: ast.Call, target: _Function, read: Mapping[ast.AST, _Value | None]
+) -> tuple[dict[str, _Value | None], set[int]]:
+    """Each parameter of *target* bound to the value of the argument *node*
+    passes it (none when the call spreads ``*args`` / ``**kwargs``), and the
+    ids of the arguments placed."""
+    from .statement_sites import _argument
+
+    spread = any(isinstance(a, ast.Starred) for a in node.args) or any(
+        kw.arg is None for kw in node.keywords
+    )
+    bound = isinstance(node.func, ast.Attribute)
+    binding: dict[str, _Value | None] = {}
+    placed: set[int] = set()
+    for param in _params(target):
+        arg = None if spread else _argument(node, target, param, bound=bound)
+        if arg is not None:
+            binding[param] = read.get(arg)
+            placed.add(id(arg))
+    return binding, placed
 
 
 def read_orm_sites(
