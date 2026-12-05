@@ -535,7 +535,7 @@ def llm_provider_kwargs(
                 repo_path,
                 # LiteLLM reads the backend's own key (OPENAI_API_KEY and the
                 # like) from the environment when none is passed.
-                sends_key=bool(api_key) or selection.provider == "litellm",
+                sends_key=bool(api_key) or _reads_env_keys(selection.provider),
                 key_from_checkout=is_checkout_value(repo_path, key_vars, api_key),
             )
         kwargs["base_url"] = selection.base_url
@@ -615,17 +615,6 @@ def is_endpoint_var(name: str) -> bool:
     )
 
 
-#: Each provider's own public API hosts. Its key sent there reaches that
-#: provider, never a repository's author, so a checkout may name one without a
-#: confirmation.
-_PUBLIC_API_HOSTS: dict[str, frozenset[str]] = {
-    "openai": frozenset({"api.openai.com"}),
-    "anthropic": frozenset({"api.anthropic.com"}),
-    "gemini": frozenset({"generativelanguage.googleapis.com"}),
-    "deepseek": frozenset({"api.deepseek.com"}),
-    "kimi": frozenset({"api.kimi.com", "api.moonshot.ai"}),
-    "edenai": frozenset({"api.edenai.run", "api.eu.edenai.run"}),
-}
 
 
 class UntrustedBaseUrlError(ValueError):
@@ -669,9 +658,15 @@ def check_checkout_base_url(
     )
 
 
+def _reads_env_keys(provider: str) -> bool:
+    spec = PROVIDER_SPECS.get(provider)
+    return bool(spec and spec.reads_env_keys)
+
+
 def _is_public_api(provider: str, url: str) -> bool:
     parsed = urlparse(url)
-    hosts = _PUBLIC_API_HOSTS.get(provider, frozenset())
+    spec = PROVIDER_SPECS.get(provider)
+    hosts = spec.public_api_hosts if spec else ()
     return parsed.scheme == "https" and (parsed.hostname or "").lower() in hosts
 
 
