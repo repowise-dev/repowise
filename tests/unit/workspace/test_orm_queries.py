@@ -1005,7 +1005,8 @@ def test_session_get_filters_by_the_primary_key() -> None:
     assert _issuer(texts, statement) == ("function", "app/views.py::cheap")
     # A key the reader may not have read whole is a floor: ``one`` stays a candidate.
     unread = MODELS.replace(
-        "class Offer(Base):\n", "class Offer(Base):\n    __table_args__ = (PrimaryKeyConstraint('id'),)\n"
+        "class Offer(Base):\n",
+        "class Offer(Base):\n    __table_args__ = (PrimaryKeyConstraint('id'),)\n",
     )
     sites = _sites({"app/models.py": unread, **texts})
     assert match_statement(statement_shape(statement), sites).issuer == "ambiguous"

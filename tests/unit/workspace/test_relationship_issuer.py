@@ -266,7 +266,9 @@ def test_a_relationship_round_trips_through_json() -> None:
 
 
 def test_read_from_is_left_unknown_when_another_class_sets_the_name_on_itself() -> None:
-    views = VIEWS + """
+    views = (
+        VIEWS
+        + """
 
 class Report:
     def __init__(self, versions_obj):
@@ -275,13 +277,14 @@ class Report:
     def text(self):
         return str(self.versions_obj)
 """
+    )
     match, _ = _match(MODELS, views=views)
     assert (match.issuer, match.symbol_id) == ("relationship", KEY)
     assert match.sites[0].relationship.read_from is None
 
 
 def test_a_relationship_the_reader_cannot_place_keeps_its_twin_unnamed() -> None:
-    twin = '    latest = relationship({}, uselist=False, viewonly=True)\n'
+    twin = "    latest = relationship({}, uselist=False, viewonly=True)\n"
     variants = {
         # A target the reader cannot resolve: its load may be the same text.
         "lambda_target": MODELS.replace(
@@ -299,12 +302,15 @@ def test_a_relationship_the_reader_cannot_place_keeps_its_twin_unnamed() -> None
 
 
 def test_read_from_leaves_out_class_reads_and_names_other_classes_declare() -> None:
-    loader = VIEWS + """
+    loader = (
+        VIEWS
+        + """
 
 def eager(db):
     from sqlalchemy.orm import selectinload
     return db.query(Project).options(selectinload(Project.versions_obj)).all()
 """
+    )
     match, _ = _match(MODELS, views=loader)
     # ``Project.versions_obj`` read off the class loads nothing.
     assert match.sites[0].relationship.read_from == ("app/views.py::latest",)

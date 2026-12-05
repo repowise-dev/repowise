@@ -1082,6 +1082,7 @@ class _Reader:
             out.update(_assigned_relationships(mod))
         return out
 
+
 #: A class mapped without a declarative model the reader reads.
 _IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")
 

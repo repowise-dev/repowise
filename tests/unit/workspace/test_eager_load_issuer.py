@@ -15,7 +15,7 @@ from repowise.core.evidence.statement_join import (
 )
 from repowise.core.workspace.statement_sites import attach_functions, read_python_sites
 
-MODELS = '''
+MODELS = """
 from sqlalchemy.orm import declared_attr
 
 from app.db import db
@@ -99,9 +99,9 @@ class Incident(db.Model, TrackUpdates):
     notes = db.relationship("Note", lazy="subquery")
     department_id = db.Column(db.Integer, db.ForeignKey("departments.id"))
     department = db.relationship("Department", backref=db.backref("incidents"), lazy=True)
-'''
+"""
 
-VIEWS = '''
+VIEWS = """
 from app.db import db
 from app.models import Incident
 
@@ -116,7 +116,7 @@ def one(model, pk):
 
 def every_incident():
     return Incident.query.all()
-'''
+"""
 
 M = "app/models.py"
 _INCIDENT = (
@@ -137,7 +137,9 @@ _NOTE = (
     "notes.id AS notes_id, notes.text AS notes_text, notes.incident_id AS notes_incident_id, "
     "notes.created_by AS notes_created_by"
 )
-_BY_DEPARTMENT = "(SELECT incidents.id AS incidents_id FROM incidents WHERE $1 = incidents.department_id)"
+_BY_DEPARTMENT = (
+    "(SELECT incidents.id AS incidents_id FROM incidents WHERE $1 = incidents.department_id)"
+)
 
 #: ``department.incidents``: a lazy load whose target joins its address.
 DEPARTMENT_INCIDENTS = (
@@ -239,7 +241,7 @@ def test_a_many_to_many_lazy_load_is_not_named() -> None:
 
 def test_a_second_relationship_through_the_same_table_leaves_it_unnamed() -> None:
     twin = MODELS + (
-        "\n\nclass Badge(db.Model):\n    __tablename__ = \"badges\"\n"
+        '\n\nclass Badge(db.Model):\n    __tablename__ = "badges"\n'
         "    id = db.Column(db.Integer, primary_key=True)\n"
         "Incident.watchers = None\n"
     )
@@ -253,7 +255,7 @@ def test_a_second_relationship_through_the_same_table_leaves_it_unnamed() -> Non
 
 def test_a_join_the_reader_cannot_read_on_the_target_leaves_it_unnamed() -> None:
     for unread in (
-        'secondary=lambda: officer_incidents',
+        "secondary=lambda: officer_incidents",
         'secondary=officer_incidents, primaryjoin="Incident.id == officer_incidents.c.incident_id"',
     ):
         models = MODELS.replace(
@@ -266,8 +268,8 @@ def test_a_join_the_reader_cannot_read_on_the_target_leaves_it_unnamed() -> None
 
 def test_a_mixin_built_otherwise_leaves_every_model_unnamed() -> None:
     models = MODELS.replace(
-        "        return db.Column(db.Integer, db.ForeignKey(\"users.id\"))\n",
-        "        column = db.Column(db.Integer, db.ForeignKey(\"users.id\"))\n        return column\n",
+        '        return db.Column(db.Integer, db.ForeignKey("users.id"))\n',
+        '        column = db.Column(db.Integer, db.ForeignKey("users.id"))\n        return column\n',
     )
     for statement in (DEPARTMENT_INCIDENTS, OFFICERS):
         assert _match(statement, models).issuer != "relationship"
@@ -278,10 +280,20 @@ def test_eager_join_reads_the_chain_and_nothing_else() -> None:
         return " AS anon_1" + statement.split(") AS anon_1", 1)[1]
 
     assert eager_join(tail(OFFICERS)) == (
-        "through", "officers", "officer_incidents", "incident_id", "officer_id"
+        "through",
+        "officers",
+        "officer_incidents",
+        "incident_id",
+        "officer_id",
     )
     assert eager_join(tail(NOTES)) == ("key", "notes", "incident_id")
-    assert eager_join(tail(NESTED_LINKS)) == ("through", "links", "incident_links", "incident_id", "link_id")
+    assert eager_join(tail(NESTED_LINKS)) == (
+        "through",
+        "links",
+        "incident_links",
+        "incident_id",
+        "link_id",
+    )
     # Many-to-one (the target joined by its own key), a WHERE, an unaliased hop: none.
     assert eager_join(" AS anon_1 JOIN officers ON officers.id = anon_1.faces_officer_id") is None
     assert eager_join(" AS anon_1 JOIN notes ON anon_1.id = notes.incident_id WHERE x = 1") is None
@@ -324,7 +336,7 @@ def test_a_many_to_many_onto_a_model_not_read_whole_is_not_known() -> None:
     models = MODELS.replace(
         '    notes = db.relationship("Note", lazy="subquery")\n',
         '    notes = db.relationship("Note", lazy="subquery")\n\n    @declared_attr\n'
-        "    def staff(cls):\n        if cls.__name__ == \"Incident\":\n"
+        '    def staff(cls):\n        if cls.__name__ == "Incident":\n'
         '            return db.relationship("Officer", secondary=officer_incidents, viewonly=True)\n'
         "        return None\n",
     )
@@ -333,9 +345,9 @@ def test_a_many_to_many_onto_a_model_not_read_whole_is_not_known() -> None:
 
 def test_a_string_secondary_is_the_table_of_that_name() -> None:
     # SQLAlchemy reads ``secondary="incident_links"`` as the table, not a Python name.
-    swapped = MODELS.replace("incident_links = db.Table(", "officer_links_table = db.Table(").replace(
-        "secondary=incident_links", 'secondary="incident_links"'
-    )
+    swapped = MODELS.replace(
+        "incident_links = db.Table(", "officer_links_table = db.Table("
+    ).replace("secondary=incident_links", 'secondary="incident_links"')
     assert _match(LINKS, swapped).symbol_id == f"{M}::Incident::links"
     shadowed = swapped + '\nincident_links = db.Table("other_links", db.Column("x", db.Integer))\n'
     assert _match(LINKS, shadowed).symbol_id == f"{M}::Incident::links"
@@ -343,6 +355,7 @@ def test_a_string_secondary_is_the_table_of_that_name() -> None:
 
 def test_a_positional_secondary_is_an_unread_join() -> None:
     models = MODELS.replace(
-        '"Link", secondary=incident_links, lazy="subquery"', '"Link", incident_links, lazy="subquery"'
+        '"Link", secondary=incident_links, lazy="subquery"',
+        '"Link", incident_links, lazy="subquery"',
     )
     assert _match(LINKS, models).issuer != "relationship"

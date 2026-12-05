@@ -724,29 +724,37 @@ def eager_join(tail: str) -> tuple[str, ...] | None:
     A many-to-one (``JOIN t ON t.id = anon_1.o_t_id``) and any other shape
     read None."""
     head = _EAGER_HEAD_RE.match(tail)
-    if head is None:
-        return None
-    joins, at = [], head.end()
-    while (found := _EAGER_JOIN_RE.match(tail, at)) is not None:
-        joins.append([_unquote(g) if g else None for g in found.groups()])
-        at = found.end()
-    plain = [i for i, j in enumerate(joins) if j[2] is None]
-    if not joins or _EAGER_REST_RE.match(tail, at) is None or len(plain) != 1:
+    joins = _eager_joins(tail, head.end()) if head is not None else None
+    plain = [i for i, j in enumerate(joins or []) if j[2] is None]
+    if head is None or not joins or len(plain) != 1:
         return None
     i = plain[0]
-    kind, table, _, left, left_col, right, right_col = joins[i]
-    if kind != "join" or any(j[0] != "join" for j in joins[:i]):
+    if any(j[0] != "join" for j in joins[: i + 1]):
         return None
+    _, table, _, left, _, right, right_col = joins[i]
     # The owner's key: the subquery's column, or the hop before the target.
     owner = (head.group(1).lower(), *(j[2] for j in joins[:i]))
     if right == table and left in owner:
         return ("key", table, right_col)
     previous = joins[i - 1] if i > 0 else None
-    through = previous is not None and right == previous[2] == previous[5] != previous[3]
-    if left == table and previous is not None and through:
+    if (
+        left == table
+        and previous is not None
+        and right == previous[2] == previous[5] != previous[3]
+    ):
         # ``JOIN s AS s_1 ON <owner key> = s_1.o_col JOIN t ON t.id = s_1.t_col``
         return ("through", table, previous[1], previous[6], right_col)
     return None
+
+
+def _eager_joins(tail: str, at: int) -> list[list[str | None]] | None:
+    """The joins from *at* on (kind, table, alias, then each side's qualifier and
+    column), when nothing but an ``ORDER BY`` follows them; None otherwise."""
+    joins = []
+    while (found := _EAGER_JOIN_RE.match(tail, at)) is not None:
+        joins.append([_unquote(g) if g else None for g in found.groups()])
+        at = found.end()
+    return joins if _EAGER_REST_RE.match(tail, at) is not None else None
 
 
 #: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
@@ -957,12 +965,9 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     if shape is None:
         return StatementMatch(None)
     found = tuple(s for s in sites if _agrees(s, shape))
-    if shape.eager is not None and all(s.via == "lazy" for s in found):
-        # No code site could have built the text itself (``select_from`` a
-        # subquery, a literal string): only the subquery loader wrote it.
-        eager = _eager_relationship(sites, shape)
-        if eager is not None:
-            return StatementMatch("relationship", eager[0], eager[1])
+    eager = _eager_relationship(sites, shape, found)
+    if eager is not None:
+        return StatementMatch("relationship", eager[0], eager[1])
     code = [s for s in found if not s.scheduled]
     loaded_by = _one_relationship(found, shape)
     if loaded_by is not None:
@@ -1019,32 +1024,34 @@ def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
 
 
 def _eager_relationship(
-    sites: Sequence[StatementSite], shape: StatementShape
+    sites: Sequence[StatementSite], shape: StatementShape, found: Sequence[StatementSite]
 ) -> tuple[str, tuple[StatementSite, ...]] | None:
     """The one relationship whose subquery-eager load sends *shape*
     (:func:`eager_join`), with its sites. Only SQLAlchemy's subquery loader
     writes that text, for a relationship onto the table it does not alias, so
     the candidates are the relationship sites on that table: each must say how
     it joins (a load the reader could not read may be the one), and exactly
-    one join and its columns must be the statement's."""
-    assert shape.eager is not None
-    if shape.columns is None:
+    one join and its columns must be the statement's. *found*: the sites that
+    agree with the statement as read; any code site among them (``select_from``
+    a subquery, a literal string) may have built the text itself."""
+    if shape.eager is None or shape.columns is None or any(s.via != "lazy" for s in found):
         return None
-    keys, matched = set(), []
-    for site in sites:
-        if site.via != "lazy" or site.name != shape.eager[1]:
-            continue
-        rel = site.relationship
-        if rel is None:
-            if site.filters is None:
-                return None  # a relationship the reader could not name
-            continue  # a model's refresh or deferred-column load
-        if not rel.known or not rel.loads:
-            return None
-        if _eager_loads_it(rel, shape):
-            keys.add(rel.key)
-            matched.append(site)
+    on_target = [s for s in sites if s.via == "lazy" and s.name == shape.eager[1]]
+    if any(_unread_load(s) for s in on_target):
+        return None
+    matched = [s for s in on_target if s.relationship and _eager_loads_it(s.relationship, shape)]
+    keys = {s.relationship.key for s in matched if s.relationship}
     return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
+
+
+def _unread_load(site: StatementSite) -> bool:
+    """Whether a site with no function on a table is a load the reader could
+    not read: a relationship that does not say its join, or one it could not
+    name. A model's refresh or deferred-column load (by its key) is not."""
+    rel = site.relationship
+    if rel is None:
+        return site.filters is None
+    return not rel.known or not rel.loads
 
 
 def _eager_loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
@@ -1055,7 +1062,9 @@ def _eager_loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
         return False
     if shape.eager[0] == "key":
         key = rel.key_filter
-        return key is not None and key.closed and {c.lower() for c in key.required} == {shape.eager[2]}
+        return (
+            key is not None and key.closed and {c.lower() for c in key.required} == {shape.eager[2]}
+        )
     through = tuple(c.lower() for c in rel.through) if rel.through is not None else None
     return through == shape.eager[2:]
 
