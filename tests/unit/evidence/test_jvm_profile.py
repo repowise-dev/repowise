@@ -199,6 +199,8 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(J)J 5",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(II)J 7",
         "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sum(J)J 1",
+        # async-profiler writes a descriptor's ``;`` as ``|``: each frame stays its own.
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sorted(I)Ljava/util/List|;java/util/ArrayList.sort(Ljava/util/Comparator|)V 2",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sorted(I)Ljava/util/List;;java/util/ArrayList.sort(Ljava/util/Comparator;)V 2",
     )
     frames, res = _joined(run)
@@ -209,6 +211,8 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
     assert hits["calc/Calc.sum(II)J"] == "Calc::sum#2"
     assert hits["calc/Calc.sorted(I)Ljava/util/List;"] == "Calc::sorted"
     assert by[("java/util/ArrayList.sort(Ljava/util/Comparator;)V", 0)] == "outside_root"
+    assert hits["calc/Calc.sorted(I)Ljava/util/List|"] == "Calc::sorted"
+    assert by[("java/util/ArrayList.sort(Ljava/util/Comparator|)V", 0)] == "outside_root"
 
 
 def test_a_name_alone_never_picks_one_of_several_overloads() -> None:
