@@ -772,14 +772,8 @@ async def store_evidence(
     warnings: list[dict[str, Any]] = []
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
-        from .status import sampled_no_repo_code
-
         summary["conversion"] = conversion.summary()
-        warning = _unprofiled_children(
-            summary["conversion"],
-            prepared.profiles,
-            no_repo_code=sampled_no_repo_code(summary["skipped"], summary["matched"]),
-        )
+        warning = _unprofiled_children(summary, prepared.profiles)
         if warning is not None:
             warnings.append(warning)
     if stored_class == "production":
@@ -1086,9 +1080,7 @@ def _window(doc: EvidenceDocument) -> dict[str, Any]:
     }
 
 
-def _unprofiled_children(
-    conversion: Mapping[str, Any], profiles: int, *, no_repo_code: bool = False
-) -> dict[str, Any] | None:
+def _unprofiled_children(summary: Mapping[str, Any], profiles: int) -> dict[str, Any] | None:
     """A warning when a single profile spent time starting or waiting on other processes.
 
     Read from the profile's own frames (multiprocessing, process pools and
@@ -1097,13 +1089,16 @@ def _unprofiled_children(
     show. With several profiles the caller has passed the workers, and which
     process a file sampled is not recorded, so no warning is given.
 
-    A run that sampled no frame in repo code (*no_repo_code*,
-    ``status.sampled_no_repo_code``) gets it too, however many files: a
-    prefork server's master (gunicorn's arbiter) forks its workers without a
-    frame any profiler shows, then sleeps, so the frames above never fire on
-    it, yet its workers did all the repo's work.
+    A run that sampled no frame in repo code (``status.sampled_no_repo_code``
+    over the *summary*'s ``skipped`` and ``matched``) gets it too, however many
+    files: a prefork server's master (gunicorn's arbiter) forks its workers
+    without a frame any profiler shows, then sleeps, so the frames above never
+    fire on it, yet its workers did all the repo's work.
     """
-    if no_repo_code and conversion.get("total"):
+    from .status import sampled_no_repo_code
+
+    conversion = summary["conversion"]
+    if conversion.get("total") and sampled_no_repo_code(summary["skipped"], summary["matched"]):
         return {
             "code": "unprofiled_child_processes",
             "child_process_share": conversion.get("child_process_share"),

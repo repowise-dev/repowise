@@ -2291,6 +2291,7 @@ async def rows_driven_by(
     for run_id, symbol_id in rows:
         by_run.setdefault(run_id, []).append(symbol_id)
     out: set[tuple[str, str]] = set()
+    # One read per run: a view lists a run per leading workload, a handful.
     for run_id, symbol_ids in sorted(by_run.items()):
         run = await session.get(EvidenceRun, run_id)
         if run is None or run.kind != "profile" or not run.total_value:
