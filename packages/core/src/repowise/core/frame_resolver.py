@@ -28,6 +28,7 @@ from urllib.parse import unquote
 
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
+from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -728,7 +729,7 @@ def _jinja_compiled(
         env.filters = _AnyName(env.filters)
         env.tests = _AnyName(env.tests)
         code = env.compile(source, raw=True)
-        tree = ast.parse(code)
+        tree = parse_python(code)
     except Exception:  # a template this Jinja cannot compile names no line
         return None
     found = _JINJA_DEBUG_RE.search(code)
