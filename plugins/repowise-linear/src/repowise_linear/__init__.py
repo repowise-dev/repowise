@@ -181,7 +181,7 @@ def _named_keys(commit: IssueCommit, teams: set[str]) -> list[str]:
 def _attached(
     api: _Linear, remote: Any, commits: Sequence[IssueCommit], teams: set[str]
 ) -> Iterator[tuple[str, dict[str, Any], str]]:
-    """``(sha, issue, basis)`` for issues a commit's pull request closes, oldest change first wins.
+    """``(sha, issue, basis)`` for issues a commit's pull request closes.
 
     Only GitHub and GitLab remotes, and only commits whose message carries the
     change number (a squash or merge commit). Ceiling: Linear compares URLs
@@ -192,36 +192,54 @@ def _attached(
     from repowise.core.forges.registry import get_forge
 
     forge = get_forge(remote.forge)
+    term = "MR" if str(remote.forge) == "gitlab" else "PR"
     by_url = {forge.change_url(remote, c.change): c.change for c in commits if c.change}
-    closing: dict[int, dict[str, dict[str, Any]]] = {}
-    for attachment in api.attachments(sorted(by_url)):
-        change = by_url.get(attachment.get("url") or "")
-        issue = attachment.get("issue") or {}
-        if change is None or not _closes(attachment) or not issue.get("identifier"):
-            continue
-        if _team(issue["identifier"]) in teams:
-            closing.setdefault(change, {})[issue["identifier"]] = issue
-    closing = {n: found for n, found in closing.items() if len(found) < ROLLUP}
-    # An issue closed by two changes keeps the oldest: commits come newest first.
-    first: dict[str, int] = {}
+    closing = _closing(api.attachments(sorted(by_url)), by_url, teams)
+    oldest = _oldest_change(commits, closing)
     for commit in commits:
-        for key in closing.get(commit.change or 0, {}):
-            first[key] = commit.change  # type: ignore[assignment]
-    for commit in commits:
-        for key, issue in closing.get(commit.change or 0, {}).items():
-            if first[key] == commit.change:
-                term = "MR" if str(remote.forge) == "gitlab" else "PR"
+        for key, issue in closing.get(commit.change, {}).items():
+            if oldest[key] == commit.change:
                 ref = f"{term} {forge.format_change_ref(commit.change)}"
                 yield commit.sha, issue, f"{ref} closes {key}"
 
 
-def _closes(attachment: Mapping[str, Any]) -> bool:
-    """An integration's attachment for a request that closes the issue, not one that mentions it."""
-    if attachment.get("sourceType") not in _INTEGRATIONS:
-        return False
+def _closing(
+    attachments: Iterable[Mapping[str, Any]], by_url: Mapping[str, int], teams: set[str]
+) -> dict[int | None, dict[str, Any]]:
+    """Change number -> the issues it closes, by identifier; a rollup closes none."""
+    closing: dict[int | None, dict[str, Any]] = {}
+    for attachment in attachments:
+        change = by_url.get(attachment.get("url") or "")
+        key = _closed_key(attachment, teams)
+        if change is not None and key:
+            closing.setdefault(change, {})[key] = attachment["issue"]
+    return {n: found for n, found in closing.items() if len(found) < ROLLUP}
+
+
+def _closed_key(attachment: Mapping[str, Any], teams: set[str]) -> str:
+    """The identifier of the issue *attachment* says its request closes, or ``""``.
+
+    Only the GitHub and GitLab integrations' attachments count, not a link
+    pasted by hand, and not a request that is only "part of" or "related to"
+    the issue (``linkKind`` ``contributes`` or ``links``).
+    """
+    key = str((attachment.get("issue") or {}).get("identifier") or "")
+    if not key or _team(key) not in teams or attachment.get("sourceType") not in _INTEGRATIONS:
+        return ""
     metadata = attachment.get("metadata")
     kind = metadata.get("linkKind") if isinstance(metadata, Mapping) else None
-    return kind in (None, "closes")
+    return key if kind in (None, "closes") else ""
+
+
+def _oldest_change(
+    commits: Sequence[IssueCommit], closing: Mapping[int | None, Mapping[str, Any]]
+) -> dict[str, int | None]:
+    """Issue -> the oldest change closing it; a later release closing it again does not count."""
+    oldest: dict[str, int | None] = {}
+    for commit in commits:  # newest first, so the last one seen is the oldest
+        for key in closing.get(commit.change, {}):
+            oldest[key] = commit.change
+    return oldest
 
 
 def _team(identifier: str) -> str:
@@ -318,6 +336,15 @@ class _Linear:
         return data
 
 
+#: Error codes and statuses that mean the token is the problem, and what to say.
+_REFUSALS = {
+    "AUTHENTICATION_ERROR": "Linear rejected {token} ({status}): it is missing, expired or revoked.",
+    "FORBIDDEN": "Linear refused the request ({status}): the token cannot read issues.",
+}
+_REFUSALS["401"] = _REFUSALS["AUTHENTICATION_ERROR"]
+_REFUSALS["403"] = _REFUSALS["FORBIDDEN"]
+
+
 def _failure(response: httpx.Response, errors: list[Any]) -> Exception:
     status = response.status_code
     first = next((e for e in errors if isinstance(e, Mapping)), {})
@@ -327,24 +354,20 @@ def _failure(response: httpx.Response, errors: list[Any]) -> Exception:
         at = _reset_at(response.headers)
         when = f"after {at:%Y-%m-%d %H:%M:%S} UTC" if at else "within the hour"
         return SourceUnavailable(f"Linear's rate limit is used up; sync again {when}.")
-    if status == 401 or code == "AUTHENTICATION_ERROR":
-        return SourceRefused(
-            f"Linear rejected {TOKEN.key} ({status}): it is missing, expired or revoked."
-        )
-    if status == 403 or code == "FORBIDDEN":
-        return SourceRefused(
-            f"Linear refused the request ({status}): the token cannot read issues."
-        )
-    if status >= 500 or not errors:
-        return SourceUnavailable(f"Linear answered {status}; sync again later.")
-    if not extensions.get("userError"):
-        return SourceUnavailable(
-            f"Linear answered with an error ({code or 'untyped'}); sync again later."
-        )
-    # A user error (a key sent the wrong way, a query Linear no longer takes):
-    # Linear's own words say what to change, and they never quote the token.
-    message = str(first.get("message") or code or "an error")[:200]
-    return SourceRefused(f"Linear refused the query ({status}): {message}")
+    refusal = _REFUSALS.get(code) or _REFUSALS.get(str(status))
+    if refusal:
+        return SourceRefused(refusal.format(token=TOKEN.key, status=status))
+    if status < 500 and errors and extensions.get("userError"):
+        # A user error (a key sent the wrong way, a query Linear no longer takes):
+        # Linear's own words say what to change, and they never quote the token.
+        message = str(first.get("message") or code)[:200]
+        return SourceRefused(f"Linear refused the query ({status}): {message}")
+    what = (
+        f"answered {status}"
+        if status >= 500 or not errors
+        else f"answered with an error ({code or 'untyped'})"
+    )
+    return SourceUnavailable(f"Linear {what}; sync again later.")
 
 
 def _reset_at(headers: Mapping[str, str]) -> datetime | None:
