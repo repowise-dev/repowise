@@ -40,6 +40,7 @@ __all__ = [
     "fetch_issue_links",
     "fetched_tracker_fixes",
     "issue_request",
+    "store_fetched_issue_links",
     "stored_tracker_fixes",
     "sync_issues",
 ]
@@ -88,22 +89,26 @@ async def fetch_issue_links(
     repo_path: str | Path,
     source: IssueSource,
     *,
+    repository_id: str = "",
     repository_name: str = "",
     settings: Mapping[str, Any] | None = None,
     credentials: Any = None,
 ) -> tuple[FetchOutcome, FetchedIssueLinks]:
     """Fetch *source*'s links for the defect window without storing them.
 
-    For a host indexing a checkout with no index yet: pass the links to
-    ``run_pipeline(issue_links=...)``. The request's ``repository_id`` is
-    empty, since no repository row exists. A failed fetch keeps the links it
-    read before failing, as a partial fetch. *credentials* are keyed by
-    setting key, as :func:`sync_issues` takes them.
+    For a host that fetches away from its store, or before one exists. With
+    no index yet, pass the links to ``run_pipeline(issue_links=...)`` and
+    leave *repository_id* empty, since no repository row exists. Into an
+    index that exists, store them with :func:`store_fetched_issue_links`. A
+    failed fetch keeps the links it read before failing, as a partial fetch.
+    *credentials* are keyed by setting key, as :func:`sync_issues` takes them.
+    The fetch holds the event loop as :func:`run_issue_fetch` does, so an
+    async host that must stay responsive runs this in a thread of its own.
     """
     request = await asyncio.to_thread(
         issue_request,
         repo_path,
-        "",
+        repository_id,
         repository_name=repository_name,
         settings=settings,
         credentials=credentials,
@@ -132,10 +137,11 @@ def fetched_tracker_fixes(
     fetched links only to an index with no store, where there is none.
     """
     keys: dict[str, set[str]] = {sha: set(found) for sha, found in (base or {}).items()}
-    for batch in fetched:
-        for link in batch.links:
-            if link.type in DEFECT_TYPES:
-                keys.setdefault(link.sha, set()).add(link.key)
+    # The last source to name a (commit, issue) decides its type, as storing does.
+    latest = {(link.sha, link.key): link.type for batch in fetched for link in batch.links}
+    for (sha, key), kind in latest.items():
+        if kind in DEFECT_TYPES:
+            keys.setdefault(sha, set()).add(key)
     return {sha: frozenset(found) for sha, found in keys.items()}
 
 
@@ -179,6 +185,34 @@ async def sync_issues(
 
     outcome = await run_issue_fetch(source, request, _store)
     changed = [sha for stored in outcome.stored for sha in stored.get("defect_changed", ())]
+    await _reread_changed(session, repository_id, repo_path, changed)
+    return outcome
+
+
+async def store_fetched_issue_links(
+    session: Any, repository_id: str, repo_path: str | Path, fetched: FetchedIssueLinks
+) -> dict[str, Any]:
+    """Store links :func:`fetch_issue_links` held, as :func:`sync_issues` stores its own fetch.
+
+    Returns what ``store_issue_links`` returned. The caller commits *session*.
+    """
+    from repowise.core.persistence.crud.issue_links import store_issue_links
+
+    stored = await store_issue_links(
+        session,
+        repository_id,
+        fetched.links,
+        source=fetched.source,
+        covered_shas=fetched.covered,
+    )
+    await _reread_changed(session, repository_id, repo_path, stored["defect_changed"])
+    return stored
+
+
+async def _reread_changed(
+    session: Any, repository_id: str, repo_path: str | Path, changed: list[str]
+) -> None:
+    """After a store moved what counts as a fix on *changed*, have the index read it again."""
     if changed:
         from repowise.core.changes.collect import forget_kept_outcomes
 
@@ -191,7 +225,6 @@ async def sync_issues(
         )
 
         request_history_rewalk(repo_path, GIT_HISTORY_ISSUE_LINKS_REWALK)
-    return outcome
 
 
 async def _any_indexed(

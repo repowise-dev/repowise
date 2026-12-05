@@ -241,6 +241,35 @@ def test_a_first_index_counts_and_stores_the_links_a_host_fetched(tmp_path, monk
     assert _snapshot(repo) == first
 
 
+def test_links_fetched_away_from_the_store_are_stored_as_a_sync_stores_them(tmp_path) -> None:
+    from repowise.core.issues.sync import fetch_issue_links, store_fetched_issue_links
+
+    repo, linked = _repo(tmp_path)
+    _index(repo)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        outcome, fetched = asyncio.run(
+            fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: SECRET})
+        )
+    finally:
+        TRACKER.clear()
+    assert outcome.status == "ok", outcome.error
+    stored = asyncio.run(
+        _with_session(
+            repo,
+            lambda session, repo_id: store_fetched_issue_links(session, repo_id, repo, fetched),
+        )
+    )
+    assert stored["defect_changed"] == [linked]
+    assert _state(repo)[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_ISSUE_LINKS_REWALK
+
+    result = _update(repo)
+    assert result.exit_code == 0, result.output
+    after = _snapshot(repo)
+    assert after["meta"]["cart.py"] == 1
+    assert after["events"] == [(linked, "cart.py", "code_fix")]
+
+
 def test_a_failed_fetch_keeps_the_links_it_read_as_a_partial_fetch(tmp_path) -> None:
     from repowise.core.issues.sync import fetch_issue_links, fetched_tracker_fixes
 
