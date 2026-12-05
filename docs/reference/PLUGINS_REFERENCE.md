@@ -162,12 +162,12 @@ installed.
 ```python
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-TEAM = plugin_setting("linear", "team", "str", None, "Linear team key to read issues from.")
+TEAMS = plugin_setting("linear", "teams", "list", [], "Linear team keys to read issues from.")
 TOKEN = plugin_setting("linear", "token", "str", None, "Linear API key.", secret=True)
 
 
 def register():
-    register_settings(TEAM, TOKEN)
+    register_settings(TEAMS, TOKEN)
 ```
 
 | Kind | Key | Where its value comes from |
@@ -178,7 +178,7 @@ def register():
 The person using the plugin then sets them like any other setting:
 
 ```bash
-repowise config set plugins.linear.team ENG
+repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
 
@@ -651,6 +651,11 @@ repowise config set plugins.mytracker.url https://tracker.example.com
 export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
 repowise sources sync
 ```
+
+For a full source to read next, see the first-party
+[`plugins/repowise-linear`](../../plugins/repowise-linear/). It batches its
+lookups, links the issues a pull request closes, and tests against answers
+recorded from Linear.
 
 What a source gets, in `IssueRequest`:
 
