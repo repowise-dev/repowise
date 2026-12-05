@@ -51,7 +51,8 @@ An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
 measures the function), and `get_context` on the function adds the `why` and
 `driven by` parts to its `measured` line. A `get_answer` question about speed
-(what is slow, what to make faster, where the time goes) leads with the top three
+(what is slow, what to make faster, where the time goes, what to look at when
+profiling it) leads with the top three
 rows, with or without a model, and the generated `CLAUDE.md` / `AGENTS.md` block
 says so in one line while it has evidence to lead with. A run of the program
 whose time is outside repo code, or too short to rank, is that evidence too:
