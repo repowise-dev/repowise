@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
-from .hotness import LEAD_CLASSES, _age_key, newest_runs
+from .hotness import LEAD_CLASSES, newest_runs, run_age_key
 from .query_counts import QueryReading, read_statement, strongest
 
 
@@ -259,7 +259,7 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
         return ms / whole if whole > 0 else None
 
     out = []
-    for run in sorted((r for r in runs if r.id in keep), key=_age_key, reverse=True):
+    for run in sorted((r for r in runs if r.id in keep), key=run_age_key, reverse=True):
         whole, count = totals[run.id]
         # Functions rank as they always did; relationships follow them, by time.
         ranked = sorted(
@@ -349,7 +349,7 @@ def fold_routes(runs: Iterable[Any], points: Iterable[RoutePoint]) -> list[Route
         return []
     by_fn, totals, other = _sum_routes(points, keep)
     out = []
-    for run in sorted((r for r in runs if r.id in keep), key=_age_key, reverse=True):
+    for run in sorted((r for r in runs if r.id in keep), key=run_age_key, reverse=True):
         whole, requests, count = totals[run.id]
         costs = sorted(
             (_handler_cost(sid, held) for sid, held in by_fn[run.id].items()),

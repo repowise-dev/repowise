@@ -52,6 +52,7 @@ from repowise.core.persistence.crud import (
     production_window_claims,
     step_findings,
 )
+from repowise.core.persistence.crud.repository import as_utc
 
 _log = logging.getLogger("repowise.mcp.context")
 
@@ -337,10 +338,9 @@ def _repo_self(row: Any) -> str | None:
 
 
 def _age(row: Any, now: datetime) -> str:
-    at = row.measured_at
+    at = as_utc(row.measured_at)
     if at is None:
         return "age unknown"
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
     return f"{max(0, (now - at).days)}d old"
 
 

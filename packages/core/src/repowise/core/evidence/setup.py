@@ -400,7 +400,7 @@ def evidence_setup(
     }
     planned = [_coverage_unit(s, found[id(s)], _measures(root, found[id(s)], head)) for s in stacks]
     if not coverage_only:
-        _add_runtime(root, stacks, planned, runtime, head)
+        _add_runtime(root, stacks, planned, runtime, head, units)
         for stack, unit in zip(stacks, planned, strict=True):
             unit["test_timings"] = _test_timings(stack, head)
     covered = head is not None and coverage_commit == head
@@ -507,7 +507,7 @@ def runtime_offer(
     the runtime targets its plan prints an ingest line for. Blocking reads."""
     root = Path(repo_root)
     stacks = detect_repo_stacks(root, units)
-    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks))
+    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks), units)
 
 
 async def load_runtime_offer(
@@ -587,13 +587,16 @@ def _add_runtime(
     planned: Sequence[dict[str, Any]],
     runtime: RuntimeInputs | None,
     head: str | None,
+    units: BuildUnitIndex | None,
 ) -> None:
     """Give each planned unit its runtime targets; none without runtime inputs (no index)."""
     mains = _go_mains(root, stacks) if runtime is not None else []
     roots = {s.root for s in stacks}
     for stack, unit in zip(stacks, planned, strict=True):
         unit["runtime"] = (
-            runtime_targets(stack, root, runtime, head, mains, roots) if runtime is not None else []
+            runtime_targets(stack, root, runtime, head, mains, roots, units)
+            if runtime is not None
+            else []
         )
 
 
@@ -694,7 +697,7 @@ def timed_targets(
     for path in paths:
         key = (posixpath.splitext(path)[1], posixpath.dirname(path))
         if key not in seen:
-            seen[key] = timed_target(stacks, root, runtime, path, mains)
+            seen[key] = timed_target(stacks, root, runtime, path, mains, units)
         target = seen[key]
         if target:
             out[path] = target

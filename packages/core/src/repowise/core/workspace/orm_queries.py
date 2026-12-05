@@ -1379,7 +1379,7 @@ class _Reader:
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
         #: The send names a production function of the repo defines, with its widest arity.
         self._defined: dict[str, int] | None = None
-        self.criteria = _global_criteria(repo.texts)
+        self.criteria = _global_criteria(repo)
 
     def read(self, mods: Iterable[_Module]) -> None:
         pending = list(mods)
@@ -1515,7 +1515,7 @@ class _Reader:
         """Whether a repo function of the send's name may be the one called (a
         wrapper that forwards); for ``get``, only one taking two arguments or more."""
         if self._defined is None:
-            self._defined = _wrappers(self.repo.texts)
+            self._defined = _wrappers(self.repo)
         width = self._defined.get(name)
         return width is not None and (name != "get" or width >= 2)
 
@@ -1615,8 +1615,6 @@ class _Reader:
         class or module (``Project.versions`` in ``selectinload(...)``) loads
         nothing and is left out. Every Python file is read, not only the
         parsed ones. A name used elsewhere is left out (unknown)."""
-        from repowise.core.code_origin import path_origin
-
         names = self._own_relationship_names()
         if not names:
             return {}
@@ -1628,7 +1626,7 @@ class _Reader:
             if tree is None:
                 continue
             shared |= _declared_elsewhere(tree, names)
-            if path_origin(path) == "production":
+            if self.repo.origin(path) == "production":
                 _attribute_reads(tree, path, found)
         return {a: tuple(sorted(set(lines))) for a, lines in found.items() if a not in shared}
 
@@ -1746,18 +1744,16 @@ def _is_self(node: ast.expr) -> bool:
 _WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
-def _wrappers(texts: Mapping[str, str]) -> dict[str, int]:
+def _wrappers(repo: _Repo) -> dict[str, int]:
     """Each send name (``execute``, ``get``, ...) a function of the repo's
     production code defines, with the most arguments one takes (besides
     ``self`` / ``cls``; ``*args`` counts two). Every Python file is read, not
     only the parsed ones: a wrapper's file need not name SQL. A test double
     never runs in production, so tests and doc examples are left out."""
-    from repowise.core.code_origin import path_origin
-
     out: dict[str, int] = {}
-    for path, text in texts.items():
+    for path, text in repo.texts.items():
         found = set(_WRAPPER_RE.findall(text)) if path.endswith(".py") else set()
-        if not found or path_origin(path) in ("test", "docs_example"):
+        if not found or repo.origin(path) in ("test", "docs_example"):
             continue
         try:
             tree = parse_python(text)
@@ -1770,16 +1766,14 @@ def _wrappers(texts: Mapping[str, str]) -> dict[str, int]:
     return out
 
 
-def _global_criteria(texts: Mapping[str, str]) -> bool:
+def _global_criteria(repo: _Repo) -> bool:
     """Whether production code may add a condition to statements no query shows
     (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
-    from repowise.core.code_origin import path_origin
-
     return any(
         path.endswith(".py")
-        and path_origin(path) not in ("test", "docs_example")
+        and repo.origin(path) not in ("test", "docs_example")
         and _CRITERIA_RE.search(text) is not None
-        for path, text in texts.items()
+        for path, text in repo.texts.items()
     )
 
 

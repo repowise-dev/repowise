@@ -31,11 +31,14 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..code_origin import is_benchmark_function
 from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
+
+if TYPE_CHECKING:
+    from ..build_units.model import BuildUnitIndex
 
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
@@ -46,7 +49,6 @@ CLASS_ORDER = ("entry_point", "benchmark", "unit_test")
 
 _TS = (".ts", ".tsx", ".mts", ".cts")
 _JS = (".js", ".mjs", ".cjs")
-_PYTEST_BENCHMARK = re.compile(r"pytest[-_]benchmark")
 _PYTEST_WORD = re.compile(r"(?<![\w-])pytest(?![\w-])")
 #: Origins whose tests and benchmarks are not profiled.
 _NOT_OURS = frozenset({"vendored", "generated"})
@@ -283,11 +285,35 @@ def _within(root: str, path: str) -> bool:
     return not root or path == root or path.startswith(root + "/")
 
 
-def _owned(root: str, roots: Collection[str], path: str) -> str | None:
-    """*path* relative to the unit *root*; None outside it, in a deeper unit, or unsafe to print."""
-    if not _within(root, path) or any(
-        r != root and _within(root, r) and _within(r, path) for r in roots
-    ):
+@dataclass(frozen=True)
+class _Owners:
+    """Who owns a file: every stack's root, and the stored build units when the index has them."""
+
+    roots: Collection[str]
+    units: BuildUnitIndex | None = None
+
+
+def _owners(roots: Collection[str], units: BuildUnitIndex | None) -> _Owners:
+    return _Owners(frozenset(roots), units if units is not None and units.units else None)
+
+
+def _elsewhere(root: str, owners: _Owners, path: str, directory: bool) -> bool:
+    """Whether *path*, under *root*, belongs to another unit (see :func:`_owned`)."""
+    held = owners.units.units_owning(path) if owners.units is not None and not directory else ()
+    if held:
+        return not any(unit.root == root for unit in held)
+    return any(r != root and _within(root, r) and _within(r, path) for r in owners.roots)
+
+
+def _owned(root: str, owners: _Owners, path: str, *, directory: bool = False) -> str | None:
+    """*path* relative to the unit *root*; None outside it, in a deeper unit, or unsafe to print.
+
+    A file's unit is the build units' answer (:meth:`BuildUnitIndex.units_owning`)
+    when they name one: the file is the stack's when a unit owning it has the
+    stack's root. Without stored units, for a file they do not place, and for
+    a *directory* (a Go ``main`` package), the deepest stack root holding it.
+    """
+    if not _within(root, path) or _elsewhere(root, owners, path, directory):
         return None
     if not _SAFE_PATH.fullmatch(path) or ".." in path.split("/"):
         return None
@@ -493,7 +519,7 @@ def module_run(module: str) -> str:
 
 
 def _python_targets(
-    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, roots: Collection[str]
+    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, owners: _Owners
 ) -> list[dict[str, Any]]:
     from ..generation.flow_entries import console_scripts
 
@@ -530,7 +556,7 @@ def _python_targets(
             profiled("entry_point", name, console_script_run(name, module, function), rerun=name)
         )
     for path in inputs.entry_files:
-        rel = _owned(root, roots, path)
+        rel = _owned(root, owners, path)
         if rel is None or not rel.endswith("/__main__.py"):
             continue
         module = rel.removeprefix("src/").removesuffix("/__main__.py").replace("/", ".")
@@ -544,7 +570,7 @@ def _python_targets(
                 rerun=f"python -m {module}",
             )
         )
-    out += _served_apps(stack, repo_root, inputs, commit, roots)
+    out += _served_apps(stack, repo_root, inputs, commit, owners)
     out = out[:PER_CLASS]
 
     if _declares_pytest_benchmark(repo_root, root):
@@ -610,7 +636,7 @@ _SERVE_REASON = (
 
 
 def _asgi_apps(
-    repo_root: Path, root: str, roots: Collection[str], entry_files: Sequence[str]
+    repo_root: Path, root: str, owners: _Owners, entry_files: Sequence[str]
 ) -> list[tuple[str, str]]:
     """``(module, app)`` for each stored entry file of the unit that builds an ASGI app at module level.
 
@@ -622,7 +648,7 @@ def _asgi_apps(
     """
     found: list[tuple[str, str]] = []
     for path in entry_files:
-        rel = _owned(root, roots, path)
+        rel = _owned(root, owners, path)
         if rel is None or not rel.endswith(".py") or rel.endswith("/__main__.py"):
             continue
         module = rel.removeprefix("src/").removesuffix(".py").replace("/", ".")
@@ -639,7 +665,7 @@ def _asgi_apps(
 
 
 def _served_apps(
-    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, roots: Collection[str]
+    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, owners: _Owners
 ) -> list[dict[str, Any]]:
     """Each module-level ASGI app of the unit, served by uvicorn under the profiler.
 
@@ -653,7 +679,7 @@ def _served_apps(
     server = launcher.replace("--with pyinstrument", "--with pyinstrument --with uvicorn")
     install = [f"{launcher} -m pip install uvicorn"] if needs else []
     out: list[dict[str, Any]] = []
-    for module, app in _asgi_apps(repo_root, root, roots, inputs.entry_files):
+    for module, app in _asgi_apps(repo_root, root, owners, inputs.entry_files):
         workload, profile = _named(root, f"serve {module}:{app}", ".speedscope.json")
         run = f"import uvicorn;uvicorn.run('{module}:{app}')"
         target = _target(
@@ -703,20 +729,24 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
 
 
 def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
-    """Whether the unit's ``pyproject.toml`` or requirements name pytest-benchmark.
+    """Whether the unit's ``pyproject.toml`` or ``requirements*.txt`` declares
+    pytest-benchmark, as the package layer's Python manifest reader reads them.
 
     Ceiling: a benchmark file alone is not enough, since asv and plain scripts
-    use the same names and ``--benchmark-only`` needs the plugin.
+    use the same names and ``--benchmark-only`` needs the plugin. A declaration
+    the reader does not parse (a tool's own environment table) is not seen.
     """
+    from ..analysis.external_systems.pypi_imports import pypi_dist_key
+    from ..ingestion.external_systems import pypi
+
     base = repo_root / root
-    names = ["pyproject.toml", *(p.name for p in base.glob("requirements*.txt"))]
-    for name in names:
-        try:
-            if _PYTEST_BENCHMARK.search((base / name).read_text(encoding="utf-8", errors="ignore")):
-                return True
-        except OSError:
-            continue
-    return False
+    manifests = [base / "pyproject.toml", *sorted(base.glob("requirements*.txt"))]
+    return any(
+        pypi_dist_key(record.name) == "pytest-benchmark"
+        for manifest in manifests
+        if manifest.is_file()
+        for record in pypi.parse(manifest, repo_root, dependency_groups=True)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -783,7 +813,7 @@ def _go_targets(
     inputs: RuntimeInputs,
     commit: str | None,
     mains: Iterable[str],
-    roots: Collection[str],
+    owners: _Owners,
 ) -> list[dict[str, Any]]:
     # Ceiling: ``go test -o`` and ``-cpuprofile`` need ``.repowise/`` to exist,
     # which it does once the repository is indexed with a local store.
@@ -791,7 +821,7 @@ def _go_targets(
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
     for main in mains:
-        rel = "" if main == root else _owned(root, roots, main)
+        rel = "" if main == root else _owned(root, owners, main, directory=True)
         if rel is None:
             continue
         workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
@@ -811,7 +841,7 @@ def _go_targets(
         {
             posixpath.dirname(rel)
             for p, _ in inputs.benchmarks
-            if p.endswith("_test.go") and (rel := _owned(root, roots, p)) is not None
+            if p.endswith("_test.go") and (rel := _owned(root, owners, p)) is not None
         }
     )
     for rel_dir in bench_dirs[:PER_CLASS]:
@@ -837,7 +867,7 @@ def _go_targets(
     test_counts = Counter(
         posixpath.dirname(rel)
         for p in inputs.test_files
-        if p.endswith("_test.go") and (rel := _owned(root, roots, p)) is not None
+        if p.endswith("_test.go") and (rel := _owned(root, owners, p)) is not None
     )
     test_dirs = sorted(test_counts, key=lambda d: (-test_counts[d], d.count("/") + bool(d), d))
     if test_dirs:
@@ -878,7 +908,7 @@ _RUNNER_SCRIPTS = {
 
 
 def _node_suite(
-    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, roots: Collection[str]
+    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, owners: _Owners
 ) -> dict[str, Any] | None:
     """The unit's test suite under ``node --cpu-prof``, from the runner's own command line
     (:attr:`~repowise.core.test_runners.stacks.Stack.suite`); None without one.
@@ -900,7 +930,7 @@ def _node_suite(
     tests = [
         p
         for p in inputs.test_files
-        if _owned(root, roots, p) is not None and p.endswith((*_TS, *_JS))
+        if _owned(root, owners, p) is not None and p.endswith((*_TS, *_JS))
     ]
     if sum(p.endswith(_TS) for p in tests) * 2 > len(tests):
         return _target(
@@ -920,7 +950,7 @@ def _node_suite(
 
 
 def _node_targets(
-    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, roots: Collection[str]
+    stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, owners: _Owners
 ) -> list[dict[str, Any]]:
     from ..ingestion.always_run import own_code
 
@@ -936,7 +966,7 @@ def _node_targets(
 
     out: list[dict[str, Any]] = []
     for path in sorted(own_code([manifest], read).bin_files)[:PER_CLASS]:
-        rel = _owned(root, roots, path)
+        rel = _owned(root, owners, path)
         if rel is None:
             continue
         # A directory, not one file: ``--cpu-prof`` writes each process and
@@ -973,7 +1003,7 @@ def _node_targets(
                 timed=_rerun(root, f"node {rel}"),
             )
         )
-    suite = _node_suite(stack, repo_root, inputs, commit, roots)
+    suite = _node_suite(stack, repo_root, inputs, commit, owners)
     return [*out, suite] if suite else out
 
 
@@ -1034,13 +1064,15 @@ def runtime_targets(
     commit: str | None,
     go_mains: Sequence[str] = (),
     unit_roots: Collection[str] = (),
+    units: BuildUnitIndex | None = None,
 ) -> list[dict[str, Any]]:
     """One unit's runtime targets: entry points, then benchmarks, then the unit-test suite.
 
     *unit_roots* are every unit's root: a file under a deeper unit is that
-    unit's. A unit whose root a shell could misread gets none.
+    unit's. *units*, the stored build units, place a file first (:func:`_owned`).
+    A unit whose root a shell could misread gets none.
     """
-    found = _unit_targets(stack, repo_root, inputs, commit, go_mains, unit_roots)
+    found = _unit_targets(stack, repo_root, inputs, commit, go_mains, _owners(unit_roots, units))
     return [{k: v for k, v in _awaiting_args(t).items() if k not in _INTERNAL} for t in found]
 
 
@@ -1055,6 +1087,7 @@ def offered_targets(
     inputs: RuntimeInputs,
     commit: str | None,
     go_mains: Sequence[str] = (),
+    units: BuildUnitIndex | None = None,
 ) -> list[dict[str, Any]]:
     """Every unit's runtime targets ``evidence setup`` prints an ingest line for.
 
@@ -1063,13 +1096,13 @@ def offered_targets(
     while there is one, and ``perf check`` names a benchmark target only when
     one is here. Each keeps ``format``, what its command writes. An entry
     point waiting for its arguments counts: the plan names it under
-    ``optional``.
+    ``optional``. *units*: see :func:`runtime_targets`.
     """
-    roots = {s.root for s in stacks}
+    owners = _owners({s.root for s in stacks}, units)
     return [
         t
         for stack in stacks
-        for t in _unit_targets(stack, repo_root, inputs, commit, go_mains, roots)
+        for t in _unit_targets(stack, repo_root, inputs, commit, go_mains, owners)
         if is_offered(t)
     ]
 
@@ -1085,16 +1118,16 @@ def _unit_targets(
     inputs: RuntimeInputs,
     commit: str | None,
     go_mains: Sequence[str],
-    unit_roots: Collection[str],
+    owners: _Owners,
 ) -> list[dict[str, Any]]:
     if not _SAFE_PATH.fullmatch(stack.root):
         return []
     if stack.language == "python":
-        found = _python_targets(stack, repo_root, inputs, commit, unit_roots)
+        found = _python_targets(stack, repo_root, inputs, commit, owners)
     elif stack.language == "go":
-        found = _go_targets(stack, repo_root, inputs, commit, go_mains, unit_roots)
+        found = _go_targets(stack, repo_root, inputs, commit, go_mains, owners)
     elif stack.language == "node":
-        found = _node_targets(stack, repo_root, inputs, commit, unit_roots)
+        found = _node_targets(stack, repo_root, inputs, commit, owners)
     elif stack.language == "java":
         found = [_jvm_target(stack, repo_root, commit)]
     else:
@@ -1152,25 +1185,28 @@ def timed_target(
     inputs: RuntimeInputs,
     path: str,
     go_mains: Sequence[str] = (),
+    units: BuildUnitIndex | None = None,
 ) -> dict[str, Any] | None:
     """The workload ``perf measure`` times for a change to *path*, or None.
 
     The first benchmark :func:`runtime_targets` lists for the deepest unit of
     *path*'s language that holds it, without the profiler:
     ``{workload, class, command, cwd}``, *cwd* repo-relative (``""`` the root).
+    Which unit holds *path* is read by directory (``timed_targets`` caches by
+    it); *units* place the files the targets name (:func:`runtime_targets`).
     """
     from ..analysis.health.refactoring.language_family import language_family
 
     family = language_family(path)
-    owners = [
+    candidates = [
         s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)
     ]
-    if not owners:
+    if not candidates:
         return None
-    root = max(len(s.root) for s in owners)
-    roots = {s.root for s in stacks}
-    for stack in (s for s in owners if len(s.root) == root):
-        for target in _unit_targets(stack, repo_root, inputs, None, go_mains, roots):
+    root = max(len(s.root) for s in candidates)
+    owners = _owners({s.root for s in stacks}, units)
+    for stack in (s for s in candidates if len(s.root) == root):
+        for target in _unit_targets(stack, repo_root, inputs, None, go_mains, owners):
             if target["class"] in TIMED_CLASSES and target.get("timed"):
                 cwd = Path(target["cwd"]).relative_to(repo_root).as_posix()
                 return {
