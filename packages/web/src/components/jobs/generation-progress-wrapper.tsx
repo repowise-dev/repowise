@@ -37,6 +37,20 @@ interface Props {
 
 const PENDING_STUCK_THRESHOLD_MS = 30_000;
 
+/** The cancel path stores this marker on every user-initiated cancel; it is
+ *  not a reason to surface, so fall back to the translated generic text. */
+const USER_CANCEL_MARKER = "Cancelled by user";
+
+function cancelReason(
+  errorMessage: string | null | undefined,
+  t: (key: string) => string,
+): string {
+  if (!errorMessage || errorMessage === USER_CANCEL_MARKER) {
+    return t("cancelledDescription");
+  }
+  return errorMessage;
+}
+
 export function GenerationProgressWrapper({
   jobId,
   repoName,
@@ -102,7 +116,7 @@ export function GenerationProgressWrapper({
         // A cancelled job may carry the reason it never ran (another update
         // held the lock, for example); surface it instead of generic wording.
         toast.info(t("cancelled"), {
-          description: job.error_message ?? t("cancelledDescription"),
+          description: cancelReason(job.error_message, t),
         });
       }
     }
