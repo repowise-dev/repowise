@@ -93,6 +93,10 @@ class IssueRequest:
     #: overrides; None when it has none. A source that reads the forge itself
     #: (GitHub or GitLab issues) finds the project here.
     remote: RemoteRef | None = None
+    #: A :func:`time.monotonic` value after which the host stops waiting, or
+    #: None for no limit. A source that sends many requests stops sending once
+    #: it passes and raises :class:`SourceUnavailable`.
+    deadline: float | None = None
 
 
 @dataclass(frozen=True)

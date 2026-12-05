@@ -528,6 +528,11 @@ export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)   # or a GitLab token with r
 repowise sources sync --source forge
 ```
 
+A GitHub App or fine-grained token needs Issues: read and Pull requests: read
+as well as Contents: read. A token that can read the code but not the issues or
+pull requests is refused with a message naming the permission it lacks, and
+the links stored before stay as they are.
+
 For each commit in the defect window it finds the merged pull or merge
 request the commit came from, then the issues that request closes (closing
 keywords in its description, or issues linked to it). A commit message that
@@ -666,6 +671,7 @@ What a source gets, in `IssueRequest`:
 | `remote` | The repository's remote as a `RemoteRef` (forge, host, namespace, repo), read with `forges.hosts`, or `None` without one |
 | `settings` | Plain setting values, keyed by setting key |
 | `credentials` | Secret values, keyed by setting key. Never printed or stored |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes |
 
 What it returns, one `IssueLink` per commit and issue:
 

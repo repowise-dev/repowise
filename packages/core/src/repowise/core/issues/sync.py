@@ -64,8 +64,13 @@ def issue_request(
     repository_name: str = "",
     settings: Mapping[str, Any] | None = None,
     credentials: Any = None,
+    deadline: float | None = None,
 ) -> IssueRequest:
-    """The request for *repo_path*: every commit the fix walk reads, with its change number."""
+    """The request for *repo_path*: every commit the fix walk reads, with its change number.
+
+    A host with a time budget passes *deadline* (``time.monotonic()`` plus the
+    budget) so the source stops sending once the host stops waiting.
+    """
     from repowise.core.forges.changes import change_number
     from repowise.core.forges.detect import read_remote_ref
     from repowise.core.ingestion.git_indexer import GitIndexer
@@ -82,6 +87,7 @@ def issue_request(
         remote=read_remote_ref(repo_path),
         settings=dict(settings or {}),
         credentials=credentials,
+        deadline=deadline,
     )
 
 
