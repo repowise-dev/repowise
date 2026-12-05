@@ -27,14 +27,12 @@ Silence is the default. No step when:
   rows for every item at once);
 - the function is a thin wrapper named like its dominant callee (the cost
   belongs to its drivers);
-- the dominant time is a module import the function runs on its first call
+- the dominant time is a module import inside the function
   (``_find_and_load``, ``importModuleDynamicallyCallback``): the import is
-  already deferred to the call, and moving it again saves time only when
-  nothing later in the run loads the same modules, which a profile cannot show
-  (a later import of a loaded module takes no samples);
-- the dominant time is a deep copy: the profile cannot tell copies a caller
-  needs from a value rebuilt on every call that a cache should hold, so naming
-  either lever is a guess;
+  already deferred to the call (a lazy loader is nothing else), and moving it
+  again saves time only when nothing later in the run loads the same modules,
+  which a profile cannot show (a later import of a loaded module takes no
+  samples);
 - the dominant time is a regular expression run by a function whose job is
   matching its input (a lexer, tokenizer, parser or router, by its name or its
   file's): the regex is the work;
@@ -590,13 +588,12 @@ _SILENT = frozenset(
         "regex_work",
         "input_decode",
         "package_metadata",
-        # Both name what the time is but not a lever the profile proves (module
+        # Names what the time is but no lever the profile proves (module
         # docstring). Ceiling: a Python import of a package the run never called
         # and no production file imports at its top level would prove one;
         # upgrade path: the converter's ``called`` mark on a function's imports
         # plus a ``package_calls``-style fact.
         "import",
-        "deep_copy",
     }
 )
 
@@ -2073,6 +2070,10 @@ _WORDS = {
     "parse": _simple(
         "{pct} of it parses serialized data ({split})",
         "parse once and reuse the result, or parse only the part you need",
+    ),
+    "deep_copy": _simple(
+        "{pct} of it deep-copies data ({split})",
+        "copy only what changes, or share an immutable value instead of a deep copy per call",
     ),
     "reflection": _simple(
         "{pct} of it is reflection ({split})",

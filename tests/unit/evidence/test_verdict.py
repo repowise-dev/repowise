@@ -192,7 +192,7 @@ def test_mutual_recursion_settles_without_a_wait_to_inherit() -> None:
     assert v[a].kind == v[b].kind == "investigate"
 
 
-def test_an_import_on_the_first_call_and_the_module_it_loads_are_investigated() -> None:
+def test_an_import_inside_a_function_and_the_module_it_loads_are_investigated() -> None:
     caller = "pkg/state.py::read_synced_at"
     module = "pkg/database.py::<module>"
     rows = [
@@ -206,17 +206,10 @@ def test_an_import_on_the_first_call_and_the_module_it_loads_are_investigated() 
     v = run_verdicts(rows)
     assert v[caller].kind == "investigate"
     assert v[caller].reason == (
-        "83% of its time is a module import on its first call (_find_and_load): moving it saves "
-        "time only if nothing later in the run loads the same modules, which a profile cannot show"
+        "83% of its time imports modules (_find_and_load): moving the import saves time only if "
+        "nothing later in the run loads the same modules, which a profile cannot show"
     )
     assert v[module].kind == "investigate" and v[module].symbol is None
-
-
-def test_a_deep_copy_is_investigated() -> None:
-    row = _row(f"{APP}::load", [{"name": "deepcopy", "kind": "library", "share": 0.69}])
-    v = run_verdicts([row])
-    assert v[f"{APP}::load"].kind == "investigate"
-    assert v[f"{APP}::load"].reason.startswith("69% of its time deep-copies data (deepcopy)")
 
 
 def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> None:

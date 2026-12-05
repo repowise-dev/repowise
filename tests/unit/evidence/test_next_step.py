@@ -71,7 +71,7 @@ def test_stat_per_entry_in_a_directory_walk_names_scandir() -> None:
 @pytest.mark.parametrize(
     ("symbol", "language", "inside", "drivers"),
     [
-        # A Python import on the function's first call.
+        # A Python import inside the function.
         (
             "state.py::read_index_synced_at",
             "python",
@@ -97,7 +97,7 @@ def test_stat_per_entry_in_a_directory_walk_names_scandir() -> None:
         ),
     ],
 )
-def test_an_import_on_the_first_call_takes_no_step(
+def test_an_import_inside_the_function_takes_no_step(
     symbol: str, language: str, inside: list[dict[str, Any]], drivers: list[dict[str, Any]]
 ) -> None:
     # The import already waits for the call; a profile cannot show whether
@@ -106,19 +106,6 @@ def test_an_import_on_the_first_call_takes_no_step(
     assert next_step(row, language) is None
     found = explain(row, language)
     assert found.reason == "import" and found.share == inside[0]["share"]
-
-
-def test_a_deep_copy_names_no_lever() -> None:
-    # Copies its callers need and a value rebuilt on every call that a cache
-    # should hold look the same in a profile.
-    row = _row(
-        "app/config.py::_load_config",
-        [_c("deepcopy", "library", 0.69, ("_deepcopy_dict", "library", 0.4))],
-        klass="entry_point",
-    )
-    assert next_step(row, "python") is None
-    found = explain(row, "python")
-    assert (found.reason, found.callee, found.share) == ("deep_copy", "deepcopy", 0.69)
 
 
 def test_template_engine_reading_files_per_render_turns_on_the_view_cache() -> None:
@@ -470,6 +457,7 @@ def test_a_static_finding_writes_why_only_when_it_agrees_with_the_callee() -> No
             [_c("loads", "library", 0.8, ("raw_decode", "native", 0.7))],
             "parse",
         ),
+        ("conf.py::snapshot", "python", [_c("deepcopy", "library", 0.8)], "deep_copy"),
         ("poll.py::wait_ready", "python", [_c("sleep", "wait", 0.9)], "sleep"),
         ("run.go::build", "go", [_c("os/exec.(*Cmd).Run", "library", 0.9)], "subprocess"),
         ("app.py::rows", "python", [_c("Session.execute", "library", 0.9)], "db_read"),

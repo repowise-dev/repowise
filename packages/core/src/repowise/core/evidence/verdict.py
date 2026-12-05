@@ -21,8 +21,7 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
   package metadata scan once per process.
 - ``investigate``: no rule names what the time is (its own code, no family
   holding half of it, a callee no rule reads, a database write per call, cgo
-  time a profile cannot split, an import on its first call or a deep copy whose
-  lever the profile cannot tell), so a person or agent reads the function. Never
+  time a profile cannot split, a module import inside it), so a person or agent reads the function. Never
   a claim that nothing can be done.
 
 A unit-test or benchmark run gets no verdict: those rows never lead. Nor
@@ -222,13 +221,8 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     NO_LEXICON: (INVESTIGATE, "no rule reads this language's callees yet"),
     "import": (
         INVESTIGATE,
-        "{pct} of its time is a module import on its first call ({callee}): moving it saves time "
-        "only if nothing later in the run loads the same modules, which a profile cannot show",
-    ),
-    "deep_copy": (
-        INVESTIGATE,
-        "{pct} of its time deep-copies data ({callee}): a profile cannot tell copies its callers "
-        "need from a value rebuilt on every call",
+        "{pct} of its time imports modules ({callee}): moving the import saves time only if "
+        "nothing later in the run loads the same modules, which a profile cannot show",
     ),
 }
 

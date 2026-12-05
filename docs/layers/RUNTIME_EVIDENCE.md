@@ -1183,10 +1183,9 @@ is counted there as `unplaced`.
   then a stat per path, templates read and compiled per render, an ETag hash
   per response, an ORM read per call, and so on). It is null when the profile
   does not say: no dominant callee, its own code, a wait, the framework spine,
-  a module import the function runs on its first call (moving it saves time
-  only when nothing later in the run loads the same modules, which a profile
-  cannot show), a deep copy (a profile cannot tell copies the callers need
-  from a value rebuilt on every call), a response write (a bare `end` or `write`
+  a module import inside the function (moving it saves time only when nothing
+  later in the run loads the same modules, which a profile cannot show), a
+  response write (a bare `end` or `write`
   counts only when its time ends in a socket write, since file and archive
   writers share the names), a template engine statting template files on
   disk at each render (an include's path or a cached template's freshness), a database write per request, or
@@ -1629,9 +1628,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     limit that shows it never changes it), for an entry-point, load-test or
     production run whose profile recorded what is inside its functions.
     `act` when a rule names its next step. Otherwise a `reason` in plain words
-    and one of: `covered` (a caller in the run drives at least 90% of it and
-    has its own next step about that call: act there first, then measure this
-    row again), `waits` (its
+    and one of: `covered` (a covering function, below, drives at least 90% of
+    it: act there first, then measure this row again), `waits` (its
     time is blocked waiting or, in a load-test or production run, finishes and
     sends the response; a caller whose time is mostly in such a helper
     inherits it, naming the helper, when its name names that one helper and
@@ -1640,8 +1638,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule, a template engine statting its files at each render, an import on the
-    function's first call, a deep copy). `investigate` never claims nothing can be done.
+    rule, a template engine statting its files at each render, a module import
+    inside the function). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.
