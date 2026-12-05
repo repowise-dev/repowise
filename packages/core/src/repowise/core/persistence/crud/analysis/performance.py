@@ -1055,10 +1055,17 @@ async def performance_area_counts(
         (agent_hidden(), literal("investigate")),
         else_=PerformanceOpportunity.actionability_state,
     )
-    result = await session.execute(
-        select(PerformanceOpportunity.file_path, state, func.count())
+    # Grouped over a subquery's columns: a CASE with bound values repeated in
+    # GROUP BY is not the select's expression to PostgreSQL.
+    rows = (
+        select(PerformanceOpportunity.file_path, state.label("state"))
         .where(*_predicates(repository_id, include_unverified=include_unverified, **filters))
-        .group_by(PerformanceOpportunity.file_path, state)
+        .subquery()
+    )
+    result = await session.execute(
+        select(rows.c.file_path, rows.c.state, func.count()).group_by(
+            rows.c.file_path, rows.c.state
+        )
     )
     return [(row[0], row[1], int(row[2])) for row in result.all()]
 
