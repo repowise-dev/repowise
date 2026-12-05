@@ -50,6 +50,7 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ...ingestion.models import HERITAGE_EDGE_TYPES
 from .constants import never_flag_match
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
@@ -131,7 +132,6 @@ _EXPORT_ATTRIBUTES: frozenset[str] = frozenset({"Export", "ExportAttribute"})
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
-_HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
 def _code_only(blob: bytes) -> bytes:
@@ -499,7 +499,7 @@ def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[s
                     _simple_type_name(rel.parent_name)
                 )
     for child, parent, edge in graph.edges(data=True):
-        if edge.get("edge_type") not in _HERITAGE_EDGE_TYPES:
+        if edge.get("edge_type") not in HERITAGE_EDGE_TYPES:
             continue
         data = graph.nodes.get(child, {})
         if data.get("language") == "csharp" and data.get("name"):
