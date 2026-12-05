@@ -77,6 +77,7 @@ _FEATURE_LABELS = frozenset({"feature", "improvement"})
 #: Attachments the GitHub and GitLab integrations make; a link pasted by hand is not read.
 _INTEGRATIONS = frozenset({"github", "gitlab"})
 
+# Ceiling: an issue's first 20 labels are read, as the forge source does; more is rare.
 _ISSUE_FIELDS = """
   identifier previousIdentifiers title url
   state { name }
@@ -134,9 +135,12 @@ class LinearIssues:
         token = str((request.credentials or {}).get(TOKEN.key) or "").strip()
         if not token:
             raise SourceRefused(f"{TOKEN.key} is not set: create a Linear API key and export it.")
+        if not token.isascii():
+            raise SourceRefused(f"{TOKEN.key} holds characters no Linear token has: set it again.")
         settings = request.settings or {}
         teams = {str(t).strip().upper() for t in settings.get(TEAMS.key) or () if str(t).strip()}
-        bug_labels = list(settings.get(BUG_LABELS.key) or BUG_LABELS.default)
+        labels = settings.get(BUG_LABELS.key)
+        bug_labels = list(BUG_LABELS.default if labels is None else labels)
         api = _Linear(token, self._transport)
         try:
             yield from _links(api, request, teams, bug_labels)
@@ -148,7 +152,11 @@ def _links(
     api: _Linear, request: IssueRequest, teams: set[str], bug_labels: list[str]
 ) -> Iterator[IssueLink]:
     commits = list(request.commits)
-    teams = teams or api.team_keys()
+    # Listed only when something could name an issue, so a sync with nothing to read asks nothing.
+    if not teams and (
+        _reads_attachments(request.remote, commits) or any(map(_key_shaped, commits))
+    ):
+        teams = api.team_keys()
     named = {c.sha: _named_keys(c, teams) for c in commits}
     issues = api.issues(sorted({key for keys in named.values() for key in keys}))
     seen: set[tuple[str, str]] = set()
@@ -166,16 +174,32 @@ def _links(
             yield link
 
 
+def _message(commit: IssueCommit) -> str:
+    return f"{commit.subject}\n{commit.body}"
+
+
+def _key_shaped(commit: IssueCommit) -> bool:
+    return bool(tracker_keys(_message(commit)))
+
+
+def _ignored(commit: IssueCommit) -> bool:
+    """A revert (it quotes the message it undoes, keys included) or a rollup message.
+
+    The rollup counts every key-shaped word, so a team filter cannot shrink one
+    below the cap. Neither path links such a commit.
+    """
+    return commit.subject.startswith('Revert "') or len(tracker_keys(_message(commit))) >= ROLLUP
+
+
+def _reads_attachments(remote: Any, commits: Sequence[IssueCommit]) -> bool:
+    """Whether the pull request path applies: a GitHub or GitLab remote and a change number."""
+    on_forge = remote is not None and str(remote.forge) in _INTEGRATIONS
+    return on_forge and any(c.change for c in commits)
+
+
 def _named_keys(commit: IssueCommit, teams: set[str]) -> list[str]:
     """The identifiers *commit*'s message names, or none for a revert or a rollup."""
-    # A revert quotes the message it undoes, keys included.
-    if commit.subject.startswith('Revert "'):
-        return []
-    text = f"{commit.subject}\n{commit.body}"
-    # Counted over every key-shaped word, so a team filter cannot shrink a rollup below the cap.
-    if len(tracker_keys(text)) >= ROLLUP:
-        return []
-    return tracker_keys(text, teams)
+    return [] if _ignored(commit) else tracker_keys(_message(commit), teams)
 
 
 def _attached(
@@ -187,16 +211,17 @@ def _attached(
     change number (a squash or merge commit). Ceiling: Linear compares URLs
     exactly, so a remote spelled in another case than the forge shows misses.
     """
-    if remote is None or str(remote.forge) not in _INTEGRATIONS:
+    if not _reads_attachments(remote, commits):
         return
     from repowise.core.forges.registry import get_forge
 
     forge = get_forge(remote.forge)
     term = "MR" if str(remote.forge) == "gitlab" else "PR"
-    by_url = {forge.change_url(remote, c.change): c.change for c in commits if c.change}
+    kept = [c for c in commits if c.change and not _ignored(c)]
+    by_url = {forge.change_url(remote, c.change): c.change for c in kept}
     closing = _closing(api.attachments(sorted(by_url)), by_url, teams)
-    oldest = _oldest_change(commits, closing)
-    for commit in commits:
+    oldest = _oldest_change(kept, closing)
+    for commit in kept:
         for key, issue in closing.get(commit.change, {}).items():
             if oldest[key] == commit.change:
                 ref = f"{term} {forge.format_change_ref(commit.change)}"
@@ -206,29 +231,40 @@ def _attached(
 def _closing(
     attachments: Iterable[Mapping[str, Any]], by_url: Mapping[str, int], teams: set[str]
 ) -> dict[int | None, dict[str, Any]]:
-    """Change number -> the issues it closes, by identifier; a rollup closes none."""
+    """Change number -> the issues it closes, by identifier; a rollup closes none.
+
+    The rollup counts every issue an integration attached the change to, before
+    the team and closing filters, so filtering cannot shrink one below the cap.
+    """
     closing: dict[int | None, dict[str, Any]] = {}
+    attached: dict[int, set[str]] = {}
     for attachment in attachments:
         change = by_url.get(attachment.get("url") or "")
+        if change is None or attachment.get("sourceType") not in _INTEGRATIONS:
+            continue
+        attached.setdefault(change, set()).add(
+            str((attachment.get("issue") or {}).get("identifier"))
+        )
         key = _closed_key(attachment, teams)
-        if change is not None and key:
+        if key:
             closing.setdefault(change, {})[key] = attachment["issue"]
-    return {n: found for n, found in closing.items() if len(found) < ROLLUP}
+    return {n: found for n, found in closing.items() if len(attached[n]) < ROLLUP}
 
 
 def _closed_key(attachment: Mapping[str, Any], teams: set[str]) -> str:
     """The identifier of the issue *attachment* says its request closes, or ``""``.
 
-    Only the GitHub and GitLab integrations' attachments count, not a link
-    pasted by hand, and not a request that is only "part of" or "related to"
-    the issue (``linkKind`` ``contributes`` or ``links``).
+    Only a request the integration marks as closing the issue (``linkKind``
+    ``closes``) counts, not one that is only "part of" or "related to" it
+    (``contributes``, ``links``), not one without the mark, and not one the
+    integration records as open or closed unmerged.
     """
     key = str((attachment.get("issue") or {}).get("identifier") or "")
-    if not key or _team(key) not in teams or attachment.get("sourceType") not in _INTEGRATIONS:
-        return ""
     metadata = attachment.get("metadata")
-    kind = metadata.get("linkKind") if isinstance(metadata, Mapping) else None
-    return key if kind in (None, "closes") else ""
+    if not isinstance(metadata, Mapping) or not key or _team(key) not in teams:
+        return ""
+    closes = metadata.get("linkKind") == "closes"
+    return key if closes and metadata.get("status") in (None, "merged") else ""
 
 
 def _oldest_change(
@@ -270,6 +306,7 @@ class _Linear:
     def __init__(self, token: str, transport: httpx.BaseTransport | None) -> None:
         if token.lower().startswith("bearer "):
             token = token[7:].strip()
+        self._token = token
         # A personal API key goes bare; Linear refuses one sent as a Bearer token.
         auth = token if token.startswith("lin_api_") else f"Bearer {token}"
         self._http = httpx.Client(
@@ -283,7 +320,7 @@ class _Linear:
         keys: set[str] = set()
         after = None
         while True:
-            page = self._query(_TEAMS_QUERY, {"after": after})["teams"]
+            page = self._query(_TEAMS_QUERY, {"after": after}, "teams")
             keys.update(
                 str(n["key"]).upper() for n in page.get("nodes") or () if n and n.get("key")
             )
@@ -296,7 +333,7 @@ class _Linear:
         out: dict[str, dict[str, Any]] = {}
         wanted = set(keys)
         for chunk in _chunks(keys, BATCH):
-            for issue in self._query(_ISSUES_QUERY, {"ids": chunk})["issues"].get("nodes") or ():
+            for issue in self._query(_ISSUES_QUERY, {"ids": chunk}, "issues").get("nodes") or ():
                 out.update(dict.fromkeys(_identifiers(issue) & wanted, issue))
         return out
 
@@ -304,15 +341,16 @@ class _Linear:
         for chunk in _chunks(urls, BATCH):
             after = None
             while True:
-                page = self._query(_ATTACHMENTS_QUERY, {"urls": chunk, "after": after})[
-                    "attachments"
-                ]
+                page = self._query(
+                    _ATTACHMENTS_QUERY, {"urls": chunk, "after": after}, "attachments"
+                )
                 yield from (n for n in page.get("nodes") or () if n)
                 after = _next(page)
                 if after is None:
                     break
 
-    def _query(self, query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+    def _query(self, query: str, variables: Mapping[str, Any], field: str) -> dict[str, Any]:
+        """The answer's *field* object; anything else fails the fetch as unavailable."""
         try:
             response = self._http.post(API_URL, json={"query": query, "variables": variables})
         except httpx.HTTPError as exc:
@@ -325,11 +363,11 @@ class _Linear:
             answer = None
         errors = (answer.get("errors") or []) if isinstance(answer, dict) else []
         if errors or not response.is_success or not isinstance(answer, dict):
-            raise _failure(response, errors)
-        data = answer.get("data")
-        if not isinstance(data, dict):
-            raise SourceUnavailable("Linear's answer held no data; sync again later.")
-        return data
+            raise _failure(response, errors, self._token)
+        page = (answer.get("data") or {}).get(field)
+        if not isinstance(page, dict):
+            raise SourceUnavailable(f"Linear's answer held no {field}; sync again later.")
+        return page
 
 
 #: Error codes and statuses that mean the token is the problem, and what to say.
@@ -341,9 +379,11 @@ _REFUSALS["401"] = _REFUSALS["AUTHENTICATION_ERROR"]
 _REFUSALS["403"] = _REFUSALS["FORBIDDEN"]
 
 
-def _failure(response: httpx.Response, errors: list[Any]) -> Exception:
+def _failure(response: httpx.Response, errors: list[Any], token: str) -> Exception:
     status = response.status_code
     message, code, user_error = _first_error(errors)
+    # The host masks the credential as given; the key sent may be shorter (no "Bearer ").
+    message = message.replace(token, "***")
     if status == 429 or code == "RATELIMITED":
         return _rate_limited(response.headers)
     refusal = _REFUSALS.get(code) or _REFUSALS.get(str(status))
@@ -351,7 +391,7 @@ def _failure(response: httpx.Response, errors: list[Any]) -> Exception:
         return SourceRefused(refusal.format(token=TOKEN.key, status=status))
     if status < 500 and user_error:
         # A user error (a key sent the wrong way, a query Linear no longer takes):
-        # Linear's own words say what to change, and they never quote the token.
+        # Linear's own words say what to change.
         return SourceRefused(f"Linear refused the query ({status}): {message or code}")
     what = (
         f"answered with an error ({code or 'untyped'})"

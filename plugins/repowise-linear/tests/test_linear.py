@@ -173,8 +173,9 @@ class FakeLinear:
         )
 
 
-def _attachment(url, issue, kind="closes", source="github"):
-    return {"url": url, "sourceType": source, "metadata": {"linkKind": kind}, "issue": issue}
+def _attachment(url, issue, kind="closes", source="github", status="merged"):
+    metadata = {"linkKind": kind, "status": status} if kind else {}
+    return {"url": url, "sourceType": source, "metadata": metadata, "issue": issue}
 
 
 def _commit(n, subject, change=None, body=""):
@@ -321,3 +322,74 @@ def test_an_error_alongside_data_fails_rather_than_drops_links() -> None:
     request = _request([_commit(1, "ENG-1")], **{TEAMS.key: ["ENG"]})
     with pytest.raises(SourceUnavailable):
         list(LinearIssues(transport=transport).fetch(request))
+
+
+def test_a_revert_or_a_rollup_message_takes_no_link_from_its_pull_request() -> None:
+    bug = _issue("ENG-1", ["Bug"])
+    fake = FakeLinear(
+        issues=[bug],
+        attachments=[
+            _attachment("https://github.com/acme/shop/pull/8", bug),
+            _attachment("https://github.com/acme/shop/pull/9", bug),
+        ],
+    )
+    commits = [
+        _commit(2, 'Revert "Fix checkout (#3)" (#8)', 8),
+        _commit(1, "Release (#9)", 9, body="ENG-2 ENG-3 ENG-4 ENG-5 ENG-6"),
+    ]
+    request = _request(commits, GITHUB, **{TEAMS.key: ["ENG"]})
+    assert list(LinearIssues(transport=fake.transport()).fetch(request)) == []
+
+
+def test_open_unmarked_or_team_filtered_rollup_pull_requests_link_nothing() -> None:
+    attachments = [
+        _attachment("https://github.com/acme/shop/pull/1", _issue("ENG-1", ["Bug"]), status="open"),
+        _attachment("https://github.com/acme/shop/pull/2", _issue("ENG-2", ["Bug"]), kind=None),
+        _attachment("https://github.com/acme/shop/pull/3", _issue("ENG-3", ["Bug"])),
+        *(
+            _attachment("https://github.com/acme/shop/pull/3", _issue(f"OPS-{n}", ["Bug"]))
+            for n in range(1, 5)
+        ),
+    ]
+    fake = FakeLinear(attachments=attachments)
+    commits = [_commit(n, f"Change (#{n})", n) for n in (3, 2, 1)]
+    request = _request(commits, GITHUB, **{TEAMS.key: ["ENG"]})
+    assert list(LinearIssues(transport=fake.transport()).fetch(request)) == []
+
+
+def test_an_empty_bug_labels_list_means_no_label_is_a_bug() -> None:
+    fake = FakeLinear(issues=[_issue("ENG-1", ["Bug"])])
+    request = _request([_commit(1, "ENG-1")], **{BUG_LABELS.key: []})
+    [link] = LinearIssues(transport=fake.transport()).fetch(request)
+    assert link.type == "other"
+
+
+def test_nothing_key_shaped_and_no_remote_asks_linear_nothing() -> None:
+    fake = FakeLinear()
+    request = _request([_commit(1, "Tidy the cart module")])
+    assert list(LinearIssues(transport=fake.transport()).fetch(request)) == []
+    assert fake.bodies == []
+
+
+def test_a_token_with_pasted_quotes_is_refused() -> None:
+    with pytest.raises(SourceRefused, match="characters"):
+        list(LinearIssues().fetch(_request([_commit(1, "ENG-1")], token="“lin_api_x”")))
+
+
+def test_an_error_echoing_the_key_sent_is_masked() -> None:
+    def handle(request):
+        sent = request.headers["authorization"]
+        error = {
+            "message": f"bad header {sent}",
+            "extensions": {"code": "INPUT_ERROR", "userError": True},
+        }
+        return httpx.Response(400, json={"errors": [error]})
+
+    async def store(links, complete):
+        return {}
+
+    request = _request([_commit(1, "ENG-1")], token=f"Bearer {SECRET}", **{TEAMS.key: ["ENG"]})
+    source = LinearIssues(transport=httpx.MockTransport(handle))
+    outcome = asyncio.run(run_issue_fetch(source, request, store))
+    assert outcome.status == "refused"
+    assert SECRET not in outcome.error
