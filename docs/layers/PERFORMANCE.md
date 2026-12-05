@@ -215,9 +215,9 @@ capped and does not hold the function). A module body's import-time row never be
 **2. A measured hotspot with a next step leads Fix first.** Of several, the one
 with the largest self share leads, and the others follow it by self share: each
 goes ahead of every static item, and ahead of a measured item with no step only
-when its run measured it larger. None moves down from the place its value gave
-it. Without a next step (no rule names what the time is, an `investigate`
-verdict) the item keeps the generic "find the repeated work" step, is listed by
+when its run measured it larger. None goes below a static item, or a measured
+item with no step, that it was ahead of. Without a next step (no rule names
+what the time is, an `investigate` verdict) the item keeps the generic "find the repeated work" step, is listed by
 value, and is never lifted: on the labelled corpus half of those rows had no fix
 to make. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do

@@ -381,26 +381,27 @@ def measured_lead(ordered: list[_Unit]) -> list[_Unit]:
         return ordered
     out, queue = [queue[0]], queue[1:]
     lifted = {id(u) for u in out + queue}
-    for u in ordered:
+    at = {id(u): i for i, u in enumerate(ordered)}
+    for p, u in enumerate(ordered):
+        # Each held item goes in as soon as nothing it may not pass stands
+        # between here and its own place; at its own place it always does.
+        ready = [c for c in queue if not _blocked(c, ordered[p : at[id(c)]])]
+        out += ready
+        queue = [c for c in queue if all(c is not r for r in ready)]
         if id(u) not in lifted:
-            while queue and _passes(queue[0], u):
-                out.append(queue.pop(0))
             out.append(u)
-        elif any(q is u for q in queue):
-            # A lifted item never moves down: at its own place it goes, with
-            # every larger one still held.
-            at = next(i for i, q in enumerate(queue) if q is u) + 1
-            out += queue[:at]
-            del queue[:at]
     return out + queue
 
 
-def _passes(lifted: _Unit, u: _Unit) -> bool:
-    """Whether *lifted* goes ahead of *u*: every static item, and a stepless
-    measured one only when the same kind of share is larger."""
-    if u.measured_share is None:
-        return True
-    return lifted.measured_share is not None and lifted.measured_share > u.measured_share
+def _blocked(lifted: _Unit, between: list[_Unit]) -> bool:
+    """Whether *between* holds a stepless measured item *lifted* may not pass:
+    one its run measured at least as large (a window item passes none)."""
+    return any(
+        w.measured_share is not None
+        and not _lifts(w)
+        and (lifted.measured_share is None or w.measured_share >= lifted.measured_share)
+        for w in between
+    )
 
 
 def _stepless_by_share(ordered: list[_Unit]) -> list[_Unit]:

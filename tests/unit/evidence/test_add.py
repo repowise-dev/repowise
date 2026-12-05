@@ -737,7 +737,6 @@ def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> 
     assert payload["skipped"] == {"duplicate": 2}
 
 
-
 def test_a_stored_profile_rebuilds_the_performance_causes_at_once(
     indexed, monkeypatch: pytest.MonkeyPatch
 ) -> None:

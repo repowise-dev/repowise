@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from repowise.core.analysis.health.fix_first._parts import _Unit
-from repowise.core.analysis.health.fix_first.build import measured_lead
+from repowise.core.analysis.health.fix_first.build import _stepless_by_share, measured_lead
 from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.analysis.health.perf.opportunities import build_performance_opportunities
 from repowise.core.analysis.health.refactoring.performance_fix import (
@@ -142,3 +142,58 @@ def test_with_no_plan_step_on_the_line_the_step_goes_first_on_its_own_line() -> 
     assert [(s.order, s.line, s.text) for s in alone] == [(1, 20, "N+1: batch")]
     _, on_line = _verify_and_steps(cause, _row(12)[1])
     assert [(s.order, s.line, s.text) for s in on_line] == [(1, 12, "N+1: batch")]
+
+
+def test_a_lift_passes_a_stepless_measured_item_only_when_larger() -> None:
+    lead = _unit("lead", 1, measured=0.3)
+    small = _unit("small", 1, measured=0.03)
+    big_stepless = _unit("stepless", 8, measured=0.08, may_lead=False)
+    static = _unit("static", 9)
+    # The 3% item stays behind the 8% stepless one, and still goes ahead of
+    # static work; at its own place it never moves down.
+    assert [u.id for u in measured_lead([big_stepless, static, small, lead])] == [
+        "lead", "stepless", "small", "static"
+    ]
+    assert [u.id for u in measured_lead([small, big_stepless, lead])] == [
+        "lead", "small", "stepless"
+    ]
+    # Nor does it pass static work to get ahead of the larger stepless item.
+    assert [u.id for u in measured_lead([static, big_stepless, small, lead])] == [
+        "lead", "static", "stepless", "small"
+    ]
+
+
+def test_measured_lead_is_a_permutation() -> None:
+    import random
+
+    rng = random.Random(46)
+    for _ in range(2000):
+        units = []
+        for i in range(rng.randint(1, 9)):
+            kind = rng.choice(("static", "step", "stepless", "window"))
+            share = rng.choice((0.03, 0.05, 0.1, 0.2))
+            units.append(_unit(
+                f"u{i}", rng.randint(1, 9),
+                measured=share if kind in ("step", "stepless") else None,
+                window=share if kind == "window" else None,
+                may_lead=kind != "stepless",
+            ))
+        out = measured_lead(units)
+        assert sorted(u.id for u in out) == sorted(u.id for u in units)
+        # Places after the stepless items' own reorder by share.
+        units = _stepless_by_share(units)
+        place = {u.id: i for i, u in enumerate(units)}
+        for i, u in enumerate(out[1:], 1):
+            lifts = (u.measured_share is not None and u.may_lead) or u.window_share is not None
+            if not lifts:
+                continue
+            # Never below an unlifted item it was ahead of; never above a
+            # stepless measured item at least as large that was ahead of it.
+            for w in units[place[u.id] + 1 :]:
+                w_lifts = (w.measured_share is not None and w.may_lead) or w.window_share is not None
+                assert w_lifts or out.index(w) > i
+            for w in units[: place[u.id]]:
+                if w.measured_share is not None and not w.may_lead and (
+                    u.measured_share is None or w.measured_share >= u.measured_share
+                ):
+                    assert out.index(w) < i
