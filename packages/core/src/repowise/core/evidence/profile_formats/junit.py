@@ -35,6 +35,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -51,11 +52,14 @@ from repowise.core.test_paths import (
 )
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 # The root element, after an optional XML declaration and comments.
 _ROOT = re.compile(rb"^(?:<\?xml[^>]*\?>|<!--.*?-->|\s)*<testsuites?[\s>/]", re.S)
 _ROOT_TAGS = ("testsuites", "testsuite")
 _OUTCOME_CHILDREN = (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
+# A suite's ``timestamp`` attribute: when it started.
+_SUITE_TIME = re.compile(rb"""<testsuites?\b[^>]*?\stimestamp\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 def sniff(head: bytes) -> bool:
@@ -238,4 +242,14 @@ def _outcome(case: ET.Element) -> str:
     return "passed"
 
 
-__all__ = ["combine", "sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When the earliest suite started: its ``timestamp``, read only with its UTC
+    offset (pytest 9, Vitest). Surefire writes none; pytest before 8 and Ant write
+    local time and jest-junit and Gradle UTC, all without an offset, so those name
+    no instant and are not read."""
+    stamps = (double or single for double, single in _SUITE_TIME.findall(data))
+    times = [t for t in (wall_time(s.decode("ascii", "replace")) for s in stamps) if t is not None]
+    return min(times, default=None)
+
+
+__all__ = ["combine", "run_time", "sniff", "to_v1"]

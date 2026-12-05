@@ -48,7 +48,8 @@ def test_an_indexed_repository_runs_then_ingests(tmp_path: Path) -> None:
     # One run gives coverage and test timings, and both are ingested.
     assert [s["run"] for s in steps][-3:] == [
         "repowise coverage add coverage.xml .coverage",
-        f'repowise evidence add junit.xml --workload "pytest tests" --class unit_test --commit {"a" * 40}',
+        f'repowise evidence add junit.xml --workload "pytest tests" --class unit_test --commit {"a" * 40}'
+        " --measured-at now",
         "repowise coverage status",
     ]
     # The tests import the project, so it is installed with the test tools.
@@ -226,7 +227,8 @@ def test_each_unit_says_how_its_tests_write_junit_timings(tmp_path: Path) -> Non
     assert timings["svc"]["command"] == plan["units"][1]["coverage"]["command"]
     # The loop's test step is that command: one run, coverage and timings.
     steps = [s["run"] for s in plan["next_call"]["steps"]]
-    assert timings[""]["command"] in steps and timings[""]["ingest"] in steps
+    assert timings[""]["command"] in steps
+    assert timings[""]["ingest"] + " --measured-at now" in steps
 
 
 def test_a_jest_unit_says_how_jest_junit_writes_its_timings(tmp_path: Path) -> None:
@@ -302,7 +304,8 @@ def test_ruby_and_php_units_say_how_their_tests_write_junit_timings(tmp_path: Pa
     # The loop's test step is that command: one run, coverage and timings, for the
     # first unit; the PHP unit's turn comes once the Ruby one is covered.
     steps = [s["run"] for s in plan["next_call"]["steps"]]
-    assert timings[""]["command"] in steps and timings[""]["ingest"] in steps
+    assert timings[""]["command"] in steps
+    assert timings[""]["ingest"] + " --measured-at now" in steps
 
 
 def test_coverage_setup_leaves_test_timings_out(tmp_path: Path) -> None:

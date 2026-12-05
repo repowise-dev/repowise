@@ -31,12 +31,14 @@ import json
 import re
 import statistics
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from repowise.core.code_origin import is_benchmark_function
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 _NUMBERS = r"(\d+)\s+(\d+(?:\.\d+)?(?:e[+-]?\d+)?) ns/op\b(.*)$"
 _RESULT = re.compile(r"^(Benchmark\S*)\s+" + _NUMBERS)
@@ -48,6 +50,8 @@ _TEST2JSON = re.compile(r'^\{\s*(?:"Time"\s*:\s*"[^"]*"\s*,\s*)?"Action"\s*:')
 _FAILED = re.compile(r"^\s*--- FAIL: (Benchmark\S*)")
 _RAN = re.compile(r"^=== RUN\s+(Benchmark\S*)")
 _DECLARED = re.compile(r"(?m)^func\s+(Benchmark\w*)\s*\(")
+# A test2json event's own time; one quoted inside an ``Output`` string has its quotes escaped.
+_EVENT_TIME = re.compile(r'"Time"\s*:\s*"([^"]+)"')
 
 
 def _text(data: bytes) -> str:
@@ -292,4 +296,11 @@ class _Locator:
         return out
 
 
-__all__ = ["sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When a ``go test -json`` run started: its earliest event's ``Time``, which
+    test2json writes in RFC 3339 with its zone. Plain ``go test`` output records none."""
+    times = [t for t in map(wall_time, _EVENT_TIME.findall(_text(data))) if t is not None]
+    return min(times, default=None)
+
+
+__all__ = ["run_time", "sniff", "to_v1"]

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -262,6 +264,47 @@ def test_a_junit_report_is_stored_as_test_timings_on_its_test_functions(indexed)
          "tests/test_app.py::TestBuild::test_builds", 2.5, True),
         ("tests/test_app.py::TestBuild::test_gone", "tests/test_app.py", None, 0.1, False),
     ]
+
+
+def test_a_run_is_dated_by_the_time_its_file_records_unless_the_sender_says(indexed) -> None:
+    root, head = indexed
+    _index_test_file(root)
+    stamped = b"""<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00+05:30">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds" time="2.5" />
+    </testsuite></testsuites>"""
+    options = {"workload_class": "unit_test", "commit": head}
+
+    _ingest(root, stamped, workload="read", **options)
+    _ingest(root, stamped, workload="said", measured_at=datetime(2026, 11, 21, tzinfo=UTC),
+            **options)
+    _ingest(root, stamped.replace(b"+05:30", b""), workload="naive", **options)
+
+    by_workload = {run.workload_name: run.measured_at for run in _stored(root)[0]}
+    assert [by_workload[name] for name in ("read", "said", "naive")] == [
+        datetime(2026, 11, 20, 4, 30),  # stored as UTC, without its zone
+        datetime(2026, 11, 21),  # the sender's time wins over the file's
+        None,  # a timestamp without its offset names no instant
+    ]
+
+
+def test_re_adding_a_run_stored_without_a_date_dates_it_from_its_file(indexed) -> None:
+    root, head = indexed
+    _index_test_file(root)
+    report = b"""<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00Z">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds" time="2.5" />
+    </testsuite></testsuites>"""
+    options = {"workload": "pytest tests", "workload_class": "unit_test", "commit": head}
+    _ingest(root, report, **options)
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    with db:
+        db.execute("update evidence_runs set measured_at = null")  # as stored before the read
+    db.close()
+
+    payload = _ingest(root, report, **options)
+
+    (run,), _ = _stored(root)
+    assert payload["restamped"] is True
+    assert run.measured_at == datetime(2026, 11, 20, 10)
 
 
 # ---------------------------------------------------------------------------

@@ -248,7 +248,12 @@ def test_a_uv_units_entry_point_keeps_the_recipe_steps(tmp_path: Path) -> None:
 
     # Its recipe brings pyinstrument with --with, where perf profile would ask for an install.
     runs = [s["run"] for s in call["steps"]]
-    assert runs == [entry["command"], entry["ingest"], "repowise evidence status"]
+    # The ingest step runs right after the profile, so the run keeps that time.
+    assert runs == [
+        entry["command"],
+        entry["ingest"] + " --measured-at now",
+        "repowise evidence status",
+    ]
     assert entry["reason"] in call["purpose"]
 
 

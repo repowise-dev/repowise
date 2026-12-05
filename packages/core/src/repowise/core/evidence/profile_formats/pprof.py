@@ -28,7 +28,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from repowise.core.frame_resolver import ProfileFrame
 
 from ..format_v1 import EvidenceFormatError
-from .model import SNIFF_BYTES, ProfileRun, StackTally, frame_language
+from .model import SNIFF_BYTES, ProfileRun, StackTally, epoch_time, frame_language
 
 #: Sample type -> the clock it timed.
 _CLOCKS = {"cpu": "cpu", "wall": "wall"}
@@ -89,6 +89,8 @@ class _Profile:
         #: Function id -> (name, file name, start line), as string-table indices.
         self.functions: dict[int, tuple[int, int, int]] = {}
         self.strings: list[str] = []
+        #: ``time_nanos``: when the profile started, Unix nanoseconds; 0 when the writer left it out.
+        self.time_nanos = 0
         for field, wire, value, end in _fields(data, 0, len(data)):
             if wire not in _PROFILE_WIRE.get(field, ()):
                 continue  # a field this decoder does not read, or a newer one
@@ -104,6 +106,8 @@ class _Profile:
                 self.functions[fn.get(1, 0)] = (fn.get(2, 0), fn.get(4, 0), fn.get(5, 0))
             elif field == 6:
                 self.strings.append(data[value:end].decode("utf-8", errors="replace"))
+            elif field == 9:
+                self.time_nanos = _int64(value)
 
     def _location(self, data: bytes, pos: int, end: int) -> None:
         loc_id = 0
@@ -176,6 +180,7 @@ class _Profile:
             stacks=tally.stacks(),
             unit=unit,
             value_kind=kind,
+            measured_at=epoch_time(self.time_nanos),
         )
 
     def _frames(
