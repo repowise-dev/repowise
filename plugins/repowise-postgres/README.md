@@ -100,13 +100,18 @@ repowise health
 
 ## Safety
 
-- Every statement is a `SELECT`, plus two `SET LOCAL` timeouts (30 s per
-  statement, 5 s for a lock), in a `READ ONLY` transaction that is rolled
-  back. `pg_stat_statements_reset` is never called.
+- Every statement is a `SELECT`, plus three `SET LOCAL` settings (30 s per
+  statement, 5 s for a lock, and a `search_path` of `pg_catalog` only, so no
+  function from another schema runs in place of a built-in one), in a
+  `READ ONLY` transaction that is rolled back. `pg_stat_statements_reset` is
+  never called.
 - A remote host needs TLS: with no `sslmode` in the URL the plugin requires
   it, and `sslmode=disable`, `allow` or `prefer` is refused unless
-  `allow_insecure` is on. `verify-full` also checks the server's
-  certificate. A host on this machine is left as the URL says.
+  `allow_insecure` is on. A host named only in `PGHOST`, `PGHOSTADDR` or a
+  service file counts as remote, the environment cannot loosen the mode, and
+  a session that ends up without TLS is closed before anything is read.
+  `verify-full` also checks the server's certificate. A host on this machine
+  is left as the URL says.
 - The cursor kept between syncs holds statement ids and counters only, never
   statement text, the host or a credential.
 - A refused login, a missing privilege or extension, or a server that does

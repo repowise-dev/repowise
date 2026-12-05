@@ -43,6 +43,10 @@ def _request(cursor=None, url=REMOTE, **settings):
     )
 
 
+def _statement_read(db):
+    return next((sql, params) for sql, params in db.executed if "pg_stat_statements s" in sql)
+
+
 def _fetch(db, request):
     return list(StatementSource(connect=db.connect).fetch(request))
 
@@ -54,7 +58,11 @@ def test_reads_only_with_selects_in_a_rolled_back_transaction(db):
         assert sql.lstrip().split()[0].upper() in {"SELECT", "SET"}, sql
         assert "pg_stat_statements_reset" not in sql
     sets = [sql for sql, _ in db.executed if sql.startswith("SET")]
-    assert sets == ["SET LOCAL statement_timeout = '30s'", "SET LOCAL lock_timeout = '5s'"]
+    assert sets == [
+        "SET LOCAL statement_timeout = '30s'",
+        "SET LOCAL lock_timeout = '5s'",
+        "SET LOCAL search_path = pg_catalog",
+    ]
     assert (db.rolled_back, db.committed, db.closed) == (1, 0, 1)
 
 
@@ -127,11 +135,46 @@ def test_a_statement_restarted_in_the_window_keeps_its_new_counts(db):
     assert second.entries[0]["calls"] == 150
 
 
+def test_a_reset_too_recent_waits_for_the_minimum_window(db):
+    db.rows = [SELECT_USERS]
+    [first] = _fetch(db, _request())
+    db.at += timedelta(hours=24)
+    db.reset = db.at - timedelta(minutes=5)
+    with pytest.raises(SourceUnavailable, match="since the counters' reset"):
+        _fetch(db, _request(cursor=first.next_cursor))
+
+
+def test_dropped_statements_in_the_window_are_named(db):
+    db.rows = [SELECT_USERS]
+    [first] = _fetch(db, _request())
+    db.at += timedelta(hours=24)
+    db.dealloc = 3
+    [second] = _fetch(db, _request(cursor=first.next_cursor))
+    assert "dropped statements 3 times" in second.note
+
+
+def test_the_window_ends_after_the_counters_are_read(db):
+    db.rows = [SELECT_USERS]
+    _fetch(db, _request())
+    sqls = [sql for sql, _ in db.executed]
+    read = next(i for i, sql in enumerate(sqls) if "pg_stat_statements s" in sql)
+    assert sqls.index("SELECT clock_timestamp()") > read
+
+
+def test_another_cluster_on_the_same_socket_is_a_new_baseline(db):
+    db.rows = [SELECT_USERS]
+    [first] = _fetch(db, _request())
+    db.at += timedelta(hours=24)
+    db.system_id = 42
+    [second] = _fetch(db, _request(cursor=first.next_cursor))
+    assert "baseline" in second.note
+
+
 def test_reset_between_syncs_starts_the_window_at_the_reset(db):
     db.rows = [SELECT_USERS]
     [first] = _fetch(db, _request())
     db.at += timedelta(hours=24)
-    db.reset = db.at - timedelta(hours=2)
+    db.reset = db.at - timedelta(hours=13)
     [second] = _fetch(db, _request(cursor=first.next_cursor))
     assert second.document["window"]["start"] == db.reset.isoformat()
     assert "reset" in second.note and second.entries[0]["calls"] == 100
@@ -193,14 +236,14 @@ def test_role_setting_narrows_the_read(db):
     db.rows = [SELECT_USERS, (11, 999, 5, 1.0, 5, "SELECT 1", None, "admin")]
     [batch] = _fetch(db, _request(**{ROLE.key: "app"}))
     assert [e["statement_fp"] for e in batch.entries] == ["000000000000007b"]
-    sql, params = db.executed[-1]
+    sql, params = _statement_read(db)
     assert "pg_get_userbyid(s.userid) = %s" in sql and params == ("app",)
 
 
 def test_reads_top_level_statements_of_this_database_only(db):
     db.rows = [SELECT_USERS]
     _fetch(db, _request())
-    sql = db.executed[-1][0]
+    sql = _statement_read(db)[0]
     assert "s.toplevel" in sql and "datname = current_database()" in sql
 
 
@@ -209,7 +252,7 @@ def test_older_postgres_columns(db):
     db.reset, db.has_info = None, False
     db.rows = [SELECT_USERS]
     [batch] = _fetch(db, _request())
-    sql = db.executed[-1][0]
+    sql = _statement_read(db)[0]
     assert "s.total_time" in sql and "toplevel" not in sql
     assert batch.document["window"]["start"] is None
     assert "since their last reset." in batch.note
@@ -279,11 +322,12 @@ async def _never_store(batch):
     raise AssertionError("nothing to store")
 
 
-def test_other_errors_fail_the_fetch_through_run_fetch(db):
-    db.fail_on, db.error = "FROM pg_extension", ValueError("unexpected")
+def test_other_errors_fail_the_fetch_with_the_password_masked(db):
+    db.fail_on, db.error = "FROM pg_extension", ValueError(f"odd reply near {SECRET}")
     source = StatementSource(connect=db.connect)
     outcome = asyncio.run(run_fetch(source, _request(), _never_store))
     assert outcome.status == "failed" and outcome.cursor is None
+    assert SECRET not in outcome.error and "***" in outcome.error
 
 
 def test_run_fetch_moves_the_cursor_and_carries_the_note(db):
@@ -299,9 +343,27 @@ def test_run_fetch_moves_the_cursor_and_carries_the_note(db):
     assert outcome.notes == [stored[0].note]
 
 
-def test_remote_url_gets_tls_required():
-    assert connection_params(REMOTE, False)["sslmode"] == "require"
-    assert "sslmode" not in connection_params(REMOTE + "?sslmode=verify-full", False)
+def test_remote_url_gets_tls_required(monkeypatch):
+    monkeypatch.setenv("PGSSLMODE", "disable")
+    monkeypatch.setenv("PGGSSENCMODE", "require")
+    params = connection_params(REMOTE, False)
+    assert (params["sslmode"], params["gssencmode"], params["require_tls"]) == (
+        "require",
+        "disable",
+        True,
+    )
+    assert connection_params(REMOTE + "?sslmode=verify-full", False)["sslmode"] == "verify-full"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("PGHOSTADDR", "203.0.113.7"), ("PGHOST", "db.example.com"), ("PGSERVICE", "prod")],
+)
+def test_a_remote_host_from_the_environment_needs_tls(monkeypatch, variable, value):
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, value)
+    assert connection_params("postgresql:///app", False)["sslmode"] == "require"
 
 
 @pytest.mark.parametrize("mode", ["disable", "allow", "prefer"])
@@ -323,13 +385,9 @@ def test_remote_url_without_tls_is_refused_unless_allowed(mode):
     ],
 )
 def test_local_url_is_left_as_written(url, monkeypatch):
-    monkeypatch.delenv("PGHOST", raising=False)
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
     assert "sslmode" not in connection_params(url, False)
-
-
-def test_remote_pghost_needs_tls(monkeypatch):
-    monkeypatch.setenv("PGHOST", "db.example.com")
-    assert connection_params("postgresql:///app", False)["sslmode"] == "require"
 
 
 def test_mixed_hosts_need_tls():
@@ -351,4 +409,4 @@ def test_no_url_is_refused(db):
 def test_insecure_setting_is_read(db):
     db.rows = [SELECT_USERS]
     _fetch(db, _request(url=REMOTE + "?sslmode=disable", **{ALLOW_INSECURE.key: True}))
-    assert "sslmode" not in db.params[0]
+    assert "sslmode" not in db.params[0] and "require_tls" not in db.params[0]

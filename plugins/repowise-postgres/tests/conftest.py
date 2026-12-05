@@ -33,14 +33,20 @@ class FakeCursor:
             raise self.db.error
         if "FROM pg_extension" in sql:
             self._result = [(self.db.schema,)] if self.db.schema else []
-        elif "current_database()" in sql and "SELECT now()" in sql:
-            self._result = [(self.db.at, "app", self.db.server)]
+        elif sql.startswith("SELECT current_database()"):
+            self._result = [("app", self.db.server)]
+        elif "has_function_privilege" in sql:
+            self._result = [(self.db.system_id is not None,)]
+        elif "pg_control_system()" in sql:
+            self._result = [(self.db.system_id,)]
+        elif "clock_timestamp()" in sql:
+            self._result = [(self.db.at,)]
         elif "FROM pg_attribute" in sql:
             self._result = [(c,) for c in self.db.columns]
         elif "to_regclass(%s) IS NOT NULL" in sql:
             self._result = [(self.db.reset is not None or self.db.has_info,)]
         elif "pg_stat_statements_info" in sql:
-            self._result = [(self.db.reset,)]
+            self._result = [(self.db.reset, self.db.dealloc)]
         elif "FROM " in sql and "pg_stat_statements s" in sql:
             rows = self.db.rows
             if params:
@@ -64,6 +70,8 @@ class FakeDatabase:
         self.at = AT
         self.reset: datetime | None = RESET
         self.has_info = True
+        self.dealloc: int | None = 0
+        self.system_id: int | None = 7715669794964134232
         self.server = "10.0.0.5:5432:16384"
         self.columns = list(COLUMNS)
         self.rows: list[tuple[Any, ...]] = []

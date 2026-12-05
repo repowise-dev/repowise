@@ -159,7 +159,7 @@ class FetchOutcome:
     stored: list[dict[str, Any]] = field(default_factory=list)
     #: Why the fetch stopped early; None when it read everything.
     error: str | None = None
-    #: The ``note`` of each stored batch that has one, in fetch order.
+    #: The ``note`` of each batch stored as a run, in fetch order.
     notes: list[str] = field(default_factory=list)
 
 
@@ -220,8 +220,10 @@ async def run_fetch(
                 )
             if (batch.entries is None) == (batch.data is None):
                 raise ValueError("a batch carries exactly one of entries and data")
-            outcome.stored.append(await store(batch))
-            if batch.note:
+            result = await store(batch)
+            outcome.stored.append(result)
+            # A run that joined nothing was not stored: its note would say otherwise.
+            if batch.note and result.get("stored") is not False:
                 outcome.notes.append(batch.note)
             if batch.next_cursor is not None:
                 outcome.cursor = batch.next_cursor

@@ -44,12 +44,12 @@ def test_baseline_then_the_window_since():
     [first] = _sync()
     assert "baseline" in first.note
     time.sleep(0.05)
-    _run("SELECT email FROM users WHERE id = %s", 25)
+    _run("SELECT %s::int + 41 AS answer", 25)
     [second] = _sync(first.next_cursor)
     assert second.note is None
-    [users] = [e for e in second.entries if "FROM users" in (e.get("query") or "")]
-    assert users["calls"] == 25
-    assert users["query"] == "SELECT email FROM users WHERE id = $1"
+    [answer] = [e for e in second.entries if "AS answer" in (e.get("query") or "")]
+    assert answer["calls"] == 25
+    assert answer["query"] == "SELECT $1::int + $2 AS answer"
     assert second.document["window"]["start"] == first.document["window"]["end"]
 
 

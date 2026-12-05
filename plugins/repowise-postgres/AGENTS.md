@@ -26,7 +26,7 @@ agent that sets it up or changes it.
 ## Change it
 
 - `src/repowise_postgres/snapshot.py` holds every statement sent to the
-  database. Keep it to `SELECT` plus the two `SET LOCAL` timeouts, inside the
+  database. Keep it to `SELECT` plus the three `SET LOCAL` settings, inside the
   read-only transaction that is rolled back. Never add a write, a reset or a
   function call with side effects. `tests/test_source.py` checks every
   statement the source sends.

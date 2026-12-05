@@ -59,6 +59,8 @@ class Snapshot:
     #: When the counters were last reset as a whole (PostgreSQL 14); None before that.
     reset: datetime | None
     statements: tuple[Statement, ...]
+    #: Times statements were dropped to make room since the reset (PostgreSQL 14).
+    dealloc: int | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class Previous:
     at: datetime
     database: str
     counters: Mapping[str, tuple[int, float, int | None]]
+    dealloc: int | None = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,12 @@ def encode_cursor(snapshot: Snapshot) -> str:
     """*snapshot*'s counters as a cursor: ids and numbers only."""
     counters = {s.key: [s.calls, round(s.total_ms, 3), s.rows] for s in snapshot.statements}
     raw = json.dumps(
-        {"at": snapshot.at.isoformat(), "db": snapshot.database, "c": counters},
+        {
+            "at": snapshot.at.isoformat(),
+            "db": snapshot.database,
+            "c": counters,
+            "d": snapshot.dealloc,
+        },
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
@@ -118,7 +126,13 @@ def decode_cursor(cursor: str | None) -> Previous | None:
             str(k): (int(v[0]), float(v[1]), None if v[2] is None else int(v[2]))
             for k, v in doc["c"].items()
         }
-        return Previous(at=at, database=str(doc["db"]), counters=counters)
+        dealloc = doc.get("d")
+        return Previous(
+            at=at,
+            database=str(doc["db"]),
+            counters=counters,
+            dealloc=None if dealloc is None else int(dealloc),
+        )
     except Exception:
         # Any cursor this module cannot read is a first sync: a fresh baseline,
         # never a wrong difference, and never a sync that fails every time.
@@ -145,15 +159,39 @@ def build_window(snapshot: Snapshot, previous: Previous | None, min_hours: float
         return Window(_entries(snapshot.statements, None), start, snapshot.at, note)
     if snapshot.reset is not None and snapshot.reset > previous.at:
         # Reset between the two reads: nothing to subtract, the counters start there.
+        _check_due(snapshot.at, snapshot.reset, min_hours, "the counters' reset")
         note = f"The counters were reset at {_when(snapshot.reset)}, so this window starts there."
         return Window(_entries(snapshot.statements, None), snapshot.reset, snapshot.at, note)
-    if snapshot.at - previous.at < timedelta(hours=min_hours):
-        due = previous.at + timedelta(hours=min_hours)
+    _check_due(snapshot.at, previous.at, min_hours, "the last sync")
+    return Window(
+        _entries(snapshot.statements, previous),
+        previous.at,
+        snapshot.at,
+        _dropped(snapshot, previous),
+    )
+
+
+def _check_due(at: datetime, start: datetime, min_hours: float, what: str) -> None:
+    """Raise :class:`NotDueError` when the window from *start* to *at* is too short."""
+    if at - start < timedelta(hours=min_hours):
+        due = start + timedelta(hours=min_hours)
         raise NotDueError(
-            f"the window since the last sync ({_when(previous.at)}) is shorter than "
+            f"the window since {what} ({_when(start)}) is shorter than "
             f"{min_hours:g} hours; the next sync after {_when(due)} stores it"
         )
-    return Window(_entries(snapshot.statements, previous), previous.at, snapshot.at, None)
+
+
+def _dropped(snapshot: Snapshot, previous: Previous) -> str | None:
+    """A note when statements were dropped to make room inside the window."""
+    if snapshot.dealloc is None or previous.dealloc is None:
+        return None
+    dropped = snapshot.dealloc - previous.dealloc
+    if dropped <= 0:
+        return None
+    return (
+        f"pg_stat_statements dropped statements {dropped} times in this window to make room, "
+        "so some counts are low; raise pg_stat_statements.max."
+    )
 
 
 def _earliest(values: Iterable[datetime | None]) -> datetime | None:
