@@ -17,7 +17,7 @@ The orchestration below holds no policy of its own.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ....evidence.format_v1 import is_import_row
@@ -118,7 +118,8 @@ class PerformanceOpportunity:
     # Other causes observed on the same lines; see :mod:`.siblings`.
     siblings: tuple[dict[str, Any], ...] = ()
     # A measured hotspot's ``evidence.action_row`` row (JSON form): why, next
-    # step, drivers, tests and verify. ``None`` for every other cause.
+    # step, drivers, tests and verify; for a database loop cause a production
+    # statement row confirms, that row. ``None`` for every other cause.
     measured_row: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -572,6 +573,50 @@ def measured_hotspots(
     ]
 
 
+def _sends_at(member: Any, symbol_id: str, line: int | None) -> bool:
+    """Whether *member* is a live loop of *symbol_id* whose lines hold *line*."""
+    # Deferred: the evidence package imports this one.
+    from ....evidence.statement_step import LOOP_KINDS
+
+    return (
+        line is not None
+        and not _inert(member)
+        and member.marker in LOOP_KINDS
+        and member.details.get("role_owner") == symbol_id
+        and (member.line_start or 0) <= line <= (member.line_end or 0)
+    )
+
+
+def _statement_led(
+    groups: Mapping[Any, list[Any]], rows: Mapping[str, tuple[str, Mapping[str, Any]]]
+) -> dict[Any, tuple[str, str, Mapping[str, Any]]]:
+    """The database loop cause each statement-led function owns, keyed by its
+    group: ``(symbol id, workload, row)``.
+
+    A group qualifies when its intervention is the function (the item names
+    the function that sends the statements, never a helper its loops call),
+    it crosses a database boundary, and a live member is a loop the statement
+    rule reads (``evidence.statement_step.LOOP_KINDS``), owned by the function,
+    whose lines hold the statement's site (the step's ``line``): the finding
+    that rule found. A function with no such group, or more than one, leads
+    nothing: its row stays listed in the statements table.
+    """
+    if not rows:
+        return {}
+    owners: dict[str, list[Any]] = {}
+    for key, members in groups.items():
+        symbol_id = key_intervention_symbol(key)
+        if symbol_id in rows and key_boundary(key) == "db":
+            line = rows[symbol_id][1]["next_step"].get("line")
+            if any(_sends_at(m, symbol_id, line) for m in members):
+                owners.setdefault(symbol_id, []).append(key)
+    return {
+        keys[0]: (symbol_id, *rows[symbol_id])
+        for symbol_id, keys in owners.items()
+        if len(keys) == 1
+    }
+
+
 def build_performance_opportunities(
     findings: list[Any],
     *,
@@ -584,6 +629,7 @@ def build_performance_opportunities(
     hot_in_tests: frozenset[str] = frozenset(),
     ranks: Mapping[str, int] | None = None,
     measured_rows: Mapping[str, Mapping[str, Any]] | None = None,
+    statement_rows: Mapping[str, tuple[str, Mapping[str, Any]]] | None = None,
 ) -> list[PerformanceOpportunity]:
     """Group, link, and rank performance rows in one deterministic pass.
 
@@ -601,6 +647,10 @@ def build_performance_opportunities(
     function in *hot* that no static cause owns becomes a measured hotspot
     of its own (:func:`measured_hotspots`), ordered by *ranks*, its best
     place in a leading workload's run, carrying its row from *measured_rows*.
+    *statement_rows* maps a function whose production statement row names
+    the per-item (N+1) step to that window's workload and the row; the one
+    database loop cause it owns is confirmed by it and leads with it
+    (:func:`_statement_led`).
     """
     cap = max(0, evidence_limit)
     opportunities: list[PerformanceOpportunity] = []
@@ -609,18 +659,27 @@ def build_performance_opportunities(
     for opportunity in measured_hotspots(groups, measured or {}, hot, ranks, measured_rows):
         opportunities.append(opportunity)
         sites[opportunity.opportunity_id] = set()
+    led = _statement_led(groups, statement_rows or {})
     for key, members in groups.items():
+        held = led.get(key)
+        group_measured, group_hot = measured or {}, hot
+        if held is not None:
+            # The window counted the loop's per-item statements in production:
+            # that confirms the cause as a leading run's measurement does.
+            group_measured, group_hot = {held[0]: held[1], **group_measured}, hot | {held[0]}
         opportunity = _assemble(
             key,
             members,
             cap,
             origins or {},
-            measured or {},
+            group_measured,
             queries or {},
-            hot,
+            group_hot,
             in_tests or {},
             hot_in_tests,
         )
+        if held is not None:
+            opportunity = replace(opportunity, may_lead=True, measured_row=dict(held[2]))
         opportunities.append(opportunity)
         sites[opportunity.opportunity_id] = {facts.site for facts in members}
     return link_siblings(opportunities, sites, rank_sort_key)

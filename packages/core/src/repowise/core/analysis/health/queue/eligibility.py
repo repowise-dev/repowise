@@ -537,6 +537,14 @@ def perf_queue_verdict(item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTE
     return verdict if not verdict.eligible else _verdict(_role_reason(item))
 
 
+def _window_confirmed(item: Any) -> bool:
+    """Whether a production statement row confirmed the cause with its N+1
+    step: only such a cause carries a statement row
+    (``perf.opportunities._statement_led``)."""
+    row = field(item, "measured_row") or detail_map(item).get("measured_row") or {}
+    return row.get("statements") is not None
+
+
 def _unconfirmed(item: Any) -> bool:
     """Whether nothing but a name or a guess says a queued cause costs anything.
 
@@ -554,8 +562,11 @@ def _unconfirmed(item: Any) -> bool:
     """
     # Deliberate ceiling: advisory causes in the default queue labelled 0 TRUE
     # of 14 on our index, dify-api and polar-server (2026-10-19). Admit
-    # advisory once a blind held-out sample of it clears 90%.
-    if field(item, "actionability_state") != "plan_ready":
+    # advisory once a blind held-out sample of it clears 90%. Admitted ahead of
+    # that bar by founder decision a32439c7: a database loop a production
+    # statement row confirmed with its N+1 step (3 of 3 right on a labelled
+    # prod window).
+    if field(item, "actionability_state") != "plan_ready" and not _window_confirmed(item):
         return True
     facets = perf_facets(item)
     if lead_reason(field(item, "biomarker_type"), facets) is not None:
