@@ -378,3 +378,107 @@ def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
         "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
     }
     assert named["rows"] == plain["rows"]
+
+
+def test_a_speed_question_reads_an_http_verb_before_a_path_as_the_route():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /api/v1/products slow in production?") == {"GET"}
+    assert route_verbs("What is slow for POST /orders and GET /orders/{id}?") == {"POST", "GET"}
+    # Not a speed question, or no path after the verb: identifiers stay as asked
+    # (a Next.js route handler is a function named GET).
+    assert route_verbs("Where is GET /api/v1/products handled?") == set()
+    assert route_verbs("Why is the GET handler slow?") == set()
+
+
+def test_the_verify_step_points_at_the_top_measured_row_not_a_guessed_file():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    guessed = "Verify by reading `main` at scripts/production_preflight.py:12; if that falls short, search_codebase."
+    payload = {
+        "answer": f"No synthesis (no-llm-provider), weak retrieval: best_guesses ranks the likeliest files. {guessed}",
+        "next_action_hint": guessed,
+    }
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    step = (
+        "Verify by reading `products` at app/api/public.py; if that falls short, search_codebase."
+    )
+    assert payload["answer"].endswith(f"likeliest files. {step}")
+    assert payload["next_action_hint"] == step
+    assert "production_preflight" not in json.dumps(payload)
+
+
+def test_a_verify_step_already_on_the_measured_file_stays():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    own = "Verify by reading `products` at app/api/public.py:40; if that falls short, search_codebase."
+    payload = {"answer": "It pages products.", "next_action_hint": own}
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"] == own
+
+
+def test_the_route_a_speed_question_names_leads_the_measured_rows():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    def route_row(symbol_id, route, share):
+        return {
+            "symbol_id": symbol_id,
+            "run_id": "w",
+            "share": share,
+            "routes": {"routes": [route], "requests": 100},
+        }
+
+    view = {
+        "routes": {
+            "rows": [
+                route_row("app/users.py::get", "GET /users", 0.5),
+                route_row("app/orders.py::get", "GET /orders/{id}", 0.3),
+                route_row("app/products.py::get", "GET /products", 0.2),
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production"}],
+        }
+    }
+    asked = measured_block(view, (), "Why is GET /products/ slow in production?")
+    assert asked["rows"][0]["symbol_id"] == "app/products.py::get"
+    # A parameter reads alike whatever its spelling.
+    by_param = measured_block(view, (), "What is slow for GET /orders/<int:order_id>?")
+    assert by_param["rows"][0]["symbol_id"] == "app/orders.py::get"
+    # No route in the question: the measured order holds.
+    plain = measured_block(view, (), "What is slow in production?")
+    assert [r["symbol_id"] for r in plain["rows"]] == [
+        "app/users.py::get",
+        "app/orders.py::get",
+        "app/products.py::get",
+    ]
+
+
+def test_a_verb_also_written_on_its_own_stays_an_identifier():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /products slow, and what does the GET handler do?") == set()
+
+
+def test_a_verify_step_on_another_file_with_the_same_name_is_replaced():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    payload = {
+        "answer": "x",
+        "next_action_hint": "Verify by reading scripts/app.py; if that falls short, search_codebase.",
+    }
+    block = {
+        "rows": [{"symbol_id": "app.py::handler", "share": 0.4}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"].startswith("Verify by reading `handler` at app.py;")

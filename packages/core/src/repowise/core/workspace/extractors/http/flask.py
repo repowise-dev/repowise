@@ -9,17 +9,19 @@ in-file ``Blueprint(..., url_prefix=...)`` binding, and the decorator path.
 Flask lets the registration override the blueprint's own prefix, so the mount
 wins wherever both are present.
 
-Ceilings, both stated rather than guessed at:
+Routes registered by call (``add_url_rule``, flask-restful's
+``add_resource``) and class-based views (``MethodView``, a flask-smorest
+``@blp.route`` on a class) are read by :mod:`.flask_views`, which names the
+method each verb reaches.
 
-- ``add_url_rule('/x', view_func=...)`` registers a route without a decorator.
-  It is not read, so a repo that registers that way publishes fewer endpoints
-  than it serves.
-- ``MethodView`` classes, which reach the route table through ``as_view()`` on
-  that same call, follow from it and are equally out.
+Ceilings, stated rather than guessed at:
+
 - A ``methods=`` list or a ``url_prefix=`` naming a constant rather than a
   literal refuses the route: the verbs, or the mount, are spelled in another
   file, and serving the decorator's own path would publish an endpoint nothing
   answers.
+- A flask-restx ``Namespace`` route (``@ns.route``) is mounted by
+  ``api.add_namespace`` at a path this does not read, so it is out.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from repowise.core.ingestion.framework_routes import (
 from ..base import line_at
 from ..langs import PYTHON
 from .dialect import build_provider_contract
+from .flask_views import ClassViewRoutes
 from .mounts import compose_prefix, router_prefixes
 
 if TYPE_CHECKING:
@@ -58,6 +61,10 @@ _FLASK_IMPORT_RE = re.compile(
 #: Names conventionally holding an app or a blueprint where the binding is in
 #: another file (an application factory, a package ``__init__``).
 _DEFAULT_APP_NAMES = frozenset({"app", "bp", "blueprint", "api"})
+
+#: The constructors binding an app or a blueprint in the file, imported by name
+#: or spelled through the module (``flask.Blueprint(...)``).
+_APP_CTORS = r"(?:flask\.)?(?:Blueprint|Flask)"
 
 #: Recorded for a blueprint registered at a prefix this cannot read
 #: (``url_prefix=PREFIX``). The blueprint is mounted somewhere, and not at the
@@ -103,26 +110,38 @@ class FlaskDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         if not flask_file(ctx.content):
             return []
-        prefixes = router_prefixes(ctx.content, "Blueprint|Flask")
+        prefixes = router_prefixes(ctx.content, _APP_CTORS)
         known = set(prefixes) | _DEFAULT_APP_NAMES
 
+        def mount(receiver: str) -> str | None:
+            """Where *receiver*'s routes are served; None when it is not an app or
+            blueprint here, or is mounted at a prefix this cannot read."""
+            if receiver not in known:
+                return None
+            # A registration prefix replaces the blueprint's own, as Flask does.
+            found = ctx.mounts.get(_MOUNT_PREFIX + receiver)
+            if found == _UNKNOWN_MOUNT:
+                return None
+            return prefixes.get(receiver, "") if found is None else found
+
+        views = ClassViewRoutes(ctx, mount)
         out: list[Contract] = []
         for route in flask_routes(ctx.content):
-            if route.receiver not in known or route.verb not in HTTP_METHODS:
+            prefix = mount(route.receiver)
+            if prefix is None or route.verb not in HTTP_METHODS:
                 continue
-            # A registration prefix replaces the blueprint's own, as Flask does.
-            mount = ctx.mounts.get(_MOUNT_PREFIX + route.receiver)
-            if mount == _UNKNOWN_MOUNT:
-                continue
-            prefix = prefixes.get(route.receiver, "") if mount is None else mount
+            line = line_at(ctx.content, route.offset)
+            if route.handler is None and views.on_class(line):
+                continue  # a view class: its verbs and methods are read below
             c = build_provider_contract(
                 ctx,
                 method=route.verb,
                 path_raw=compose_prefix(prefix, route.path or ""),
                 framework="flask",
-                line=line_at(ctx.content, route.offset),
+                line=line,
                 handler=route.handler,
             )
             if c is not None:
                 out.append(c)
+        out.extend(views.contracts())
         return out
