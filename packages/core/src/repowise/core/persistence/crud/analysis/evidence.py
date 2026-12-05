@@ -96,8 +96,7 @@ async def save_evidence_run(
         raise ValueError("history_runs and max_runs must keep at least the new run")
     run_id = _new_uuid()
     filled = [
-        _full_row(table, {**row, "run_id": run_id, "repository_id": repository_id})
-        for row in rows
+        _full_row(table, {**row, "run_id": run_id, "repository_id": repository_id}) for row in rows
     ]
     _refuse_repeated_keys(table, filled)
     at = run.get("ingested_at") or _now_utc()
@@ -181,7 +180,9 @@ async def newest_evidence_run(
             select(EvidenceRun.commit_sha, EvidenceRun.ingested_at)
             .where(EvidenceRun.repository_id == repository_id)
             .order_by(
-                *(c.desc() for c in preferred), EvidenceRun.ingested_at.desc(), EvidenceRun.id.desc()
+                *(c.desc() for c in preferred),
+                EvidenceRun.ingested_at.desc(),
+                EvidenceRun.id.desc(),
             )
             .limit(1)
         )
@@ -390,7 +391,9 @@ async def replace_symbol_hotness(
     ``built_at``, one per symbol id. Returns the rows written.
     """
     at = _now_utc()
-    return await _replace(session, SymbolHotness, repository_id, [{**r, "built_at": at} for r in rows])
+    return await _replace(
+        session, SymbolHotness, repository_id, [{**r, "built_at": at} for r in rows]
+    )
 
 
 async def replace_workload_hotness(
@@ -441,9 +444,7 @@ async def hotness_for_symbols(
         clauses: list[Any] = [sid.in_(ids)] if ids else []
         clauses += ranges
         result = await session.execute(
-            select(SymbolHotness).where(
-                SymbolHotness.repository_id == repository_id, or_(*clauses)
-            )
+            select(SymbolHotness).where(SymbolHotness.repository_id == repository_id, or_(*clauses))
         )
         out.update({row.symbol_id: row for row in result.scalars()})
     return out
@@ -541,6 +542,57 @@ async def _eager_defaults(
     return sorted(out, key=lambda f: f["symbol"])
 
 
+def _loop_owner(finding: dict[str, Any]) -> str | None:
+    """The function an ``io_in_loop`` finding's loop sits in (its call path's head)."""
+    path = finding.get("path") or []
+    return str(path[0]) if path else finding.get("owner")
+
+
+async def _loops_that_ran(
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[SymbolHotness],
+    findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """*findings* without the ``io_in_loop`` ones whose loop owner has no profile
+    row in every run the *rows* come from: a loop that never ran in the window
+    repeats nothing there, so an N+1 step must not name it (F-L29-3), and one
+    run never vouches for another. A finding with no owner is kept."""
+    loops = {o for f in findings if f.get("kind") == "io_in_loop" and (o := _loop_owner(f))}
+    runs = {r.run_id for r in rows if getattr(r, "run_id", None)}
+    if not loops or not runs:
+        return findings
+    ran_in = await _runs_of(session, repository_id, sorted(loops), sorted(runs))
+    ran = {symbol for symbol, seen in ran_in.items() if runs <= seen}
+    return [
+        f
+        for f in findings
+        if f.get("kind") != "io_in_loop" or _loop_owner(f) is None or _loop_owner(f) in ran
+    ]
+
+
+async def _runs_of(
+    session: AsyncSession, repository_id: str, symbols: list[str], runs: list[str]
+) -> dict[str, set[str]]:
+    """``{symbol id: the runs of *runs* that hold a profile row of it}``, one
+    statement per chunk of *symbols*."""
+    from ...models import EvidenceSymbolCost
+
+    out: dict[str, set[str]] = {}
+    step = _BATCH_SIZE // 2
+    for i in range(0, len(symbols), step):
+        result = await session.execute(
+            select(EvidenceSymbolCost.symbol_id, EvidenceSymbolCost.run_id).where(
+                EvidenceSymbolCost.repository_id == repository_id,
+                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.symbol_id.in_(symbols[i : i + step]),
+            )
+        )
+        for symbol_id, run_id in result.all():
+            out.setdefault(symbol_id, set()).add(run_id)
+    return out
+
+
 async def step_findings(
     session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
 ) -> list[dict[str, Any]]:
@@ -602,11 +654,16 @@ async def step_findings(
     origins = await load_origins(session, repository_id, paths)
     out = [
         static_finding(
-            f.file_path, f.function_name, f.biomarker_type, f.reason, json.loads(f.details_json or "{}")
+            f.file_path,
+            f.function_name,
+            f.biomarker_type,
+            f.reason,
+            json.loads(f.details_json or "{}"),
         )
         for f in sorted(found.values(), key=lambda f: (f.file_path, f.line_start or 0, f.id))
         if origins.get(f.file_path) == "production"
     ]
+    out = await _loops_that_ran(session, repository_id, rows, out)
     return (
         out
         + [f for f in eager if origins.get(f["file_path"]) == "production"]

@@ -223,7 +223,10 @@ def legacy(session):
 
 
 def test_orm_models_and_literal_sql_are_sites_too() -> None:
-    sites = _by_name(read_python_sites({"app/models.py": _MODELS}))
+    read = read_python_sites({"app/models.py": _MODELS})
+    # The model's own refresh, from no function, sits at its class.
+    assert [(s.line, s.name) for s in read if s.via == "lazy"] == [(4, "users")]
+    sites = _by_name([s for s in read if s.via != "lazy"])
     assert [(s.line, s.via) for s in sites[("users", "select")]] == [
         (12, "model"),
         (28, "sql"),
@@ -425,7 +428,7 @@ def test_a_file_that_only_names_a_model_is_read_too() -> None:
             "def load(session, user_id):\n    return session.get(User, user_id)\n"
         ),
     }
-    (site,) = read_python_sites(texts)
+    (site,) = [s for s in read_python_sites(texts) if s.via != "lazy"]
     assert (site.file_path, site.line, site.name, site.verb) == (
         "app/service.py",
         5,
