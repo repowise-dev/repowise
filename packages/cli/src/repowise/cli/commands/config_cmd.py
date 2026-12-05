@@ -151,9 +151,25 @@ def config_list(
         for s, r in zip(settings, _resolve_all(root, settings, fmt), strict=True)
         if not only_changed or _changed(s, r)
     ]
+    warning = None
+    if area in (None, "generation"):
+        from repowise.core.providers.embedding.resolve import ollama_dimension_warning
+
+        warning = ollama_dimension_warning(root)
+    _emit_list(rows, root=root, fmt=fmt, warning=warning)
+
+
+def _emit_list(
+    rows: list[tuple[Setting, Resolved]], *, root: Path, fmt: str, warning: str | None
+) -> None:
     if fmt == "json":
-        emit_json({"repo": str(root), "settings": [view(s, r) for s, r in rows]})
+        payload: dict[str, Any] = {"repo": str(root), "settings": [view(s, r) for s, r in rows]}
+        if warning:
+            payload["warnings"] = [warning]
+        emit_json(payload)
         return
+    if warning:
+        console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     _print_list(rows)
 
 
