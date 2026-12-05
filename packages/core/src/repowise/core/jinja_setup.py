@@ -96,32 +96,50 @@ def read_jinja_setup(
     (a test's fixture), under an ``if``, ``try`` or loop, in a repo that
     builds more than one Flask app, or in a file that does not import Flask
     or builds a Jinja environment of its own (its ``jinja_env`` may be that one)."""
-    environments: dict[str, tuple[Partial, ...]] = {}
-    production: list[Partial] = []
-    starlette: list[Partial] = []
-    flask: list[dict[str, bool | None]] = []
-    loose: set[str] = set()
-    apps = 0
-    for path, text in sorted(sources.items()):
-        found = _read_file(text)
-        if found is None:
-            continue
-        in_production = ((origins or {}).get(path) or path_origin(path)) == "production"
-        if found.environments:
-            environments[path] = tuple(found.environments)
-            if in_production:
-                production.extend(found.environments)
-        starlette.extend(found.starlette)
-        apps += found.apps if in_production else 0
-        if in_production and found.imports_flask and not found.environments:
-            flask.extend(found.flask)
-        else:
-            loose.update(option for setting in found.flask for option in setting)
-        loose.update(found.unplaced)
+    files = {
+        path: (found, ((origins or {}).get(path) or path_origin(path)) == "production")
+        for path, text in sorted(sources.items())
+        if (found := _read_file(text)) is not None
+    }
+    flask = [
+        setting
+        for found, in_production in files.values()
+        if _is_flask_file(found, in_production)
+        for setting in found.flask
+    ]
+    loose = {option for found, _ in files.values() for option in found.unplaced} | {
+        option
+        for found, in_production in files.values()
+        if not _is_flask_file(found, in_production)
+        for setting in found.flask
+        for option in setting
+    }
     merged = _merged(flask)
-    if apps > 1:  # which app ran is not known: a setting for one may not be the other's
+    if sum(found.apps for found, in_production in files.values() if in_production) > 1:
+        # Which app ran is not known: a setting for one may not be the other's.
         merged = _unset(merged, flask)
-    return JinjaSetup(environments, tuple(production), tuple(starlette), merged, frozenset(loose))
+    return JinjaSetup(
+        {
+            path: tuple(found.environments)
+            for path, (found, _) in files.items()
+            if found.environments
+        },
+        tuple(
+            e
+            for found, in_production in files.values()
+            if in_production
+            for e in found.environments
+        ),
+        tuple(s for found, _ in files.values() for s in found.starlette),
+        merged,
+        frozenset(loose),
+    )
+
+
+def _is_flask_file(found: _FileReader, in_production: bool) -> bool:
+    """Whether a file's Flask settings are the app's: production code that
+    imports Flask and builds no Jinja environment its ``jinja_env`` may be."""
+    return in_production and found.imports_flask and not found.environments
 
 
 def _read_file(text: str) -> _FileReader | None:
