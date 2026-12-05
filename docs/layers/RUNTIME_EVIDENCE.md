@@ -665,6 +665,17 @@ route's handler is inline, so the index names none) or `unknown_route` (no
 stored route matches: a prefix the index could not see, a route another
 service serves). A route row is joined once, when it is stored.
 
+A Flask class-based view names the method that serves the verb: a route
+registered with `add_url_rule(..., view_func=View.as_view(...))`, flask-restful
+or flask-restx `api.add_resource(View, "/path")`, or a flask-smorest
+`@blp.route` on a `MethodView` binds `View.get`, `View.post` and so on,
+inherited from a base class in another file when the view does not define it,
+or the `dispatch_request` a class in the repo overrides, which then serves every
+verb. Without `methods=`, the verbs are the ones the class defines. A view whose
+bases include a class the repo does not define (a third-party mixin), or that
+the registration wraps in a call, stores no route. `methods=[HTTPMethod.GET]`
+reads like `methods=["GET"]`.
+
 A statement row names the function that issues it. Every index stores the
 repo's statement sites (`statement_sites`): each PostgREST client call
 (`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
@@ -775,8 +786,12 @@ may read the database, with no connector:
 ```bash
 psql "$DATABASE_URL" --csv -c "select now() as captured_at, queryid, query, calls,
   total_exec_time, mean_exec_time, rows, stats_since from pg_stat_statements" > statements.csv
-repowise evidence add statements.csv --workload "prod db"
+repowise evidence add statements.csv --workload "prod db" --commit <deployed sha>
 ```
+
+Pass `--commit` with the full SHA deployed while the counters ran: the export
+names no commit, so without it the run is stored with "deployed commit unknown"
+and its rows never rank against code changed since.
 
 | Format | Written by | What a statement carries |
 |---|---|---|

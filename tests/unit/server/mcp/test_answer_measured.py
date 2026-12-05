@@ -378,3 +378,50 @@ def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
         "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
     }
     assert named["rows"] == plain["rows"]
+
+
+def test_a_speed_question_reads_an_http_verb_before_a_path_as_the_route():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /api/v1/products slow in production?") == {"GET"}
+    assert route_verbs("What is slow for POST /orders and GET /orders/{id}?") == {"POST", "GET"}
+    # Not a speed question, or no path after the verb: identifiers stay as asked
+    # (a Next.js route handler is a function named GET).
+    assert route_verbs("Where is GET /api/v1/products handled?") == set()
+    assert route_verbs("Why is the GET handler slow?") == set()
+
+
+def test_the_verify_step_points_at_the_top_measured_row_not_a_guessed_file():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    guessed = "Verify by reading `main` at scripts/production_preflight.py:12; if that falls short, search_codebase."
+    payload = {
+        "answer": f"No synthesis (no-llm-provider), weak retrieval: best_guesses ranks the likeliest files. {guessed}",
+        "next_action_hint": guessed,
+    }
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    step = (
+        "Verify by reading `products` at app/api/public.py; if that falls short, search_codebase."
+    )
+    assert payload["answer"].endswith(f"likeliest files. {step}")
+    assert payload["next_action_hint"] == step
+    assert "production_preflight" not in json.dumps(payload)
+
+
+def test_a_verify_step_already_on_the_measured_file_stays():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    own = "Verify by reading `products` at app/api/public.py:40; if that falls short, search_codebase."
+    payload = {"answer": "It pages products.", "next_action_hint": own}
+    block = {
+        "rows": [{"symbol_id": "app/api/public.py::products", "share": 0.38}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"] == own

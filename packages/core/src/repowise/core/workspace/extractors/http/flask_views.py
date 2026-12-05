@@ -1,0 +1,719 @@
+"""Flask routes registered by call rather than by decorator, and their handlers.
+
+Three spellings register a route without ``@app.route`` on a function:
+
+- ``bp.add_url_rule("/x", view_func=...)``, where the view is a function or a
+  class-based view (``Items.as_view("items")``, directly or through a name the
+  file binds it to);
+- flask-restful and flask-restx: ``api.add_resource(Items, "/x", "/y")`` on an
+  ``Api`` the file binds;
+- flask-smorest: ``@blp.route("/x")`` on a ``MethodView`` class.
+
+A class-based view answers through ``dispatch_request``. ``MethodView`` (and
+the ``Resource`` classes built on it) calls the method named after the request
+verb; a class that overrides ``dispatch_request`` itself routes however it
+likes, so that override is what serves every verb. :class:`ClassViews` walks a
+view's bases in Python's own order (C3) through the repository's symbols and
+names the method Flask runs: the first ``dispatch_request`` the repo defines
+above the framework base, else the first ``get``/``post``/... Without
+``methods=``, the verbs are the ones the class defines, as Flask computes them.
+
+Precision over recall, every refusal stated:
+
+- a base the repo does not define and that is not one of Flask's view bases
+  (a third-party mixin) may define a verb or ``dispatch_request``, so the view
+  names nothing and its routes are left out;
+- a class name that resolves to more than one class, an import re-exported
+  through a package, or a ``methods=`` list or class ``methods`` attribute this
+  cannot read leave the route out rather than publish a guess;
+- a view wrapped in a call (``login_required(V.as_view("v"))``) is left out.
+
+A view whose class resolves but whose verb has no method of its own (a verb
+``methods=`` lists that the class never defines) binds the class, which is
+what serves the route, never a sibling method.
+"""
+
+from __future__ import annotations
+
+import ast
+import posixpath
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, NamedTuple
+
+from repowise.core.ingestion.framework_routes import HTTP_METHODS, flask_path, flask_routes
+
+from ..base import line_at
+from .dialect import build_provider_contract
+from .mounts import compose_prefix
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from repowise.core.workspace.contracts import Contract
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+
+    from ..base import ScanContext
+
+#: Flask's view bases by the dotted name a module imports them under, and how
+#: each dispatches: by verb method, or through the subclass's own
+#: ``dispatch_request``. ``flask.MethodView`` is not exported, so only the
+#: ``views`` module spelling counts.
+_FRAMEWORK_BASES = {
+    "flask.views.MethodView": "verb",
+    "flask.views.View": "dispatch",
+    "flask_restful.Resource": "verb",
+    "flask_restx.Resource": "verb",
+    "flask_restx.resource.Resource": "verb",
+}
+_OBJECT = "object"
+#: Order a view's verbs are published in.
+_VERB_ORDER = ("GET", "POST", "PUT", "PATCH", "DELETE")
+_API_MODULES = ("flask_restful", "flask_restx")
+_MAX_DEPTH = 16
+
+
+class Registration(NamedTuple):
+    """One route registered by a call: where, which verbs, which view."""
+
+    receiver: str
+    path: str
+    line: int
+    #: The view class (or, with ``function``, the view function) as written.
+    view: str
+    #: ``methods=`` as written; None when the call names none.
+    methods: tuple[str, ...] | None
+    function: bool = False
+    #: Where an ``Api``'s routes are served (its mount and ``prefix=``); None
+    #: for a route on an app or blueprint, which the receiver's mount places.
+    api_prefix: str | None = None
+
+
+class Handler(NamedTuple):
+    """The symbol serving one verb, and the expression a route row names it by."""
+
+    symbol_id: str
+    expression: str
+
+
+# ---------------------------------------------------------------------------
+# Reading the registering file
+# ---------------------------------------------------------------------------
+
+
+def parse(content: str) -> ast.Module | None:
+    try:
+        return ast.parse(content)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _dotted(node: ast.AST) -> str | None:
+    """``a.b.C`` for a name or attribute chain, else None."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _string(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def read_methods(node: ast.AST | None) -> tuple[str, ...] | None:
+    """The verbs a ``methods=`` value spells: strings or ``HTTPMethod.X``.
+
+    Empty when any element is something else (a constant from another
+    module): the route then serves verbs this cannot read, and none is
+    published rather than some of them.
+    """
+    if not isinstance(node, ast.List | ast.Tuple | ast.Set):
+        return ()
+    verbs: list[str] = []
+    for element in node.elts:
+        text = _string(element)
+        if text is None and isinstance(element, ast.Attribute):
+            owner = _dotted(element.value)
+            text = element.attr if owner and owner.split(".")[-1] == "HTTPMethod" else None
+        if text is None:
+            return ()
+        verbs.append(text.upper())
+    return tuple(verbs)
+
+
+def _keyword(call: ast.Call, name: str) -> ast.AST | None:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def _as_view_class(node: ast.AST | None) -> str | None:
+    """``Items`` for ``Items.as_view("items")``, else None."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "as_view"
+    ):
+        return _dotted(node.func.value)
+    return None
+
+
+def _bindings(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """Every value assigned to each plain name anywhere in the file."""
+    out: dict[str, list[ast.AST]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    out.setdefault(target.id, []).append(node.value)
+    return out
+
+
+def _view_of(node: ast.AST | None, bindings: dict[str, list[ast.AST]]) -> tuple[str, bool] | None:
+    """``(expression, is_function)`` for a ``view_func`` value, or None.
+
+    A name the file binds to ``X.as_view(...)`` is class ``X``, when every
+    binding of that name says so; an unbound name or attribute chain is a view
+    function. A call (a wrapped view) is no answer.
+    """
+    direct = _as_view_class(node)
+    if direct is not None:
+        return direct, False
+    expr = _dotted(node) if node is not None else None
+    if expr is None:
+        return None
+    values = bindings.get(expr, []) if "." not in expr else []
+    if not values:
+        return expr, True
+    classes = {_as_view_class(v) for v in values}
+    if len(classes) == 1 and None not in classes:
+        return classes.pop(), False
+    return None
+
+
+def add_url_rules(tree: ast.Module, receivers: Callable[[str], bool]) -> Iterator[Registration]:
+    """``receiver.add_url_rule(rule, endpoint, view_func, methods=...)`` calls."""
+    bindings = _bindings(tree)
+    for node in ast.walk(tree):
+        call = _method_call(node, "add_url_rule", receivers)
+        if call is None:
+            continue
+        args = call.args
+        path = _string(args[0] if args else _keyword(call, "rule"))
+        view = _view_of(args[2] if len(args) > 2 else _keyword(call, "view_func"), bindings)
+        if path is None or view is None:
+            continue
+        methods_node = _keyword(call, "methods")
+        methods = None if methods_node is None else read_methods(methods_node)
+        yield Registration(
+            receiver=_dotted(call.func.value) or "",  # type: ignore[attr-defined]
+            path=path,
+            line=call.lineno,
+            view=view[0],
+            methods=methods,
+            function=view[1],
+        )
+
+
+def _method_call(node: ast.AST, method: str, receivers: Callable[[str], bool]) -> ast.Call | None:
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == method
+        and isinstance(node.func.value, ast.Name)
+        and receivers(node.func.value.id)
+    ):
+        return node
+    return None
+
+
+def restful_apis(
+    tree: ast.Module, imports: dict[str, str | None], mount: Callable[[str], str | None]
+) -> dict[str, str]:
+    """``api -> prefix`` for each ``api = Api(app_or_bp, prefix=...)`` binding.
+
+    *mount* gives the prefix an app or blueprint name serves its routes at, or
+    None when the name is not one or its mount is unknown; such an ``Api`` is
+    left out, as is one whose ``prefix=`` this cannot read or that the file
+    binds more than once.
+    """
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, values in _bindings(tree).items():
+        for value in values:
+            if not _is_api_call(value, imports):
+                continue
+            prefix = _api_prefix(value, mount)  # type: ignore[arg-type]
+            if name in seen or prefix is None:
+                out.pop(name, None)
+            else:
+                out[name] = prefix
+            seen.add(name)
+    return out
+
+
+def _is_api_call(node: ast.AST, imports: dict[str, str | None]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    expr = _dotted(node.func)
+    if expr is None or expr.split(".")[-1] != "Api":
+        return False
+    head, _, rest = expr.partition(".")
+    target = imports.get(head)
+    dotted = f"{target}.{rest}" if target and rest else target
+    return bool(dotted) and dotted.split(".")[0] in _API_MODULES  # type: ignore[union-attr]
+
+
+def _api_prefix(call: ast.Call, mount: Callable[[str], str | None]) -> str | None:
+    prefix_node = _keyword(call, "prefix")
+    own = "" if prefix_node is None else _string(prefix_node)
+    if own is None:
+        return None
+    app = call.args[0] if call.args else _keyword(call, "app")
+    if app is None:
+        return own
+    name = _dotted(app)
+    base = mount(name) if name and "." not in name else None
+    return None if base is None else _join(base, own)
+
+
+def _join(prefix: str, path: str) -> str:
+    if not prefix:
+        return path
+    return "/" + prefix.strip("/") + "/" + path.lstrip("/")
+
+
+def add_resources(tree: ast.Module, apis: dict[str, str]) -> Iterator[Registration]:
+    """``api.add_resource(View, "/a", "/b")``: one registration per URL."""
+    for node in ast.walk(tree):
+        call = _method_call(node, "add_resource", apis.__contains__)
+        if call is None or not call.args:
+            continue
+        view = _dotted(call.args[0])
+        if view is None:
+            continue
+        receiver = call.func.value.id  # type: ignore[attr-defined]
+        for arg in call.args[1:]:
+            path = _string(arg)
+            if path is not None:
+                yield Registration(
+                    receiver=receiver,
+                    path=path,
+                    line=call.lineno,
+                    view=view,
+                    methods=None,
+                    api_prefix=apis[receiver],
+                )
+
+
+def decorated_classes(tree: ast.Module) -> dict[int, ast.ClassDef]:
+    """Each class's decorator lines -> the class, for a route decorator on a class."""
+    out: dict[int, ast.ClassDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for deco in node.decorator_list:
+                out[deco.lineno] = node
+    return out
+
+
+def decorator_methods(cls: ast.ClassDef, line: int) -> tuple[str, ...] | None:
+    """``methods=`` of the route decorator on *line* above *cls*; None when absent."""
+    for deco in cls.decorator_list:
+        if deco.lineno == line and isinstance(deco, ast.Call):
+            node = _keyword(deco, "methods")
+            return None if node is None else read_methods(node)
+    return None
+
+
+def imports_of(tree: ast.Module, rel_path: str) -> dict[str, str | None]:
+    """Local name -> the dotted name it imports; None for a name imported two ways."""
+    package = posixpath.dirname(rel_path).split("/") if "/" in rel_path else []
+    out: dict[str, str | None] = {}
+
+    def bind(local: str, dotted: str) -> None:
+        out[local] = dotted if out.get(local, dotted) == dotted else None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    bind(alias.asname, alias.name)
+                else:
+                    head = alias.name.split(".")[0]
+                    bind(head, head)
+        elif isinstance(node, ast.ImportFrom):
+            module = _absolute(node, package)
+            for alias in node.names:
+                if alias.name != "*":
+                    bind(
+                        alias.asname or alias.name,
+                        f"{module}.{alias.name}" if module else alias.name,
+                    )
+    return out
+
+
+def _absolute(node: ast.ImportFrom, package: list[str]) -> str:
+    if not node.level:
+        return node.module or ""
+    keep = len(package) - (node.level - 1)
+    base = package[:keep] if keep >= 0 else []
+    return ".".join([*base, *([node.module] if node.module else [])])
+
+
+# ---------------------------------------------------------------------------
+# Resolving a view class through the repository
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Module:
+    classes: dict[str, ast.ClassDef]
+    imports: dict[str, str | None]
+
+
+#: A class in the walk: ``("repo", file, name)`` or ``("base", dotted)``.
+_Node = tuple[str, ...]
+
+
+@dataclass
+class ClassViews:
+    """Class-based views resolved through *index*, files read under *root*.
+
+    One per extraction pass: modules and walks are cached.
+    """
+
+    index: RepoIndex
+    root: Path | None
+    current: tuple[str, str] = ("", "")
+    _modules: dict[str, _Module | None] = field(default_factory=dict)
+    _mros: dict[_Node, list[_Node] | None] = field(default_factory=dict)
+
+    def handlers(self, file_path: str, expr: str) -> _View | None:
+        """The view class *expr* names from *file_path*, or None."""
+        node = self._resolve(file_path, expr)
+        if node is None or node[0] != "repo":
+            return None
+        mro = self._mro(node, 0)
+        if mro is None:
+            return None
+        kinds = [_FRAMEWORK_BASES.get(n[1]) for n in mro if n[0] == "base"]
+        if "verb" in kinds:
+            kind = "verb"
+        elif "dispatch" in kinds:
+            kind = "dispatch"
+        else:
+            return None
+        cls = self._class_symbol(node)
+        if cls is None:
+            return None
+        return _View(self, cls, mro, kind)
+
+    # -- modules --------------------------------------------------------------
+
+    def module(self, file_path: str) -> _Module | None:
+        if file_path not in self._modules:
+            self._modules[file_path] = self._read_module(file_path)
+        return self._modules[file_path]
+
+    def _read_module(self, file_path: str) -> _Module | None:
+        if file_path == self.current[0]:
+            text: str | None = self.current[1]
+        elif self.root is not None:
+            try:
+                text = (self.root / file_path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = None
+        else:
+            text = None
+        tree = parse(text) if text is not None else None
+        if tree is None:
+            return None
+        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+        return _Module(classes, imports_of(tree, file_path))
+
+    # -- names ----------------------------------------------------------------
+
+    def _resolve(self, file_path: str, expr: str) -> _Node | None:
+        """The class *expr* names in *file_path*: in the file, imported, or a base."""
+        module = self.module(file_path)
+        if module is None:
+            return None
+        head, _, rest = expr.partition(".")
+        if not rest and head in module.classes:
+            return ("repo", file_path, head)
+        target = module.imports.get(head)
+        if target is None:
+            return ("base", _OBJECT) if expr == _OBJECT else None
+        dotted = f"{target}.{rest}" if rest else target
+        if dotted in _FRAMEWORK_BASES:
+            return ("base", dotted)
+        return self._repo_class(dotted)
+
+    def _repo_class(self, dotted: str) -> _Node | None:
+        name = dotted.rsplit(".", 1)[-1]
+        found = [
+            s
+            for s in self.index.symbols_named(name)
+            if s.kind == "class" and _same_name(s.qualified_name, dotted)
+        ]
+        if len(found) != 1:
+            return None
+        module = self.module(found[0].file_path)
+        if module is None or name not in module.classes:
+            return None
+        return ("repo", found[0].file_path, name)
+
+    def _class_symbol(self, node: _Node) -> IndexedSymbol | None:
+        return self._member(node[1], node[2], None)
+
+    def _member(self, file_path: str, cls: str, name: str | None) -> IndexedSymbol | None:
+        """The indexed class *cls* (``name`` None) or its method *name*, or None."""
+        tail = cls if name is None else f"{cls}.{name}"
+        kinds = ("class",) if name is None else ("method", "function")
+        found = [
+            s
+            for s in self.index.symbols_for_file(file_path)
+            if s.name == (name or cls)
+            and s.kind in kinds
+            and (s.qualified_name == tail or s.qualified_name.endswith("." + tail))
+        ]
+        return found[0] if len(found) == 1 else None
+
+    # -- method resolution order ---------------------------------------------
+
+    def _mro(self, node: _Node, depth: int) -> list[_Node] | None:
+        if node[0] == "base":
+            return [node]
+        if node in self._mros:
+            return self._mros[node]
+        self._mros[node] = None  # a cycle reads as unresolvable
+        if depth > _MAX_DEPTH:
+            return None
+        bases = self._bases(node)
+        if bases is not None:
+            seqs = [self._mro(b, depth + 1) for b in bases]
+            if all(s is not None for s in seqs):
+                merged = _c3([*seqs, list(bases)])  # type: ignore[list-item]
+                self._mros[node] = None if merged is None else [node, *merged]
+        return self._mros[node]
+
+    def _bases(self, node: _Node) -> list[_Node] | None:
+        module = self.module(node[1])
+        cls = module.classes.get(node[2]) if module is not None else None
+        if cls is None:
+            return None
+        out: list[_Node] = []
+        for base in cls.bases:
+            expr = _dotted(base)
+            resolved = self._resolve(node[1], expr) if expr else None
+            if resolved is None:
+                return None
+            out.append(resolved)
+        return out or [("base", _OBJECT)]
+
+    def defines(self, node: _Node, name: str) -> bool:
+        module = self.module(node[1])
+        cls = module.classes.get(node[2]) if module is not None else None
+        return cls is not None and any(
+            isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef) and s.name == name
+            for s in cls.body
+        )
+
+    def methods_attr(self, node: _Node) -> tuple[str, ...] | None:
+        """A class-level ``methods = [...]``: the verbs, ``()`` unreadable, None absent."""
+        module = self.module(node[1])
+        cls = module.classes.get(node[2]) if module is not None else None
+        for stmt in cls.body if cls is not None else ():
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+            if isinstance(stmt, ast.AnnAssign):
+                targets = [stmt.target]
+            if any(isinstance(t, ast.Name) and t.id == "methods" for t in targets):
+                return read_methods(stmt.value)  # type: ignore[union-attr]
+        return None
+
+
+def _same_name(qualified: str, dotted: str) -> bool:
+    """Whether a stored qualified name and an import's dotted name are one class,
+    allowing for a source root one of them leaves out (``src``)."""
+    return (
+        qualified == dotted or qualified.endswith("." + dotted) or dotted.endswith("." + qualified)
+    )
+
+
+def _c3(seqs: list[list[_Node]]) -> list[_Node] | None:
+    """Python's C3 merge; None when the bases admit no consistent order."""
+    seqs = [list(s) for s in seqs if s]
+    out: list[_Node] = []
+    while seqs:
+        head = next((s[0] for s in seqs if not any(s[0] in other[1:] for other in seqs)), None)
+        if head is None:
+            return None
+        out.append(head)
+        seqs = [s[1:] if s[0] == head else s for s in seqs]
+        seqs = [s for s in seqs if s]
+    return out
+
+
+@dataclass
+class _View:
+    views: ClassViews
+    cls: IndexedSymbol
+    order: list[_Node]
+    #: ``verb``: MethodView-style; ``dispatch``: a plain ``View``.
+    kind: str
+
+    def verbs(self) -> tuple[str, ...]:
+        """The verbs Flask serves the view at when the registration names none."""
+        repo = [n for n in self.order if n[0] == "repo"]
+        for node in repo:
+            declared = self.views.methods_attr(node)
+            if declared is not None:
+                # The view's own attribute is exact; an inherited one is merged
+                # by Flask with what subclasses define, which this does not redo.
+                return declared if node == self.order[0] else ()
+        if self.kind == "dispatch":
+            return ("GET",)
+        return tuple(v for v in _VERB_ORDER if any(self.views.defines(n, v.lower()) for n in repo))
+
+    def handler(self, verb: str) -> Handler:
+        """The method serving *verb*; the class itself when it has none."""
+        for node in self.order:
+            if node[0] == "base":
+                if _FRAMEWORK_BASES.get(node[1]):
+                    break
+                continue
+            if self.views.defines(node, "dispatch_request"):
+                return self._method(node, "dispatch_request")
+        if self.kind == "verb" and verb in HTTP_METHODS:
+            for node in self.order:
+                if node[0] == "repo" and self.views.defines(node, verb.lower()):
+                    return self._method(node, verb.lower())
+        return Handler(self.cls.symbol_id, self.cls.name)
+
+    def _method(self, node: _Node, name: str) -> Handler:
+        sym = self.views._member(node[1], node[2], name)
+        if sym is None:
+            return Handler(self.cls.symbol_id, self.cls.name)
+        return Handler(sym.symbol_id, f"{node[2]}.{name}")
+
+
+# ---------------------------------------------------------------------------
+# Contracts
+# ---------------------------------------------------------------------------
+
+
+class ClassViewRoutes:
+    """One file's routes registered by call or on a class, as provider contracts.
+
+    The file is parsed only when it holds one of the spellings. A class view's
+    route binds the method :class:`ClassViews` names (the contract's symbol is
+    set here, so no line lookup runs); a class it cannot resolve, without an
+    index or through a refusal, publishes no route.
+    """
+
+    _TOKENS = ("add_url_rule", "add_resource", "MethodView", "Resource", "View")
+
+    def __init__(self, ctx: ScanContext, mount: Callable[[str], str | None]) -> None:
+        self._ctx = ctx
+        self._mount = mount
+        self._tree = parse(ctx.content) if ctx.has_any(self._TOKENS) else None
+        self._decorated = decorated_classes(self._tree) if self._tree is not None else {}
+        self._views = (
+            ClassViews(ctx.index, ctx.repo_root, (ctx.rel_path, ctx.content))
+            if ctx.index is not None and self._tree is not None
+            else None
+        )
+
+    def on_class(self, line: int) -> bool:
+        """Whether the route decorator on *line* sits on a view class this resolves.
+
+        One it cannot resolve keeps the decorator's own reading, as before.
+        """
+        cls = self._decorated.get(line)
+        return cls is not None and self._view(cls.name) is not None
+
+    def contracts(self) -> list[Contract]:
+        out: list[Contract] = []
+        for reg in self._registrations():
+            out.extend(self._route(reg))
+        return out
+
+    def _registrations(self) -> Iterator[Registration]:
+        tree = self._tree
+        if tree is None:
+            return
+        yield from add_url_rules(tree, lambda name: self._mount(name) is not None)
+        imports = imports_of(tree, self._ctx.rel_path)
+        yield from add_resources(tree, restful_apis(tree, imports, self._mount))
+        if self._decorated:
+            for route in flask_routes(self._ctx.content):
+                line = line_at(self._ctx.content, route.offset)
+                cls = self._decorated.get(line)
+                if route.handler is None and cls is not None and self.on_class(line):
+                    yield Registration(
+                        receiver=route.receiver,
+                        path=route.path or "",
+                        line=line,
+                        view=cls.name,
+                        methods=decorator_methods(cls, line),
+                    )
+
+    def _view(self, expr: str) -> _View | None:
+        return self._views.handlers(self._ctx.rel_path, expr) if self._views else None
+
+    def _route(self, reg: Registration) -> list[Contract]:
+        base = reg.api_prefix if reg.api_prefix is not None else self._mount(reg.receiver)
+        if base is None:
+            return []
+        path = compose_prefix(base, flask_path(reg.path))
+        if reg.function:
+            verbs = reg.methods if reg.methods is not None else ("GET",)
+            return self._build(reg, path, verbs, lambda _verb: Handler("", reg.view))
+        view = self._view(reg.view)
+        if view is None:
+            return []
+        verbs = reg.methods if reg.methods is not None else view.verbs()
+        return self._build(reg, path, verbs, view.handler)
+
+    def _build(
+        self,
+        reg: Registration,
+        path: str,
+        verbs: tuple[str, ...],
+        handler_of: Callable[[str], Handler],
+    ) -> list[Contract]:
+        out: list[Contract] = []
+        for verb in dict.fromkeys(verbs):
+            if verb not in HTTP_METHODS:
+                continue
+            handler = handler_of(verb)
+            c = build_provider_contract(
+                self._ctx,
+                method=verb,
+                path_raw=path,
+                framework="flask",
+                line=reg.line,
+                handler=handler.expression,
+            )
+            if c is not None:
+                c.symbol_id = handler.symbol_id or None
+                out.append(c)
+        return out
+
+
+__all__ = [
+    "ClassViewRoutes",
+    "ClassViews",
+    "Handler",
+    "Registration",
+    "add_resources",
+    "add_url_rules",
+    "decorated_classes",
+    "decorator_methods",
+    "imports_of",
+    "parse",
+    "read_methods",
+    "restful_apis",
+]

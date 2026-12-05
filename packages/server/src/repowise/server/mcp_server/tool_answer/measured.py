@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
+from repowise.server.mcp_server.tool_answer.verify import Anchor, verify_line
 
 _log = logging.getLogger(__name__)
 
@@ -44,6 +45,13 @@ _OWN_ANSWER = frozenset({"git_history", "data_shape"})
 
 #: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``.
 _GROUPS = LEAD_ROW_GROUPS
+
+#: The step a reply writes when it rests on a file retrieval guessed
+#: (:func:`.verify.verify_line` below high confidence, no body served).
+_GUESSED_VERIFY = re.compile(r"Verify by reading [^;]*; if that falls short, search_codebase\.")
+
+#: An HTTP verb written before a path (``GET /api/v1/products``) names a route.
+_ROUTE_VERB = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?=\s+/)")
 
 #: Clear speed intent only. Words that also name code or unrelated settings
 #: stay out: ``hotspot`` (churn), ``profile`` (user profiles), ``fast``
@@ -82,6 +90,17 @@ def wants_measured(question: str) -> bool:
     return bool(question) and bool(_SPEED_INTENT.search(question))
 
 
+def route_verbs(question: str) -> set[str]:
+    """The HTTP verbs a speed *question* writes before a route's path.
+
+    ``GET`` in "why is GET /api/v1/products slow" names the route's method, not
+    a symbol: read as one, the reply became every ``GET`` definition in the
+    repo. The measured route row is what answers it. Any other question keeps
+    its identifiers (a Next.js handler is a function named ``GET``).
+    """
+    return set(_ROUTE_VERB.findall(question)) if wants_measured(question) else set()
+
+
 async def attach_measured(
     payload: dict[str, Any], repo: str | None, question: str, scope: str | None
 ) -> None:
@@ -109,7 +128,27 @@ async def attach_measured(
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
     """Open ``answer`` with the rows and place the block right after it."""
     _lead_answer(payload, _lead_sentence(block))
+    _verify_the_lead(payload, block["rows"][0]["symbol_id"])
     _place_after_answer(payload, block)
+
+
+def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
+    """Point a step that would read a guessed file at the top measured row.
+
+    The rows answer the question; a verify step resting on retrieval's weak
+    guess (a script whose name shares a word with the question) sends the
+    agent away from them. A step already on the row's file stays.
+    """
+    path, _, name = symbol_id.partition("::")
+    step = verify_line(Anchor(path, name.replace("::", ".") or None), "low")
+
+    def swap(match: re.Match[str]) -> str:
+        return match.group() if path in match.group() else step
+
+    for key in ("answer", "next_action_hint"):
+        text = payload.get(key)
+        if isinstance(text, str):
+            payload[key] = _GUESSED_VERIFY.sub(swap, text)
 
 
 def _place_hint(payload: dict[str, Any], hint: dict[str, Any], *, lead: bool) -> None:
@@ -328,4 +367,10 @@ def _lead_sentence(block: dict[str, Any]) -> str:
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 
 
-__all__ = ["MEASURED_ANSWER_ROWS", "attach_measured", "measured_block", "wants_measured"]
+__all__ = [
+    "MEASURED_ANSWER_ROWS",
+    "attach_measured",
+    "measured_block",
+    "route_verbs",
+    "wants_measured",
+]
