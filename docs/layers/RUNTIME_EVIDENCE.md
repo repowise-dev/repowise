@@ -1502,7 +1502,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   goes), then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
-  written before a path is not read as a symbol name, and a verify step on a
+  written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed points at the top row instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
