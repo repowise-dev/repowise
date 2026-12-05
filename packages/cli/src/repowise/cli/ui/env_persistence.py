@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 
 _warned_plugin_keys = False
+#: What ``load_dotenv`` put into ``os.environ``, by key, so :func:`repo_environ`
+#: can tell another repo's ``.env`` from the user's own environment.
+_set_by_dotenv: dict[str, str] = {}
 
 
 def load_dotenv(repo_path: Path) -> None:
@@ -50,6 +53,28 @@ def load_dotenv(repo_path: Path) -> None:
         # Don't overwrite existing env vars (explicit env takes priority)
         if key and value and key not in os.environ:
             os.environ[key] = value
+            _set_by_dotenv[key] = value
+
+
+def repo_environ(repo_path: Path) -> dict[str, str]:
+    """The environment a command run in *repo_path* alone sees, leaving ``os.environ`` as it is.
+
+    A workspace command loads the primary repo's ``.env`` into the process, so
+    a member read from ``os.environ`` would get the primary's keys and miss its
+    own. This drops what ``load_dotenv`` added, then layers *repo_path*'s
+    ``.env`` under the rest the way ``load_dotenv`` does: the process
+    environment wins and plugin selection keys are never read from the file.
+    Raises :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env``
+    that cannot be read.
+    """
+    from repowise.core.registry.plugins import is_plugin_control_var
+    from repowise.core.repo_config import load_repo_env
+
+    env = {k: v for k, v in os.environ.items() if _set_by_dotenv.get(k) != v}
+    for key, value in load_repo_env(repo_path).items():
+        if not is_plugin_control_var(key):
+            env.setdefault(key, value)
+    return env
 
 
 def _warn_plugin_key(env_file: Path, key: str) -> None:
