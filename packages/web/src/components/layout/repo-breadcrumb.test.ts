@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getRepoBreadcrumbSegmentLabel } from "./repo-breadcrumb-label";
+import { getRepoBreadcrumbDynamicLabel, getRepoBreadcrumbSegmentLabel } from "./repo-breadcrumb-label";
 import { showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 
 describe("getRepoBreadcrumbSegmentLabel", () => {
@@ -16,6 +16,28 @@ describe("getRepoBreadcrumbSegmentLabel", () => {
 
   it("falls back to the raw segment for malformed escapes", () => {
     expect(getRepoBreadcrumbSegmentLabel("%E0%A4%A")).toBe("%E0%A4%A");
+  });
+});
+
+describe("getRepoBreadcrumbDynamicLabel", () => {
+  const translate = (key: string) => `t:${key}`;
+
+  it("labels the segment after decisions as a decision, not its hash id", () => {
+    expect(getRepoBreadcrumbDynamicLabel("46dfd4ef732f0f8f94b68b22407bc9b2", "decisions", translate)).toBe(
+      "t:decision",
+    );
+  });
+
+  it("keeps decoding readable dynamic segments such as owners", () => {
+    expect(getRepoBreadcrumbDynamicLabel("name%40example.com", "owners", translate)).toBe(
+      "name@example.com",
+    );
+  });
+
+  it("decodes a decision id that follows another dynamic segment", () => {
+    expect(getRepoBreadcrumbDynamicLabel("46dfd4ef732f0f8f94b68b22407bc9b2", "files", translate)).toBe(
+      "46dfd4ef732f0f8f94b68b22407bc9b2",
+    );
   });
 });
 
