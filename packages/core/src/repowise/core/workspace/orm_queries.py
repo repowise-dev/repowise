@@ -117,8 +117,6 @@ _SEPARATE_LOADS = frozenset(
 _JOINED_LOADS = frozenset({"joinedload", "contains_eager"})
 #: Relationship ``lazy=`` values that join into the parent's statement.
 _JOINED_LAZY = frozenset({"joined", False})
-#: Relationship ``lazy=`` values that never send a statement of their own.
-_NO_LOAD = frozenset({"noload", "raise", "raise_on_sql", None})
 #: Bases that bring no columns: the libraries' declarative bases and mixins.
 _EMPTY_BASES = frozenset(
     {
@@ -153,6 +151,8 @@ class _Relationship:
     lazy: object
     #: The module that names the target (its imports say which class it is).
     path: str = ""
+    #: Loads one row (``Mapped[B]``, ``uselist=False``), never a collection.
+    scalar: bool = False
 
 
 @dataclass
@@ -463,13 +463,31 @@ class _Models:
         if lazy in _JOINED_LAZY or lazy == "?":
             model.adds = True
         target = _relationship_target(call, annotation)
-        model.relationships[attr] = _Relationship(attr, target, lazy, model.path)
+        model.relationships[attr] = _Relationship(
+            attr, target, lazy, model.path, _scalar(call, annotation)
+        )
         backref = _keyword(call, "backref")
         if backref is None:
             return
         name, back_lazy = _backref(backref)
         # The reverse side is an attribute of the target that loads this model.
         backrefs.append((target, _Relationship(name or "?", model.name, back_lazy, model.path)))
+
+
+def _scalar(call: ast.Call, annotation: ast.expr | None) -> bool:
+    """Whether a relationship loads one row: ``uselist=False``, or annotated
+    ``Mapped[B]`` / ``Mapped[B | None]`` / ``Mapped[Optional[B]]`` (no collection)."""
+    uselist = _keyword(call, "uselist")
+    if uselist is not None:
+        return isinstance(uselist, ast.Constant) and uselist.value is False
+    if not isinstance(annotation, ast.Subscript) or not _mapped(annotation):
+        return False
+    names = {n.id for n in ast.walk(annotation.slice) if isinstance(n, ast.Name)}
+    texts = [n.value for n in ast.walk(annotation.slice) if isinstance(n, ast.Constant)]
+    collection = {"list", "List", "set", "Set", "dict", "Dict", "Sequence", "tuple", "Tuple"}
+    return not names & collection and not any(
+        isinstance(t, str) and t.split("[")[0].strip() in collection for t in texts
+    )
 
 
 def _lazy(node: ast.expr | None) -> object:
@@ -1329,12 +1347,11 @@ class _Reader:
         return found
 
     def lazy_sites(self) -> list[StatementSite]:
-        """The sites with no function: each relationship that loads in a statement
-        of its own, and each mapped model's refresh and deferred-column loads."""
+        """The sites with no function: each relationship (whatever its ``lazy=``,
+        a ``selectinload`` or ``lazyload`` option can load it on its own), and
+        each mapped model's refresh and deferred-column loads."""
         out = []
         for model, rel in self.models.relationships():
-            if rel.lazy in _NO_LOAD or rel.lazy in _JOINED_LAZY:
-                continue
             for target in self.models.targets(rel.path, rel.target):
                 out.append(_lazy_site(model, rel, target))
         for model in self.models.by_key.values():
@@ -2175,11 +2192,33 @@ class _Walker:
         if len(names) > 1 or v.items is None:
             return replace(v, items=None)
         if names[0] in _JOINED_LOADS:
-            # Joined columns, and a limited query wrapped in a subquery: unread.
-            return replace(v, adds=True)
+            return self.joined_load(v, names[0], opt)
         if names[0] == "load_only":
             return self.load_only(v, opt)
         return replace(v, items=None)
+
+    def joined_load(self, v: _Variant, name: str, opt: ast.Call) -> _Variant:
+        """``contains_eager(A.b)`` reads ``b``'s columns from the query's own join;
+        ``joinedload(A.b)`` of one row adds them through an aliased join. A
+        joined collection may wrap a limited query in a subquery: unread."""
+        found = self.relationship_load(opt.args[0]) if len(opt.args) == 1 else None
+        if found is None:
+            return replace(v, adds=True)
+        rel, target = found
+        whole = target.complete and not target.adds and not target.inherits and v.items is not None
+        if not whole or (name == "joinedload" and not rel.scalar):
+            return replace(v, adds=True)
+        assert v.items is not None
+        return replace(v, items=v.items + tuple(target.entity()))
+
+    def relationship_load(self, expr: ast.expr) -> tuple[_Relationship, _Model] | None:
+        """``Owner.rel``: the relationship and the one model it loads."""
+        if not isinstance(expr, ast.Attribute):
+            return None
+        owner = self.model_of(expr.value)
+        rel = owner.relationships.get(expr.attr) if owner is not None else None
+        found = self.r.models.targets(rel.path, rel.target) if rel is not None else []
+        return (rel, found[0]) if rel is not None and len(found) == 1 else None
 
     def load_only(self, v: _Variant, opt: ast.Call) -> _Variant:
         """``load_only(M.a, M.b)``: the columns of one model it names."""

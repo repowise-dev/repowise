@@ -707,10 +707,15 @@ outside the repo reads its own columns as a floor. Whatever the index cannot
 follow keeps an open site where the query was built (its table only): a query
 stored on an object, handed to a library, returned to a caller it cannot place,
 a union, or a send whose first table it cannot read (then every table its
-function names gets an open site there). A relationship loads on its own (a
-lazy or `selectin` load from a template or a serializer the index cannot see),
-so each one adds a site with no function on its target table: such a statement
-stays `ambiguous`. A literal SQL site carries the same form (items, a call, `*`)
+function names gets an open site there). SQLAlchemy also sends statements no
+line of code shows: a relationship's own load (lazy, `selectin`, from a
+template or a serializer the index cannot see), an instance's refresh after a
+commit, a deferred column read on access. Each relationship, and each mapped
+model's refresh and deferred-column loads, adds a site with no function, so
+such a statement stays `ambiguous`. A send through a method the repo itself
+defines under a send's name (a wrapper's `execute`) is not read as a send, and
+a site at a send or builder the index could not fully read never names a
+function on its own. A literal SQL site carries the same form (items, a call, `*`)
 when its column list is all there.
 
 The join reads the statement's whole text (the stored text is cut short) and

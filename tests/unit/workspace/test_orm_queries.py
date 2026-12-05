@@ -733,3 +733,63 @@ def test_reading_many_calling_functions_stays_fast() -> None:
     read_python_sites({"app/m.py": "\n".join(lines)})
     # Each function is read once per depth budget, not once per path (83 s before).
     assert time.perf_counter() - started < 30
+
+
+_RELATED = """
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Shop(Base):
+    __tablename__ = "shops"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    offers: Mapped[list["Offer"]] = relationship(back_populates="shop", lazy="raise")
+
+
+class Offer(Base):
+    __tablename__ = "offers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shop_id: Mapped[int] = mapped_column(ForeignKey("shops.id"))
+    shop: Mapped[Shop] = relationship(back_populates="offers")
+"""
+
+
+def test_contains_eager_of_one_row_adds_its_columns_to_a_known_list() -> None:
+    texts = {
+        "app/models.py": _RELATED,
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom sqlalchemy.orm import contains_eager\n"
+            "from app.models import Offer, Shop\n\n\n"
+            "def with_shop(db):\n"
+            "    stmt = select(Offer).join(Shop, Offer.shop_id == Shop.id)\n"
+            "    return db.scalars(stmt.options(contains_eager(Offer.shop))).all()\n"
+        ),
+    }
+    sites = [s for s in _sites(texts) if s.file_path == "app/views.py"]
+    assert len(sites) == 1 and sites[0].clauses is not None
+    assert sites[0].clauses.width == 3  # offers.id, offers.shop_id, shops.id AS id_1
+    assert sites[0].columns is not None and sites[0].columns.required == {"id", "shop_id"}
+
+
+def test_a_joined_collection_leaves_the_list_unread() -> None:
+    texts = {
+        "app/models.py": _RELATED,
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom sqlalchemy.orm import joinedload\n"
+            "from app.models import Shop\n\n\n"
+            "def shops(db):\n"
+            "    return db.scalars(select(Shop).options(joinedload(Shop.offers)).limit(5)).all()\n"
+        ),
+    }
+    sites = [s for s in _sites(texts) if s.file_path == "app/views.py"]
+    # A limited joined collection is wrapped in a subquery: no form is claimed.
+    assert len(sites) == 1 and sites[0].clauses is None and sites[0].columns is None
+
+
+def test_a_relationship_declared_lazy_raise_still_has_its_own_load_site() -> None:
+    sites = attach_functions(read_python_sites({"app/models.py": _RELATED}), {})
+    assert any(s.via == "lazy" and s.name == "offers" and s.symbol_id is None for s in sites)
