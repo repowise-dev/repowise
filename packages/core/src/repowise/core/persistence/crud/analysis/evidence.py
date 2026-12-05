@@ -1399,7 +1399,8 @@ async def newer_unranked(
         out[run.id] = {
             "run_id": top.id,
             "commit": top.commit_sha,
-            "measured_at": _utc_iso(top.measured_at or top.ingested_at),
+            # Null when the run stored no measurement time: its ingest time is not when it ran.
+            "measured_at": _utc_iso(top.measured_at),
             "reason": _SKIPPED_REASON.get(position, "stale"),
         }
     await _note_not_ranked(session, repository_id, out.values())

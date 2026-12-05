@@ -137,6 +137,9 @@ class RuntimeInputs:
     #: ``(workload, commit)`` of every stored run, so a workload measured at
     #: HEAD is not asked for again.
     measured: frozenset[tuple[str, str]] = frozenset()
+    #: ``(workload, commit)`` of every stored run of a class that may lead a speed
+    #: answer: only one of these named ``app build`` is a run of the entry point ``app``.
+    lead_measured: frozenset[tuple[str, str]] = frozenset()
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
@@ -197,6 +200,11 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
         benchmarks=tuple(sorted(b for b in benchmarks if b[0] in ours)),
         test_files=tuple(sorted(p for p in tests if p in ours)),
         measured=frozenset((run.workload_name, run.commit_sha) for run in runs),
+        lead_measured=frozenset(
+            (run.workload_name, run.commit_sha)
+            for run in runs
+            if run.workload_class in LEAD_CLASSES
+        ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
     )
 

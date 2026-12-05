@@ -107,6 +107,10 @@ pattern = re.escape(MARKER_START) + r".*?" + re.escape(MARKER_END)
 re.sub(pattern, new_wrapped_content, existing, flags=re.DOTALL)
 ```
 
+The file is read and written without line-ending translation: a CRLF file
+keeps its CRLF lines byte for byte, and the Repowise section takes the file's
+own line endings (CRLF when most of its lines end that way, else LF).
+
 This is the entire preservation strategy. The only way to lose user content is
 to manually insert text *inside* the `REPOWISE:START` / `REPOWISE:END` block,
 which the placeholder comment warns against.

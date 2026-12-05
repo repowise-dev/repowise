@@ -1564,18 +1564,28 @@ async def _benchmark_group(
     }
 
 
+def _run_age(run: Any, at: datetime) -> dict[str, Any]:
+    """``measured_at`` and ``age_days`` of *run* at *at*: both null when the run
+    stored no measurement time, since its ingest time is not when it ran (a
+    profile can be added weeks after it was recorded)."""
+    measured_at = run.measured_at
+    if measured_at is not None and measured_at.tzinfo is None:
+        # SQLite hands back the stored UTC time without its zone.
+        measured_at = measured_at.replace(tzinfo=UTC)
+    return {
+        "measured_at": measured_at.isoformat() if measured_at else None,
+        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+    }
+
+
 def _benchmark_run(run: Any, at: datetime) -> dict[str, Any]:
     """A benchmark run's basis: workload, commit and age."""
-    measured_at = run.measured_at or run.ingested_at
-    if measured_at is not None and measured_at.tzinfo is None:
-        measured_at = measured_at.replace(tzinfo=UTC)
     return {
         "run_id": run.id,
         "workload_class": run.workload_class,
         "workload_name": run.workload_name,
         "commit": run.commit_sha,
-        "measured_at": measured_at.isoformat() if measured_at else None,
-        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+        **_run_age(run, at),
     }
 
 
@@ -2034,16 +2044,12 @@ def _measured_run(
         unattributed_share,
     )
 
-    measured_at = run.measured_at or run.ingested_at
-    if measured_at is not None and measured_at.tzinfo is None:
-        measured_at = measured_at.replace(tzinfo=UTC)
     out = {
         "run_id": run.id,
         "workload_class": run.workload_class,
         "workload_name": run.workload_name,
         "commit": run.commit_sha,
-        "measured_at": measured_at.isoformat() if measured_at else None,
-        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+        **_run_age(run, at),
         "samples": run_samples(run),
         **time_split(run),
         "unattributed_share": unattributed_share(run),
