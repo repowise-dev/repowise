@@ -489,12 +489,14 @@ class ClassViews:
         if head in module.rebound:
             return None
         target = module.imports.get(head)
-        if target is None:
-            local = [s for s in self.index.symbols_for_file(file_path) if s.name == expr]
-            return (
-                local[0] if not rest and len(local) == 1 and local[0].kind == "function" else None
-            )
-        dotted = f"{target}.{rest}" if rest else target
+        if target is not None:
+            return self._imported_function(f"{target}.{rest}" if rest else target)
+        local = (
+            [] if rest else [s for s in self.index.symbols_for_file(file_path) if s.name == expr]
+        )
+        return local[0] if len(local) == 1 and local[0].kind == "function" else None
+
+    def _imported_function(self, dotted: str) -> IndexedSymbol | None:
         found = [
             s
             for s in self.index.symbols_named(dotted.rsplit(".", 1)[-1])
