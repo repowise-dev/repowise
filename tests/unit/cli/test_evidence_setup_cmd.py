@@ -140,7 +140,7 @@ def test_an_indexed_repository_lists_runtime_targets_and_profiles_first(repo: Pa
     # No run of the program is stored, so it comes first, waiting for the arguments of a real
     # run; the tests are what to run when it cannot run here.
     assert payload["next_call"]["purpose"].startswith("Profile a real run of app first")
-    assert payload["next_call"]["steps"][-1]["run"] == "repowise evidence status"
+    assert payload["next_call"]["steps"][-1]["run"].startswith("repowise perf profile --no-baseline")
     assert payload["next_call"]["fallback"]["purpose"].startswith(
         "Profile python tests (unit_test)"
     )

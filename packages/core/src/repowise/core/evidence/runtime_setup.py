@@ -442,10 +442,33 @@ def _python_launcher(stack: Stack) -> tuple[str, list[str]]:
     return python, [*stack.requires, f"{python} -m pip install pyinstrument"]
 
 
-def _pyinstrument(launcher: str, out: str, run: str, ok: str = _CLEAN_EXITS) -> str:
+def pyinstrument_code(out: str, run: str, ok: str = _CLEAN_EXITS) -> str:
+    """The pyinstrument recipe as the code ``python -c`` runs: *run* (Python
+    source, one line) under the sampler, the profile written to *out*."""
     # *run* sits in a single-quoted literal that ``exec`` reads.
     quoted = run.replace("\\", "\\\\").replace("'", "\\'")
-    return f'{launcher} -c "{_PYINSTRUMENT.format(out=out, run=quoted, ok=ok)}"'
+    return _PYINSTRUMENT.format(out=out, run=quoted, ok=ok)
+
+
+def _pyinstrument(launcher: str, out: str, run: str, ok: str = _CLEAN_EXITS) -> str:
+    return f'{launcher} -c "{pyinstrument_code(out, run, ok)}"'
+
+
+def console_script_run(name: str, module: str, function: str | None) -> str:
+    """What runs console script *name* (``module:function``) in process, its
+    arguments read from ``sys.argv[1:]``."""
+    argv = f"sys.argv=['{name}']+sys.argv[1:];"
+    if function:
+        return f"{argv}from {module} import {function.split('.')[0]};sys.exit({function}())"
+    return f"{argv}import runpy;runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
+
+
+def module_run(module: str) -> str:
+    """What runs ``python -m module`` in process, its arguments read from ``sys.argv[1:]``."""
+    return (
+        f"sys.argv=['{module}']+sys.argv[1:];import runpy;"
+        f"runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
+    )
 
 
 def _python_targets(
@@ -472,12 +495,7 @@ def _python_targets(
                        timed=_rerun(root, f"{plain} {rerun}".strip()) if rerun else None)
 
     for name, (module, function) in sorted(console_scripts(repo_root / root).items()):
-        argv = f"sys.argv=['{name}']+sys.argv[1:];"
-        if function:
-            run = f"{argv}from {module} import {function.split('.')[0]};sys.exit({function}())"
-        else:
-            run = f"{argv}import runpy;runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
-        out.append(profiled("entry_point", name, run, rerun=name))
+        out.append(profiled("entry_point", name, console_script_run(name, module, function), rerun=name))
     for path in inputs.entry_files:
         rel = _owned(root, roots, path)
         if rel is None or not rel.endswith("/__main__.py"):
@@ -485,8 +503,7 @@ def _python_targets(
         module = rel.removeprefix("src/").removesuffix("/__main__.py").replace("/", ".")
         if not _MODULE.fullmatch(module):
             continue
-        run = f"sys.argv=['{module}']+sys.argv[1:];import runpy;runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
-        out.append(profiled("entry_point", f"python -m {module}", run, rerun=f"python -m {module}"))
+        out.append(profiled("entry_point", f"python -m {module}", module_run(module), rerun=f"python -m {module}"))
     out += _served_apps(stack, repo_root, inputs, commit, roots)
     out = out[:PER_CLASS]
 

@@ -10,8 +10,10 @@ what did not map.
   your agent already make. Each profile or query-count row names one indexed
   function at the commit that was measured; a benchmark or test row names its
   function when it links and is kept as a series when it does not.
-- **What it is not:** a profiler or a benchmark runner. Repowise never runs your
-  code to get evidence. `evidence setup` prints the commands, you or your agent
+- **What it is not:** a profiler or a benchmark runner. Repowise runs your code
+  only on a command you hand it: `perf profile -- <command>` runs it once under
+  the profiler its language takes and stores the profile, and `perf measure`
+  times it. Otherwise `evidence setup` prints the commands, you or your agent
   run them, and `evidence add` reads the file they wrote.
 - **What it never guesses:** an entry that does not join exactly is skipped and
   counted by reason, and a value that was not measured is unknown, never zero.
@@ -133,6 +135,22 @@ the prompt is the same for every stack.
 Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
+To profile one command you already run, without the plan, hand it to
+`perf profile`. It picks the profiler (pyinstrument for `python script.py`,
+`python -m` and the repository's console scripts, py-spy for other Python
+commands, `go test -cpuprofile`, `node --cpu-prof`), runs the command once,
+stores the profile, prints the run's measured rows and saves a `perf measure`
+baseline of the command, so the fix is checked with one more line:
+
+```bash
+repowise perf profile --check "pytest tests/test_build.py" -- mytool build
+# fix what the first row names, then:
+repowise perf measure --against before -- mytool build
+```
+
+A missing profiler is named with its install line, and nothing is installed.
+Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
+
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
 returns the same text with the agent's role line before it. To keep evidence
 fresh on every push, `repowise evidence setup --write` writes a CI file
@@ -169,7 +187,10 @@ profile, then the tests with coverage. Only a run of the program (an entry
 point, a load test or production) leads a speed answer, so until one is stored
 an entry point waiting for its arguments comes first: its steps hold `<args>`
 for the agent to fill, and `fallback` holds what to run instead when the
-program cannot run here. With no entry point to profile, the purpose of a test
+program cannot run here. For an entry point at the repository root, outside
+uv, the steps are the unit's installs and one `repowise perf profile
+--no-baseline --class entry_point --workload "app <args>" -- app <args>` line,
+which profiles the run and stores it under that workload and command. With no entry point to profile, the purpose of a test
 or benchmark profile says answers will not lead with it. The test step also writes the unit's test
 timings (JUnit XML, or `go test -json` for Go) and ingests them, so one run gives
 coverage and timings, and `evidence tests` has something to rank. A step that
@@ -237,8 +258,10 @@ On a package whose `pyproject.toml` declares a console script `app =
 "app.cli:main"` and a `test` extra with `pytest-benchmark`, `setup` lists three
 targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
 (`unit_test`). An entry point waits for its arguments. Until a run of the
-program is stored, `next_call` leads with `app`, its command and ingest line
-holding `<args>`, and carries the benchmark profile below under `fallback`.
+program is stored, `next_call` leads with `app`: the unit's installs, then
+`repowise perf profile --no-baseline --class entry_point --workload "app <args>" -- app <args>`
+(under uv, the recipe's command and its ingest line, both holding `<args>`),
+and carries the benchmark profile below under `fallback`.
 The ingest line stores the program without the profiler as
 `--command "app <args>"` (`uv run app <args>` under uv), so the run's `verify`
 reruns `app` with the same arguments.

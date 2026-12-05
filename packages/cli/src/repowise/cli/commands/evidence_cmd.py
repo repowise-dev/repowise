@@ -191,13 +191,63 @@ def evidence_add(
     notices = notice_console(fmt)
     commit = commit.lower() if commit is not None else None
     named_environment = environment
-    environment = environment or detect_environment()
     try:
-        check_options(workload, workload_class, environment, commit, command=command)
+        check_options(
+            workload, workload_class, environment or detect_environment(), commit, command=command
+        )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
 
     repo_path = _resolve_repo(repo, notices)
+    try:
+        payload = add_run(
+            files,
+            repo_path=repo_path,
+            workload=workload,
+            command=command,
+            workload_class=workload_class,
+            commit=commit,
+            checkout_root=checkout_root,
+            dirty=dirty,
+            environment=named_environment,
+            input_format=input_format,
+            value_kind=value_kind,
+            allow_partial=allow_partial,
+            notices=notices,
+        )
+    except EvidenceRefusedError as exc:
+        _refuse(exc, fmt)
+    if payload["stored"]:
+        _refresh_agent_files(repo_path, notices)
+    if fmt == "json":
+        emit_json(payload)
+    if not payload["stored"]:
+        raise click.exceptions.Exit(1)
+
+
+def add_run(
+    files: tuple[Path, ...],
+    *,
+    repo_path: Path,
+    workload: str,
+    command: str | None,
+    workload_class: str | None,
+    commit: str | None,
+    checkout_root: Path | None,
+    dirty: bool | None,
+    environment: str | None,
+    input_format: str | None,
+    value_kind: str | None,
+    allow_partial: bool,
+    notices: Any,
+) -> dict[str, Any]:
+    """Read *files* as one run and store it: ``evidence add`` after its options
+    are checked, also run by ``perf profile``. Returns the JSON payload; raises
+    :class:`EvidenceRefusedError` for a file it will not take, and
+    ``click.BadParameter`` for an unreadable file or a class the kind refuses.
+    *environment* is the one named, None for the detected one."""
+    named_environment = environment
+    environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
@@ -210,31 +260,26 @@ def evidence_add(
         notices.print(f"[yellow]Ignoring {escape(problem)}.[/yellow]")
     try:
         paths = evidence_paths(files)
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
     try:
         heads = [_size_and_head(path) for path in paths]
     except OSError as exc:
         raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
-    try:
-        # Checked before reading, so a file too large is never loaded.
-        for path, (size, head) in zip(paths, heads, strict=True):
-            check_file_size(size, max_file_mb, str(path), head)
-        prepared = prepare_evidence_files(
-            [(path, path.read_bytes()) for path in paths],
-            report_dir=evidence_report_dir(paths, root),
-            checkout_root=root,
-            commit=commit,
-            dirty=dirty,
-            input_format_name=input_format,
-            value_kind=value_kind,
-            # Again on the bytes read, which a file replaced since the check can change.
-            max_file_mb=max_file_mb,
-        )
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+    # Checked before reading, so a file too large is never loaded.
+    for path, (size, head) in zip(paths, heads, strict=True):
+        check_file_size(size, max_file_mb, str(path), head)
+    prepared = prepare_evidence_files(
+        [(path, path.read_bytes()) for path in paths],
+        report_dir=evidence_report_dir(paths, root),
+        checkout_root=root,
+        commit=commit,
+        dirty=dirty,
+        input_format_name=input_format,
+        value_kind=value_kind,
+        # Again on the bytes read, which a file replaced since the check can change.
+        max_file_mb=max_file_mb,
+    )
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
     stored_class, why = run_class(prepared.doc.kind if prepared.doc else "profile", workload_class)
@@ -243,28 +288,19 @@ def evidence_add(
     if stored_class == "production" and named_environment is None:
         # Production ran where users are, not on the machine adding the file.
         environment = "production"
-    try:
-        payload = run_async(
-            _ingest(
-                repo_path=repo_path,
-                prepared=prepared,
-                workload=workload.strip(),
-                command=command,
-                workload_class=workload_class,
-                environment=environment,
-                allow_partial=allow_partial,
-                caps=caps,
-                notices=notices,
-            )
+    return run_async(
+        _ingest(
+            repo_path=repo_path,
+            prepared=prepared,
+            workload=workload.strip(),
+            command=command,
+            workload_class=workload_class,
+            environment=environment,
+            allow_partial=allow_partial,
+            caps=caps,
+            notices=notices,
         )
-    except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
-    if payload["stored"]:
-        _refresh_agent_files(repo_path, notices)
-    if fmt == "json":
-        emit_json(payload)
-    if not payload["stored"]:
-        raise click.exceptions.Exit(1)
+    )
 
 
 def _refresh_agent_files(repo_path: Path, notices: Any) -> None:

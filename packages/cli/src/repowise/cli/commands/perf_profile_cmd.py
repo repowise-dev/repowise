@@ -1,0 +1,619 @@
+"""``repowise perf profile``: profile a command, store what it measured, save a baseline.
+
+One command for the loop ``evidence setup`` otherwise prints as steps: the
+profiler the command's language takes (:mod:`repowise.core.evidence.profile_command`),
+one run under it, ``evidence add`` of the profile (:func:`~.evidence_cmd.add_run`),
+the measured rows of that run as ``repowise health`` prints them, and a
+``perf measure`` baseline of the same command without the profiler
+(:func:`~.perf_cmd.save_runs`), so ``perf measure --against`` checks a fix.
+It installs nothing: a missing profiler is named with its install line.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from functools import partial
+from pathlib import Path
+from typing import Any, NoReturn
+
+import click
+from rich.markup import escape
+
+from repowise.cli.helpers import run_async
+from repowise.cli.output import emit_json, format_option, notice_console
+from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES
+from repowise.core.evidence.profile_command import (
+    PYTHON_PROFILERS,
+    ProfilePlan,
+    ProfileRefusal,
+    command_tokens,
+    is_root_user,
+    plan_profile,
+    stored_command,
+)
+from repowise.core.perf_measure import DEFAULT_RUNS, MIN_RUNS
+
+#: Exit when nothing could run: a usage error, a missing profiler, a failed run.
+_EXIT_NOTHING_RAN = 2
+#: Exit when the profile was read but nothing was stored, as ``evidence add``.
+_EXIT_NOT_STORED = 1
+_DEFAULT_TIMEOUT = 600.0
+#: Rows of the run shown; the run's ``total`` says how many it ranks.
+_ROWS = 5
+#: A baseline the profiled run says would take longer than this is left for
+#: the agent to start (an agent's shell call is often cut at 10 to 15 minutes).
+_BASELINE_BUDGET_S = 900.0
+#: The baseline name a measured row's verify line uses (``--save before``).
+BASELINE = "before"
+
+
+@click.command(
+    "profile",
+    # Options are parsed only before the command, as ``perf measure`` does.
+    context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False},
+    short_help="Profile a command, store what it measured and save a baseline to time a fix.",
+)
+@click.option(
+    "--class",
+    "workload_class",
+    type=click.Choice(FLAG_WORKLOAD_CLASSES),
+    default=None,
+    help="Workload class. Default: unit_test or benchmark for a test or benchmark command, "
+    "else entry_point.",
+)
+@click.option(
+    "--workload", default=None, help="Workload name. Default: the program and its subcommand."
+)
+@click.option(
+    "--profiler",
+    type=click.Choice(PYTHON_PROFILERS),
+    default=None,
+    help="For a Python command: pyinstrument (in process) or py-spy (sampled from outside). "
+    "Default: pyinstrument for python script.py, python -m and this repository's console "
+    "scripts, py-spy for any other Python command.",
+)
+@click.option("--save", "save_name", metavar="NAME", help="Baseline name. Default: before.")
+@click.option(
+    "--no-baseline", is_flag=True, default=False, help="Profile and store only; time nothing."
+)
+@click.option(
+    "--runs",
+    type=click.IntRange(MIN_RUNS, 1000),
+    default=DEFAULT_RUNS,
+    show_default=True,
+    help="Timed runs for the baseline.",
+)
+@click.option(
+    "--timeout",
+    type=click.FloatRange(min=0, min_open=True),
+    default=_DEFAULT_TIMEOUT,
+    show_default=True,
+    help="Seconds one run may take before it is killed.",
+)
+@click.option(
+    "--check",
+    metavar="CMD",
+    help="A behaviour check (the tests of the code you will change), run once before "
+    "profiling and stored with the baseline, so --against reruns it.",
+)
+@format_option()
+@click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
+def perf_profile_command(
+    workload_class: str | None,
+    workload: str | None,
+    profiler: str | None,
+    save_name: str | None,
+    no_baseline: bool,
+    runs: int,
+    timeout: float,
+    check: str | None,
+    fmt: str,
+    command: tuple[str, ...],
+) -> None:
+    """Profile COMMAND once, store the profile, show what it measured, and save a baseline.
+
+    \b
+        repowise perf profile -- python app.py build
+        repowise perf profile --check "pytest tests/test_build.py" -- mytool build
+        repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
+        repowise perf profile -- node bin/cli.js build
+        <fix the code>
+        repowise perf measure --against before -- mytool build
+
+    The profiler follows the command: pyinstrument in process for python
+    script.py, python -m and this repository's console scripts, py-spy for any
+    other Python command, go test -cpuprofile for go test, node --cpu-prof
+    for node. A missing profiler is named with its install line; nothing is
+    installed. The run must exit 0, or nothing is stored. The profile is
+    stored as evidence add would (the workload, its class, the commit and the
+    command without the profiler), then the run's measured rows are printed as
+    repowise health prints them: the next step, why, the verdict and the
+    verify line. Last, the command runs --runs more times without the profiler
+    and is saved as the perf measure baseline before; after a fix,
+    the printed perf measure --against line says Faster, Slower or Noise. An
+    existing baseline of the same command is kept unless --save names one.
+
+    Exit codes: 0 stored (and the baseline saved, kept or skipped); 1 the
+    profile was read but nothing was stored; 2 nothing could run (a usage
+    error, no index, a missing profiler, a run that failed) or the baseline
+    could not be saved.
+    """
+    from repowise.cli.commands.perf_cmd import _repo_root
+    from repowise.core.git_head import find_checkout, read_head_commit
+
+    tokens = command_tokens(command)
+    if isinstance(tokens, ProfileRefusal):
+        _refused(tokens, fmt)
+    here = Path.cwd().resolve()
+    root = _repo_root(here)
+    checkout = find_checkout(here)
+    head = read_head_commit(checkout.root) if checkout is not None else None
+    if head is None:
+        _refused(
+            ProfileRefusal("usage", "not a git checkout: evidence needs the commit it measured"),
+            fmt,
+        )
+    if not _indexed(root):
+        _refused(
+            ProfileRefusal(
+                "no_index",
+                "this repository has no index to join the profile to: run `repowise init --yes "
+                "--no-prose` (no API key), then this again",
+            ),
+            fmt,
+        )
+    plan = _plan(tokens, root, profiler, workload, workload_class)
+    if isinstance(plan, ProfileRefusal):
+        _refused(plan, fmt)
+    _Profile(plan, root, here, head, fmt, timeout).run(
+        check=check,
+        save_name=save_name,
+        no_baseline=no_baseline,
+        runs=runs,
+        class_inferred=workload_class is None,
+    )
+
+
+def _plan(
+    tokens: tuple[str, ...],
+    root: Path,
+    profiler: str | None,
+    workload: str | None,
+    workload_class: str | None,
+) -> ProfilePlan | ProfileRefusal:
+    from repowise.core.generation.flow_entries import console_scripts
+
+    return plan_profile(
+        tokens,
+        repo_root=root,
+        which=shutil.which,
+        imports=_imports,
+        console_scripts=console_scripts(root),
+        profiler=profiler,
+        workload=workload,
+        workload_class=workload_class,
+        is_root=is_root_user(),
+    )
+
+
+def _imports(launcher: tuple[str, ...] | list[str], module: str) -> bool:
+    """Whether ``<launcher> -c "import <module>"`` succeeds: the profiler is where the program runs."""
+    # Resolved on PATH as the shell will: Windows' CreateProcess looks beside
+    # repowise's own python first, which would answer for the wrong interpreter.
+    head, *rest = launcher
+    try:
+        done = subprocess.run(
+            [shutil.which(head) or head, *rest, "-c", f"import {module}"],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _indexed(root: Path) -> bool:
+    from repowise.cli.helpers import repo_index_session
+
+    async def _do() -> bool:
+        async with repo_index_session(root) as opened:
+            return opened is not None
+
+    try:
+        return bool(run_async(_do()))
+    except Exception:
+        return False
+
+
+def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
+    """Say why nothing ran and what to do, then exit 2."""
+    if fmt == "json":
+        emit_json(
+            {
+                "status": refusal.status,
+                "message": refusal.message,
+                **({"install": list(refusal.install)} if refusal.install else {}),
+                **({"language": refusal.language} if refusal.language else {}),
+            }
+        )
+    else:
+        notices = notice_console(fmt)
+        notices.print(f"[red]{escape(refusal.message)}[/red]")
+        for line in refusal.install:
+            notices.print(f"  {escape(line)}")
+    raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+
+
+class _Profile:
+    """One ``perf profile`` invocation: the plan, where it runs, and its output."""
+
+    def __init__(
+        self, plan: ProfilePlan, root: Path, here: Path, head: str, fmt: str, timeout: float
+    ) -> None:
+        self.plan, self.root, self.here, self.head = plan, root, here, head
+        self.fmt, self.timeout = fmt, timeout
+        self.notices = notice_console(fmt)
+        self.notes: list[str] = list(plan.notes)
+        self.command = stored_command(plan.timed)
+
+    def run(
+        self,
+        *,
+        check: str | None,
+        save_name: str | None,
+        no_baseline: bool,
+        runs: int,
+        class_inferred: bool,
+    ) -> None:
+        from repowise.core.command_runner import UnrenderableCommandError, render_command
+
+        try:
+            timed = render_command(self.plan.timed)
+            profiled = render_command(self.plan.run)
+        except UnrenderableCommandError as exc:
+            self.fail("unrenderable_command", str(exc))
+        job = self._job(timed, check, runs)
+        if check:
+            job.refuse_failing_base(check, self.here)
+        seconds = self._profile(profiled)
+        payload = self._ingest()
+        doc: dict[str, Any] = {
+            "status": "profiled" if payload.get("stored") else "not_stored",
+            "command": self.command,
+            "workload": self.plan.workload,
+            "class": self.plan.workload_class,
+            "class_inferred": class_inferred,
+            "language": self.plan.language,
+            "profiler": self.plan.profiler,
+            "profile": self.plan.profile,
+            "evidence": _evidence_summary(payload),
+        }
+        if not payload.get("stored"):
+            self.emit(doc, measured=None)
+            raise click.exceptions.Exit(_EXIT_NOT_STORED)
+        measured = self._measured(payload.get("run_id"))
+        doc["measured"] = measured
+        baseline, retry = (
+            (None, None) if no_baseline else self._baseline(job, save_name, seconds, runs)
+        )
+        doc["baseline"] = baseline
+        doc["next_call"] = _next_call(self.here, baseline, retry, self.plan.timed)
+        doc["notes"] = self.notes
+        self.emit(doc, measured=measured)
+        if retry is not None and baseline is None and retry.get("failed"):
+            raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+
+    # -- stages ---------------------------------------------------------------
+
+    def _job(self, timed: str, check: str | None, runs: int) -> Any:
+        from repowise.cli.commands.perf_cmd import _Job, _run_once
+        from repowise.core.perf_measure import NOOP_COMMAND
+
+        return _Job(
+            command=timed,
+            shown=" ".join(self.plan.timed),
+            runner=partial(_run_once, timed, self.timeout),
+            noop=partial(_run_once, NOOP_COMMAND, self.timeout),
+            check=check,
+            timeout=self.timeout,
+            here=self.here,
+            runs=runs,
+            warmup=1,
+            fmt=self.fmt,
+        )
+
+    def _profile(self, profiled: str) -> float:
+        """Run the command under the profiler once; exit 2 unless it ran clean and wrote a profile."""
+        from repowise.core.command_runner import run_command
+        from repowise.core.git_head import read_head_commit
+
+        plan = self.plan
+        self._clean()
+        self.notices.print(
+            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)} "
+            f'as {plan.workload_class} "{escape(plan.workload)}"'
+        )
+        run = run_command(profiled, cwd=self.here, timeout=self.timeout)
+        if run.timed_out:
+            self.fail(
+                "timed_out",
+                f"the run did not finish within {self.timeout:g} s; nothing was stored. Raise --timeout",
+                run,
+            )
+        code = self._exit_code(run)
+        if code != 0:
+            self.fail(
+                "command_failed",
+                f"the command exited {code}; a failed run is never stored. Fix it, then profile again",
+                run,
+            )
+        if not self._wrote_profile():
+            self.fail(
+                "no_profile",
+                f"{plan.profiler} wrote no profile at {plan.profile}: the program may have handed "
+                "its work to another process, or the profiler could not read it",
+                run,
+            )
+        if read_head_commit(self.root) != self.head:
+            self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
+        return run.seconds
+
+    def _exit_code(self, run: Any) -> int:
+        """The program's exit code: the py-spy wrapper's file when it has one, else the run's.
+        Exit 2 when py-spy failed or never started the program."""
+        if self.plan.exit_file is None:
+            return run.exit_code
+        try:
+            return int(Path(self.plan.exit_file).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            pass
+        self.fail(
+            "profiler_failed",
+            f"{self.plan.profiler} exited {run.exit_code} before the program's exit was recorded: "
+            "a program that ends before the profiler attaches (under a second), or one the "
+            "profiler may not read (see its output), is not profiled",
+            run,
+        )
+
+    def _clean(self) -> None:
+        """Remove what an earlier run left at the profile's paths, so it never joins this one."""
+        for rel in (self.plan.profile, *self.plan.scratch):
+            path = self.root / rel
+            if path.is_dir():
+                for child in path.iterdir():
+                    if child.is_file():
+                        child.unlink()
+            elif path.exists():
+                path.unlink()
+        if self.plan.exit_file:
+            Path(self.plan.exit_file).unlink(missing_ok=True)
+        (self.root / self.plan.profile).parent.mkdir(parents=True, exist_ok=True)
+
+    def _wrote_profile(self) -> bool:
+        path = self.root / self.plan.profile
+        if path.is_dir():
+            return any(p.is_file() for p in path.iterdir())
+        return path.is_file()
+
+    def _ingest(self) -> dict[str, Any]:
+        from repowise.cli.commands.evidence_cmd import _refresh_agent_files, add_run
+        from repowise.core.evidence.add import (
+            EvidenceRefusedError,
+            check_options,
+            detect_environment,
+        )
+
+        command: str | None = self.command
+        try:
+            check_options(
+                self.plan.workload,
+                self.plan.workload_class,
+                detect_environment(),
+                self.head,
+                command=command,
+            )
+        except EvidenceRefusedError as exc:
+            if exc.option != "--command":
+                self.fail("invalid_option", str(exc))
+            command = None
+            self.notes.append(
+                "The command holds characters a verify line does not print as one program, "
+                "so the run is stored without it."
+            )
+        try:
+            payload = add_run(
+                (self.root / self.plan.profile,),
+                repo_path=self.root,
+                workload=self.plan.workload,
+                command=command,
+                workload_class=self.plan.workload_class,
+                commit=self.head,
+                checkout_root=None,
+                dirty=None,
+                environment=None,
+                input_format=self.plan.input_format,
+                value_kind=self.plan.value_kind,
+                allow_partial=False,
+                notices=self.notices,
+            )
+        except EvidenceRefusedError as exc:
+            self.fail(exc.code, str(exc) + (f" {exc.hint}" if exc.hint else ""))
+        except click.BadParameter as exc:
+            self.fail("invalid_option", exc.format_message())
+        if payload.get("stored"):
+            _refresh_agent_files(self.root, self.notices)
+        return payload
+
+    def _measured(self, run_id: str | None) -> dict[str, Any] | None:
+        """The stored run's measured block (``crud.measured_costs`` for this run), or None
+        when it ranks no function (its ``unranked`` line says why)."""
+        from repowise.cli.helpers import repo_index_session
+        from repowise.core.persistence.crud import measured_costs
+
+        if not run_id:
+            return None
+
+        async def _do() -> Any:
+            async with repo_index_session(self.root) as opened:
+                if opened is None:
+                    return None
+                return await measured_costs(*opened, run_id=run_id, limit=_ROWS)
+
+        try:
+            return run_async(_do())
+        except Exception:  # the run is stored; the rows are a view of it
+            return None
+
+    def _baseline(
+        self, job: Any, save_name: str | None, seconds: float, runs: int
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """``(baseline, retry)``: the saved (or kept) baseline, or the step that saves it."""
+        from repowise.cli.commands.perf_cmd import save_runs
+        from repowise.cli.helpers import get_repowise_dir
+        from repowise.core.perf_measure import BaselineError, CommandFailedError, load_baseline
+
+        name = save_name or BASELINE
+        replaced = None
+        save_line = _measure_line("--save", name, job.check, self.plan.timed)
+        if save_name is None:
+            try:
+                kept = load_baseline(get_repowise_dir(self.root), name)
+            except BaselineError:
+                kept = None
+            if kept is not None and kept.command == job.command:
+                self.notes.append(
+                    f"Kept baseline {name!r} (saved {kept.measured_at[:10]} at "
+                    f"{(kept.side.commit or '?')[:7]}); pass --save {name} to replace it."
+                )
+                return _baseline_doc(kept, None, kept=True), None
+            replaced = kept.command if kept is not None else None
+        estimate = seconds * (runs + job.warmup)
+        if estimate > _BASELINE_BUDGET_S:
+            self.notes.append(
+                f"The baseline would take about {estimate / 60:.0f} minutes ({runs + job.warmup} runs "
+                "at the profiled pace), so it was not started: run the save step yourself."
+            )
+            return None, {"run": save_line, "failed": False}
+        try:
+            baseline, path = save_runs(job, name, checked=True)
+        except (CommandFailedError, BaselineError, OSError) as exc:
+            self.notes.append(f"The baseline was not saved: {exc}")
+            return None, {"run": save_line, "failed": True}
+        if replaced:
+            self.notes.append(f"Replaced baseline {name!r}, which timed `{replaced}`.")
+        return _baseline_doc(baseline, path, kept=False), None
+
+    # -- output ---------------------------------------------------------------
+
+    def fail(self, code: str, message: str, run: Any = None) -> NoReturn:
+        tail = (run.output_tail.strip() if run is not None else "") or None
+        if self.fmt == "json":
+            emit_json(
+                {
+                    "status": code,
+                    "message": message,
+                    "command": self.command,
+                    **({"output_tail": tail} if tail else {}),
+                }
+            )
+        else:
+            self.notices.print(f"[red]{escape(message)}[/red]")
+            if tail:
+                self.notices.print(f"Last output:\n{escape(tail)}")
+        raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+
+    def emit(self, doc: dict[str, Any], *, measured: dict[str, Any] | None) -> None:
+        if self.fmt == "json":
+            emit_json(doc)
+            return
+        from repowise.cli.commands.health_cmd.summary import _render_measured_costs
+
+        _render_measured_costs(measured)
+        if doc["status"] == "profiled" and measured is None and doc["class"] == "benchmark":
+            click.echo(
+                "\nA benchmark profile ranks no function. If this command runs the program's "
+                "real work, profile it again with --class entry_point."
+            )
+        for note in doc.get("notes") or ():
+            click.echo(note)
+        baseline = doc.get("baseline")
+        if baseline and not baseline["kept"]:
+            click.echo(
+                f"Saved baseline {baseline['name']!r}: median {baseline['median_s']:.3f} s over "
+                f"{baseline['runs']} runs"
+                + (", too cheap to time" if baseline["too_cheap"] else "")
+            )
+        for step in (doc.get("next_call") or {}).get("steps", ()):
+            click.echo(f"{doc['next_call']['purpose']}\n  {step['run']}")
+
+
+def _evidence_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The part of the ``evidence add`` result an agent acts on."""
+    keys = (
+        "stored",
+        "run_id",
+        "reason",
+        "commit_sha",
+        "entries",
+        "matched",
+        "skipped",
+        "unranked",
+        "remedy",
+        "stale",
+        "warnings",
+    )
+    out = {k: payload[k] for k in keys if payload.get(k) not in (None, {}, [])}
+    conversion = payload.get("conversion") or {}
+    for key in ("repo_self_share", "wait_share", "library_share"):
+        if conversion.get(key) is not None:
+            out[key] = conversion[key]
+    return out
+
+
+def _baseline_doc(baseline: Any, path: Path | None, *, kept: bool) -> dict[str, Any]:
+    from repowise.core.perf_measure import too_cheap
+
+    return {
+        "name": baseline.name,
+        "kept": kept,
+        "command": baseline.command,
+        "check": baseline.check,
+        "median_s": baseline.side.median,
+        "runs": len(baseline.side.samples),
+        "too_cheap": too_cheap(baseline.side.median, baseline.spawn_s),
+        "measured_at": baseline.measured_at,
+        **({"path": str(path)} if path else {}),
+    }
+
+
+def _measure_line(flag: str, name: str, check: str | None, timed: tuple[str, ...]) -> str:
+    """The ``perf measure`` line for the baseline, the command as typed words."""
+    checked = f' --check "{check}"' if check and flag == "--save" else ""
+    return f"repowise perf measure {flag} {name}{checked} -- {stored_command(timed)}"
+
+
+def _next_call(
+    here: Path,
+    baseline: dict[str, Any] | None,
+    retry: dict[str, Any] | None,
+    timed: tuple[str, ...],
+) -> dict[str, Any] | None:
+    """What to run next, in ``evidence setup``'s shape: after the fix, the comparison;
+    with no baseline yet, the step that saves one."""
+    if baseline is not None:
+        return {
+            "purpose": "After the fix, compare with the baseline"
+            + (" (its check runs first)" if baseline["check"] else "")
+            + ":",
+            "steps": [
+                {"cwd": str(here), "run": _measure_line("--against", baseline["name"], None, timed)}
+            ],
+        }
+    if retry is not None:
+        return {
+            "purpose": "Save the baseline before the fix:",
+            "steps": [{"cwd": str(here), "run": retry["run"]}],
+        }
+    return None
