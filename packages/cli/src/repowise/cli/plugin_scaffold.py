@@ -200,7 +200,8 @@ SEAMS: dict[str, SeamTemplate] = {
    or `other`. Only `bug` and `incident` count as fixes.
 2. If your tracker does not use `ENG-42` style keys, replace `tracker_keys`
    with your own matcher (`number_refs` finds `#42`). Pass your project keys
-   to `tracker_keys(text, projects=...)` to skip look-alikes.
+   to `tracker_keys(text, projects=...)` to skip look-alikes. A key you pass
+   always links, even one named `ISO` or `RFC`.
 3. Raise `SourceUnavailable` when the tracker is down or rate limits and
    `SourceRefused` when it rejects the token. Never put the token in a link
    or an exception message.

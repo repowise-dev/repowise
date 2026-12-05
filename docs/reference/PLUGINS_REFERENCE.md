@@ -678,6 +678,8 @@ What it returns, one `IssueLink` per commit and issue:
 - Each tracker writes keys its own way, so the source finds them.
   `tracker_keys(text, projects=None)` finds `ENG-42` keys (pass your project
   keys to skip look-alikes like `UTF-8`), and `number_refs(text)` finds `#42`.
+  With no project keys it also skips standards such as `RFC-7231` and
+  `ISO-8601`. A project key you pass always links, even one named `ISO` or `RFC`.
 - Keep credentials out of links and exception messages. A secret that still
   shows up in a failure message is printed as `***`.
 - Raise `SourceUnavailable` when the tracker is down or rate limits, and
