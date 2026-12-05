@@ -98,12 +98,13 @@ def _unit(name: str, value: int, *, measured=None, window=None, may_lead=True) -
 
 def test_a_measured_hotspot_that_may_lead_goes_before_a_window_item() -> None:
     static, window, hotspot = _unit("a", 9), _unit("b", 5, window=0.9), _unit("c", 1, measured=0.05)
-    assert [u.id for u in measured_lead([static, window, hotspot])] == ["c", "a", "b"]
+    # Both lift ahead of static work: the hotspot first, then the window item.
+    assert [u.id for u in measured_lead([static, window, hotspot])] == ["c", "b", "a"]
 
 
 def test_with_no_hotspot_the_largest_window_share_leads() -> None:
     small, static, large = _unit("a", 5, window=0.01), _unit("b", 9), _unit("c", 3, window=0.2)
-    assert [u.id for u in measured_lead([static, small, large])] == ["c", "b", "a"]
+    assert [u.id for u in measured_lead([static, small, large])] == ["c", "a", "b"]
     # A stepless hotspot never leads, and leaves the window item free to.
     stepless = _unit("d", 8, measured=0.5, may_lead=False)
     assert measured_lead([static, stepless, small])[0].id == "a"

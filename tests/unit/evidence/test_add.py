@@ -735,3 +735,30 @@ def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> 
 
     assert (payload["stored"], payload["rows_written"]) == (True, 1)
     assert payload["skipped"] == {"duplicate": 2}
+
+
+
+def test_a_stored_profile_rebuilds_the_performance_causes_at_once(
+    indexed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-L7b-1: a measured hotspot is a cause from the add itself, not from the
+    # next update that analyses a file. A test report feeds no cause.
+    import repowise.core.persistence.crud as crud
+
+    calls: list[tuple[str, str | None, bool]] = []
+
+    async def finalize(session, repo_id, *, analyzed_commit=None, plan_policy=None, **_):
+        calls.append((repo_id, analyzed_commit, plan_policy.enabled))
+        return 0
+
+    monkeypatch.setattr(crud, "finalize_performance_opportunities", finalize)
+    root, head = indexed
+    _ingest(root, _speedscope(root), workload="app", workload_class="entry_point", commit=head)
+    assert [c[0] for c in calls] == ["r1"] and calls[0][2] is True
+
+    _index_test_file(root)
+    report = b"""<testsuites><testsuite name="pytest">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds[x]" time="2.5" />
+    </testsuite></testsuites>"""
+    _ingest(root, report, workload="pytest tests", workload_class="unit_test", commit=head)
+    assert len(calls) == 1
