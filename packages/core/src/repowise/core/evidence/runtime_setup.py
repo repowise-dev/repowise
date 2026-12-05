@@ -35,6 +35,7 @@ from typing import Any
 
 from ..code_origin import is_benchmark_function
 from ..test_runners.stacks import Stack
+from .profile_convert import TS_PROFILE_RECIPE
 
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
@@ -865,8 +866,8 @@ def _go_targets(
 
 #: Why a TypeScript program or suite gets no profile.
 _TS_REASON = (
-    "A TypeScript profile's positions are in the compiled JavaScript; "
-    "repowise does not map them back yet."
+    "TypeScript run through a compiler (Vitest, Jest, ts-node) profiles with positions "
+    "in the compiler's output. To profile it, " + TS_PROFILE_RECIPE + "."
 )
 #: Each JavaScript test runner's own script, which ``node`` runs with the profiler flags.
 _RUNNER_SCRIPTS = {

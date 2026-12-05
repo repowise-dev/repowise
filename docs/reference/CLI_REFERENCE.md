@@ -1475,7 +1475,7 @@ writes nothing.
 |------|--------------|---------|
 | `--workload` | What ran, e.g. `cli build`. Required. | |
 | `--command` | The command line that ran it, e.g. `black src`: one program and its arguments, one line of up to 1,000 characters, no shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`). An entry point's `verify` reruns it under `perf measure`; without it, a name that does not read as a command gets `<command that runs NAME>`. The `evidence setup` ingest line passes it for an entry point of a unit at the repository root. | the script a pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument), else none |
-| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
+| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a test report (JUnit XML, `go test -json`), stored as `unit_test` unless a class is named, and a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
 | `--commit` | The full SHA measured. Required when the file has no `commit_sha` and for a converted file, except a production file (its window spans deploys); must agree with the file's commit otherwise. | the file's `commit_sha` |
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
@@ -1564,7 +1564,8 @@ writes nothing.
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
   no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript positions are in the compiled JavaScript; this build does not read the
+  profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
@@ -1624,6 +1625,7 @@ repowise perf profile -- python app.py build
 repowise perf profile --check "pytest tests/test_build.py" -- mytool build
 repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
 repowise perf profile -- node bin/cli.js build
+repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
 # after the fix:
@@ -1636,6 +1638,7 @@ repowise perf measure --against before -- mytool build
 | Any other Python command (`pytest`, an installed tool, `python -c`) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
 | `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
 | `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
+| `bun [run] <script>` (`.ts`, `.js` and their kin) | `bun --cpu-prof` into one directory. Bun runs TypeScript itself; `evidence add` joins its positions after the run's functions agree with the index. `bun test` (it writes no profile) and package scripts are refused | `wall` |
 | `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
 | `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
 
@@ -1644,7 +1647,7 @@ repowise perf measure --against before -- mytool build
 | `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test`, `go test` and `cargo test`; `benchmark` for `go test -bench`, `cargo bench` and `pytest --benchmark-only`; else `entry_point` |
 | `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`; `java app.jar build` or `java com.acme.Main build`; `cargo run app build` with `--bin app`, `cargo test parse`) |
 | `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
-| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command |
+| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<the command>-<8 hex of it>`, named from the command alone, so profiling commands in turn keeps each one's baseline |
 | `--no-baseline` | Profile and store only. | off |
 | `--runs` | Timed runs for the baseline, at least 4. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
@@ -1661,7 +1664,7 @@ repowise perf measure --against before -- mytool build
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
   it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
-  `node` command they run), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
+  `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
   of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
   languages (`evidence setup` prints their recipe; `evidence add` stores the profile).
@@ -1708,7 +1711,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 |------|--------------|---------|
 | `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, a CPU probe time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
 | `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired: runs from two different sessions. A different command, or a baseline from other hardware, is refused. | |
-| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. | |
+| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. Put `DIR` beside the head (`../main`). | |
 | `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
@@ -1736,6 +1739,19 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
   interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
   session lands on all three runs of a round, so the per-round ratios cancel it.
+- `--base-dir` needs base and head side by side: the two run directories at the same depth,
+  differing in one path component (`/work/base` and `/work/head`, or `/w/a/pkg` and `/w/b/pkg`),
+  on one filesystem. The A/A control repeats a checkout in its own directory, so it cannot see what
+  the directory itself does to a run (another filesystem or image layer, a deeper path that module
+  lookups walk). Measured on a Node CLI: an identical, unpatched copy made at run time in `/work`
+  against its install in an image layer under `/usr/lib` ran about 2% apart (head/base 0.978,
+  95% interval 0.959 to 0.981, over 40 rounds) while the control's median read 1.000; on another
+  machine the same kind of comparison read `slower` (1.023, interval 1.022 to 1.046). Placed
+  apart, the verdict is `noise` whatever the interval says (`too_cheap` still comes first), the
+  result is never extended, a warning before the runs and a `placed` line after them (not under
+  `too_cheap`) say where to put the base, and the JSON carries `placed_apart` (the reason).
+  Siblings written differently (one in an image layer, one copied at run time) are taken as
+  equal: give both sides the same history, such as two copies made the same way.
 - A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
   rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
   first (a pair starts only when it fits at the pace so far), and is decided once more over every
@@ -1777,7 +1793,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
   `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
-  `planned`, `extended`; paired only), `threshold`, `threshold_rule`
+  `planned`, `extended`; paired only), `placed_apart` (paired, only when base and head are not side
+  by side), `threshold`, `threshold_rule`
   (`aa_band`, `machine_drift` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
   `baseline_machine` and `baseline_measured_at`; unpaired only, `machine_drift` (`base_probe_s`,

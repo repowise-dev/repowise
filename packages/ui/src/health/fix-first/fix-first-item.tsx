@@ -38,6 +38,7 @@ const TIER_DOT: Record<FixTier, string> = {
   now: "bg-[var(--color-text-primary)]",
   next: "bg-[var(--color-text-tertiary)]",
   later: "border border-[var(--color-text-tertiary)]",
+  investigate: "border border-[var(--color-text-primary)]",
 };
 
 
@@ -87,7 +88,7 @@ export function FixFirstItem({
           column from sm; on a phone it rides above the title. */}
       <div className="flex min-w-0 flex-col sm:flex-row sm:items-start sm:gap-3">
         <span
-          className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5 text-[var(--color-text-secondary)] sm:w-14"
+          className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5 text-[var(--color-text-secondary)] sm:w-20"
           {...(reason ? { title: reason } : {})}
         >
           <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${TIER_DOT[item.tier]}`} />

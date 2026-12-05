@@ -259,6 +259,17 @@ class MeasuredLastChange(_Strict):
     pr: int | None
 
 
+class MeasuredDrivenThrough(_Strict):
+    """The callers driving a caller on one path with a measured function."""
+
+    #: Each driver with the least share of the function's time it can have
+    #: driven (drivers are stored per function, not per path).
+    drivers: dict[str, float]
+    #: Per driver reached past other callers on one path, those callers,
+    #: nearest first. Absent when no driver was.
+    via: dict[str, list[str]] | None = None
+
+
 class MeasuredVerdict(_Strict):
     """Whether to act on a measured row, and why not when not (``evidence.verdict``)."""
 
@@ -300,6 +311,10 @@ class MeasuredRow(_Strict):
     #: The share of the function's time each listed caller drove, for the ones
     #: the run measured; empty when the run recorded no callers.
     caller_shares: dict[str, float] = Field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn. Absent otherwise.
+    driven_through: dict[str, MeasuredDrivenThrough] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None
@@ -338,7 +353,7 @@ class MeasuredRow(_Strict):
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``.
+    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 
@@ -353,6 +368,21 @@ class StatementFacts(_Strict):
     statements: int
 
 
+class StatementRelationship(_Strict):
+    """The ORM relationship whose own load sent a statement row's statements."""
+
+    #: ``Owner.attr``, as the code spells it.
+    name: str
+    #: ``file:line`` where it is declared; null when the index no longer holds it.
+    defined: str | None
+    #: Functions whose code reads the attribute: context, not the issuer (a
+    #: template or serializer may read it too), at most ten; null when the
+    #: reader could not tell.
+    read_from: list[str] | None
+    #: How many functions read it, listed or not; null with ``read_from``.
+    read_from_total: int | None = None
+
+
 class StatementRow(MeasuredRow):
     """One function's production statements in one run, as a measured row.
 
@@ -365,6 +395,10 @@ class StatementRow(MeasuredRow):
 
     freshness: MeasuredFreshness | None = None
     statements: StatementFacts
+    #: Set when an ORM relationship's own load sent the statements (the join's
+    #: ``relationship`` issuer): ``symbol_id`` is then the relationship's key
+    #: (``<file>::<Owner>::<attr>``), with no lines, callers, owner or tests.
+    relationship: StatementRelationship | None = None
 
 
 class UnattributedStatements(_Strict):

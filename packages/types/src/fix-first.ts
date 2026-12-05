@@ -9,7 +9,11 @@
 import type { ActionCommand } from "./actions.js";
 import type { QueueCounts } from "./queue.js";
 
-export type FixTier = "now" | "next" | "later";
+/**
+ * `investigate`: a measured hotspot no rule names a next step for. It ranks
+ * where its value tier puts it, is never due, and `get_health` leaves it out.
+ */
+export type FixTier = "now" | "next" | "later" | "investigate";
 
 export type FixKind = "refactor" | "perf_fix" | "finding";
 

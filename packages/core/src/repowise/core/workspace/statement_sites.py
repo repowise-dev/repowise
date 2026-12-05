@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.evidence.statement_join import (
+    UNREAD_FILTER,
     Clauses,
     Columns,
     StatementShape,
@@ -291,11 +292,58 @@ class _Template:
     function: _Function
 
 
+#: ``(caller file, call line) -> callee symbol ids`` from the stored code graph.
+GraphCalls = Mapping[tuple[str, int], frozenset[str]]
+#: The lowest ``calls`` edge confidence a placement takes: resolved through an
+#: import, a package or one ancestor (docs/layers/GRAPH.md); a repo-wide name
+#: match (0.75 and below) never places a call.
+_GRAPH_FLOOR = 0.85
+
+
+def graph_calls(
+    edges: Iterable[tuple[str, str, float, str | None]],
+) -> dict[tuple[str, int], frozenset[str]]:
+    """``(caller file, line) -> callees`` from stored ``calls`` edges
+    ``(source symbol, target symbol, confidence, call_lines_json)``, the ones
+    at or above :data:`_GRAPH_FLOOR` with one call line: an edge keeps the
+    highest confidence of its calls, so one with several lines may hold a
+    weaker guess beside the import-resolved call."""
+    out: dict[tuple[str, int], set[str]] = {}
+    for source, target, confidence, lines in edges:
+        if confidence < _GRAPH_FLOOR or "::" not in source or not lines:
+            continue
+        try:
+            numbers = json.loads(lines)
+        except ValueError:
+            continue
+        if isinstance(numbers, list) and len(numbers) == 1 and isinstance(numbers[0], int):
+            out.setdefault((source.split("::", 1)[0], numbers[0]), set()).add(target)
+    return {key: frozenset(found) for key, found in out.items()}
+
+
+def _same_line_calls(mod: _Module, call: ast.Call, name: str | None) -> int:
+    """How many calls of *name* start on *call*'s line."""
+    return sum(
+        1
+        for node in mod.nodes
+        if isinstance(node, ast.Call) and node.lineno == call.lineno and _callee_name(node) == name
+    )
+
+
+def _callee_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
 class _Repo:
     """Every parsed module, and the lookups across them."""
 
-    def __init__(self, texts: Mapping[str, str]) -> None:
+    def __init__(self, texts: Mapping[str, str], graph: GraphCalls | None = None) -> None:
         self.texts = texts
+        #: The stored code graph's calls (see :func:`graph_calls`); empty without one.
+        self.graph: GraphCalls = graph or {}
         self.modules: dict[str, _Module] = {}
         self.by_dotted: dict[str, str | None] = {}
         for path in texts:
@@ -350,6 +398,30 @@ class _Repo:
     def module_named(self, dotted: str) -> _Module | None:
         path = self.by_dotted.get(dotted)
         return self.module(path) if path else None
+
+    def graph_target(self, mod: _Module, call: ast.Call) -> _Function | None:
+        """The one module-level repo function the stored code graph resolves
+        *call* to (through an import or a package re-export), or None."""
+        name = _callee_name(call)
+        found = [
+            t for t in self.graph.get((mod.path, call.lineno), ()) if t.rsplit("::", 1)[-1] == name
+        ]
+        if len(found) != 1 or _same_line_calls(mod, call, name) != 1:
+            return None  # two calls of the name on the line: which one the edge is, unknown
+        path, _, qualname = found[0].partition("::")
+        other = self.module(path)
+        if other is None or "::" in qualname:
+            return None
+        matches = [f for f in other.functions if f.qualname == qualname]
+        return matches[0] if len(matches) == 1 else None
+
+    def graph_calls(self, mod: _Module, callee: ast.AST, target: _Function) -> bool:
+        """Whether *callee* is a call's callee the stored code graph resolves to
+        *target* alone (a reference that is not called has no call edge)."""
+        call = mod.parents.get(callee)
+        if not isinstance(call, ast.Call) or call.func is not callee:
+            return False
+        return self.graph_target(mod, call) is target
 
     def constant(self, mod: _Module, name: str) -> str | None:
         if name in mod.constants:
@@ -1185,6 +1257,15 @@ def _fstring_site(mod: _Module, node: ast.JoinedStr) -> StatementSite | None:
     return replace(site, columns=known(site.columns), filters=known(site.filters))
 
 
+def _floor(filters: frozenset[str] | None) -> Columns | None:
+    """A literal's filter columns as a floor: what its text tests at least. The
+    statement side's unread marker is no column the code names (an f-string
+    hole, ``lower(col)``), so it is never required of a production statement."""
+    if filters is None:
+        return None
+    return Columns(filters - {UNREAD_FILTER}, closed=False)
+
+
 def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> StatementSite | None:
     """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
     shape = statement_shape(text)
@@ -1204,7 +1285,7 @@ def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> Statement
         via="sql",
         schema=shape.schema,
         columns=Columns(shape.columns, closed=closed) if shape.columns is not None else None,
-        filters=Columns(shape.filters, closed=closed) if shape.filters is not None else None,
+        filters=_floor(shape.filters),
         clauses=_literal_form(text, shape),
     )
 
@@ -1501,7 +1582,9 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     alias = mod.module_aliases.get(owner) or (
         ".".join(mod.imports[owner]) if owner in mod.imports else None
     )
-    return _module_level(target) and alias is not None and repo.module_named(alias) is target.module
+    if not _module_level(target) or alias is None:
+        return False
+    return repo.module_named(alias) is target.module or repo.graph_calls(mod, func, target)
 
 
 def _module_level(target: _Function) -> bool:
@@ -1509,16 +1592,16 @@ def _module_level(target: _Function) -> bool:
 
 
 def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: ast.AST) -> bool:
+    """A bare ``name`` of *target*: defined in its own module, imported from it,
+    or a call the stored code graph resolves to it (a package re-export)."""
     if not _module_level(target):
         return False
     source = _import_of(mod, at, name)
     if mod is target.module:
         return source is None
-    return (
-        source is not None
-        and repo.module_named(source[0]) is target.module
-        and source[1] == target.name
-    )
+    if source is not None and repo.module_named(source[0]) is target.module:
+        return source[1] == target.name
+    return repo.graph_calls(mod, at, target)
 
 
 def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
@@ -1686,16 +1769,20 @@ def _resolve_call(
 
 
 def read_python_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None = None,
+    graph: GraphCalls | None = None,
 ) -> list[StatementSite]:
     """Every statement site the Python files of *texts* (``rel path -> source``) hold.
 
     Pure. Sites carry no ``symbol_id`` yet (see :func:`attach_functions`).
     *inputs*, when given, is filled with what the read depended on: the
     ``files`` it parsed and the ``names`` (helpers, models, SQL constants)
-    whose new callers or readers would add a site.
+    whose new callers or readers would add a site. *graph*: the stored code
+    graph's calls (:func:`graph_calls`), which place a helper's callers the
+    module's own imports do not (a package re-export).
     """
-    repo = _Repo(texts)
+    repo = _Repo(texts, graph)
     wanted, names = _parse_wanted(repo, texts)
     mods = [repo.modules[path] for path in dict.fromkeys(wanted) if path in repo.modules]
     # A helper's callers may sit in files the prefilter passed over:
@@ -1711,10 +1798,25 @@ def read_python_sites(
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
     if inputs is not None:
-        inputs["files"] = sorted(repo.modules)
-        inputs["names"] = names
-        inputs["helpers"] = sorted(calls.searched)
+        _record_inputs(inputs, repo, names, calls, sites)
     return sorted(set(sites), key=_site_order)
+
+
+def _record_inputs(
+    inputs: dict[str, list[str]],
+    repo: _Repo,
+    names: list[str],
+    calls: _Calls,
+    sites: list[StatementSite],
+) -> None:
+    """What a read depended on (see :func:`read_python_sites`). A file that
+    reads a relationship moves its ``read_from``; a new one names it."""
+    rels = [s.relationship for s in sites if s.relationship is not None]
+    read = {path for rel in rels for path, _ in rel.reads or ()}
+    inputs["files"] = sorted({*repo.modules, *read})
+    attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
+    inputs["names"] = sorted({*names, *attrs})
+    inputs["helpers"] = sorted(calls.searched)
 
 
 def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], list[str]]:
@@ -1769,7 +1871,8 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
-    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via)
+    rel = s.relationship.key if s.relationship is not None else ""
+    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
 
 
 # ---------------------------------------------------------------------------
@@ -1806,7 +1909,7 @@ def read_schedule_sites(path: str, text: str) -> list[StatementSite]:
                     via="schedule",
                     schema=shape.schema,
                     columns=Columns(shape.columns, closed=False) if shape.columns else None,
-                    filters=Columns(shape.filters, closed=False) if shape.filters else None,
+                    filters=_floor(shape.filters) if shape.filters else None,
                 )
             )
     return out
@@ -1856,26 +1959,36 @@ def _literal(string: re.Match[str]) -> str:
 def attach_functions(
     sites: Iterable[StatementSite], spans: Mapping[str, list[tuple[int, int, str]]]
 ) -> list[StatementSite]:
-    """*sites* with the innermost function holding each one (``spans``: file -> (start, end, id))."""
+    """*sites* with the innermost function holding each one (``spans``: file ->
+    (start, end, id)), and a relationship's site with the functions holding
+    the lines that read it (``read_from``; a read outside any function adds none)."""
     out = []
     for site in sites:
-        symbol_id = None
-        if not site.scheduled:
-            holding = [s for s in spans.get(site.file_path, ()) if s[0] <= site.line <= s[1]]
-            if holding:
-                symbol_id = min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2]
-        out.append(replace(site, symbol_id=symbol_id))
+        symbol_id = None if site.scheduled else _holding(spans, site.file_path, site.line)
+        rel = site.relationship
+        if rel is not None and rel.reads is not None:
+            held = {_holding(spans, path, line) for path, line in rel.reads}
+            rel = replace(rel, read_from=tuple(sorted(f for f in held if f is not None)))
+        out.append(replace(site, symbol_id=symbol_id, relationship=rel))
     return out
 
 
+def _holding(spans: Mapping[str, list[tuple[int, int, str]]], path: str, line: int) -> str | None:
+    """The innermost function of *spans* holding *path*'s *line*."""
+    holding = [s for s in spans.get(path, ()) if s[0] <= line <= s[1]]
+    return min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2] if holding else None
+
+
 def read_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None = None,
+    graph: GraphCalls | None = None,
 ) -> list[StatementSite]:
     """Code and schedule sites of *texts* (``rel path -> source``), no functions attached.
 
-    *inputs*: see :func:`read_python_sites`; schedule files join its ``files``.
+    *inputs*, *graph*: see :func:`read_python_sites`; schedule files join ``files``.
     """
-    sites = read_python_sites(texts, inputs)
+    sites = read_python_sites(texts, inputs, graph)
     scheduled = []
     for path, text in texts.items():
         if "cron.schedule" in text.lower():
@@ -1953,13 +2066,30 @@ async def read_statement_sites(
     from sqlalchemy import select
 
     from repowise.core.evidence.ingest import load_origins
-    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
     origins = await load_origins(session, repo_id, texts)
     texts = {p: t for p, t in texts.items() if origins.get(p) not in _SKIPPED_ORIGINS}
-    sites = await asyncio.to_thread(read_sites, texts, inputs)
-    files = sorted({s.file_path for s in sites})
+    graph = graph_calls(
+        (
+            await session.execute(
+                select(
+                    GraphEdge.source_node_id,
+                    GraphEdge.target_node_id,
+                    GraphEdge.confidence,
+                    GraphEdge.call_lines_json,
+                ).where(
+                    GraphEdge.repository_id == repo_id,
+                    GraphEdge.edge_type == "calls",
+                    GraphEdge.confidence >= _GRAPH_FLOOR,
+                )
+            )
+        ).all()
+    )
+    sites = await asyncio.to_thread(read_sites, texts, inputs, graph)
+    reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
+    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -2038,6 +2168,7 @@ async def refresh_statement_sites(
 __all__ = [
     "STATEMENT_SITES_VERSION",
     "attach_functions",
+    "graph_calls",
     "read_python_sites",
     "read_schedule_sites",
     "read_sites",

@@ -1263,15 +1263,16 @@ async def _production_runs(
 
 async def _statement_names_a_function(session: AsyncSession, repository_id: str) -> bool:
     """A production statement workload's newest run puts a statement on a
-    function: what :func:`statement_costs` would list, without folding it."""
-    from ....evidence.measured_fold import query_runs_to_read
+    function or a relationship: what :func:`statement_costs` would list,
+    without folding it."""
+    from ....evidence.measured_fold import NAMED_ISSUERS, query_runs_to_read
 
     keep = query_runs_to_read(await _production_runs(session, repository_id, "statement_stats"))
     if not keep:
         return False
     named = select(EvidenceStatementStats.run_id).where(
         EvidenceStatementStats.run_id.in_(keep),
-        EvidenceStatementStats.issuer == "function",
+        EvidenceStatementStats.issuer.in_(NAMED_ISSUERS),
         EvidenceStatementStats.symbol_id.is_not(None),
     )
     return (await session.execute(named.limit(1))).first() is not None

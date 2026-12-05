@@ -1286,6 +1286,98 @@ async def test_a_per_item_statement_a_loop_sends_carries_its_next_step(async_ses
     assert load == before["statements"]["rows"][1]
 
 
+async def test_a_relationships_own_loads_list_as_its_row_with_who_reads_it(
+    async_session,
+) -> None:
+    """Statements only ``Project.versions``'s lazy load sends: one row named
+    for the relationship (declared where its site sits, read from the functions
+    its stored site lists), with its numbers and the next window as verify, no
+    function context and no step. Function rows stay as they were."""
+    from repowise.core.evidence.action_row import row_compact, row_text
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    repo = await insert_repo(async_session)
+    await _seed_code(async_session, repo.id)
+    await _seed_statements(async_session, repo.id)
+    before = await measured_costs(async_session, repo.id, now=NOW)
+    key = "app/models.py::Project::versions"
+    rel = EvidenceStatementStats(
+        run_id="s1",
+        statement_fp="f" * 16,
+        repository_id=repo.id,
+        query_text="select $1",
+        symbol_id=key,
+        issuer="relationship",
+        calls=9000,
+        total_ms=900.0,
+        mean_ms=0.1,
+    )
+    async_session.add(rel)
+    async_session.add(
+        StatementSiteRow(
+            repository_id=repo.id,
+            ordinal=0,
+            file_path="app/models.py",
+            line=42,
+            channel="sql",
+            target="table",
+            name="versions",
+            verb="select",
+            via="lazy",
+            relationship_json=json.dumps(
+                SiteRelationship(key, read_from=(f"{APP}::serve",)).as_json()
+            ),
+        )
+    )
+    await async_session.flush()
+    assert await measured_status(async_session, repo.id) == "measured"
+
+    view = await measured_costs(async_session, repo.id, now=NOW)
+    *rest, first = view["statements"]["rows"]
+    # After the function rows, which keep their ranks.
+    assert (first["symbol_id"], first["rank"], first["share"]) == (key, 3, 900.0 / 1900.0)
+    assert first["relationship"] == {
+        "name": "Project.versions",
+        "defined": "app/models.py:42",
+        "read_from": [f"{APP}::serve"],
+        "read_from_total": 1,
+    }
+    assert first["statements"] == {
+        "calls": 9000,
+        "total_ms": 900.0,
+        "mean_ms": 0.1,
+        "statements": 1,
+    }
+    assert first["verify"] == "compare this row in the next orders-db window"
+    assert (first["lines"], first["callers_total"], first["owner"], first["tests"]) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert first["next_step"] is None and first["sources"]["relationship"] == "statement_sites"
+    # The function rows keep everything but their share (a larger whole).
+    old = {r["symbol_id"]: r for r in before["statements"]["rows"]}
+    assert [r["symbol_id"] for r in rest] == list(old)
+    for row in rest:
+        assert {k: v for k, v in row.items() if k != "share"} == {
+            k: v for k, v in old[row["symbol_id"]].items() if k != "share"
+        }
+    assert row_compact(first) == {
+        "symbol_id": key,
+        "run_id": "s1",
+        "share": 900.0 / 1900.0,
+        "calls": 9000,
+        "mean_ms": 0.1,
+        "relationship": "Project.versions",
+        "defined": "app/models.py:42",
+        "read_from": [f"{APP}::serve"],
+    }
+    assert row_text(first)[0].startswith(
+        "loaded by relationship Project.versions (app/models.py:42) · read from: app.py::serve"
+    )
+
+
 async def _statement_led_cause(session, *, per_item: bool = True):
     """``serve`` loops over items and sends one update per item at line 10:
     an open database ``io_in_loop`` it owns, plus (when *per_item*) the
@@ -1879,3 +1971,49 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     # plugins: 0.6 * 0.99 * 0.85 = 0.50 of its time under the handler.
     assert driven == {("r1", f"{APP}::plugins")}
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
+
+
+async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
+    async_session,
+) -> None:
+    """``driven by`` does not stop at a caller whose time is all in the row (a
+    wrapper, a loader that only parses): the stored driver chain is read past
+    it, and past any caller above that passes its time on too. A caller doing
+    other work as well ends it."""
+    repo = await insert_repo(async_session)
+    load, wrap, mid, outer = (f"{APP}::{n}" for n in ("load", "wrap", "mid", "outer"))
+    async_session.add_all(
+        [
+            GraphNode(repository_id=repo.id, node_id=load, node_type="symbol"),
+            GraphEdge(repository_id=repo.id, source_node_id=wrap, target_node_id=load,
+                      edge_type="calls"),
+        ]
+    )
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+
+    def cost(sid: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=sid, repository_id=repo.id, self_value=total / 2,
+            total_value=total,
+            drivers_json=json.dumps([{"symbol": d, "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all(
+        [
+            cost(load, 300.0, (wrap, 1.0)),
+            cost(wrap, 310.0, (mid, 1.0)),
+            cost(mid, 320.0, (outer, 0.7), ("src/b.py::cli", 0.3)),
+            cost(outer, 600.0, ("src/main.py::main", 1.0)),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("load")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+
+    assert row["caller_shares"] == {wrap: 1.0}
+    # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
+    assert row["driven_through"] == {
+        wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }

@@ -50,7 +50,7 @@ def _render_agent_hidden_line(hidden: int) -> None:
     if hidden:
         console.print(
             f"[dim]Fix first and the causes above count {hidden} measured hotspot"
-            f"{'s' if hidden != 1 else ''} with no next step yet (profile first); "
+            f"{'s' if hidden != 1 else ''} with no next step yet (investigate: profile first); "
             "get_health leaves those out.[/dim]"
         )
 

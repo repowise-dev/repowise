@@ -445,8 +445,16 @@ def _run(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _row_name(row: dict[str, Any]) -> str:
+    """A row's function, or the relationship whose own loads a statement row's are."""
+    if row.get("relationship"):
+        return f"relationship `{row['relationship']}`"
+    return f"`{row['symbol_id']}`"
+
+
 def _lead_sentence(block: dict[str, Any]) -> str:
-    """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``."""
+    """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``
+    (a relationship's row: ``relationship `Owner.attr` 3%``)."""
     runs = block["runs"]
     workload = {run.get("run_id"): run["workload"] for run in runs}
     # One workload is named once, last, even across runs (a route window and a
@@ -459,7 +467,7 @@ def _lead_sentence(block: dict[str, Any]) -> str:
         cost = f" {share:.0%}" if isinstance(share, int | float) else ""
         name = None if one else workload.get(row.get("run_id"))
         where = f" of `{name}`" if name else ""
-        parts.append(f"`{row['symbol_id']}`{cost}{where}")
+        parts.append(f"{_row_name(row)}{cost}{where}")
     tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 
