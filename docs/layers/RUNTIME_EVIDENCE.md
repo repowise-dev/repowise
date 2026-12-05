@@ -665,6 +665,18 @@ route's handler is inline, so the index names none) or `unknown_route` (no
 stored route matches: a prefix the index could not see, a route another
 service serves). A route row is joined once, when it is stored.
 
+A Flask class-based view names the method that serves the verb: a route
+registered with `add_url_rule(..., view_func=View.as_view(...))`, flask-restful
+or flask-restx `api.add_resource(View, "/path")`, or a flask-smorest
+`@blp.route` on a `MethodView` binds `View.get`, `View.post` and so on,
+inherited from a base class in another file when the view does not define it,
+or the `dispatch_request` a class in the repo overrides, which then serves every
+verb. Without `methods=`, the verbs are the ones the class defines. A view whose
+bases include a class the repo does not define (a third-party mixin), or that
+the registration wraps in a call, stores no route, and so does a verb the class
+binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
+reads like `methods=["GET"]`.
+
 A statement row names the function that issues it. Every index stores the
 repo's statement sites (`statement_sites`): each PostgREST client call
 (`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
@@ -677,11 +689,42 @@ at run time is kept as a site with no name. `cron.schedule(...)` jobs in SQL or
 Python files are sites with no function. Test, docs-example, vendored and build
 files issue nothing.
 
+A SQLAlchemy query (Core or ORM, 1.4 or 2.0 style) is often built in one
+function and sent in another, so its site sits where it is sent: `execute`,
+`scalar`, `scalars`, `stream`, `exec`, `session.get(Model, pk)`, a `Query`'s
+`all`, `first`, `one`, `count`, `paginate` or a loop over it. The index follows
+the query through names (`stmt = stmt.where(...)`), branches, a helper that
+returns one and a helper it is passed to (up to six calls deep), and records
+what the statement will say: its first table (the first column's model, the
+join's left side, `select_from`), its column list (a model's mapped columns,
+`Model.col`, `.label()`, `with_only_columns`, `add_columns`, `load_only`,
+`contains_eager`, a subquery's `.c.name`), and its form: how many items, whether
+one is a call (`count(...)`, `CASE`), and whether it reads through a subquery
+(`SELECT count(*) FROM (SELECT ...) AS anon_1`, with that subquery's columns).
+Models are found the way Python finds them: defined in the module or imported
+(at the top or inside the function). A model whose base class comes from
+outside the repo reads its own columns as a floor. Whatever the index cannot
+follow keeps an open site where the query was built (its table only): a query
+stored on an object, handed to a library, returned to a caller it cannot place,
+a union, or a send whose first table it cannot read (then every table its
+function names gets an open site there). SQLAlchemy also sends statements no
+line of code shows: a relationship's own load (lazy, `selectin`, from a
+template or a serializer the index cannot see), an instance's refresh after a
+commit, a deferred column read on access. Each relationship, and each mapped
+model's refresh and deferred-column loads, adds a site with no function, so
+such a statement stays `ambiguous`. A send through a method the repo itself
+defines under a send's name (a wrapper's `execute`) is not read as a send, and
+a site at a send or builder the index could not fully read never names a
+function on its own. A literal SQL site carries the same form (items, a call, `*`)
+when its column list is all there.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
-SQL against literal SQL, a model or a schedule), table or function, verb, and
-columns and filter columns as far as each side knows them. When sites in more
+SQL against literal SQL, a model or a schedule), table or function, verb,
+columns and filter columns as far as each side knows them, and for plain SQL
+the column list's form (through a subquery or not, how many items, a call or
+plain columns, `*`) when both sides know it. When sites in more
 than one function still match a PostgREST statement, what the client chain
 says beyond that settles it where it can: the `ORDER BY` columns (one
 `.order("col")` call), `*` against a spelled-out column list, an exact count
@@ -775,8 +818,12 @@ may read the database, with no connector:
 ```bash
 psql "$DATABASE_URL" --csv -c "select now() as captured_at, queryid, query, calls,
   total_exec_time, mean_exec_time, rows, stats_since from pg_stat_statements" > statements.csv
-repowise evidence add statements.csv --workload "prod db"
+repowise evidence add statements.csv --workload "prod db" --commit <deployed sha>
 ```
+
+Pass `--commit` with the full SHA deployed while the counters ran: the export
+names no commit, so without it the run is stored with "deployed commit unknown"
+and its rows never rank against code changed since.
 
 | Format | Written by | What a statement carries |
 |---|---|---|
@@ -1015,7 +1062,9 @@ is counted there as `unplaced`.
   disk at each render (an include's path or a cached template's freshness), a database write per request, or
   `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
-  driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
+  driver and the loop's function has a row in every run the rows come from (a
+  loop that never ran in the window repeats nothing there, and one run never
+  vouches for another), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names
@@ -1435,10 +1484,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
   long, optimize) leads with a `measured` block of up to 3 rows from the
   entry-point, load-test, production route and statement runs, each in its
-  `get_health` form in that order (a run's rows by share), a function the
-  question names first and a file it names kept among the 3, with the runs
+  `get_health` form in that order (a run's rows by share), the row of a route
+  the question writes (`GET /api/v1/products`, read as the join reads routes)
+  first, then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share. When the newest
+  its time). `answer` opens with the rows by name and share, an HTTP verb
+  written before a path is not read as a symbol name, and a verify step on a
+  file retrieval only guessed points at the top row instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
   `{status: not_ranked, note}` and `answer` opens with the note's first sentence,

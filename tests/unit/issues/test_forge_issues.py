@@ -233,6 +233,11 @@ def test_a_checkout_env_file_cannot_declare_where_the_forge_token_goes(
     assert "REPOWISE_FORGE_HOSTS" not in os.environ
     assert "REPOWISE_PLUGIN_FORGE_API_URL" not in os.environ
     assert os.environ["REPOWISE_FORGE_SENTINEL"] == "kept"
+    # A workspace member's environment skips them the same way.
+    member = env_persistence.repo_environ(tmp_path)
+    assert "REPOWISE_FORGE_HOSTS" not in {k.upper() for k in member}
+    assert "REPOWISE_PLUGIN_FORGE_API_URL" not in member
+    assert member["REPOWISE_FORGE_SENTINEL"] == "kept"
     monkeypatch.delenv("REPOWISE_FORGE_SENTINEL")
 
 

@@ -111,7 +111,7 @@ def test_a_statement_reads_as_its_verb_table_columns_and_filters(text, shape) ->
         "",
         "SET statement_timeout = ?",
         "WITH x AS (SELECT 1) SELECT * FROM x",  # a CTE that is not PostgREST's
-        "SELECT count(*) FROM (SELECT 1 FROM a) s",
+        "SELECT count(*) FROM (SET x) s",  # a subquery that is no select
         # Cut short before the function's name: nothing to join, never a guess.
         'WITH pgrst_source AS (SELECT "pgrst_call".* FROM (SELECT $1 AS json_data) pgrst_payload, LA',
     ],
@@ -373,8 +373,11 @@ _UPSERT = (
         (_DELETE, Clauses(returns=False)),
         # An insert cut short before ON CONFLICT could still carry one.
         ('WITH pgrst_source AS (INSERT INTO "public"."events"("event") SELECT', Clauses()),
-        # Literal SQL: nothing read.
-        ("SELECT a FROM t ORDER BY a", Clauses()),
+        # Literal SQL: only the form of its column list.
+        (
+            "SELECT a FROM t ORDER BY a",
+            Clauses(star=False, derived=False, computed=False, width=1),
+        ),
     ],
 )
 def test_a_postgrest_statement_reads_its_clauses(text, clauses) -> None:
@@ -470,3 +473,27 @@ def test_clauses_round_trip_through_json() -> None:
     ):
         assert Clauses.from_json(clauses.as_json()) == clauses
     assert Clauses.from_json(None) is None
+
+
+def test_a_select_through_a_subquery_is_named_only_when_every_site_says_so() -> None:
+    # ``cur.execute(f"SELECT count(*) FROM ({BASE}) s")`` reads as BASE's literal;
+    # ``"SELECT %s FROM users" % cols`` says nothing of its form.
+    statement = statement_shape("SELECT count(*) FROM (SELECT id, name FROM users WHERE active) s")
+    unsaid = StatementSite(
+        "q.py", 13, "sql", "table", "users", "select", "sql", "q.py::export",
+        columns=Columns(frozenset({"s"}), closed=False),
+    )  # fmt: skip
+    assert match_statement(statement, [unsaid]).issuer == "ambiguous"
+    counted = replace(
+        unsaid,
+        columns=None,
+        clauses=Clauses(derived=True, computed=True, width=1),
+        symbol_id="q.py::count_active",
+    )
+    assert match_statement(statement, [counted]).symbol_id == "q.py::count_active"
+    assert (
+        match_statement(
+            statement, [counted, replace(unsaid, symbol_id="q.py::count_active")]
+        ).issuer
+        == "ambiguous"
+    )

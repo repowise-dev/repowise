@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -613,3 +614,81 @@ def test_a_ledger_replace_that_never_lands_still_moves_the_cursor(
     _sync(root)
     assert installed.requests[-1].cursor == "2"  # the window is not stored again
     assert len(_stored(root)[0]) == 2
+
+
+def _member(name: str, tmp_path: Path, factory: pytest.TempPathFactory, token: str | None) -> Path:
+    """A workspace member with the synctest database set and *token* in its own .env."""
+    root = tmp_path / name
+    _indexed_copy(root, factory)
+    path = root / ".repowise" / "config.yaml"
+    config = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None) or {}
+    config["plugins"] = {"synctest": {"db": "app"}}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    if token is not None:
+        (root / ".repowise" / ".env").write_text(f"{TOKEN.env.name}={token}\n", encoding="utf-8")
+    return root
+
+
+def test_each_workspace_member_syncs_with_its_own_env_token(
+    installed, tmp_path, tmp_path_factory, monkeypatch
+) -> None:
+    from repowise.cli.ui import env_persistence, load_dotenv
+
+    # Set, then unset, so the test's end restores whatever load_dotenv adds.
+    monkeypatch.setenv(TOKEN.env.name, "unset")
+    monkeypatch.delenv(TOKEN.env.name)
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    primary = _member("primary", tmp_path, tmp_path_factory, "tok-primary")
+    other = _member("other", tmp_path, tmp_path_factory, "tok-other")
+    bare = _member("bare", tmp_path, tmp_path_factory, None)
+    # As workspace init does: the primary's .env goes into the process first.
+    load_dotenv(primary)
+    for member in (primary, other, bare):
+        sources_cmd.sync_after_update(member)
+    assert [r.credentials[TOKEN.key] for r in installed.requests] == ["tok-primary", "tok-other"]
+    # The member without a token never saw another member's, and nothing lasted.
+    assert not (bare / ".repowise" / "sources").exists()
+    assert os.environ[TOKEN.env.name] == "tok-primary"
+
+
+def test_an_exported_token_still_wins_over_a_member_env(
+    installed, tmp_path, tmp_path_factory, monkeypatch
+) -> None:
+    from repowise.cli.ui import env_persistence
+
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setenv(TOKEN.env.name, "tok-exported")
+    member = _member("member", tmp_path, tmp_path_factory, "tok-file")
+    sources_cmd.sync_after_update(member)
+    assert [r.credentials[TOKEN.key] for r in installed.requests] == ["tok-exported"]
+
+
+def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
+    installed, tmp_path, tmp_path_factory, monkeypatch
+) -> None:
+    from repowise.cli.commands.plugins_cmd import plugins_report
+    from repowise.cli.ui import env_persistence, repo_environ
+
+    monkeypatch.setenv(TOKEN.env.name, "unset")
+    monkeypatch.delenv(TOKEN.env.name)
+    monkeypatch.delenv("REPOWISE_PLUGINS", raising=False)
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    member = _member("member", tmp_path, tmp_path_factory, "tok-file")
+    with (member / ".repowise" / ".env").open("a", encoding="utf-8") as f:
+        f.write("REPOWISE_PLUGINS=evil_module\n")
+    assert "REPOWISE_PLUGINS" not in repo_environ(member)
+    monkeypatch.chdir(member)
+    (row,) = [s for s in plugins_report()["sources"] if s["source"] == "synctest"]
+    assert row["configured"] is True
+
+
+def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monkeypatch) -> None:
+    from repowise.cli.ui import env_persistence, repo_environ
+
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.delenv("REPOWISE_TEST_DUP", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        "REPOWISE_TEST_DUP=first\nREPOWISE_TEST_DUP=last\n", encoding="utf-8"
+    )
+    assert repo_environ(tmp_path)["REPOWISE_TEST_DUP"] == "first"

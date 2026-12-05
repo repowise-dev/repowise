@@ -194,7 +194,12 @@ class Clauses:
     spelled out; ``order``: the ``ORDER BY`` column names in order (a select);
     ``counted``: an exact row count rides along (``count="exact"``);
     ``upsert``: an insert carries ``ON CONFLICT``; ``returns``: a write sends
-    its rows back (False: ``return=minimal``).
+    its rows back (False: ``return=minimal``); ``derived``: a SQL select reads
+    from a subquery (``FROM (SELECT ...) AS a``), not from its table directly;
+    ``computed``: a SQL select's own column list holds a call or expression
+    (``count(*)``, ``CASE ...``), False when it is plain column names;
+    ``width``: how many items a SQL select's own column list has;
+    ``inner``: a derived select's subquery column names (sorted).
     """
 
     star: bool | None = None
@@ -202,6 +207,10 @@ class Clauses:
     counted: bool | None = None
     upsert: bool | None = None
     returns: bool | None = None
+    derived: bool | None = None
+    computed: bool | None = None
+    width: int | None = None
+    inner: tuple[str, ...] | None = None
 
     def agrees(self, other: Clauses) -> bool:
         """Whether no clause known to both differs."""
@@ -213,6 +222,10 @@ class Clauses:
     def as_json(self) -> dict[str, object]:
         out = asdict(self)
         out["order"] = list(self.order) if self.order is not None else None
+        out["inner"] = list(self.inner) if self.inner is not None else None
+        for name in ("derived", "computed", "width", "inner"):
+            if out[name] is None:
+                del out[name]  # rows read before it existed stay as they were
         return out
 
     @classmethod
@@ -226,6 +239,12 @@ class Clauses:
             counted=_flag(raw.get("counted")),
             upsert=_flag(raw.get("upsert")),
             returns=_flag(raw.get("returns")),
+            derived=_flag(raw.get("derived")),
+            computed=_flag(raw.get("computed")),
+            width=raw.get("width") if type(raw.get("width")) is int else None,
+            inner=tuple(str(c) for c in raw["inner"])
+            if isinstance(raw.get("inner"), list)
+            else None,
         )
 
 
@@ -427,12 +446,78 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
             return None
         return StatementShape(channel, "call", name, schema)
     if source.group(1) is None:
-        return None  # ``FROM (subquery)``: no table of its own
+        return _derived_shape(text, source, channel)
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
         return StatementShape(channel, "call", name, schema)
-    return StatementShape(channel, "select", name, schema, _selected(text, source.start()), filters)
+    columns = _selected(text, source.start())
+    clauses = Clauses()
+    if channel == "sql":
+        clauses = _form(text, source.start(), columns, derived=False)
+    return StatementShape(channel, "select", name, schema, columns, filters, clauses)
+
+
+def select_list(text: str) -> str | None:
+    """The column list of a ``SELECT``'s own (top-level) ``FROM``, as written; None when none."""
+    text = " ".join(text.split())
+    source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
+    head = re.match(r"\s*\(*\s*SELECT\s", text, re.I)
+    return text[head.end() : source.start()] if source is not None and head is not None else None
+
+
+def _form(text: str, from_at: int, columns: frozenset[str] | None, derived: bool) -> Clauses:
+    """What a SQL select's own column list says beyond its names: how many
+    items (``width``), whether one is a call or expression (``computed``, False
+    when every item is a column name), whether one is ``*`` (``star``). None
+    where the text does not say (``DISTINCT ON``)."""
+    head = re.match(r"\s*SELECT\s+(?:DISTINCT\s+)?", text, re.I)
+    if head is None or re.match(r"\s*SELECT\s+DISTINCT\s+ON\b", text, re.I):
+        return Clauses(derived=derived)
+    items = [i.strip() for i in _split_top(text[head.end() : from_at])]
+    if not all(items):
+        return Clauses(derived=derived)
+    return _items_form(items, columns, derived)
+
+
+def _items_form(items: list[str], columns: frozenset[str] | None, derived: bool) -> Clauses:
+    """The form of a column list read into its items (see :func:`_form`)."""
+    star = any(i == "*" or i.endswith(".*") for i in items)
+    computed: bool | None = False if columns is not None else None
+    if not star and columns is None and any("(" in i for i in items):
+        computed = True
+    return Clauses(
+        star=star,
+        derived=derived,
+        computed=None if star else computed,
+        width=None if star else len(items),
+    )
+
+
+def _derived_shape(text: str, source: re.Match[str], channel: str) -> StatementShape | None:
+    """``SELECT ... FROM (SELECT ... FROM t ...) AS a``: a select on ``t``, read
+    through the subquery, with the outer column list; its filters are not read.
+    An ORM writes this for a count (``SELECT count(*) FROM (...)``) and for a
+    query over a subquery. PostgREST's own wrapper is read elsewhere."""
+    if channel != "sql":
+        return None
+    inner = _balanced(text, source.end() - 1)
+    if inner is None or not re.match(r"\s*\(*\s*SELECT\s", inner, re.I):
+        return None
+    shape = _sql_shape(inner.lstrip("( "), channel, complete=True)
+    if shape is None or shape.verb != "select":
+        return None
+    form = _form(text, source.start(), _selected(text, source.start()), derived=True)
+    inner_columns = tuple(sorted(shape.columns)) if shape.columns is not None else None
+    return StatementShape(
+        channel,
+        "select",
+        shape.name,
+        shape.schema,
+        _selected(text, source.start()),
+        None,
+        replace(form, inner=inner_columns),
+    )
 
 
 def _depth(text: str, at: int) -> int:
@@ -504,7 +589,9 @@ class StatementSite:
     the site (None at module level, or for a schedule). ``via`` says how the
     name was read: ``literal``, ``constant``, ``wrapper`` (a helper's caller
     passed it), ``data`` (a loop over a constant table), ``model`` (an ORM
-    model), ``sql`` (literal SQL) or ``schedule``.
+    model), ``lazy`` (a relationship's own load, no function), ``open`` (a
+    SQLAlchemy query built here whose send the index could not follow), ``sql``
+    (literal SQL) or ``schedule``.
     """
 
     file_path: str
@@ -558,7 +645,27 @@ def _agrees(site: StatementSite, shape: StatementShape) -> bool:
         return False
     if site.name is not None and not _same_relation(site, shape):
         return False
+    if shape.channel == "sql" and not _same_form(site.clauses, shape.clauses):
+        return False
     return _fits(site.columns, shape.columns) and _fits(site.filters, shape.filters)
+
+
+def _same_form(site: Clauses | None, shape: Clauses) -> bool:
+    """Two SQL selects whose column lists differ in form (through a subquery or
+    not, a call or plain columns, how many items, ``*`` or not) never agree,
+    when both sides say."""
+    if site is None:
+        return True
+    return all(
+        mine is None or theirs is None or mine == theirs
+        for mine, theirs in (
+            (site.derived, shape.derived),
+            (site.computed, shape.computed),
+            (site.width, shape.width),
+            (site.star, shape.star),
+            (site.inner, shape.inner),
+        )
+    )
 
 
 def _same_relation(site: StatementSite, shape: StatementShape) -> bool:
@@ -587,7 +694,7 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
         named = any(s.name is not None for s in found)
         return StatementMatch("database_schedule" if named else None, sites=found)
     issuer = _one_function(found)
-    if issuer is not None:
+    if issuer is not None and _says_derived(found, shape):
         return StatementMatch("function", issuer, found)
     # Several functions, or one whose table is only known at run time (alone
     # too): it may be the issuer. Drop the sites whose clauses contradict the
@@ -596,9 +703,23 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     # it says nothing), does it count.
     narrowed = tuple(s for s in found if s.clauses is None or s.clauses.agrees(shape.clauses))
     issuer = _one_function(narrowed)
-    if issuer is not None and all(_vouches(s, shape) for s in narrowed):
+    if (
+        issuer is not None
+        and all(_vouches(s, shape) for s in narrowed)
+        and _says_derived(narrowed, shape)
+    ):
         return StatementMatch("function", issuer, narrowed)
     return StatementMatch("ambiguous", sites=found)
+
+
+def _says_derived(found: Sequence[StatementSite], shape: StatementShape) -> bool:
+    """A select through a subquery (``FROM (SELECT ...) AS a``) is named only
+    when every candidate says it builds one: the inner text may come from any
+    code (a SQL string spliced into another), so a site that does not say
+    agrees only by saying nothing."""
+    if shape.clauses.derived is not True:
+        return True
+    return all(s.clauses is not None and s.clauses.derived is True for s in found)
 
 
 def _vouches(site: StatementSite, shape: StatementShape) -> bool:
@@ -615,8 +736,10 @@ def _vouches(site: StatementSite, shape: StatementShape) -> bool:
 
 def _one_function(found: Sequence[StatementSite]) -> str | None:
     """The one function every site sits in, or None: a schedule, a site with no
-    function, or one whose table the index could not read leaves it open."""
-    if not found or any(s.scheduled for s in found):
+    function, one whose table the index could not read, or a query builder whose
+    value went where the index does not follow (``via="open"``: it may be sent
+    from any function) leaves it open."""
+    if not found or any(s.scheduled or s.via == "open" for s in found):
         return None
     named = {s.symbol_id for s in found}
     if len(named) != 1 or any(s.name is None for s in found):
@@ -643,5 +766,6 @@ __all__ = [
     "batched_statement",
     "match_statement",
     "match_statements",
+    "select_list",
     "statement_shape",
 ]

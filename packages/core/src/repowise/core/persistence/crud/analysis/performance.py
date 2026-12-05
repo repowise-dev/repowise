@@ -1437,7 +1437,11 @@ async def measured_costs(
     findings = await step_findings(
         session,
         repository_id,
-        [_Costed(sid, drivers, inside) for (_, sid), (inside, drivers) in costs.items() if inside],
+        [
+            _Costed(sid, drivers, inside, run)
+            for (run, sid), (inside, drivers) in costs.items()
+            if inside
+        ],
     )
     by_run = {run.id: run for run, _ in ranked}
     found = {
@@ -1671,12 +1675,13 @@ class _FunctionContext(NamedTuple):
 
 
 class _Costed(NamedTuple):
-    """A shown row as ``step_findings`` reads it: the function and what its run
-    measured calling it and inside it."""
+    """A shown row as ``step_findings`` reads it: the function, what its run
+    measured calling it and inside it, and the run (a loop must have run in it)."""
 
     symbol_id: str
     drivers_json: str | None
     inside_json: str | None
+    run_id: str
 
 
 async def _function_context(
