@@ -43,9 +43,8 @@ def _replay(name: str) -> tuple[list[IssueCommit], httpx.MockTransport, list[str
         body = json.loads(request.content) if request.content else None
         entry = answers.get((request.method, str(request.url), json.dumps(body)))
         assert entry is not None, f"unrecorded request {request.method} {request.url}"
-        assert (
-            request.headers.get("authorization", request.headers.get("private-token")) is not None
-        )
+        # A bearer header on both forges: GitLab takes an OAuth token only there.
+        assert request.headers.get("authorization", "").lower() == f"bearer {TOKEN}"
         seen.append(str(request.url))
         return httpx.Response(entry["status"], json=entry["json"])
 

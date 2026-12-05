@@ -175,6 +175,20 @@ async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> No
         logger.warning("statement_sites_not_written", error=repr(exc))
 
 
+async def _store_fetched_issue_links(result: Any, session: Any, repo_id: str) -> None:
+    """Store the issue links the host fetched for this run (``run_pipeline(issue_links=...)``)."""
+    from repowise.core.persistence.crud.issue_links import store_issue_links
+
+    for fetched in getattr(result, "issue_links", ()) or ():
+        await store_issue_links(
+            session,
+            repo_id,
+            fetched.links,
+            source=fetched.source,
+            covered_shas=fetched.covered,
+        )
+
+
 async def persist_pipeline_result(
     result: Any,
     session: Any,
@@ -237,6 +251,8 @@ async def persist_pipeline_result(
     )
 
     symbol_count = await persist_ingestion(result, session, repo_id)
+    # Before the git rows: their fix flags and the change categories read them.
+    await _store_fetched_issue_links(result, session, repo_id)
     if replace_full_git_history:
         from repowise.core.persistence.crud import purge_proposed_decisions_by_source
 
