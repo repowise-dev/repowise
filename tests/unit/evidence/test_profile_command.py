@@ -225,3 +225,48 @@ def test_one_quoted_command_is_split_unless_it_holds_shell_syntax() -> None:
 def test_the_stored_command_quotes_a_word_with_a_space() -> None:
     assert stored_command(("app", "build", "a b")) == "app build 'a b'"
     assert stored_command((sys.executable,)) == sys.executable
+
+
+def test_a_launcher_flag_never_takes_the_program_as_its_value() -> None:
+    plan = _plan("uv", "run", "--frozen", "--no-sync", "python", "app.py", "build")
+    valued = _plan("uv", "run", "--with", "rich", "app", "build")
+
+    assert (plan.profiler, plan.workload) == ("pyinstrument", "python app.py build")
+    assert plan.run[:5] == ("uv", "run", "--frozen", "--no-sync", "python")
+    assert valued.run[:5] == ("uv", "run", "--with", "rich", "python")
+
+
+def test_interpreter_options_send_it_to_py_spy_and_keep_the_class() -> None:
+    plan = _plan("python", "-I", "-m", "pytest", "tests")
+
+    assert (plan.profiler, plan.workload_class) == ("py-spy", "unit_test")
+    assert plan.timed == ("python", "-I", "-m", "pytest", "tests")
+
+
+def test_go_reads_its_package_past_flag_values() -> None:
+    plan = _plan("go", "test", "-run", "TestA", "-count", "2", "example.com/m/work")
+    refused = _plan("go", "test", "./a", "./b")
+
+    assert plan.workload == "go test example.com/m/work"
+    assert isinstance(refused, ProfileRefusal) and "one package" in refused.message
+
+
+def test_py_spy_starts_the_program_found_on_path() -> None:
+    plan = _plan("pytest", "-q", on_path=("py-spy", "pytest"))
+
+    # Windows looks beside the wrapper's own python before PATH; the path decides.
+    assert plan.run[-2:] == ("/usr/bin/pytest", "-q")
+    assert plan.timed == ("pytest", "-q")
+
+
+def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
+    assert stored_command(("go", "test", "-run", "TestA|TestB", "./x")) == (
+        "go test -run 'TestA|TestB' ./x"
+    )
+    assert stored_command(("node", "x.js", "*.json")) == "node x.js '*.json'"
+    assert stored_command(("app", r"C:\work\in.csv", "--n=3")) == r"app C:\work\in.csv --n=3"
+
+
+def test_one_quoted_command_keeps_windows_paths() -> None:
+    line = r'.venv\Scripts\python.exe app.py "a b"'
+    assert command_tokens([line], platform="win32") == (r".venv\Scripts\python.exe", "app.py", "a b")

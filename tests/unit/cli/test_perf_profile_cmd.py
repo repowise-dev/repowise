@@ -147,3 +147,18 @@ def test_without_an_index_nothing_runs(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 2
     doc = json.loads(result.stdout)
     assert doc["status"] == "no_index" and "repowise init" in doc["message"]
+
+
+def test_a_baseline_saved_without_the_check_asked_for_is_replaced(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    first = _profile("--runs", "4", "--format", "json", "--", "app", "build")
+    assert json.loads(first.stdout)["baseline"]["check"] is None
+
+    check = "git --version"
+    again = json.loads(
+        _profile("--runs", "4", "--check", check, "--format", "json", "--", "app", "build").stdout
+    )
+
+    # Kept, --against would skip the check this run passed.
+    assert again["baseline"]["kept"] is False and again["baseline"]["check"] == check
+    assert any("Replaced baseline 'before'" in n for n in again["notes"])

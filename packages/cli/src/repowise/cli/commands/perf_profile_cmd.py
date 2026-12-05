@@ -30,6 +30,7 @@ from repowise.core.evidence.profile_command import (
     command_tokens,
     is_root_user,
     plan_profile,
+    shell_word,
     stored_command,
 )
 from repowise.core.perf_measure import DEFAULT_RUNS, MIN_RUNS
@@ -166,7 +167,7 @@ def perf_profile_command(
     plan = _plan(tokens, root, profiler, workload, workload_class)
     if isinstance(plan, ProfileRefusal):
         _refused(plan, fmt)
-    _Profile(plan, root, here, head, fmt, timeout).run(
+    _Profile(plan, root, here, (checkout.root, head), fmt, timeout).run(
         check=check,
         save_name=save_name,
         no_baseline=no_baseline,
@@ -250,9 +251,16 @@ class _Profile:
     """One ``perf profile`` invocation: the plan, where it runs, and its output."""
 
     def __init__(
-        self, plan: ProfilePlan, root: Path, here: Path, head: str, fmt: str, timeout: float
+        self,
+        plan: ProfilePlan,
+        root: Path,
+        here: Path,
+        checkout: tuple[Path, str],
+        fmt: str,
+        timeout: float,
     ) -> None:
-        self.plan, self.root, self.here, self.head = plan, root, here, head
+        self.plan, self.root, self.here = plan, root, here
+        self.checkout, self.head = checkout
         self.fmt, self.timeout = fmt, timeout
         self.notices = notice_console(fmt)
         self.notes: list[str] = list(plan.notes)
@@ -356,7 +364,7 @@ class _Profile:
                 "its work to another process, or the profiler could not read it",
                 run,
             )
-        if read_head_commit(self.root) != self.head:
+        if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         return run.seconds
 
@@ -365,8 +373,11 @@ class _Profile:
         Exit 2 when py-spy failed or never started the program."""
         if self.plan.exit_file is None:
             return run.exit_code
+        exit_file = Path(self.plan.exit_file)
         try:
-            return int(Path(self.plan.exit_file).read_text(encoding="utf-8").strip())
+            code = int(exit_file.read_text(encoding="utf-8").strip())
+            exit_file.unlink(missing_ok=True)
+            return code
         except (OSError, ValueError):
             self.fail(
                 "profiler_failed",
@@ -472,7 +483,7 @@ class _Profile:
         name = save_name or BASELINE
         save_line = _measure_line("--save", name, job.check, self.plan.timed)
         kept = None if save_name else self._saved(name)
-        if kept is not None and kept.command == job.command:
+        if kept is not None and _same_baseline(kept, job):
             self.notes.append(
                 f"Kept baseline {name!r} (saved {kept.measured_at[:10]} at "
                 f"{(kept.side.commit or '?')[:7]}); pass --save {name} to replace it."
@@ -487,7 +498,7 @@ class _Profile:
             return None, {"run": save_line, "failed": False}
         try:
             baseline, path = save_runs(job, name, checked=True)
-        except (CommandFailedError, BaselineError, OSError) as exc:
+        except (CommandFailedError, BaselineError, OSError, ValueError) as exc:
             self.notes.append(f"The baseline was not saved: {exc}")
             return None, {"run": save_line, "failed": True}
         if kept is not None:
@@ -532,6 +543,16 @@ class _Profile:
         _render_measured_costs(measured)
         for line in _closing_lines(doc, measured):
             click.echo(line)
+
+
+def _same_baseline(kept: Any, job: Any) -> bool:
+    """Whether *kept* is the baseline *job* would save: the same command, run in the
+    same directory, with the same check (or none asked for now)."""
+    return (
+        kept.command == job.command
+        and kept.side.cwd == str(job.here)
+        and (job.check is None or kept.check == job.check)
+    )
 
 
 def _closing_lines(doc: dict[str, Any], measured: dict[str, Any] | None) -> list[str]:
@@ -596,7 +617,7 @@ def _baseline_doc(baseline: Any, path: Path | None, *, kept: bool) -> dict[str, 
 
 def _measure_line(flag: str, name: str, check: str | None, timed: tuple[str, ...]) -> str:
     """The ``perf measure`` line for the baseline, the command as typed words."""
-    checked = f' --check "{check}"' if check and flag == "--save" else ""
+    checked = f" --check {shell_word(check)}" if check and flag == "--save" else ""
     return f"repowise perf measure {flag} {name}{checked} -- {stored_command(timed)}"
 
 
