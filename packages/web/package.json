@@ -13,6 +13,7 @@
     "i18n:icu": "node scripts/check-i18n-icu.mjs",
     "i18n:usage": "node scripts/check-i18n-usage.mjs",
     "i18n:todo": "node scripts/find-untranslated.mjs",
+    "check:trace-casing": "node scripts/check-trace-drive-casing.mjs",
     "test": "vitest run"
   },
   "dependencies": {
