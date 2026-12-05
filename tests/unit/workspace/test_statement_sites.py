@@ -646,3 +646,60 @@ def test_a_builder_handed_to_a_helper_that_runs_it_takes_the_helpers_filters() -
     assert by_line[10].filters == Columns(frozenset({"app_id", "id"}))
     # A helper the index cannot read may filter it any way.
     assert by_line[15].filters == Columns(frozenset({"app_id"}), closed=False)
+
+
+_HANDED_ON_UNSURE = """import asyncio
+
+
+async def rows_in(make, col, values):
+    if not values:
+        return await asyncio.gather((lambda: make().execute())())
+    return (await make().in_(col, values).execute()).data
+
+
+async def sorted_in(make, col, values):
+    return (await make().in_(col, values).order(col).execute()).data
+
+
+async def owners(client, ids):
+    return await rows_in(lambda: client.table("a").select("id").eq("k", 1), "id", ids)
+
+
+async def ordered(client, ids):
+    return await sorted_in(lambda: client.table("b").select("id").eq("k", 1), "id", ids)
+
+
+async def given(client, ids, rows_in):
+    return await rows_in(lambda: client.table("c").select("id").eq("k", 1), "id", ids)
+"""
+
+
+def test_a_helper_that_may_run_the_builder_otherwise_leaves_it_open() -> None:
+    by_name = {s.name: s for s in read_python_sites({"app/q.py": _HANDED_ON_UNSURE})}
+    # Run once more without the filter, ordered too, or a helper the caller passes in.
+    for table in ("a", "b", "c"):
+        assert by_name[table].filters == Columns(frozenset({"k"}), closed=False)
+
+
+_LOCAL_SELECT = """FIELDS = "id, name"
+
+
+async def walrus(client, pick):
+    if (cols := pick()):
+        return await client.table("r").select(cols).execute()
+
+
+async def unpacked(client, pick):
+    cols = "id"
+    cols, n = pick()
+    return await client.table("s").select(cols).execute()
+
+
+async def shadowed(client, FIELDS):
+    return await client.table("t").select(FIELDS).execute()
+"""
+
+
+def test_a_select_of_a_local_or_parameter_reads_no_columns() -> None:
+    for site in read_python_sites({"app/q.py": _LOCAL_SELECT}):
+        assert site.columns is None and site.clauses.star is None

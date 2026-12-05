@@ -465,36 +465,24 @@ def cap_rows(
 JOIN_VERSION = 1
 
 
-def _join_version(kind: str) -> str:
-    """:data:`JOIN_VERSION`, with the version of the stored table the kind joins through."""
-    join = evidence_kinds[kind].join if kind in evidence_kinds else None
-    if join in ("statement", "site"):
-        from repowise.core.workspace.statement_sites import STATEMENT_SITES_VERSION
-
-        return f"join={JOIN_VERSION};sites={STATEMENT_SITES_VERSION}"
-    if join == "route":
-        from repowise.core.workspace.repo_routes import ROUTE_TABLE_VERSION
-
-        return f"join={JOIN_VERSION};routes={ROUTE_TABLE_VERSION}"
-    return f"join={JOIN_VERSION}"
-
-
 def run_key(
     text: str,
     provenance: RunProvenance,
     kind: str,
     index_commit: str | None = None,
     report_dir: str = "",
+    join_stamp: str = "",
 ) -> str:
     """One measurement's identity: its content, everything the run row records,
-    the index it was joined against and how (a later index or join logic joins
-    it afresh), and the directory its test paths were read from
-    (:func:`rebase_test_entries`)."""
+    the index it was joined against and how (a later index, join logic or
+    *join_stamp*, the fingerprints of the stored statement sites or routes the
+    join read, joins it afresh), and the directory its test paths were read
+    from (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
     for part in (
         kind,
         str(index_commit),
-        _join_version(kind),
+        f"join={JOIN_VERSION};{join_stamp}",
         provenance.workload_name,
         provenance.workload_class,
         provenance.environment,

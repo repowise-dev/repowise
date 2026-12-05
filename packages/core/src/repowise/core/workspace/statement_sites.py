@@ -933,15 +933,25 @@ def _helper_run(helper: _Function, index: int) -> list[tuple[str, ast.Call]] | N
 
 
 def _only_read(fn: _Function, name: str) -> ast.Name | None:
-    """The one place *fn* reads its parameter *name*, when it never rebinds it."""
-    if _assigned(fn, name):
+    """The one place *fn* reads its parameter *name*, nested functions and lambdas
+    included, when nothing in it rebinds the name."""
+    names = [n for n in ast.walk(fn.node) if isinstance(n, ast.Name) and n.id == name]
+    if _assigned(fn, name) or any(not isinstance(n.ctx, ast.Load) for n in names):
         return None
-    uses = [
-        n
-        for n in _own_nodes(fn)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-    ]
-    return uses[0] if len(uses) == 1 else None
+    return names[0] if len(names) == 1 else None
+
+
+def _shadowed(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether *name* at *at* may be something other than *mod*'s function: a
+    parameter or local of a function around it, or a module-level assignment."""
+    if name in mod.bound:
+        return True
+    fn = mod.enclosing(at)
+    while fn is not None:
+        if name in fn.params() or name in fn.kwonly() or _assigned(fn, name):
+            return True
+        fn = mod.enclosing(fn.node)
+    return False
 
 
 def _has_params(args: ast.arguments) -> bool:
@@ -978,6 +988,8 @@ def _helper_of(repo: _Repo, mod: _Module, call: ast.Call) -> _Function | None:
     if not isinstance(call.func, ast.Name):
         return None
     source = _import_of(mod, call, call.func.id)
+    if source is None and _shadowed(mod, call, call.func.id):
+        return None
     home = mod if source is None else repo.module_named(source[0])
     name = call.func.id if source is None else source[1]
     found = [f for f in home.functions if f.name == name] if home is not None else []
@@ -1003,8 +1015,10 @@ def _select_text(repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call
     none; None when an argument holds anything else."""
     texts = []
     for arg in call.args:
+        # A literal or a module constant; a local may be rebound in ways not read.
         value = _name_value(repo, mod, fn, arg)
-        if value is None or value.kind not in ("literal", "constant") or len(value.names) != 1:
+        literal = _string(arg) is not None
+        if value is None or not (literal or value.kind == "constant") or len(value.names) != 1:
             return None
         texts.append(value.names[0])
     return ",".join(texts) or "*"
