@@ -989,6 +989,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         if not source:
             return source
         return _blank(source, scan(language, source))
+    if language == "arkts" and source:
+        from .lang_helpers.arkts_source import prepare_arkts_source
+
+        return prepare_arkts_source(source)
     if language == "pascal" and source:
         from .parser_helpers import prepare_pascal_source
 
