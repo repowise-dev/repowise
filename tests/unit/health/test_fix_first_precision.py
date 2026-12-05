@@ -697,9 +697,26 @@ def test_the_largest_measured_hotspot_with_a_step_leads_over_static_work() -> No
     assert lead.why == "stat per entry."
     assert lead.verify.command == "repowise perf measure -- serve"
     assert ("driven by", "main 90%") in [(f.label, f.value) for f in lead.facts]
-    # The rest keep their places by value: none moves ahead of the finding by D2.
-    assert [i.target.symbol for i in queue.items].index("nostep") > 0
-    assert queue.items[1].kind == "finding"
+    # The other hotspot with a step follows it by share (F-L39-6); the
+    # stepless one does not lift, and keeps its place by value.
+    assert queue.items[1].target.symbol == "small"
+    assert [i.target.symbol for i in queue.items].index("nostep") > 1
+
+
+def test_every_measured_hotspot_with_a_step_lifts_over_static_work_by_share() -> None:
+    big = _finding("src/core.py", ccn=40, nloc=300)
+    for shares in ((0.03, 0.12, 0.06), (0.12, 0.06, 0.03)):
+        queue = build_fix_first(
+            metrics=[_metric(), _metric("src/repo.py")], findings=[big],
+            performance=[
+                _hotspot(f"perf5_{n}", n, s, True)
+                for n, s in zip(("a_fn", "b_fn", "c_fn"), shares, strict=True)
+            ],
+        )
+        lifted = [i.target.symbol for i in queue.items[:3]]
+        want = [n for _, n in sorted(zip(shares, ("a_fn", "b_fn", "c_fn"), strict=True), reverse=True)]
+        assert lifted == want
+        assert queue.items[3].kind == "finding"
 
 
 def test_a_measured_import_with_a_step_is_named_by_its_file() -> None:
