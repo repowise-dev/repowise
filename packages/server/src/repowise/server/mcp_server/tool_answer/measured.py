@@ -298,7 +298,12 @@ async def _driven_rows(
 
     rows = [row for row, _ in _rows_in_scope(view, ())]
     handlers = {row["symbol_id"] for row in rows if _names_route(row, asked)}
-    profile = [(row["run_id"], row["symbol_id"]) for row in rows if not row.get("routes")]
+    # The handler's own profile row is the route again, not where its time goes.
+    profile = [
+        (row["run_id"], row["symbol_id"])
+        for row in rows
+        if not row.get("routes") and row["symbol_id"] not in handlers
+    ]
     if not handlers or not profile:
         return set()
     try:
@@ -328,10 +333,9 @@ def measured_block(
     "Z-machine"), so it keeps its row in but never moves the measured order.
     Shares of different runs or groups have different wholes, so rows are
     never sorted by share across them."""
-    # The verb of a route the question writes is not a function name: read
-    # as one, ``GET /api/projects`` named every ``get`` method's row.
-    verbs = {v.lower() for v in route_verbs(question)}
-    words = {w.lower() for w in _NAME.findall(question)} - verbs
+    # A route the question writes names no function: read as names, the verb
+    # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
+    words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
     asked = _asked_routes(question)
     candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
     # Rows sit under a route only beside its row: a scope that leaves the

@@ -515,6 +515,32 @@ def test_the_rows_an_asked_route_drives_follow_its_row():
     ]
 
 
+def test_the_path_of_an_asked_route_names_no_function():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    view = {
+        "measured": {
+            "rows": [
+                {"symbol_id": "app/render.py::render", "run_id": "p", "share": 0.4},
+                {"symbol_id": "app/jobs.py::projects", "run_id": "p", "share": 0.1},
+                {"symbol_id": "app/api.py::Resource::get", "run_id": "p", "share": 0.05},
+                {"symbol_id": "app/x.py::other", "run_id": "p", "share": 0.04},
+            ],
+            "runs": [{"run_id": "p", "workload_name": "api"}],
+        }
+    }
+
+    def ids(question):
+        return [r["symbol_id"] for r in measured_block(view, (), question)["rows"]]
+
+    assert ids("What is slow in GET /api/projects?") == [
+        "app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"
+    ][:3]
+    assert ids("What is slow in GET /api/x?")[0] == "app/render.py::render"
+    # A ``get`` written on its own still names the method.
+    assert ids("What is slow in GET /api/x, and in the get method?")[0] == "app/api.py::Resource::get"
+
+
 def test_a_verb_also_written_on_its_own_stays_an_identifier():
     from repowise.server.mcp_server.tool_answer.measured import route_verbs
 
@@ -535,3 +561,30 @@ def test_a_verify_step_on_another_file_with_the_same_name_is_replaced():
     }
     _lead_with(payload, block)
     assert payload["next_action_hint"].startswith("Verify by reading `handler` at app.py;")
+
+
+async def test_the_handlers_own_profile_row_is_not_read_as_under_its_route(monkeypatch):
+    import repowise.core.persistence.crud as crud
+    from repowise.server.mcp_server.tool_answer.measured import _driven_rows
+
+    asked = []
+
+    async def fake(session, rows, callers):
+        asked.append((list(rows), set(callers)))
+        return set()
+
+    monkeypatch.setattr(crud, "rows_driven_by", fake, raising=False)
+    view = {
+        "measured": {"rows": [
+            {"symbol_id": "app/api.py::api_projects", "run_id": "p", "share": 0.4},
+            {"symbol_id": "app/plugins.py::get_plugins", "run_id": "p", "share": 0.3},
+        ]},
+        "routes": {"rows": [{"symbol_id": "app/api.py::api_projects", "run_id": "w", "share": 0.6,
+                             "routes": {"routes": ["GET /api/projects"]}}]},
+    }
+
+    assert await _driven_rows(None, view, "Why is GET /api/projects slow?") == set()
+    assert asked == [([("p", "app/plugins.py::get_plugins")], {"app/api.py::api_projects"})]
+    # No route in the question: nothing is read.
+    assert await _driven_rows(None, view, "Why is the API slow?") == set()
+    assert len(asked) == 1

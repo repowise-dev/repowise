@@ -646,6 +646,8 @@ def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
     # Every frame is outside the checkout, yet it is this repository's code: not library time.
     assert payload["conversion"]["library_share"] == 1.0
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    # It ran the app under other paths: no worker warning.
+    assert "warnings" not in payload
     assert "remedy" not in payload
     assert _stored(root) == ([], [])
 
