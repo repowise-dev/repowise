@@ -48,10 +48,13 @@ def test_a_measured_function_with_no_static_cause_is_confident_work() -> None:
     assert item.intervention_symbol == HOT
     assert item.facets["confirmed"] == "measured"
     assert item.facets["measured"] == "update"
-    # No row, so no step a rule fired on: listed, never first (founder D2).
+    # No row, so no step a rule fired on: listed, never first (founder D2),
+    # and stored ``investigate``: out of the default queue (``now``, F-L46-2)
+    # as "need investigation", while Fix first lists it.
     assert not item.may_lead
-    assert perf_queue_verdict(item).eligible
-    assert perf_confident_verdict(item).eligible
+    assert item.actionability_state == "investigate"
+    assert perf_queue_verdict(item).reason == "no_strategy"
+    assert perf_confident_verdict(item, investigate=True).eligible
     # The plan is the reader's call: one judgment step at the function.
     (plan,) = performance_fix_suggestions([item])
     (step,) = plan.plan["steps"]
@@ -129,6 +132,8 @@ def test_a_row_with_a_next_step_is_the_items_why_and_step_and_may_lead() -> None
     )
 
     assert item.may_lead
+    assert item.actionability_state == "plan_ready"
+    assert perf_queue_verdict(item).eligible
     assert item.measured_row == _ROW
     assert "directory walk" in item.fix.rationale
     (plan,) = performance_fix_suggestions([item])
@@ -143,6 +148,7 @@ def test_a_row_without_a_step_keeps_the_generic_step_and_never_leads() -> None:
     )
 
     assert not item.may_lead
+    assert item.actionability_state == "investigate"
     assert "profile it" in item.fix.rationale
     (plan,) = performance_fix_suggestions([item])
     assert "_decode_lines" in plan.plan["steps"][0]["action"]

@@ -107,7 +107,7 @@ Each opportunity gets one state:
 |---|---|
 | `plan_ready` | A fix strategy whose transformation is proven safe |
 | `advisory` | A strategy with a prerequisite Repowise cannot prove, such as bounded concurrency before parallelizing awaits against a database |
-| `investigate` | No supported strategy; a person has to decide |
+| `investigate` | No supported strategy, or a measured hotspot whose run no rule names a fix for; a person has to decide |
 | `expected` | The repetition is real and nothing should change, such as deleting N files, or the function is switched off by a constant flag (reason `gated_off`) or runs once per deploy, boot or incident (reason `cold_path`), or its loop runs a fixed number of times (reason `bounded_loop`) or grows only by reading tables that do not grow with the repository (reason `small_table`) |
 
 An opportunity whose marker has no fix strategy at all (such as
@@ -178,7 +178,7 @@ Everything else is counted by reason, not hidden:
 | `expected` | The repetition is intended |
 | `gated_off` | The function is switched off by a constant flag; see [dormant functions](CODE_HEALTH.md#fix-first) |
 | `cold_path` | The function is named for a migration, startup, shutdown or crash recovery, so it runs rarely |
-| `no_strategy` | The state is `investigate`: a fix strategy exists for the marker, but a fact it needs is not proven |
+| `no_strategy` | The state is `investigate`: a fix strategy exists for the marker, but a fact it needs is not proven, or a run measured the function and no rule names what to change |
 | `cold_role` | Only startup, a CLI command, tooling, tests or client UI code run the loop, so no server pays it per request |
 | `background_unproven` | A scheduled job runs the loop and nothing shows it grows with the data; listed under `proof=background_unproven` |
 
@@ -297,13 +297,15 @@ lead with `now`. A measured hotspot with no next step, which Fix first labels
 `investigate`, is not in `now`: `repowise health`, the Overview card and the
 Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
 and the summary's `investigate` field holds that count when it is not 0.
-The Performance tab lists it in its `now` scope marked "Needs investigation",
-with no fix offered (its generic plan is no rule's fix), and the `now`
-sentence counts it apart (`0 worth doing now. 3 to investigate before
-acting`); the REST queue's `scopes.investigate` and the row's `investigate`
-say so when true. Fix first offers no "Open the performance fix" link on such
-an item.
-`production` and `all` still count it. The agent surfaces leave it out, so their
+Its stored state is `investigate`, so it is left out of the default queue as
+`no_strategy` ("need investigation") while Fix first lists it. The Performance
+tab lists it under All production, marked "Needs investigation" in the row,
+the actionability bar and the `actionability=investigate` filter, with no fix
+offered (its generic plan is no rule's fix); the `now` sentence names it apart
+(`1 worth doing now. 3 to investigate before acting`), and the REST queue's
+`scopes.investigate` and the row's `investigate` say so when true. Fix first
+offers no "Open the performance fix" link on such an item.
+`production` and `all` count it. The agent surfaces leave it out, so their
 counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.
 

@@ -46,6 +46,7 @@ from repowise.core.analysis.health.fix_first.build import (
     judge_findings,
     symbol_key,
 )
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.queue.counts import NOT_IN_QUEUE, Judgement
 from repowise.core.analysis.health.queue.eligibility import DEFAULT_QUEUE_STATES, MIN_WORTH
 from repowise.core.analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
@@ -392,7 +393,11 @@ async def _performance(session: AsyncSession, repo_id: str) -> list[Any]:
     p = PerformanceOpportunity
     # Details are decoded only for a cause the builder can make an item of.
     ready = and_(
-        p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+        or_(
+            p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+            # ``queue.eligibility.measured_investigate``: listed, labelled investigate.
+            and_(p.actionability_state == "investigate", p.biomarker_type == MEASURED_HOTSPOT),
+        ),
         p.plan_state == "available",
         p.fix_strategy.is_not(None),
     )

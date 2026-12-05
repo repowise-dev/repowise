@@ -322,7 +322,7 @@ export function PerformanceView({
     <div className="space-y-8">
       {items.length > 0 ? (
         <PerformanceVerdict
-          verdict={verdictOf(filters.scope, data.total, groups, scopes.investigate)}
+          verdict={verdictOf(filters.scope, data.total, groups)}
           analyzedCommit={summary.analyzed_commit}
           figureFooter={runSplitFooter(runtime.run)}
         >

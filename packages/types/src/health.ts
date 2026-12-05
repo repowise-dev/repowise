@@ -840,8 +840,8 @@ export interface PerformanceOpportunityPage extends Paginated<PerformanceOpportu
    *  facet with no own selection sums to `total`. */
   facets: PerformanceFacets;
   /** Causes per scope, unfiltered. Absent from a server that predates scopes.
-   *  `investigate`: how many of `now` are measured hotspots with no next step,
-   *  only when some are. */
+   *  `investigate`: the measured hotspots with no next step that Fix first
+   *  lists, stored `investigate` and so not in `now`; only when some are. */
   scopes?: Partial<Record<PerformanceScope | "investigate", number>>;
   /** The causes by area. Absent from a server that predates it. */
   areas?: PerformanceAreaFacet;

@@ -138,39 +138,87 @@ async def test_a_measured_hotspot_with_no_step_is_counted_to_investigate_not_now
     assert "investigate" not in agent.as_dict()
 
 
-async def test_the_performance_tab_marks_and_counts_that_hotspot_to_investigate(
+async def _store_investigate(async_session, repo_id: str) -> None:
+    """``src/queued.py`` as finalize now stores a measured hotspot with no
+    next step: ``investigate``, left out of the default queue as ``no_strategy``."""
+    from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
+
+    await async_session.execute(
+        update(PerformanceOpportunity)
+        .where(
+            PerformanceOpportunity.repository_id == repo_id,
+            PerformanceOpportunity.file_path == "src/queued.py",
+        )
+        .values(
+            biomarker_type=MEASURED_HOTSPOT,
+            actionability_state="investigate",
+            queue_eligible=False,
+            queue_reason="no_strategy",
+        )
+    )
+    await async_session.flush()
+
+
+async def test_a_stored_investigate_hotspot_leaves_now_and_every_count_agrees(
     async_session, tmp_path
 ) -> None:
-    """F-L53-1: the tab's ``now`` scope still lists it, now marked
-    ``investigate`` and counted apart (``scopes.investigate``), in its area as
-    ``investigate`` too; the agent surface's page reads as before."""
+    """F-L66-3: stored ``investigate``, the hotspot is out of the tab's
+    ``now`` scope as the headline counts it, its facet and filter read
+    "Needs investigation", and the agent surface reads as before."""
     from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
     from repowise.core.analysis.health.perf.serving import parse_query
     from repowise.server.services.performance_health import PerformanceHealthService
 
     repo = await _seed(async_session, tmp_path)
     query, _ = parse_query(lift_defaults=True)
-    before = await PerformanceHealthService(
+    agent_svc = PerformanceHealthService(
         async_session, repo.id, repo.id, include_measured_hotspots=False
-    ).page(query, with_facets=True, scoped_facets=True)
+    )
+    # As stored before the state moved: ``plan_ready`` with no step, hidden all the same.
     await async_session.execute(
         update(PerformanceOpportunity)
-        .where(
-            PerformanceOpportunity.repository_id == repo.id,
-            PerformanceOpportunity.file_path == "src/queued.py",
-        )
+        .where(PerformanceOpportunity.file_path == "src/queued.py")
         .values(biomarker_type=MEASURED_HOTSPOT)
     )
-    await async_session.flush()
-    page = await PerformanceHealthService(async_session, repo.id, repo.id).page(
-        query, with_facets=True, scoped_facets=True
+    before = await agent_svc.page(query, with_facets=True, scoped_facets=True)
+    await _store_investigate(async_session, repo.id)
+
+    causes = await performance_headline(async_session, repo.id, covered_nloc=30_000)
+    assert (causes.now, causes.investigate, causes.production, causes.all) == (0, 1, 2, 3)
+    svc = PerformanceHealthService(async_session, repo.id, repo.id)
+    page = await svc.page(query, with_facets=True, scoped_facets=True)
+    assert page.scopes == {"now": 0, "production": 2, "all": 3, "investigate": 1}
+    assert page.items == []
+    wide, _ = parse_query(lift_defaults=True, actionability="all", proof="all", role="all")
+    production = await svc.page(wide, with_facets=True, scoped_facets=True)
+    states = {f["value"]: f["total"] for f in production.facets["actionability"]}
+    assert states.get("investigate") == 1 and "plan_ready" not in states
+    assert [a["actionability"] for a in production.areas["items"]] == [
+        {"advisory": 1, "investigate": 1}
+    ]
+    only, _ = parse_query(lift_defaults=True, actionability="investigate", proof="all", role="all")
+    (row,) = (await svc.page(only)).items
+    assert row["investigate"] is True and row["actionability_state"] == "investigate"
+
+    after = await agent_svc.page(query, with_facets=True, scoped_facets=True)
+    assert (after.scopes, after.facets, after.total) == (before.scopes, before.facets, before.total)
+    assert (
+        await performance_headline(
+            async_session, repo.id, covered_nloc=30_000, include_measured_hotspots=False
+        )
+    ).as_dict() == {"now": 0, "production": 1, "all": 2, "per_10k_loc": 0.67}
+
+
+def test_the_agent_summary_takes_a_stored_investigate_hotspot_out_of_no_strategy() -> None:
+    from repowise.server.services.performance_health import (
+        MeasuredHotspotCounts,
+        _without_hidden,
     )
-    assert page.scopes == {"now": 1, "production": 2, "all": 3, "investigate": 1}
-    (row,) = page.items
-    assert row["investigate"] is True
-    assert [a["actionability"] for a in page.areas["items"]] == [{"investigate": 1}]
-    agent = await PerformanceHealthService(
-        async_session, repo.id, repo.id, include_measured_hotspots=False
-    ).page(query, with_facets=True, scoped_facets=True)
-    assert "investigate" not in agent.scopes
-    assert all("investigate" not in item for item in agent.items + before.items)
+
+    queue = {"total": 3, "excluded": {"test": 1, "no_strategy": 2, "expected": 0}}
+    assert _without_hidden(queue, MeasuredHotspotCounts(2, 0, 2)) == {
+        "total": 3,
+        "excluded": {"test": 1, "no_strategy": 0, "expected": 0},
+    }
+    # Stored before the state moved: queued, so it leaves the total instead.
+    assert _without_hidden(queue, MeasuredHotspotCounts(1, 1, 0)) == {**queue, "total": 2}

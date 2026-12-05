@@ -143,7 +143,11 @@ class _PerfCause:
     @property
     def investigate(self) -> bool:
         """A measured hotspot with no step to lead with (``perf.actionability.to_investigate``)."""
-        return to_investigate(field(self.lead, "biomarker_type"), self.details)
+        return to_investigate(
+            field(self.lead, "biomarker_type"),
+            field(self.lead, "actionability_state"),
+            self.details,
+        )
 
 
 def _window_row(row: Mapping[str, Any]) -> bool:

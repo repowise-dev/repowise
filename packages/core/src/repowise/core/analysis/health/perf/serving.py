@@ -686,7 +686,7 @@ def serialize(
         # Why it can wait; the stored rank already orders by loop size.
         "lower_priority": LOW_PRIORITY_LABEL.get(perf_low_priority(row) or ""),
     }
-    if to_investigate(payload["biomarker_type"], details):
+    if to_investigate(payload["biomarker_type"], payload["actionability_state"], details):
         # Only on such a row, so every other row reads as before.
         payload["investigate"] = True
     if workloads is not None and (
