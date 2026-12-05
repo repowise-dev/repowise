@@ -207,3 +207,13 @@ def test_epoch_time_refuses_a_zero_or_a_clock_from_boot() -> None:
     assert epoch_time(0) is None
     assert epoch_time(15_892_043_000) is None
     assert epoch_time(1_795_000_000 * 10**9) == datetime.fromtimestamp(1_795_000_000, UTC)
+
+
+def test_a_time_a_benchmark_printed_is_not_an_event_time() -> None:
+    printed = b'goos: linux\n  "Time": "2001-01-01T00:00:00Z"\nBenchmarkX-8  10  5 ns/op\n'
+    assert _run_time("go-bench", printed) is None
+
+
+def test_a_time_far_past_now_is_no_runs() -> None:
+    assert wall_time("2999-01-01T00:00:00Z") is None
+    assert epoch_time(32_000_000_000 * 10**9) is None

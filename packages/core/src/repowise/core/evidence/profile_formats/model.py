@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -16,6 +16,12 @@ if TYPE_CHECKING:
 SNIFF_BYTES = 4096
 #: A recorded time before this is no wall-clock time (a zero, a clock counting from boot).
 _EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+#: How far past now a recorded time may lie (another machine's clock skew); later is no run's.
+_SKEW = timedelta(days=1)
+
+
+def _plausible(at: datetime) -> datetime | None:
+    return at if _EARLIEST <= at <= datetime.now(UTC) + _SKEW else None
 
 
 def wall_time(value: Any, *, naive_is_utc: bool = False) -> datetime | None:
@@ -35,8 +41,7 @@ def wall_time(value: Any, *, naive_is_utc: bool = False) -> datetime | None:
         if not naive_is_utc:
             return None
         at = at.replace(tzinfo=UTC)
-    at = at.astimezone(UTC)
-    return at if at >= _EARLIEST else None
+    return _plausible(at.astimezone(UTC))
 
 
 def epoch_time(nanoseconds: int) -> datetime | None:
@@ -46,7 +51,7 @@ def epoch_time(nanoseconds: int) -> datetime | None:
         at = datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanos // 1000)
     except (OverflowError, OSError, ValueError):
         return None
-    return at if at >= _EARLIEST else None
+    return _plausible(at)
 
 
 @dataclass(frozen=True)

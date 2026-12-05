@@ -50,8 +50,8 @@ _TEST2JSON = re.compile(r'^\{\s*(?:"Time"\s*:\s*"[^"]*"\s*,\s*)?"Action"\s*:')
 _FAILED = re.compile(r"^\s*--- FAIL: (Benchmark\S*)")
 _RAN = re.compile(r"^=== RUN\s+(Benchmark\S*)")
 _DECLARED = re.compile(r"(?m)^func\s+(Benchmark\w*)\s*\(")
-# A test2json event's own time; one quoted inside an ``Output`` string has its quotes escaped.
-_EVENT_TIME = re.compile(r'"Time"\s*:\s*"([^"]+)"')
+# A test2json event's own time, its first key; never a line a benchmark printed.
+_EVENT_TIME = re.compile(r'(?m)^\{\s*"Time"\s*:\s*"([^"]+)"')
 
 
 def _text(data: bytes) -> str:
