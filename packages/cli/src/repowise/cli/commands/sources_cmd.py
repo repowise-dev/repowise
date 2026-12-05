@@ -2,7 +2,8 @@
 
 The same sync runs in ``repowise update`` for configured sources
 (:func:`sync_after_update`; issue sources at its start, the rest at its end), where a failing source costs one line and never
-the update. See :mod:`repowise.core.source_sync`.
+the update. ``repowise init`` runs the issue sources before its history walk
+(:func:`sync_before_index`). See :mod:`repowise.core.source_sync`.
 """
 
 from __future__ import annotations
@@ -236,6 +237,39 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
         raise click.exceptions.Exit(1)
 
 
+def _configured_at(repo_path: Path, *, before: bool) -> list[Any]:
+    """The configured sources that sync before (*before*) or after an index; [] for a broken config.
+
+    A broken config is the update's or the init's own to report. Raises what
+    loading a plugin raises, which the caller turns into one line.
+    """
+    from repowise.core.repo_config import RepoConfigError, load_repo_config
+    from repowise.core.source_sync import plan_sources
+
+    try:
+        config = load_repo_config(repo_path)
+    except RepoConfigError:
+        return []
+    return [
+        p
+        for p in plan_sources(config, root=repo_path)
+        if p.configured and p.seam.before_update == before
+    ]
+
+
+def _say_not_synced(exc: Exception) -> None:
+    _log.warning("source sync skipped: %s", type(exc).__name__)
+    console.print(
+        f"[yellow]Sources not synced ({escape(type(exc).__name__)}).[/yellow] "
+        "Next: [cyan]repowise sources sync[/cyan]"
+    )
+
+
+def _say_synced(results: list[dict[str, Any]]) -> None:
+    for r in results:
+        console.print(f"Sources: {_line(r, in_update=True)}")
+
+
 def sync_after_update(repo_path: Path, *, before: bool = False) -> None:
     """Run every configured source after ``repowise update``; never raises.
 
@@ -245,29 +279,41 @@ def sync_after_update(repo_path: Path, *, before: bool = False) -> None:
     writes nothing. A source that fails prints one line and the update
     carries on.
     """
-    from repowise.core.repo_config import RepoConfigError, load_repo_config
-
     try:
-        config = load_repo_config(repo_path)
-    except RepoConfigError:
-        return  # the update reports a broken config itself
-    try:
-        from repowise.core.source_sync import plan_sources
-
-        planned = [
-            p
-            for p in plan_sources(config, root=repo_path)
-            if p.configured and p.seam.before_update == before
-        ]
+        planned = _configured_at(repo_path, before=before)
         if not planned:
             return
         results = run_async(_sync(repo_path, planned)) or []
     except Exception as exc:  # a source must never fail the update
-        _log.warning("source sync skipped: %s", type(exc).__name__)
-        console.print(
-            f"[yellow]Sources not synced ({escape(type(exc).__name__)}).[/yellow] "
-            "Next: [cyan]repowise sources sync[/cyan]"
-        )
+        _say_not_synced(exc)
         return
-    for r in results:
-        console.print(f"Sources: {_line(r, in_update=True)}")
+    _say_synced(results)
+
+
+def sync_before_index(repo_path: Path) -> None:
+    """Run the sources an update runs first (``issue-source``) before ``repowise init`` indexes; never raises.
+
+    What they store is in the index before the history walk reads it, so the
+    first index counts a commit linked to a bug issue as a fix, as an update
+    after ``repowise sources sync`` would. Same sources, ledger and lines as
+    that sync. The repository row is created first, since there may be no
+    index yet. With no configured source this reads nothing past the plugin
+    list and touches neither the network nor the index.
+    """
+    try:
+        planned = _configured_at(repo_path, before=True)
+        if not planned:
+            return
+        results = run_async(_sync_into_new_index(repo_path, planned)) or []
+    except Exception as exc:  # a source must never fail the init
+        _say_not_synced(exc)
+        return
+    _say_synced(results)
+
+
+async def _sync_into_new_index(repo_path: Path, planned: list[Any]) -> list[dict[str, Any]] | None:
+    from repowise.cli._repo_session import open_repo_db
+
+    engine, _, _ = await open_repo_db(repo_path)
+    await engine.dispose()
+    return await _sync(repo_path, planned)

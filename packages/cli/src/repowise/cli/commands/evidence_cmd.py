@@ -323,16 +323,28 @@ def _read_run(
 def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
     """Re-render the managed CLAUDE.md / AGENTS.md sections, best-effort, so
     their speed-work line appears with the first stored run instead of at the
-    next ``repowise update``."""
+    next ``repowise update``.
+
+    Only a file that already carries repowise's section is refreshed: a run is
+    not the place to create one. Setup decides which agent files a repo has
+    (none after ``init --no-editor-setup``), and a new untracked file would
+    also make the tree read dirty for the next measurement.
+    """
     try:
         from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
         from repowise.cli.editor_integrations.codex import CodexSetup
         from repowise.cli.editor_setup import refresh_editor_project_files
+        from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
 
-        # The agent instruction files only: no editor config, no hooks.
-        refresh_editor_project_files(
-            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
+        written = (
+            (ClaudeCodeSetup(), ClaudeMdGenerator().has_managed_section(repo_path / ".claude")),
+            (CodexSetup(), AgentsMdGenerator().has_managed_section(repo_path)),
         )
+        integrations = tuple(integration for integration, there in written if there)
+        if not integrations:
+            return
+        # The agent instruction files only: no editor config, no hooks.
+        refresh_editor_project_files(notices, repo_path, integrations=integrations, heal_hooks=False)
     except Exception:  # the run is stored; a stale agent file never fails the add
         logging.getLogger(__name__).debug(
             "evidence add: agent file refresh skipped", exc_info=True
