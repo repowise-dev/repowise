@@ -488,7 +488,8 @@ def _interleaved(job: _Job, base_root: Path) -> None:
     apart = placed_apart(base_root, job.here)
     if apart:
         notice_console(job.fmt).print(
-            f"[yellow]Warning:[/yellow] {escape(_apart_words(apart, job.here))}"
+            f"[yellow]Warning:[/yellow] {escape(apart)}: where a checkout sits can move "
+            "its time, so this run gives no Faster or Slower verdict"
         )
     job.announce(paired=True)
     rng = random.Random()

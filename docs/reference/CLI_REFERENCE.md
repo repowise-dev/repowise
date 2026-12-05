@@ -1644,7 +1644,7 @@ repowise perf measure --against before -- mytool build
 | `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test`, `go test` and `cargo test`; `benchmark` for `go test -bench`, `cargo bench` and `pytest --benchmark-only`; else `entry_point` |
 | `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`; `java app.jar build` or `java com.acme.Main build`; `cargo run app build` with `--bin app`, `cargo test parse`) |
 | `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
-| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<workload>-<8 hex of the command>`, so profiling commands in turn keeps each one's baseline |
+| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<the command>-<8 hex of it>`, named from the command alone, so profiling commands in turn keeps each one's baseline |
 | `--no-baseline` | Profile and store only. | off |
 | `--runs` | Timed runs for the baseline, at least 4. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |

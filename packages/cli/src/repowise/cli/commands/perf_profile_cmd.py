@@ -613,8 +613,9 @@ class _Profile:
         kept = self._saved(BASELINE)
         if kept is None or kept.command == command:
             return BASELINE
+        # From the command alone, so another --workload label finds the same baseline.
         digest = hashlib.sha1(command.encode("utf-8")).hexdigest()[:8]
-        return f"{baseline_name(self.plan.workload)[:55].rstrip('-.')}-{digest}"
+        return f"{baseline_name(command)[:55].rstrip('-.')}-{digest}"
 
     def _saved(self, name: str) -> Any:
         """Baseline *name* as stored, or None when there is none to read."""

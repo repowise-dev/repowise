@@ -315,6 +315,21 @@ def test_a_base_placed_apart_from_the_head_reads_noise_and_says_where_to_put_it(
     assert any(line.startswith("  placed  ") for line in text.splitlines())
 
 
+def test_a_base_placed_apart_never_reads_slower_and_too_cheap_still_comes_first(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 1.023)
+    slower = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert slower.exit_code == 0 and json.loads(slower.stdout)["verdict"] == "noise"
+    _fake_runner(monkeypatch, lambda cwd, i: 0.03 if cwd == base_dir else 0.06, spawn=0.02)
+    cheap = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "true")
+    assert "Too cheap to time" in cheap.stdout
+    assert "no Faster or Slower verdict" in cheap.stdout
+    assert not any(line.startswith("  placed  ") for line in cheap.stdout.splitlines())
+
+
 def test_a_base_beside_the_head_keeps_its_document(
     repo: Path, tmp_path_factory, monkeypatch
 ) -> None:
