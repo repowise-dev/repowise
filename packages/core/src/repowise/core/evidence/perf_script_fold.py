@@ -111,32 +111,38 @@ def fold_perf_script(text: str, root: str) -> PerfFold:
     """*text* (``perf script`` output) as collapsed stacks, keeping the processes that
     ran code under *root* (the checkout, an absolute path)."""
     root = _real(root)
-    stacks: dict[int, Counter[str]] = {}
-    comms: dict[int, str] = {}
-    in_checkout: set[int] = set()
+    # Keyed by pid and command name: ``cargo run`` execs the program in its own
+    # pid, so cargo's samples before the exec are a process of their own here.
+    # Ceiling: a thread the program renamed that ran no checkout code is left out too.
+    stacks: dict[tuple[int, str], Counter[str]] = {}
+    in_checkout: set[tuple[int, str]] = set()
     paths: dict[str, str] = {}
     for comm, pid, raw in _samples(text):
-        comms.setdefault(pid, comm)
+        key = (pid, comm)
         if not raw:
             continue
         frames = [
             (sym, (_source_path(src[0], root, paths), src[1]) if src else None) for sym, src in raw
         ]
-        if any(src is not None and _under(src[0], root) for _, src in frames):
-            in_checkout.add(pid)
+        # A build script (``build.rs``, run as ``build-script-build``) is the build's, not the workload's.
+        if not comm.startswith("build-script") and any(
+            src is not None and _under(src[0], root) for _, src in frames
+        ):
+            in_checkout.add(key)
         stack = ";".join(_frame_text(sym, src) for sym, src in reversed(frames))
-        stacks.setdefault(pid, Counter())[stack] += 1
+        stacks.setdefault(key, Counter())[stack] += 1
     lines = [
         f"{stack} {count}"
-        for pid in sorted(in_checkout)
-        for stack, count in sorted(stacks[pid].items())
+        for key in sorted(in_checkout)
+        for stack, count in sorted(stacks[key].items())
     ]
-    kept = {comms[p] for p in in_checkout}
+    kept = {comm for _, comm in in_checkout}
+    left_out = {comm for key in stacks if key not in in_checkout for comm in key[1:]}
     return PerfFold(
         collapsed="\n".join(lines) + ("\n" if lines else ""),
         kept=tuple(sorted(kept)),
         # A name a kept process also had (a fork before its exec) is not named as left out.
-        dropped=tuple(sorted({comms[p] for p in stacks if p not in in_checkout} - kept)),
+        dropped=tuple(sorted(left_out - kept)),
         samples=sum(sum(c.values()) for c in stacks.values()),
     )
 

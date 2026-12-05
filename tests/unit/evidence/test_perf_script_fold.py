@@ -111,3 +111,17 @@ def test_a_relative_source_path_is_the_checkouts_only_when_the_file_is_there(tmp
     main = (tmp_path / "src" / "main.rs").resolve().as_posix()
     assert fold.collapsed == f"dep::call (src/other.rs:4);app::run ({main}:1) 1\n"
     assert fold.kept == ("app",)
+
+
+def test_cargo_before_its_exec_and_a_build_script_stay_out() -> None:
+    script = (
+        "cargo  9 \n\t    1000 cargo::ops::run\n  ??:0\n\n"
+        "build-script-bu  8 \n\t    1000 build_script_build::main\n  /work/hexyl/build.rs:3\n\n"
+        # cargo run execs the program in cargo's own pid.
+        "hexyl  9 \n\t    2000 hexyl::main\n  /work/hexyl/src/main.rs:40\n\n"
+    )
+
+    fold = fold_perf_script(script, ROOT)
+
+    assert fold.collapsed == "hexyl::main (/work/hexyl/src/main.rs:40) 1\n"
+    assert fold.kept == ("hexyl",) and fold.dropped == ("build-script-bu", "cargo")

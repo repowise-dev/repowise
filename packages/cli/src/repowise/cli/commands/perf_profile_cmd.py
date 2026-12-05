@@ -46,6 +46,8 @@ _ROWS = 5
 #: A baseline the profiled run says would take longer than this is left for
 #: the agent to start (an agent's shell call is often cut at 10 to 15 minutes).
 _BASELINE_BUDGET_S = 900.0
+#: Names of left-out processes a note lists; the rest are counted.
+_DROPPED_SHOWN = 5
 #: The baseline name a measured row's verify line uses (``--save before``).
 BASELINE = "before"
 
@@ -433,9 +435,12 @@ class _Profile:
             )
             out.write_text(fold.collapsed, encoding="utf-8")
             if fold.dropped:
+                shown = ", ".join(fold.dropped[:_DROPPED_SHOWN])
+                more = len(fold.dropped) - _DROPPED_SHOWN
                 self.notes.append(
                     "Left out of the profile, as they ran no code of this checkout: "
-                    + ", ".join(fold.dropped)
+                    + shown
+                    + (f" and {more} more" if more > 0 else "")
                     + "."
                 )
             if not fold.collapsed:

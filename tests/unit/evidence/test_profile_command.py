@@ -419,6 +419,18 @@ def test_a_binary_cargo_built_in_the_checkout_reads_as_rust(tmp_path: Path) -> N
 
     assert isinstance(plan, ProfilePlan) and plan.language == "rust"
     assert plan.workload == "xsv stats" and plan.workload_class == "entry_point"
+    # A Python script under target/ stays Python: a shebang decides before the directory.
+    script = tmp_path / "target" / "tools" / "report"
+    script.parent.mkdir()
+    script.write_text("#!/usr/bin/env python3\n")
+    helper = plan_profile(
+        ("target/tools/report",),
+        repo_root=tmp_path,
+        which=lambda name: str(script) if name.endswith("report") else "/usr/bin/py-spy",
+        imports=lambda *_: True,
+        platform="linux",
+    )
+    assert isinstance(helper, ProfilePlan) and helper.language == "python"
 
 
 def test_rust_without_perf_names_the_install_line_and_off_linux_says_why() -> None:

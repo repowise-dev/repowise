@@ -328,8 +328,6 @@ def _resolved_language(
     if not found:
         return None
     path = Path(found)
-    if _cargo_built(path, repo_root):
-        return "rust"
     # A Windows venv's console scripts are .exe launchers beside python.exe.
     if path.suffix.lower() == ".exe" and (path.parent / "python.exe").is_file():
         return "python"
@@ -338,7 +336,10 @@ def _resolved_language(
             first = f.readline(256)
     except OSError:
         return None
-    return "python" if first.startswith(b"#!") and b"python" in first else None
+    if first.startswith(b"#!"):
+        return "python" if b"python" in first else None
+    # A compiled binary (no shebang) under the checkout's cargo ``target`` directory.
+    return "rust" if _cargo_built(path, repo_root) else None
 
 
 def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
