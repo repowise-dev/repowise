@@ -449,15 +449,17 @@ def _lead_sentence(block: dict[str, Any]) -> str:
     """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``."""
     runs = block["runs"]
     workload = {run.get("run_id"): run["workload"] for run in runs}
+    # One workload is named once, last, even across runs (a route window and a
+    # profile of the same load); rows of different workloads each name theirs.
+    names = {run["workload"] for run in runs}
+    one = next(iter(names)) if len(names) == 1 else None
     parts = []
     for row in block["rows"]:
         share = row.get("share")
         cost = f" {share:.0%}" if isinstance(share, int | float) else ""
-        # Beside other runs each row names its own workload; one run is named last.
-        name = workload.get(row["run_id"]) if "run_id" in row else None
+        name = None if one else workload.get(row.get("run_id"))
         where = f" of `{name}`" if name else ""
         parts.append(f"`{row['symbol_id']}`{cost}{where}")
-    one = runs[0]["workload"] if len(runs) == 1 else None
     tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 
