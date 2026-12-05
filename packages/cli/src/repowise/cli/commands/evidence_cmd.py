@@ -70,6 +70,11 @@ def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | 
     return at
 
 
+def _said_or_ran(value: datetime | str | None) -> tuple[datetime | None, datetime | None]:
+    """``--measured-at`` as ``add_run``'s *measured_at* (a time given) or *ran_at* (``now``)."""
+    return (None, datetime.now(UTC)) if value == "now" else (value, None)  # type: ignore[return-value]
+
+
 def _resolve_repo(path: str | None, notices: Any, command: str = "evidence") -> Path:
     """The repository to ingest into (workspace-aware, like ``coverage``)."""
     target = resolve_command_target(path=path)
@@ -229,6 +234,7 @@ def evidence_add(
         _refuse(exc, fmt)
 
     repo_path = _resolve_repo(repo, notices)
+    said, ran_at = _said_or_ran(measured_at)
     try:
         payload = add_run(
             files,
@@ -244,8 +250,8 @@ def evidence_add(
             value_kind=value_kind,
             allow_partial=allow_partial,
             notices=notices,
-            measured_at=None if measured_at == "now" else measured_at,
-            ran_at=datetime.now(UTC) if measured_at == "now" else None,
+            measured_at=said,
+            ran_at=ran_at,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
