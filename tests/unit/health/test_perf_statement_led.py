@@ -136,5 +136,8 @@ def test_with_no_plan_step_on_the_line_the_step_goes_first_on_its_own_line() -> 
         (1, 20, "N+1: batch"),
         (2, 12, "Collect the keys"),
     ]
+    empty = _PerfCause.read([{**stored, "details": {"plan": {}}}], None, {})
+    _, alone = _verify_and_steps(empty, _row(20)[1])
+    assert [(s.order, s.line, s.text) for s in alone] == [(1, 20, "N+1: batch")]
     _, on_line = _verify_and_steps(cause, _row(12)[1])
     assert [(s.order, s.line, s.text) for s in on_line] == [(1, 12, "N+1: batch")]

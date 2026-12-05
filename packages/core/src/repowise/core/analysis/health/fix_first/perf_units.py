@@ -225,13 +225,14 @@ def _verify_and_steps(
         verify = _row_verify(row, verify)
     steps = _perf_steps(cause, verify.command)
     step = (row or {}).get("next_step")
+    line = (step or {}).get("line")
+    said = step["next"][:1].upper() + step["next"][1:] if step else ""
+    at = next((i for i, s in enumerate(steps) if line is not None and s.line == line), None)
+    if step and at is None and line is not None:
+        # A plan with no step on the line (past the evidence cap, or none at all).
+        steps = (FixStep(0, said, cause.path, line), *steps)
+        return verify, tuple(replace(s, order=i) for i, s in enumerate(steps, 1))
     if step and steps:
-        line = step.get("line")
-        said = step["next"][:1].upper() + step["next"][1:]
-        at = next((i for i, s in enumerate(steps) if line is not None and s.line == line), None)
-        if at is None and line is not None:
-            steps = (FixStep(0, said, cause.path, line), *steps)
-            return verify, tuple(replace(s, order=i) for i, s in enumerate(steps, 1))
         at = at or 0
         # The row's next step as is: the target already names the function.
         moved = (replace(steps[at], text=said), *steps[:at], *steps[at + 1 :])
