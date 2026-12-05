@@ -697,6 +697,19 @@ def test_a_batch_with_no_cursor_keeps_the_last_one(double, indexed) -> None:
     assert (outcome.status, outcome.cursor) == ("ok", "0")
 
 
+def test_a_stored_batch_note_reaches_the_outcome(double, indexed) -> None:
+    root, head = indexed
+    double.batches = [
+        replace(_profile_batch(head), note="First sync, so this run is the baseline."),
+        _statement_batch(),
+    ]
+
+    outcome = _fetch(root, double, _request())
+
+    assert outcome.status == "ok" and outcome.error is None
+    assert outcome.notes == ["First sync, so this run is the baseline."]
+
+
 def test_a_production_profile_still_names_its_commit(double, indexed) -> None:
     root, _head = indexed
     double.batches = [_profile_batch(None, workload_class="production")]

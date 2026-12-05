@@ -141,7 +141,9 @@ fresh on every push, `repowise evidence setup --write` writes a CI file
 A service that already holds measurements (a database's statement statistics,
 a continuous profiler) connects through a plugin instead of a file:
 **[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source)**.
-Its runs are stored exactly as a file of the same entries would be.
+Its runs are stored exactly as a file of the same entries would be. For
+Postgres, [`repowise-postgres`](../../plugins/repowise-postgres/) is that
+plugin ([on a schedule](#production-files)).
 
 The rest of this page is the reference: the steps `setup` prints, every input
 format, how entries join to code, and where each answer shows up.
@@ -744,6 +746,24 @@ repowise evidence add statements.csv --workload "prod db"
 - The text is stored short (200 characters) with comments dropped and every
   quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
+
+The counters run since their last reset, so one export covers that whole
+span. To store a window at a time instead, install the
+[`repowise-postgres`](../../plugins/repowise-postgres/) plugin and give it a
+read-only role's URL:
+
+```bash
+pip install repowise-postgres
+export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise sources sync --source postgres
+```
+
+It runs the same read in a read-only transaction and masks the text the same
+way. The first sync stores the counters since their reset as a baseline and
+says so; each later sync (by hand, from cron, or at the end of `repowise
+update`) stores what ran since the one before, at least
+`plugins.postgres.min_window_hours` (12) apart, as a run whose `window` is
+those two reads. Its README has the role to create and every setting.
 
 ### The `repowise-evidence-v1` document
 
