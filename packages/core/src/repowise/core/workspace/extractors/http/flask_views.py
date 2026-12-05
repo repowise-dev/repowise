@@ -165,10 +165,13 @@ def _bindings(tree: ast.Module) -> dict[str, list[ast.AST]]:
     out: dict[str, list[ast.AST]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    out.setdefault(target.id, []).append(node.value)
+            for name in _assigned_names(node):
+                out.setdefault(name, []).append(node.value)
     return out
+
+
+def _assigned_names(node: ast.Assign) -> list[str]:
+    return [t.id for t in node.targets if isinstance(t, ast.Name)]
 
 
 def _view_of(node: ast.AST | None, bindings: dict[str, list[ast.AST]]) -> tuple[str, bool] | None:
@@ -188,45 +191,48 @@ def _view_of(node: ast.AST | None, bindings: dict[str, list[ast.AST]]) -> tuple[
     if not values:
         return expr, True
     classes = {_as_view_class(v) for v in values}
-    if len(classes) == 1 and None not in classes:
-        return classes.pop(), False
-    return None
+    only = classes.pop() if len(classes) == 1 else None
+    return (only, False) if only is not None else None
 
 
 def add_url_rules(tree: ast.Module, receivers: Callable[[str], bool]) -> Iterator[Registration]:
     """``receiver.add_url_rule(rule, endpoint, view_func, methods=...)`` calls."""
     bindings = _bindings(tree)
+    for call, receiver in _method_calls(tree, "add_url_rule", receivers):
+        reg = _url_rule(call, receiver, bindings)
+        if reg is not None:
+            yield reg
+
+
+def _url_rule(
+    call: ast.Call, receiver: str, bindings: dict[str, list[ast.AST]]
+) -> Registration | None:
+    args = call.args
+    path = _string(args[0] if args else _keyword(call, "rule"))
+    view = _view_of(args[2] if len(args) > 2 else _keyword(call, "view_func"), bindings)
+    if path is None or view is None:
+        return None
+    methods_node = _keyword(call, "methods")
+    return Registration(
+        receiver=receiver,
+        path=path,
+        line=call.lineno,
+        view=view[0],
+        methods=None if methods_node is None else read_methods(methods_node),
+        function=view[1],
+    )
+
+
+def _method_calls(
+    tree: ast.Module, method: str, receivers: Callable[[str], bool]
+) -> Iterator[tuple[ast.Call, str]]:
+    """``(call, receiver)`` for each ``receiver.method(...)`` on a *receivers* name."""
     for node in ast.walk(tree):
-        call = _method_call(node, "add_url_rule", receivers)
-        if call is None:
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        args = call.args
-        path = _string(args[0] if args else _keyword(call, "rule"))
-        view = _view_of(args[2] if len(args) > 2 else _keyword(call, "view_func"), bindings)
-        if path is None or view is None:
-            continue
-        methods_node = _keyword(call, "methods")
-        methods = None if methods_node is None else read_methods(methods_node)
-        yield Registration(
-            receiver=_dotted(call.func.value) or "",  # type: ignore[attr-defined]
-            path=path,
-            line=call.lineno,
-            view=view[0],
-            methods=methods,
-            function=view[1],
-        )
-
-
-def _method_call(node: ast.AST, method: str, receivers: Callable[[str], bool]) -> ast.Call | None:
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == method
-        and isinstance(node.func.value, ast.Name)
-        and receivers(node.func.value.id)
-    ):
-        return node
-    return None
+        owner = node.func.value
+        if node.func.attr == method and isinstance(owner, ast.Name) and receivers(owner.id):
+            yield node, owner.id
 
 
 def restful_apis(
@@ -243,9 +249,9 @@ def restful_apis(
     seen: set[str] = set()
     for name, values in _bindings(tree).items():
         for value in values:
-            if not _is_api_call(value, imports):
+            if not isinstance(value, ast.Call) or not _is_api_call(value, imports):
                 continue
-            prefix = _api_prefix(value, mount)  # type: ignore[arg-type]
+            prefix = _api_prefix(value, mount)
             if name in seen or prefix is None:
                 out.pop(name, None)
             else:
@@ -254,16 +260,13 @@ def restful_apis(
     return out
 
 
-def _is_api_call(node: ast.AST, imports: dict[str, str | None]) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
+def _is_api_call(node: ast.Call, imports: dict[str, str | None]) -> bool:
     expr = _dotted(node.func)
     if expr is None or expr.split(".")[-1] != "Api":
         return False
-    head, _, rest = expr.partition(".")
+    head = expr.partition(".")[0]
     target = imports.get(head)
-    dotted = f"{target}.{rest}" if target and rest else target
-    return bool(dotted) and dotted.split(".")[0] in _API_MODULES  # type: ignore[union-attr]
+    return target is not None and target.split(".")[0] in _API_MODULES
 
 
 def _api_prefix(call: ast.Call, mount: Callable[[str], str | None]) -> str | None:
@@ -287,25 +290,19 @@ def _join(prefix: str, path: str) -> str:
 
 def add_resources(tree: ast.Module, apis: dict[str, str]) -> Iterator[Registration]:
     """``api.add_resource(View, "/a", "/b")``: one registration per URL."""
-    for node in ast.walk(tree):
-        call = _method_call(node, "add_resource", apis.__contains__)
-        if call is None or not call.args:
-            continue
-        view = _dotted(call.args[0])
+    for call, receiver in _method_calls(tree, "add_resource", apis.__contains__):
+        view = _dotted(call.args[0]) if call.args else None
         if view is None:
             continue
-        receiver = call.func.value.id  # type: ignore[attr-defined]
-        for arg in call.args[1:]:
-            path = _string(arg)
-            if path is not None:
-                yield Registration(
-                    receiver=receiver,
-                    path=path,
-                    line=call.lineno,
-                    view=view,
-                    methods=None,
-                    api_prefix=apis[receiver],
-                )
+        for path in filter(None, map(_string, call.args[1:])):
+            yield Registration(
+                receiver=receiver,
+                path=path,
+                line=call.lineno,
+                view=view,
+                methods=None,
+                api_prefix=apis[receiver],
+            )
 
 
 def decorated_classes(tree: ast.Module) -> dict[int, ast.ClassDef]:
@@ -331,27 +328,23 @@ def imports_of(tree: ast.Module, rel_path: str) -> dict[str, str | None]:
     """Local name -> the dotted name it imports; None for a name imported two ways."""
     package = posixpath.dirname(rel_path).split("/") if "/" in rel_path else []
     out: dict[str, str | None] = {}
-
-    def bind(local: str, dotted: str) -> None:
-        out[local] = dotted if out.get(local, dotted) == dotted else None
-
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.asname:
-                    bind(alias.asname, alias.name)
-                else:
-                    head = alias.name.split(".")[0]
-                    bind(head, head)
-        elif isinstance(node, ast.ImportFrom):
-            module = _absolute(node, package)
-            for alias in node.names:
-                if alias.name != "*":
-                    bind(
-                        alias.asname or alias.name,
-                        f"{module}.{alias.name}" if module else alias.name,
-                    )
+        for local, dotted in _imported(node, package):
+            out[local] = dotted if out.get(local, dotted) == dotted else None
     return out
+
+
+def _imported(node: ast.AST, package: list[str]) -> Iterator[tuple[str, str]]:
+    """``(local name, dotted target)`` for each name an import statement binds."""
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            head = alias.name.split(".")[0]
+            yield (alias.asname, alias.name) if alias.asname else (head, head)
+    elif isinstance(node, ast.ImportFrom):
+        module = _absolute(node, package)
+        for alias in node.names:
+            if alias.name != "*":
+                yield alias.asname or alias.name, f"{module}.{alias.name}" if module else alias.name
 
 
 def _absolute(node: ast.ImportFrom, package: list[str]) -> str:
@@ -492,11 +485,11 @@ class ClassViews:
         if depth > _MAX_DEPTH:
             return None
         bases = self._bases(node)
-        if bases is not None:
-            seqs = [self._mro(b, depth + 1) for b in bases]
-            if all(s is not None for s in seqs):
-                merged = _c3([*seqs, list(bases)])  # type: ignore[list-item]
-                self._mros[node] = None if merged is None else [node, *merged]
+        seqs = [self._mro(b, depth + 1) for b in bases or ()]
+        known = [s for s in seqs if s is not None]
+        if bases is not None and len(known) == len(seqs):
+            merged = _c3([*known, list(bases)])
+            self._mros[node] = None if merged is None else [node, *merged]
         return self._mros[node]
 
     def _bases(self, node: _Node) -> list[_Node] | None:
@@ -526,11 +519,15 @@ class ClassViews:
         module = self.module(node[1])
         cls = module.classes.get(node[2]) if module is not None else None
         for stmt in cls.body if cls is not None else ():
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else []
-            if isinstance(stmt, ast.AnnAssign):
-                targets = [stmt.target]
+            value: ast.expr | None
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
             if any(isinstance(t, ast.Name) and t.id == "methods" for t in targets):
-                return read_methods(stmt.value)  # type: ignore[union-attr]
+                return read_methods(value)
         return None
 
 
@@ -579,18 +576,24 @@ class _View:
 
     def handler(self, verb: str) -> Handler:
         """The method serving *verb*; the class itself when it has none."""
-        for node in self.order:
-            if node[0] == "base":
-                if _FRAMEWORK_BASES.get(node[1]):
-                    break
-                continue
-            if self.views.defines(node, "dispatch_request"):
-                return self._method(node, "dispatch_request")
+        override = self._dispatch_override()
+        if override is not None:
+            return self._method(override, "dispatch_request")
         if self.kind == "verb" and verb in HTTP_METHODS:
             for node in self.order:
                 if node[0] == "repo" and self.views.defines(node, verb.lower()):
                     return self._method(node, verb.lower())
         return Handler(self.cls.symbol_id, self.cls.name)
+
+    def _dispatch_override(self) -> _Node | None:
+        """The repo class whose ``dispatch_request`` Flask calls, if one comes
+        before the framework base that would dispatch by verb."""
+        for node in self.order:
+            if node[0] == "base" and _FRAMEWORK_BASES.get(node[1]):
+                return None
+            if node[0] == "repo" and self.views.defines(node, "dispatch_request"):
+                return node
+        return None
 
     def _method(self, node: _Node, name: str) -> Handler:
         sym = self.views._member(node[1], node[2], name)

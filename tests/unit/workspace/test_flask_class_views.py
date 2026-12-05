@@ -167,7 +167,7 @@ def _symbols(rel: str, source: str) -> list[IndexedSymbol]:
     module = rel.removesuffix(".py").replace("/", ".")
     out: list[IndexedSymbol] = []
 
-    def add(name: str, qualified: str, kind: str, sid: str, node: ast.AST) -> None:
+    def add(name: str, qualified: str, kind: str, sid: str, node: ast.stmt) -> None:
         out.append(
             IndexedSymbol(
                 symbol_id=f"{rel}::{sid}",
@@ -176,8 +176,8 @@ def _symbols(rel: str, source: str) -> list[IndexedSymbol]:
                 kind=kind,
                 signature="",
                 file_path=rel,
-                start_line=node.lineno,  # type: ignore[attr-defined]
-                end_line=node.end_lineno or node.lineno,  # type: ignore[attr-defined]
+                start_line=node.lineno,
+                end_line=node.end_lineno or node.lineno,
                 visibility="public",
             )
         )
