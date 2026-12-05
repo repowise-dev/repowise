@@ -73,6 +73,13 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("/files/*") == "/files/{param}"
         assert normalize_http_path("/**") == "/**"
 
+    def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
+        # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
+        assert normalize_http_path("httpchecks/{id}") == "/httpchecks/{param}"
+        assert normalize_http_path("HttpLogs") == "/httplogs"
+        assert normalize_http_path("http://host/api") == "http://host/api"
+        assert normalize_http_path("https://host/api") == "https://host/api"
+
 
 # ---------------------------------------------------------------------------
 # HttpExtractor
