@@ -271,7 +271,7 @@ Pascal, C# and C/C++ frames.
 |----------|-----------------------------|------------------------------|
 | Python | pytest with pytest-cov | Speedscope (pyinstrument, py-spy), collapsed stacks (py-spy), pytest-benchmark JSON |
 | JavaScript | Jest, Vitest or Bun; c8 around other runners | Speedscope |
-| TypeScript | Jest, Vitest or Bun; c8 around other runners | no, positions are in the compiled JavaScript |
+| TypeScript | Jest, Vitest or Bun; c8 around other runners | V8 `.cpuprofile` from Bun or Node 22.18+ running the `.ts` itself (`perf profile -- bun <script>.ts`); compiled output through its source maps |
 | Go | `go test -coverprofile` | pprof (`go test -cpuprofile`) |
 | Java / Kotlin | Maven or Gradle with JaCoCo | JDK Flight Recorder (`jfr print` text), async-profiler collapsed stacks |
 | Rust | `cargo llvm-cov` | pprof (pprof-rs) |

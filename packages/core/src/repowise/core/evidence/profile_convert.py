@@ -95,7 +95,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
@@ -469,6 +469,7 @@ def convert_profile(
     if map_sources:
         run = remap_profile(run, root=root, read_lines=read_lines, origins=origins,
                             dirty_paths=dirty_paths)
+    run = accept_source_positions(run, root, symbols_by_file, dirty_paths, origins)
     refuse_compiled_positions(run, root, read_lines, origins)
     resolution = resolve_frames(
         run.frames,
@@ -986,6 +987,85 @@ class _Tally:
         ]
 
 
+#: Named functions whose line must agree with the index before a run's
+#: TypeScript positions are read as source positions: one could agree by chance.
+MIN_AGREEING_TS_FUNCTIONS = 2
+
+
+def accept_source_positions(
+    run: ProfileRun,
+    root: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    dirty_paths: Collection[str] = (),
+    origins: Mapping[str, str] | None = None,
+) -> ProfileRun:
+    """*run* with its TypeScript frames read as JavaScript when their positions are the source's.
+
+    A runtime that runs TypeScript itself (Bun, Node's type stripping) reports
+    each function where it starts in the ``.ts`` file; a tool that compiles it
+    first (Vitest, Jest, ts-node) reports where it starts in its output, which
+    names the same file. The run says which by its named functions: each
+    frame of a checkout ``.ts`` file whose name the index holds there must
+    start on the line an indexed function of that name starts on. At least
+    :data:`MIN_AGREEING_TS_FUNCTIONS` agree and none lands outside every
+    function of its name, or the run is returned unchanged (and
+    :func:`refuse_compiled_positions` refuses it). A frame on another line
+    inside a function of its name (a multi-line signature) decides nothing;
+    the resolver still joins every frame by its own checks. Only formats that
+    give a column (a function's start, as V8 and Bun write it) qualify; files
+    that differ from the index, and dependencies, are not read.
+    """
+    typescript = [f for f in run.frames if f.language == "typescript"]
+    if not typescript or any(f.column is None for f in typescript):
+        return run
+    from repowise.core.frame_resolver import dirty_path_checker
+
+    is_dirty = dirty_path_checker(root, dirty_paths)
+    agreeing = 0
+    for frame in typescript:
+        verdict = _ts_position_verdict(frame, root, symbols_by_file, is_dirty, origins)
+        if verdict is False:
+            return run
+        agreeing += verdict is True
+    if agreeing < MIN_AGREEING_TS_FUNCTIONS:
+        return run
+    frames = tuple(replace(f, language="javascript") if f.language == "typescript" else f
+                   for f in run.frames)
+    return replace(run, frames=frames)
+
+
+def _ts_position_verdict(
+    frame: ProfileFrame,
+    root: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    is_dirty: Callable[[str], bool],
+    origins: Mapping[str, str] | None,
+) -> bool | None:
+    """True when *frame* starts where an indexed function of its name does, False
+    when it lies outside every one, None when it says nothing (no name the index
+    holds in its file, a file outside the checkout, edited or not maintained here)."""
+    rel = next(iter(frame_paths([frame], root=root)), None)
+    if rel is None or is_dirty(rel) or ((origins or {}).get(rel) or path_origin(rel)) in (
+        "vendored", "generated"
+    ):
+        return None
+    named = [s for s in symbols_by_file.get(rel, ()) if s.name == frame.function
+             and s.kind in ("function", "method", "constructor")]
+    if not named:
+        return None
+    if any(s.start_line == frame.line for s in named):
+        return True
+    return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
+
+
+#: What profiles TypeScript so its positions join, said wherever one cannot.
+TS_PROFILE_RECIPE = (
+    "run the TypeScript itself under a runtime that reports source positions: "
+    "repowise perf profile -- bun <script>.ts, or node <script>.ts on Node 22.18 or later; "
+    "or profile the compiled JavaScript next to its source maps"
+)
+
+
 def refuse_compiled_positions(
     run: ProfileRun,
     root: str,
@@ -994,8 +1074,8 @@ def refuse_compiled_positions(
 ) -> None:
     """Refuse a run whose checkout frames carry positions in compiled code.
 
-    A TypeScript frame's line and column are in the compiled JavaScript, and
-    a JavaScript file that names a source map (``//# sourceMappingURL=``) is
+    A TypeScript frame :func:`accept_source_positions` did not accept has its
+    line and column in the compiled JavaScript, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
     build output: a bundle or a compiler's, whose positions belong to other
     files. Source maps are not read, so either refuses the run. A dependency
     (``node_modules``, a vendored or generated file by its stored
@@ -1006,10 +1086,10 @@ def refuse_compiled_positions(
     typescript = [f for f in run.frames if f.language == "typescript"]
     if typescript and frame_paths(typescript, root=root):
         raise EvidenceFormatError(
-            "the profile names TypeScript files of this checkout, and their lines and "
-            "columns are positions in the compiled JavaScript",
-            "profile the compiled JavaScript under its own paths; TypeScript positions "
-            "need source maps, which are not read",
+            "the profile names TypeScript files of this checkout, and their functions do not "
+            "start on the lines the index has: the positions are in code compiled from them "
+            "(Vitest, Jest and ts-node compile TypeScript before it runs)",
+            TS_PROFILE_RECIPE,
         )
     if read_lines is None:
         return
@@ -1038,7 +1118,10 @@ def _names_source_map(lines: Sequence[str]) -> bool:
 
 
 __all__ = [
+    "MIN_AGREEING_TS_FUNCTIONS",
+    "TS_PROFILE_RECIPE",
     "ProfileConversion",
+    "accept_source_positions",
     "convert_profile",
     "is_child_process_frame",
     "is_import_frame",

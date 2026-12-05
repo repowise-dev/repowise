@@ -238,7 +238,9 @@ read, a program with no profiler flag).
   for it, and `--cov` leaves its packages out. A uv workspace member the root
   runs stays the root's.
 - A JavaScript `bin` target prints a `node --cpu-prof` command and its ingest
-  line; a TypeScript `bin` gets a reason only. The command writes into a
+  line; a TypeScript `bin` gets a reason only, with the recipe that does
+  profile it (`repowise perf profile -- bun <script>.ts`, or `node <script>.ts`
+  on Node 22.18 or later). The command writes into a
   directory of its own (`.repowise/node-bin-cli-js`), cleaned first, where
   every process and worker thread leaves its own `.cpuprofile`; the ingest line
   names that directory, so the run's files merge into one run. Node writes a
@@ -249,7 +251,10 @@ read, a program with no profiler flag).
   `node tests` target (`unit_test`): `node --cpu-prof` runs the runner's own
   script from the unit's `node_modules` (`node_modules/mocha/bin/mocha.js`),
   so the profile holds the tests and not the package manager. A unit whose
-  test files are mostly TypeScript gets a reason only.
+  test files are mostly TypeScript gets a reason only: Vitest and Jest compile
+  TypeScript before it runs, so their profile has positions in that output.
+  The reason names what works instead: a script that calls the code under
+  test, run by a runtime that runs TypeScript itself.
 - A `package.json` whose `packageManager` names a tool Repowise does not know
   (not npm, pnpm, Yarn or Bun) gets one note saying so and no install step:
   install the dependencies with that tool. The test command runs the runner
@@ -367,7 +372,7 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 | Flag | What it does |
 |---|---|
 | `--workload` | What ran, e.g. `cli build`. Required. Runs of one workload and environment form its history. |
-| `--class` | The workload class (below). Required. |
+| `--class` | The workload class (below). Required, except for a test report (JUnit XML, `go test -json`), which is `unit_test` unless named, and a production file. |
 | `--commit` | The full 40- or 64-character SHA measured. Required for a converted file. For a v1 file it defaults to `commit_sha`, must agree with it, and is required when the file has none. |
 | `--checkout-root` | The checkout the run used. Default: the repository root. |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes. Default: the file's `dirty`, else the working tree when `--commit` is HEAD. |
@@ -525,7 +530,7 @@ migration.
 |---|---|---|
 | `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
 | `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
-| `cpuprofile` | `node --cpu-prof`, as `setup` prints, or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
+| `cpuprofile` | `node --cpu-prof`, as `setup` prints, `bun --cpu-prof` (`perf profile -- bun <script>.ts`), or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. Bun's `(module)` frame is a file's top level, as V8's unnamed one is. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
 | `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
@@ -535,9 +540,20 @@ migration.
   output is wall clock and pprof says its own sample type; for py-spy,
   collapsed stacks and other Speedscope exporters pass `--value-kind`.
 - **TypeScript and bundled code.** A profile whose frames name TypeScript files
-  of the checkout directly is refused: its positions are in compiled JavaScript.
-  Profile the emitted JavaScript with a `//# sourceMappingURL=` comment and a
-  local Source Map v3 file instead. Before joining, the shared converter maps
+  of the checkout directly joins only when its positions are the source's. Bun
+  and Node 22.18 and later (type stripping) run a `.ts` file as it is and
+  report where each function starts in it; Vitest, Jest and ts-node compile it
+  first and report positions in their output, under the same file name. The
+  run decides which: each frame whose name the index holds in its file must
+  start on the line a function of that name starts on. At least two agree and
+  none lies outside every function of its name (a multi-line signature, where
+  the runtime reports the parameter list's line, decides nothing), or the
+  whole profile is refused with the recipe that works: `repowise perf profile
+  -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later, with a
+  script that calls the code. Files that differ from the index and
+  dependencies are not read for the check, and a format without columns
+  never qualifies. Or profile the emitted JavaScript with a
+  `//# sourceMappingURL=` comment and a local Source Map v3 file. Before joining, the shared converter maps
   positions to the original checkout source (JavaScript or TypeScript), then
   applies the usual position, dirty-file and code-origin checks. Map sources
   are checkout-relative paths or webpack's `webpack://<namespace>/<path>`
@@ -631,6 +647,14 @@ migration.
 - A test is stored under its `path::qualname` id, the id coverage contexts
   use, and linked to its indexed test function, parameters cut
   (`test_adds[1]` and `addsItem()` link to `test_adds` and `addsItem`).
+  A JavaScript or TypeScript case (Vitest, Jest, Mocha) is a callback passed
+  to `it(...)` with no symbol of its own, and its name (`cart > adds an item`)
+  is a string, so it links to its test file's module symbol
+  (`test/cart.test.ts::__module__`), the case a runner takes, and never to a
+  function of the file that shares its name.
+- A test report is stored as `unit_test` unless `--class` names another
+  class. `repowise evidence tests` reads the stored timings: the slowest
+  tests and the groups of tests that make the suite slow.
 - A runner that does not write the file (pytest's default report, Surefire,
   Gradle) names the test by its dotted `classname`; the test is placed on the
   one indexed file that name leads to (`com.acme.CartTest` to
@@ -1367,8 +1391,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   lambdas, `internal` members (`check$module`) and companion objects join
   their source function. TypeScript and bundled code join
   their original source through a local external source map; a frame that
-  names a TypeScript file directly is refused, and so is a Go binary built
-  with `-trimpath`.
+  names a TypeScript file directly joins when the run's positions agree with
+  the index (Bun, Node's type stripping) and is refused otherwise, and so is
+  a Go binary built with `-trimpath`.
   A Rust frame (pprof-rs, or the collapsed stacks `perf profile` folds from
   `perf script`) joins by its line and demangled name, with the
   type checked for a method or trait impl; closures and async bodies charge

@@ -81,7 +81,8 @@ def evidence_group() -> None:
     "workload_class",
     default=None,
     help="Workload class: " + ", ".join(FLAG_WORKLOAD_CLASSES) + ". Required, except for "
-    "a route_latency or statement_stats file, which is production by its kind.",
+    "a route_latency or statement_stats file, which is production by its kind, and a test "
+    "report (JUnit XML, go test -json), which is unit_test unless named.",
 )
 @click.option(
     "--commit",
@@ -431,6 +432,8 @@ async def _store(
         )
         if payload.get("unranked"):
             notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
+        if payload["kind"] == "test_timing":
+            notices.print("Where the suite's time goes: [cyan]repowise evidence tests[/cyan]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:
             payload["compare"] = compared

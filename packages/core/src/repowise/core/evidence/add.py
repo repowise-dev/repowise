@@ -413,7 +413,6 @@ def prepare_evidence(
     companion metadata. *max_file_mb*, when given, refuses a larger file.
     Raises :class:`EvidenceRefusedError`.
     """
-    from .profile_convert import refuse_compiled_positions
     from .profile_formats import SNIFF_BYTES, profile_formats
 
     if max_file_mb is not None:
@@ -442,10 +441,10 @@ def prepare_evidence(
                 text = json.dumps(reader.convert_to_v1(data, name, checkout_root), sort_keys=True)
                 doc = parse_evidence(text)
             else:
+                # Compiled positions are refused at conversion, which reads the
+                # index: TypeScript a runtime ran itself joins as it is
+                # (profile_convert.accept_source_positions).
                 run = reader.read(data)
-                # TypeScript only: what is bundled output needs the stored
-                # code_origin, so convert_profile checks it against the index.
-                refuse_compiled_positions(run, str(checkout_root))
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
     if doc is not None and doc.kind == "test_timing" and doc.entries and all(

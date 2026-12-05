@@ -168,6 +168,10 @@ def test_go_test_gets_its_profile_flags_and_a_timed_line_that_runs_again() -> No
         (("cargo", "build", "--release"), "usage", "runs none of your code"),
         (("./tool", "x"), "unsupported", "cannot tell"),
         (("node", "--cpu-prof", "x.js"), "usage", "leave out"),
+        (("bun", "--cpu-prof", "x.ts"), "usage", "leave out"),
+        # Bun's test runner writes no profile; a package script runs in another process.
+        (("bun", "test"), "unsupported", "bun <script>.ts"),
+        (("bun", "run", "build"), "unsupported", "bun <script>.ts"),
     ],
 )
 def test_what_it_cannot_profile_is_refused_with_the_reason(
@@ -194,6 +198,18 @@ def test_node_writes_every_process_into_one_directory() -> None:
         "40000",
     )
     assert plan.timed == ("node", "--max-old-space-size=4096", "bin/cli.js", "total", "40000")
+
+
+def test_bun_runs_a_typescript_script_under_its_own_profiler() -> None:
+    plan = _plan("bun", "run", "--smol", "scripts/bench.ts", "40000")
+
+    assert (plan.language, plan.profiler, plan.input_format) == ("bun", "bun --cpu-prof", "cpuprofile")
+    assert plan.workload == "bun scripts/bench.ts"
+    assert plan.run == (
+        "bun", "--cpu-prof", f"--cpu-prof-dir={ROOT / plan.profile}",
+        "run", "--smol", "scripts/bench.ts", "40000",
+    )
+    assert plan.timed == ("bun", "run", "--smol", "scripts/bench.ts", "40000")
 
 
 def test_a_windows_venv_launcher_reads_as_python(tmp_path: Path) -> None:

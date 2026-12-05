@@ -20,7 +20,9 @@ writes each run's rows to the table its kind names. A kind declares:
 * ``classes``: the workload classes a run of the kind may carry. A kind
   whose only class is ``production`` (``route_latency``,
   ``statement_stats``) is production by what it measures, so its runs need
-  no ``--class`` and no commit: a production window spans deploys.
+  no ``--class`` and no commit: a production window spans deploys;
+* ``default_class``: the class a run takes when none is named
+  (``test_timing``: ``unit_test``, as a test report times tests).
 
 Reserved, documented here and in ``docs/layers/RUNTIME_EVIDENCE.md``, with
 no reader yet (a document of either kind is refused as unknown):
@@ -96,6 +98,8 @@ class EvidenceKind:
     cap_order: Callable[[Mapping[str, Any]], Any] | None = None
     #: The ``EvidenceCaps`` field that caps the kind's rows per run.
     cap: str = "max_rows_per_run"
+    #: The class a run takes when none is named; None: one must be.
+    default_class: str | None = None
 
     @property
     def production_only(self) -> bool:
@@ -285,6 +289,8 @@ _BUILT_IN = (
         clock=("wall", "s"),
         keeps_unlinked=True,
         cap_order=_slowest_test,
+        # A test report times tests; --class load_test (or another) overrides it.
+        default_class="unit_test",
     ),
     EvidenceKind(
         name="query_count",

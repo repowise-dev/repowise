@@ -1,4 +1,4 @@
-"""V8 ``.cpuprofile`` JSON: ``node --cpu-prof`` and a browser's saved CPU profile.
+"""V8 ``.cpuprofile`` JSON: ``node --cpu-prof``, ``bun --cpu-prof`` and a browser's saved CPU profile.
 
 The file is a call tree: ``nodes`` (each an ``id``, a ``callFrame`` and the
 ``children`` ids), ``samples`` (the node each sample stopped in) and
@@ -10,7 +10,8 @@ runtime), ``functionName`` and the 0-based ``lineNumber`` and
 records no executing line, and its function name is the function's own, not
 the name the caller used. ``(root)`` is the tree's anchor and no frame;
 ``(program)``, ``(garbage collector)`` and ``(idle)`` are runtime frames with
-no file.
+no file. Bun writes the same shape and names a file's top-level code
+``(module)``; it is read as V8's unnamed module body.
 
 A sample's weight is the time until the next sample (the last one's, until
 ``endTime``), so the run's total is the time it sampled. V8 samples the
@@ -33,6 +34,8 @@ from .model import ProfileRun, StackTally, frame_language
 _FIRST_KEYS = re.compile(rb'\{\s*"(?:nodes|startTime)"\s*:')
 _CALL_FRAME = re.compile(rb'"callFrame"\s*:\s*\{')
 _HINT = "pass the file node --cpu-prof (or a browser's CPU profile save) wrote, unedited"
+#: What ``bun --cpu-prof`` names a file's top-level code; no function can be named so.
+_BUN_MODULE = "(module)"
 
 
 def sniff(head: bytes) -> bool:
@@ -109,6 +112,10 @@ def _frame_index(
     # 0-based in the file, -1 for a runtime frame; ProfileFrame is 1-based.
     line = line + 1 if _whole(line) and line >= 0 else 0
     col = col + 1 if _whole(col) and col >= 0 else None
+    if name == _BUN_MODULE and url:
+        # Bun puts it at the file's first statement; V8 leaves it unnamed at
+        # 1:1, which is how the resolver knows a module body.
+        name, line, col = "", 1, 1
     key = (name, url, line, col or 0)
     if key not in frame_of:
         frame_of[key] = len(frames)

@@ -347,6 +347,10 @@ def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
         ("profile", None, False, None, "name the workload class"),
         ("benchmark", "production", True, None, "does not apply"),
         ("test_timing", "unit_test", False, "unit_test", None),
+        # A test report is unit_test unless a class is named; production stays refused.
+        ("test_timing", None, False, "unit_test", None),
+        ("test_timing", "load_test", False, "load_test", None),
+        ("test_timing", "production", False, None, "never from --class"),
     ],
 )
 def test_who_may_store_a_run_as_production(kind, given, verified, stored, refused) -> None:

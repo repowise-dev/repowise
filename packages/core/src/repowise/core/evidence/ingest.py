@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import local_symbol_id
+from repowise.core.ingestion.symbol_identity import local_symbol_id, module_symbol_id
 from repowise.core.test_paths import dotted_name_file, files_by_stem, nodeid_function
 
 from .format_v1 import EVIDENCE_FORMAT, MODULE_FUNCTION, EvidenceDocument
@@ -273,6 +273,8 @@ def _join(
         symbol_id = None
     elif path in changed:
         reason, symbol_id = "dirty_file", None
+    elif kind == "test_timing" and _cases_are_callbacks(path):
+        symbol_id, reason = _test_file_case(path, by_file)
     elif kind == "profile" and location["function"] == MODULE_FUNCTION:
         # A module body's row: the reserved id, no symbol to look up.
         if path in by_file:
@@ -289,6 +291,32 @@ def _join(
             "drivers": _joined_drivers(entry["drivers"], by_file, origins, changed),
         }
     return spec.row(entry, symbol_id), reason, path
+
+
+def _cases_are_callbacks(path: str) -> bool:
+    """Whether *path*'s language writes its test cases as callbacks (``it("adds", () => ...)``)."""
+    from pathlib import PurePosixPath
+
+    from repowise.core.analysis.health.complexity.test_case import runs_module_callbacks
+    from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
+
+    return runs_module_callbacks(EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix))
+
+
+def _test_file_case(
+    path: str, by_file: Mapping[str, Mapping[str, list[IndexedSymbol]]]
+) -> tuple[str | None, str | None]:
+    """The test file's module symbol for a case of *path*, a file of callback cases.
+
+    The case is an anonymous function the index holds no symbol for, and its
+    name (``cart > adds an item``) is a string that may match a helper of the
+    file, so it is never looked up: the graph files the callback's calls under
+    the module, and the test file is the case a runner takes
+    (``analysis.function_test_map``).
+    """
+    if path not in by_file:
+        return None, "unknown_file"
+    return module_symbol_id(path), None
 
 
 def _join_by_statement(
@@ -358,7 +386,8 @@ def run_class(
     production by what it measures, so it takes no class. Any other kind is production only when
     *verified* (a source on the evidence-source seam, or an upload the host
     verified, such as CI with OIDC) and the kind allows it. Every other class
-    must be named and allowed for the kind.
+    must be named and allowed for the kind, unless the kind has a default
+    (a test report is ``unit_test``).
     """
     spec = evidence_kinds[kind]
     if given == "production" and not verified:
@@ -367,6 +396,8 @@ def run_class(
         if given in (None, "production"):
             return "production", None
         return None, f"a {kind} run is production by what it measures; leave --class out."
+    if given is None and spec.default_class is not None:
+        return spec.default_class, None
     if given is None:
         return None, "name the workload class: one of " + ", ".join(FLAG_WORKLOAD_CLASSES) + "."
     if given not in spec.classes:
