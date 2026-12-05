@@ -1561,16 +1561,16 @@
       "showFreshnessDots": "在每一行显示新鲜度圆点",
       "pageCount": "{count} 个页面",
       "summary": {
-        "stale": "{count} 个可能过时",
-        "outdated": "{count} 个已过时",
-        "unwritten": "{count} 个未撰写"
+        "stale": "{count, number} 个可能过时",
+        "outdated": "{count, number} 个已过时",
+        "unwritten": "{count, number} 个未撰写"
       },
       "noMatches": "没有匹配的页面",
-      "showMore": "再显示 {next} 个（还剩 {remaining} 个）",
+      "showMore": "再显示 {next, number} 个（还剩 {remaining, number} 个）",
       "stubTitle": "由索引构建，模型尚未撰写此页面。",
       "onboarding": "入门",
-      "walkthroughs": "流程讲解（{count}）",
-      "supportingPackages": "辅助包（{count}）",
+      "walkthroughs": "流程讲解（{count, number}）",
+      "supportingPackages": "辅助包（{count, number}）",
       "codeReference": "参考",
       "codeReferenceMeta": "{files} 个文件 · {symbols} 个符号{other, plural, =0 {} other { · 其他 # 个}}",
       "referenceApi": "API",
