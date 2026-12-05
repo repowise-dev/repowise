@@ -340,75 +340,19 @@ Details: [Test intelligence](layers/TEST_INTELLIGENCE.md#accuracy-and-limits).
 
 ## Performance evidence
 
-Repowise joins profiles, benchmarks, route latency and production SQL to the
-function in your code that ran them, then gives the agent a next step where
-the evidence supports one, and the command that proves the fix. A profile
-frame joins only when two independent signals agree, such as its line inside
-the function and its name. Anything else is counted and left unjoined, never
-placed on a guess.
+Repowise joins profiles, route latency and production SQL to the function that
+ran them, and `repowise perf measure` checks the fix.
 
-### Measured time lands on the exact function
+| Claim | Result | Sample |
+|---|---|---|
+| Measured time on the exact function | **0 wrong joins** on every gate, 3,061 of 3,066 routes on their handler | routes, Java and C/C++ profiles, production SQL |
+| Profiles from another commit | **0 wrong** of 903 rows, against 190 of 937 without the commit check | 9 commit pairs, 5 repositories |
+| Next steps | **43 of 43** right, 4 of 4 on held-out repositories | 30 profiles, 5 languages |
+| `perf measure` on a busy laptop | unchanged **20 of 20** `noise`, planted 1.3x **20 of 20** `slower`, **0 false verdicts** | 20 paired sessions per case |
+| Repowise's own `repowise health` | **1.7x** faster, 11.3 s to 6.6 s | 8 paired rounds with an A/A control |
+| Our own production database | the query holding **53%** of database time runs **about 6x** faster | same `EXPLAIN ANALYZE` before and after |
 
-| What was joined | Result | Sample |
-|---|---:|---|
-| Route latency to its handler | **3,061 of 3,066** routes (99.84%), 0 wrong | 3,066 routes |
-| Java profile frames to their method | **100%** of innermost repository frames, 0 wrong, overloads never swapped | gson under JFR |
-| C and C++ profile time on the exact function | **97.7% to 98.4%** of repository time, 0 wrong | 3 pprof profiles with line info |
-| Top production SQL by total time to the function that sends it | **8 of the top 10** exact, 0 wrong | one `pg_stat_statements` export |
-| Profiles recorded at another commit | **903** rows joined, **0 wrong** | 9 commit pairs, 5 repositories |
-
-Of the two production statements left unjoined, one is a database schedule
-and one is ambiguous. A profile from an older or newer commit joins only the
-functions whose body reads the same at the indexed commit. On those 9 commit
-pairs (Kotlin, Java, Go, Python and JavaScript, 1 to 1,037 commits apart), a
-join that does not check the profile's commit gets 190 of 937 rows wrong. The
-answer key is the same profile added to an index at its own commit.
-Join rules: [Runtime evidence](layers/RUNTIME_EVIDENCE.md#accuracy-and-limits).
-
-### 43 of 43 next steps right, none wrong
-
-On a corpus of 30 profiles in 5 languages, split into development and held-out
-repositories before any rule changed, judges rated **43 of 43** next steps
-right, **4 of 4** on the held-out repositories, and none wrong. Judges graded
-each step blind, with the rows under opaque ids, and every verdict short of
-fully correct went to a second judge. How steps are chosen:
-[Runtime evidence](layers/RUNTIME_EVIDENCE.md#what-to-fix-why-and-how-to-check-it).
-
-### Verdicts that hold on a busy laptop
-
-`repowise perf measure --base-dir` runs paired rounds of base, head and an A/A
-control, and calls a change only when it clears the noise the control measured
-in the same session. The gate ran on a working laptop with other jobs
-running, on a 0.67 s workload, 20 sessions per case and 3 for the empty command.
-
-| Case | Verdict | Sessions |
-|---|---|---:|
-| Unchanged command | `noise` | **20 of 20** |
-| Planted 1.3x slowdown | `slower` | **20 of 20** |
-| `exit 0`, too short to time | `too_cheap` | **3 of 3** |
-
-**0 false verdicts** in the paired gate. With `--check "<tests>"`, a head that
-fails its tests gets `behaviour_changed` and no speed verdict at all. Rules:
-[Checking that a fix made it faster](layers/RUNTIME_EVIDENCE.md#checking-that-a-fix-made-it-faster)
-and [`perf measure`](reference/CLI_REFERENCE.md#repowise-perf-measure----command).
-
-### Found, fixed and measured on Repowise's own code
-
-Each fix started from a measured run added to Repowise as evidence. The two
-paired speedups are `perf measure` runs with an A/A control, both read
-`faster`, on Repowise's own index (7,540 code files), with the covering tests
-passing on the fixed side.
-
-| What | Before | After | Speedup |
-|---|---:|---:|---:|
-| `repowise health`, whole command (8 paired rounds) | 11.3 s | 6.6 s | **1.7x** |
-| Storage walk in `repowise status`, ranked first among Repowise's functions in a stored workspace `repowise status` profile | 118 to 241 ms per walk | 3 ms per walk, same bytes counted | **about 3.6x** on a 20-walk script with Python start-up (15 paired rounds) |
-| The query holding **53%** of our production database time | 244 ms | 41 ms | **about 6x** |
-
-Our own `pg_stat_statements`, added as evidence, ranked the production query.
-Before and after are the same `EXPLAIN ANALYZE` of its default call
-on production, before the fix and with it live. The old and new query return
-the same rows on every input checked.
+Method and samples: [Runtime evidence](layers/RUNTIME_EVIDENCE.md#accuracy-and-limits).
 
 ---
 

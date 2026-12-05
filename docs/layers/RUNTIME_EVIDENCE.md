@@ -1283,6 +1283,29 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
 - Evidence is never re-mapped onto newer code: a run from another commit joins
   only functions whose body is the same at the indexed commit, and the rest of
   it is counted as `changed_since_profile`.
+- Measured, with 0 wrong joins on each gate. Route latency joins its handler
+  on 3,061 of 3,066 routes. Java frames join 100% of innermost repository
+  frames (gson under JFR). C and C++ put 97.7% to 98.4% of repository time on
+  the exact function (3 pprof profiles). 8 of the top 10 production statements
+  by total time join their issuing function (one `pg_stat_statements` export).
+  Profiles added at another commit of the same repository (9 commit pairs, 5
+  repositories, 1 to 1,037 commits apart) join 903 rows with 0 wrong, where a
+  join that ignores the profile's commit gets 190 of 937 wrong. The answer key
+  is the same profile added to an index at its own commit.
+- Next steps are graded blind on 30 profiles in 5 languages, split into
+  development and held-out repositories before any rule changed. Judges rate
+  43 of 43 right, 4 of 4 on the held-out repositories, and every verdict short
+  of fully correct goes to a second judge.
+- `perf measure --base-dir` is gated on a working laptop with other jobs
+  running, 20 sessions per case on a 0.67 s command. Unchanged code reads
+  `noise` 20 of 20, a planted 1.3x slowdown reads `slower` 20 of 20, and
+  `exit 0` reads `too_cheap` 3 of 3, with 0 false verdicts.
+- Fixes on Repowise's own code, each measured with paired `perf measure`
+  rounds and an A/A control: `repowise health` 11.3 s to 6.6 s (8 rounds), and
+  a storage walk in `repowise status` 118-241 ms to 3 ms per walk. On our own
+  production database, the query holding 53% of database time went from 244 ms
+  to 41 ms on the same `EXPLAIN ANALYZE`, with the same rows on every input
+  checked.
 
 ## Where it shows up
 
