@@ -459,20 +459,30 @@ def cap_rows(
     return rows[:limit], max(len(rows) - limit, 0)
 
 
+#: How entries join the index. Bump it with any change that makes the same file,
+#: joined against the same index, store other rows (a join fix), so re-adding a
+#: run rebuilds its rows instead of restamping the old ones (``save_evidence_run``).
+JOIN_VERSION = 1
+
+
 def run_key(
     text: str,
     provenance: RunProvenance,
     kind: str,
     index_commit: str | None = None,
     report_dir: str = "",
+    join_stamp: str = "",
 ) -> str:
     """One measurement's identity: its content, everything the run row records,
-    the index it was joined against (a later index joins it afresh), and the
-    directory its test paths were read from (:func:`rebase_test_entries`)."""
+    the index it was joined against and how (a later index, join logic or
+    *join_stamp*, the fingerprints of the stored statement sites or routes the
+    join read, joins it afresh), and the directory its test paths were read
+    from (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
     for part in (
         kind,
         str(index_commit),
+        f"join={JOIN_VERSION};{join_stamp}",
         provenance.workload_name,
         provenance.workload_class,
         provenance.environment,

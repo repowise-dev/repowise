@@ -169,3 +169,23 @@ def test_evidence_add_stores_the_issuing_function_and_what_the_join_found(indexe
         "3" * 16: (None, None, None, False),
         "4" * 16: (None, None, None, False),
     }
+
+
+def test_statements_added_again_after_the_sites_are_read_again_join_afresh(indexed) -> None:
+    first = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert first["restamped"] is False
+    again = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert again["restamped"] is True
+
+    async def reread_sites() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{indexed / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                await replace_statement_sites(session, "r1", SITES, "fp2")
+        finally:
+            await engine.dispose()
+
+    # Same commit, sites read by another version (``repowise update``): new rows, not a restamp.
+    asyncio.run(reread_sites())
+    third = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert third["restamped"] is False

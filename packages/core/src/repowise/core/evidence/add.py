@@ -643,16 +643,34 @@ def _measured_commit(
     return measured
 
 
+def _joins_sites(doc: Any) -> bool:
+    """Whether *doc* has entries that join through the stored statement sites."""
+    return evidence_kinds[doc.kind].join == "statement" or (
+        doc.kind == "query_count" and any(e.get("path") is None for e in doc.entries)
+    )
+
+
 async def _statement_sites(session: Any, repo_id: str, doc: Any) -> list[Any]:
     """The stored statement sites, when *doc* has entries that join through them."""
-    spec = evidence_kinds[doc.kind]
-    if spec.join != "statement" and not (
-        doc.kind == "query_count" and any(e.get("path") is None for e in doc.entries)
-    ):
+    if not _joins_sites(doc):
         return []
     from repowise.core.persistence.crud.statement_sites import list_statement_sites
 
     return await list_statement_sites(session, repo_id)
+
+
+async def _join_stamp(session: Any, repo_id: str, doc: Any) -> str:
+    """The fingerprints of the stored sites and routes *doc*'s join reads, so the
+    same file joins afresh once they are read another way (``run_key``)."""
+    from repowise.core.persistence.crud.http_routes import stored_routes_fingerprint
+    from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+
+    parts = []
+    if _joins_sites(doc):
+        parts.append(f"sites={await stored_sites_fingerprint(session, repo_id)}")
+    if evidence_kinds[doc.kind].join == "route":
+        parts.append(f"routes={await stored_routes_fingerprint(session, repo_id)}")
+    return ";".join(parts)
 
 
 async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
@@ -798,7 +816,14 @@ async def store_evidence(
         doc,
         provenance,
         joined,
-        key=run_key(text, provenance, doc.kind, index_commit, prepared.report_dir),
+        key=run_key(
+            text,
+            provenance,
+            doc.kind,
+            index_commit,
+            prepared.report_dir,
+            await _join_stamp(session, repo.id, doc),
+        ),
         truncated=truncated,
         mapping_partial=partial,
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,

@@ -508,3 +508,215 @@ def test_a_client_chain_reads_its_order_count_upsert_and_returning() -> None:
     assert by_line[32] == Clauses(star=False, order=(), counted=False)
     assert by_line[33] == Clauses(star=None, order=(), counted=None)
     assert by_line[34] == Clauses(returns=None)  # ``opts.minimal`` may hold anything
+
+
+_SELECT_CONSTANTS = """\
+from app.fields import SHARED
+
+_SUMMARY = "id, name"
+_ALL = "*"
+
+
+async def summary(client, repo_id):
+    return await client.table("repos").select(_SUMMARY).eq("id", repo_id).execute()
+
+
+async def shared(client):
+    return await client.table("repos").select(SHARED).execute()
+
+
+async def whole(client):
+    return await client.table("repos").select(_ALL).execute()
+
+
+async def several(client):
+    return await client.table("repos").select("id", "owner").execute()
+
+
+async def given(client, columns):
+    return await client.table("repos").select(columns).execute()
+"""
+
+
+def test_a_select_of_a_string_constant_reads_its_columns() -> None:
+    texts = {"app/q.py": _SELECT_CONSTANTS, "app/fields.py": 'SHARED = "owner_id"\n'}
+    by_line = {s.line: s for s in read_python_sites(texts)}
+    assert by_line[8].columns == Columns(frozenset({"id", "name"}))
+    assert by_line[8].clauses.star is False
+    assert by_line[12].columns == Columns(frozenset({"owner_id"}))
+    assert (by_line[16].columns, by_line[16].clauses.star) == (None, True)
+    # PostgREST joins every argument.
+    assert by_line[20].columns == Columns(frozenset({"id", "owner"}))
+    # A caller's value: any columns.
+    assert (by_line[24].columns, by_line[24].clauses.star) == (None, None)
+
+
+_OUTBOX = """\
+async def _one(client, table, columns, **equals):
+    query = client.table(table).select(columns)
+    for key, value in equals.items():
+        query = query.eq(key, value)
+    return await query.limit(1).execute()
+
+
+async def invite(client, invite_id):
+    return await _one(client, "invites", "id", id=invite_id)
+
+
+async def team(client, team_id):
+    return await _one(client, "teams", "id", id=team_id)
+"""
+
+_NESTED_ONE = """\
+import asyncio
+
+
+async def page(artifact):
+    def _one():
+        return artifact.pages[0]
+
+    return await asyncio.to_thread(_one)
+"""
+
+
+def test_a_helper_named_like_another_modules_function_closes_on_its_callers() -> None:
+    texts = {"app/outbox.py": _OUTBOX, "app/docs.py": _NESTED_ONE}
+    sites = _by_name(read_python_sites(texts))
+    assert {s.line for s in sites[("invites", "select")]} == {9}
+    assert {s.line for s in sites[("teams", "select")]} == {13}
+    # ``to_thread(_one)`` hands on docs' own ``_one``: every call of the helper is placed.
+    assert (None, "select") not in sites
+
+    # Handed on from its own module, the helper may run with any table.
+    texts["app/docs.py"] = (
+        "import asyncio\nfrom app.outbox import _one\n\n\n"
+        "async def page(client):\n    return await asyncio.to_thread(_one, client)\n"
+    )
+    assert [s.line for s in _by_name(read_python_sites(texts))[(None, "select")]] == [2]
+
+    # ``global _one`` reads the module's ``_one`` (a star import may bring the helper).
+    texts["app/docs.py"] = (
+        "import asyncio\nfrom app.outbox import *\n\n\n"
+        "async def page(client):\n    def _one():\n        return 1\n\n"
+        "    def run():\n        global _one\n        return asyncio.to_thread(_one, client)\n\n"
+        "    return await run()\n"
+    )
+    assert [s.line for s in _by_name(read_python_sites(texts))[(None, "select")]] == [2]
+
+
+async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_path: Path) -> None:
+    from repowise.cli.commands.update_cmd.command import _reread_versioned_tables
+    from repowise.core.workspace.registry import open_repo_db
+
+    repo = tmp_path / "svc"
+    repo.mkdir()
+    (repo / "db.py").write_text(_CLIENT)
+    index = await make_repo_index(repo, {})
+    try:
+        assert await refresh_statement_sites(index.session, index.repo_id, repo) == 5
+        await stamp_sites_fingerprint(index.session, index.repo_id, "older")
+        await index.session.commit()
+    finally:
+        await index.close()
+
+    await _reread_versioned_tables(repo)
+
+    engine, session_factory = await open_repo_db(repo)
+    try:
+        async with session_factory() as session:
+            assert await stored_sites_fingerprint(session, "testrepo") == sites_fingerprint(repo)
+            assert len(await list_statement_sites(session, "testrepo")) == 5
+    finally:
+        await engine.dispose()
+
+
+_HANDED_ON = """\
+async def rows_in(make, col, values):
+    rows = []
+    for chunk in values:
+        rows += (await make().in_(col, chunk).execute()).data or []
+    return rows
+
+
+async def owners(client, ids):
+    return await rows_in(
+        lambda: client.table("installs").select("id, user_id").eq("app_id", "bot"), "id", ids
+    )
+
+
+def later(client):
+    return keep(lambda: client.table("installs").select("id, user_id").eq("app_id", "bot"))
+"""
+
+
+def test_a_builder_handed_to_a_helper_that_runs_it_takes_the_helpers_filters() -> None:
+    by_line = {s.line: s for s in read_python_sites({"app/q.py": _HANDED_ON})}
+    # The helper adds ``id IN (...)``: a statement without it is not this site's.
+    assert by_line[10].filters == Columns(frozenset({"app_id", "id"}))
+    # A helper the index cannot read may filter it any way.
+    assert by_line[15].filters == Columns(frozenset({"app_id"}), closed=False)
+
+
+_HANDED_ON_UNSURE = """import asyncio
+
+
+async def rows_in(make, col, values):
+    if not values:
+        return await asyncio.gather((lambda: make().execute())())
+    return (await make().in_(col, values).execute()).data
+
+
+async def sorted_in(make, col, values):
+    return (await make().in_(col, values).order(col).execute()).data
+
+
+async def owners(client, ids):
+    return await rows_in(lambda: client.table("a").select("id").eq("k", 1), "id", ids)
+
+
+async def ordered(client, ids):
+    return await sorted_in(lambda: client.table("b").select("id").eq("k", 1), "id", ids)
+
+
+async def given(client, ids, rows_in):
+    return await rows_in(lambda: client.table("c").select("id").eq("k", 1), "id", ids)
+"""
+
+
+def test_a_helper_that_may_run_the_builder_otherwise_leaves_it_open() -> None:
+    by_name = {s.name: s for s in read_python_sites({"app/q.py": _HANDED_ON_UNSURE})}
+    # Run once more without the filter, ordered too, or a helper the caller passes in.
+    for table in ("a", "b", "c"):
+        assert by_name[table].filters == Columns(frozenset({"k"}), closed=False)
+
+
+_LOCAL_SELECT = """FIELDS = "id, name"
+
+
+async def walrus(client, pick):
+    if (cols := pick()):
+        return await client.table("r").select(cols).execute()
+
+
+async def unpacked(client, pick):
+    cols = "id"
+    cols, n = pick()
+    return await client.table("s").select(cols).execute()
+
+
+async def shadowed(client, FIELDS):
+    return await client.table("t").select(FIELDS).execute()
+
+
+async def module_named(client, fields):
+    return await client.table("u").select(fields.COLS).execute()
+"""
+
+
+def test_a_select_of_a_local_or_parameter_reads_no_columns() -> None:
+    texts = {
+        "app/q.py": "from app import fields\n" + _LOCAL_SELECT,
+        "app/fields.py": 'COLS = "id"\n',
+    }
+    for site in read_python_sites(texts):
+        assert site.columns is None and site.clauses.star is None

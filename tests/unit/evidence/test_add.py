@@ -343,6 +343,24 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     assert len(_stored(root)[0]) == 1
 
 
+def test_re_adding_a_run_after_a_join_change_rebuilds_its_rows(indexed, monkeypatch) -> None:
+    from repowise.core.evidence import ingest
+
+    root, head = indexed
+    first = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert first["restamped"] is False
+
+    # Same file, same index, joined by other logic: new rows, not a restamp of the old ones.
+    monkeypatch.setattr(ingest, "JOIN_VERSION", ingest.JOIN_VERSION + 1)
+    again = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert again["restamped"] is False
+    runs, costs = _stored(root)
+    assert len(runs) == 2 and len(costs) == 2
+    # Under the same logic it is one measurement again.
+    third = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert third["restamped"] is True
+
+
 def test_a_merged_run_is_one_run_for_hotness(indexed) -> None:
     from sqlalchemy import select
 

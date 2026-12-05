@@ -1321,11 +1321,43 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
             )
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
+        run_async(_reread_versioned_tables(repo_path))
         _finish_outcome(repo_path, opts.agents_md)
         # Current index: any pending marker is caught up.
         consume_update_pending(repo_path, head)
     finally:
         release_update_lock(repo_path)
+
+
+async def _reread_versioned_tables(repo_path: Path) -> None:
+    """Re-read the route table and statement sites when this version reads them
+    differently from the stored rows (their fingerprint), with no file changed:
+    the update that installs a new version is often one at the same commit."""
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_repository_by_path,
+        get_session,
+    )
+    from repowise.core.persistence.database import has_db_store
+    from repowise.core.pipeline.incremental import refresh_routes, refresh_sites
+
+    if not has_db_store(repo_path):
+        return
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return
+            # An empty diff reads on a fingerprint change alone.
+            await refresh_routes(session, repo.id, repo_path, [])
+            await refresh_sites(session, repo.id, repo_path, [])
+    except Exception as exc:  # a heal never turns a clean no-op into an error
+        log.warning("versioned_tables_not_reread", error=str(exc))
+    finally:
+        await engine.dispose()
 
 
 def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
