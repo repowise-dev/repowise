@@ -473,3 +473,27 @@ def test_clauses_round_trip_through_json() -> None:
     ):
         assert Clauses.from_json(clauses.as_json()) == clauses
     assert Clauses.from_json(None) is None
+
+
+def test_a_select_through_a_subquery_is_named_only_when_every_site_says_so() -> None:
+    # ``cur.execute(f"SELECT count(*) FROM ({BASE}) s")`` reads as BASE's literal;
+    # ``"SELECT %s FROM users" % cols`` says nothing of its form.
+    statement = statement_shape("SELECT count(*) FROM (SELECT id, name FROM users WHERE active) s")
+    unsaid = StatementSite(
+        "q.py", 13, "sql", "table", "users", "select", "sql", "q.py::export",
+        columns=Columns(frozenset({"s"}), closed=False),
+    )  # fmt: skip
+    assert match_statement(statement, [unsaid]).issuer == "ambiguous"
+    counted = replace(
+        unsaid,
+        columns=None,
+        clauses=Clauses(derived=True, computed=True, width=1),
+        symbol_id="q.py::count_active",
+    )
+    assert match_statement(statement, [counted]).symbol_id == "q.py::count_active"
+    assert (
+        match_statement(
+            statement, [counted, replace(unsaid, symbol_id="q.py::count_active")]
+        ).issuer
+        == "ambiguous"
+    )

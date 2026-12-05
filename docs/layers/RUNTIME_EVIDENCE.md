@@ -1057,8 +1057,9 @@ is counted there as `unplaced`.
   disk at each render (an include's path or a cached template's freshness), a database write per request, or
   `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
-  driver and the loop's function has a row in the same run (a loop that never
-  ran in the window repeats nothing there), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
+  driver and the loop's function has a row in every run the rows come from (a
+  loop that never ran in the window repeats nothing there, and one run never
+  vouches for another), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
   access kind (a forward foreign key read for `select_related`, a related
   manager frame for `prefetch_related`): the step then names

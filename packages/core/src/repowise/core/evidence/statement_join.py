@@ -694,7 +694,7 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
         named = any(s.name is not None for s in found)
         return StatementMatch("database_schedule" if named else None, sites=found)
     issuer = _one_function(found)
-    if issuer is not None:
+    if issuer is not None and _says_derived(found, shape):
         return StatementMatch("function", issuer, found)
     # Several functions, or one whose table is only known at run time (alone
     # too): it may be the issuer. Drop the sites whose clauses contradict the
@@ -703,9 +703,23 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     # it says nothing), does it count.
     narrowed = tuple(s for s in found if s.clauses is None or s.clauses.agrees(shape.clauses))
     issuer = _one_function(narrowed)
-    if issuer is not None and all(_vouches(s, shape) for s in narrowed):
+    if (
+        issuer is not None
+        and all(_vouches(s, shape) for s in narrowed)
+        and _says_derived(narrowed, shape)
+    ):
         return StatementMatch("function", issuer, narrowed)
     return StatementMatch("ambiguous", sites=found)
+
+
+def _says_derived(found: Sequence[StatementSite], shape: StatementShape) -> bool:
+    """A select through a subquery (``FROM (SELECT ...) AS a``) is named only
+    when every candidate says it builds one: the inner text may come from any
+    code (a SQL string spliced into another), so a site that does not say
+    agrees only by saying nothing."""
+    if shape.clauses.derived is not True:
+        return True
+    return all(s.clauses is not None and s.clauses.derived is True for s in found)
 
 
 def _vouches(site: StatementSite, shape: StatementShape) -> bool:

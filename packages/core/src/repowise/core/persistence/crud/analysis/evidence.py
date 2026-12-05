@@ -549,30 +549,35 @@ async def _loops_that_ran(
     findings: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """*findings* without the ``io_in_loop`` ones whose loop owner has no profile
-    row in the runs the *rows* come from: a loop that never ran in the window
-    repeats nothing there, so an N+1 step must not name it (F-L29-3)."""
+    row in every run the *rows* come from: a loop that never ran in the window
+    repeats nothing there, so an N+1 step must not name it (F-L29-3), and one
+    run never vouches for another. A finding with no owner is kept."""
     from ...models import EvidenceSymbolCost
 
     def owner(finding: dict[str, Any]) -> str | None:
         path = finding.get("path") or []
         return str(path[0]) if path else finding.get("owner")
 
-    loops = {owner(f) for f in findings if f.get("kind") == "io_in_loop"} - {None}
-    runs = sorted({r.run_id for r in rows if getattr(r, "run_id", None)})
+    loops = {o for f in findings if f.get("kind") == "io_in_loop" and (o := owner(f))}
+    runs = {r.run_id for r in rows if getattr(r, "run_id", None)}
     if not loops or not runs:
         return findings
-    ran: set[str] = set()
+    ran_in: dict[str, set[str]] = {}
     names = sorted(loops)
     for i in range(0, len(names), _BATCH_SIZE // 2):
         result = await session.execute(
-            select(EvidenceSymbolCost.symbol_id).where(
+            select(EvidenceSymbolCost.symbol_id, EvidenceSymbolCost.run_id).where(
                 EvidenceSymbolCost.repository_id == repository_id,
-                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.run_id.in_(sorted(runs)),
                 EvidenceSymbolCost.symbol_id.in_(names[i : i + _BATCH_SIZE // 2]),
             )
         )
-        ran.update(result.scalars())
-    return [f for f in findings if f.get("kind") != "io_in_loop" or owner(f) in ran]
+        for symbol_id, run_id in result.all():
+            ran_in.setdefault(symbol_id, set()).add(run_id)
+    ran = {symbol for symbol, seen in ran_in.items() if runs <= seen}
+    return [
+        f for f in findings if f.get("kind") != "io_in_loop" or owner(f) is None or owner(f) in ran
+    ]
 
 
 async def step_findings(

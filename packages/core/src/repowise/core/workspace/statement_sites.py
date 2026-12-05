@@ -1555,29 +1555,23 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     return wanted, names
 
 
-def _open_sites(repo: _Repo, builders: Mapping[ast.AST, str | None]) -> list[StatementSite]:
-    """The site a SQLAlchemy builder keeps when its value goes where
-    :mod:`.orm_queries` does not follow: the table only, as read before it."""
+def _open_sites(
+    repo: _Repo, builders: Mapping[ast.AST, tuple[_Module, frozenset[str]]]
+) -> list[StatementSite]:
+    """The sites a SQLAlchemy builder keeps when its value goes where
+    :mod:`.orm_queries` does not follow: one per table it may read from (the
+    FROM it had when it went, its own table as read before), never named alone."""
     out = []
-    for node, table in builders.items():
-        site = _open_site(repo, node, table)
-        if site is not None:
-            out.append(site)
-    return out
-
-
-def _open_site(repo: _Repo, node: ast.AST, table: str | None) -> StatementSite | None:
-    """One builder's open site, None when no module holds it or nothing names its table."""
-    mod = next((m for m in repo.modules.values() if node in m.parents), None)
-    if mod is None:
-        return None
-    site = _builder_site(repo, mod, node)
-    if site is None and table is not None:
-        site = StatementSite(mod.path, node.lineno, "sql", "table", table, "select", "model")
-    if site is not None and site.verb == "select":
+    for node, (mod, tables) in builders.items():
+        site = _builder_site(repo, mod, node)
+        if site is not None and site.verb != "select":
+            out.append(site)  # ``session.query(M).delete()``: the write's own site
+            continue
+        names = set(tables) | ({site.name} if site is not None and site.name else set())
+        base = site or StatementSite(mod.path, node.lineno, "sql", "table", None, "select", "open")
         # Built here, sent who knows where: a candidate, never the named sender.
-        site = replace(site, via="open")
-    return site
+        out.extend(replace(base, name=name, via="open") for name in sorted(names))
+    return out
 
 
 def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
