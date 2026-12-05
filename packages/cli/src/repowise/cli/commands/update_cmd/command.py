@@ -436,7 +436,7 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
     "--agents/--no-agents",
     "agents_md",
     default=None,
-    help="Generate managed AGENTS.md after update (default: config or enabled).",
+    help="Write AGENTS.md after update (default: refresh an existing one only).",
 )
 @click.option(
     "--verbose",

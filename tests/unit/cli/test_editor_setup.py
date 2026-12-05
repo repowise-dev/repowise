@@ -997,13 +997,24 @@ def test_codex_refresh_project_files_delegates_to_agents_generator(
         EditorSetupOptions(project_file_overrides={"agents_md": True}),
     )
 
-    assert calls == [(tmp_path, True, False)]
+    assert calls == [(tmp_path, True, True)]
+
+
+def _managed_file(path: Path, generator: Any) -> None:
+    """*path* as setup leaves it: the user's text and repowise's section."""
+    start = generator.MARKER_START_FMT.format(tag=generator.marker_tag)
+    end = generator.MARKER_END_FMT.format(tag=generator.marker_tag)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# mine\n{start}\nold\n{end}\n", encoding="utf-8")
 
 
 def test_claude_refresh_project_files_writes_when_enabled(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
+    from repowise.core.generation.editor_files import ClaudeMdGenerator
+
+    _managed_file(tmp_path / ".claude" / "CLAUDE.md", ClaudeMdGenerator)
     calls: list[Path] = []
 
     async def fake_write_claude_md(repo_path: Path) -> None:
@@ -1075,6 +1086,28 @@ def test_claude_refresh_project_files_skips_when_options_disable_file(
     )
 
     assert calls == []
+
+
+@pytest.mark.parametrize("claude_md", [None, "# my own rules\n"])
+def test_claude_refresh_never_creates_claude_md(
+    tmp_path: Path, monkeypatch: Any, claude_md: str | None
+) -> None:
+    """An update leaves a repo whose setup wrote no CLAUDE.md section without one."""
+    if claude_md is not None:
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
+    calls: list[Path] = []
+
+    async def fake_write_claude_md(repo_path: Path) -> None:
+        calls.append(repo_path)
+
+    monkeypatch.setattr(claude_integration, "_write_claude_md_async", fake_write_claude_md)
+
+    ClaudeCodeSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
+
+    assert calls == []
+    if claude_md is None:
+        assert not (tmp_path / ".claude").exists()
 
 
 def test_update_command_uses_editor_refresh_abstraction() -> None:
@@ -1507,16 +1540,36 @@ def test_refresh_keeps_an_existing_agents_section_current(
     """Update never creates AGENTS.md, but a section it wrote is not left to go stale."""
     if agents_md is not None:
         (tmp_path / "AGENTS.md").write_text(agents_md, encoding="utf-8")
-    defaults: list[bool] = []
+    calls: list[bool | None] = []
     monkeypatch.setattr(
         codex_integration,
         "maybe_generate_agents_md",
-        lambda _console, _repo, *, agents_md=None, default=True: defaults.append(default),
+        lambda _console, _repo, *, agents_md=None, default=True: calls.append(agents_md),
     )
 
     CodexSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
 
-    assert defaults == [expected]
+    assert calls == ([None] if expected else [])
+
+
+def test_refresh_never_creates_agents_md_from_config_alone(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """``editor_files.agents_md: true`` keeps a section current; it does not create one."""
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "editor_files:\n  agents_md: true\n", encoding="utf-8"
+    )
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        codex_integration, "maybe_generate_agents_md", lambda _c, repo, **_kw: calls.append(repo)
+    )
+
+    refresh_editor_project_files(
+        _silent_console(), tmp_path, integrations=(CodexSetup(),), heal_hooks=False
+    )
+
+    assert calls == []
 
 
 def _rows(*present: str) -> list[dict]:
