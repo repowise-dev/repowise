@@ -51,7 +51,7 @@ _GROUPS = LEAD_ROW_GROUPS
 _GUESSED_VERIFY = re.compile(r"Verify by reading [^;]*; if that falls short, search_codebase\.")
 
 #: An HTTP verb written before a path (``GET /api/v1/products``) names a route.
-_ROUTE_VERB = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?=\s+/)")
+_ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?#,;'\"`)]*)")
 
 #: Clear speed intent only. Words that also name code or unrelated settings
 #: stay out: ``hotspot`` (churn), ``profile`` (user profiles), ``fast``
@@ -98,7 +98,34 @@ def route_verbs(question: str) -> set[str]:
     repo. The measured route row is what answers it. Any other question keeps
     its identifiers (a Next.js handler is a function named ``GET``).
     """
-    return set(_ROUTE_VERB.findall(question)) if wants_measured(question) else set()
+    if not wants_measured(question):
+        return set()
+    asked = {verb for verb, _ in _ROUTE_ASKED.findall(question)}
+    # A verb also written on its own ("the GET handler") stays an identifier.
+    return {
+        v
+        for v in asked
+        if len(re.findall(rf"\b{v}\b", question))
+        == sum(1 for verb, _ in _ROUTE_ASKED.findall(question) if verb == v)
+    }
+
+
+def _asked_routes(question: str) -> set[str]:
+    """``METHOD template`` of each route *question* writes, in the join's form."""
+    return {_route_key(f"{m} {p.rstrip('.')}") for m, p in _ROUTE_ASKED.findall(question)}
+
+
+def _route_key(label: str) -> str:
+    from repowise.core.evidence.route_join import route_template
+
+    method, _, path = label.partition(" ")
+    return f"{method.upper()} {route_template(path)}"
+
+
+def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
+    """Whether *row* is a route row for a route the question writes."""
+    facts = row.get("routes") or {}
+    return bool(asked) and any(_route_key(r) in asked for r in facts.get("routes") or ())
 
 
 async def attach_measured(
@@ -142,8 +169,10 @@ def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
     path, _, name = symbol_id.partition("::")
     step = verify_line(Anchor(path, name.replace("::", ".") or None), "low")
 
+    on_path = re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])")
+
     def swap(match: re.Match[str]) -> str:
-        return match.group() if path in match.group() else step
+        return match.group() if on_path.search(match.group()) else step
 
     for key in ("answer", "next_action_hint"):
         text = payload.get(key)
@@ -265,14 +294,27 @@ def measured_block(
     Shares of different runs or groups have different wholes, so rows are
     never sorted by share across them."""
     words = {w.lower() for w in _NAME.findall(question)}
+    asked = _asked_routes(question)
     candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
-    # Stable: the reader's order holds within each part. A named function
-    # outranks a named file, so a file with many rows never crowds it out.
-    candidates.sort(key=lambda item: _named_rank(item[1][0]["symbol_id"], words))
+    # Stable: the reader's order holds within each part. A route the question
+    # writes leads; a named function outranks a named file, so a file with
+    # many rows never crowds it out.
+    candidates.sort(
+        key=lambda item: (
+            not _names_route(item[1][0], asked),
+            _named_rank(item[1][0]["symbol_id"], words),
+        )
+    )
     kept = candidates[:MEASURED_ANSWER_ROWS]
     if not kept:
         return None
-    kept.sort(key=lambda item: (not _names_function(item[1][0]["symbol_id"], words), item[0]))
+    kept.sort(
+        key=lambda item: (
+            not _names_route(item[1][0], asked),
+            not _names_function(item[1][0]["symbol_id"], words),
+            item[0],
+        )
+    )
     picked = [pair for _, pair in kept]
     runs = {run["run_id"]: _run(run) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.

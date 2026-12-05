@@ -425,3 +425,60 @@ def test_a_verify_step_already_on_the_measured_file_stays():
     }
     _lead_with(payload, block)
     assert payload["next_action_hint"] == own
+
+
+def test_the_route_a_speed_question_names_leads_the_measured_rows():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    def route_row(symbol_id, route, share):
+        return {
+            "symbol_id": symbol_id,
+            "run_id": "w",
+            "share": share,
+            "routes": {"routes": [route], "requests": 100},
+        }
+
+    view = {
+        "routes": {
+            "rows": [
+                route_row("app/users.py::get", "GET /users", 0.5),
+                route_row("app/orders.py::get", "GET /orders/{id}", 0.3),
+                route_row("app/products.py::get", "GET /products", 0.2),
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production"}],
+        }
+    }
+    asked = measured_block(view, (), "Why is GET /products/ slow in production?")
+    assert asked["rows"][0]["symbol_id"] == "app/products.py::get"
+    # A parameter reads alike whatever its spelling.
+    by_param = measured_block(view, (), "What is slow for GET /orders/<int:order_id>?")
+    assert by_param["rows"][0]["symbol_id"] == "app/orders.py::get"
+    # No route in the question: the measured order holds.
+    plain = measured_block(view, (), "What is slow in production?")
+    assert [r["symbol_id"] for r in plain["rows"]] == [
+        "app/users.py::get",
+        "app/orders.py::get",
+        "app/products.py::get",
+    ]
+
+
+def test_a_verb_also_written_on_its_own_stays_an_identifier():
+    from repowise.server.mcp_server.tool_answer.measured import route_verbs
+
+    assert route_verbs("Why is GET /products slow, and what does the GET handler do?") == set()
+
+
+def test_a_verify_step_on_another_file_with_the_same_name_is_replaced():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with
+
+    payload = {
+        "answer": "x",
+        "next_action_hint": "Verify by reading scripts/app.py; if that falls short, search_codebase.",
+    }
+    block = {
+        "rows": [{"symbol_id": "app.py::handler", "share": 0.4}],
+        "runs": [{"workload": "production"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["next_action_hint"].startswith("Verify by reading `handler` at app.py;")

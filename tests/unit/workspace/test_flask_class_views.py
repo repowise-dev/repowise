@@ -40,6 +40,7 @@ from flask import Blueprint
 from flask.views import MethodView
 from flask_login import login_required
 from vendor_mixins import AuditMixin
+from vendor_views import ext_view
 
 from app.views.base import CrudView
 
@@ -65,6 +66,17 @@ def plain():
     return ""
 
 
+def serve(self):
+    return ""
+
+
+class Aliased(MethodView):
+    def get(self):
+        return ""
+
+    get = serve
+
+
 items_view = Items.as_view("items")
 bp.add_url_rule("/", view_func=items_view, methods=["GET", "POST"])
 bp.add_url_rule("/<int:item_id>", view_func=items_view, methods=[HTTPMethod.DELETE])
@@ -72,8 +84,14 @@ bp.add_url_rule("/all", view_func=items_view)
 bp.add_url_rule("/routed", view_func=Routed.as_view("routed"), methods=["GET"])
 bp.add_url_rule("/audited", view_func=Audited.as_view("audited"), methods=["GET"])
 bp.add_url_rule("/plain", "plain", plain)
+bp.add_url_rule("/aliased", view_func=Aliased.as_view("aliased"), methods=["GET"])
+bp.add_url_rule("/put", view_func=items_view, methods=["PUT", "GET"])
 bp.add_url_rule("/wrapped", view_func=login_required(Items.as_view("w")), methods=["GET"])
 other.add_url_rule("/elsewhere", view_func=items_view, methods=["GET"])
+
+
+def setup():
+    bp.add_url_rule("/external", view_func=ext_view)
 """
 
 API_PY = """\
@@ -93,6 +111,7 @@ class Todo(Resource):
 
 
 api.add_resource(Todo, "/todos/<todo_id>", "/t/<todo_id>")
+api.add_resource(Todo, "/put/<todo_id>", methods=["PUT"])
 """
 
 PETS_PY = """\
@@ -109,6 +128,11 @@ class Pets(MethodView):
 
     def post(self):
         return {}
+
+
+@blp.route("/empty")
+class Empty(MethodView):
+    pass
 
 
 @blp.route("/<int:pet_id>", methods=["GET"])
@@ -148,12 +172,29 @@ class Both(Middle, Right):
 bp.add_url_rule("/both", view_func=Both.as_view("both"), methods=["GET"])
 """
 
+SHADOW_PY = """\
+from flask import Blueprint
+from flask.views import MethodView
+
+bp = Blueprint("shadow", __name__)
+
+
+class V(MethodView):
+    def get(self):
+        return ""
+
+
+def create_app(V=None):
+    bp.add_url_rule("/shadow", view_func=V.as_view("v"), methods=["GET"])
+"""
+
 FILES = {
     "app/views/base.py": BASE_PY,
     "app/views/items.py": ITEMS_PY,
     "app/api.py": API_PY,
     "app/pets.py": PETS_PY,
     "app/order.py": ORDER_PY,
+    "app/shadow.py": SHADOW_PY,
 }
 
 
@@ -245,6 +286,15 @@ def test_what_cannot_be_resolved_publishes_no_route(tmp_path: Path) -> None:
     assert "/items/audited" not in paths
     assert "/items/wrapped" not in paths
     assert "/elsewhere" not in paths
+    # A view function the index does not hold binds nothing, never `setup`.
+    assert "/items/external" not in paths
+    # A verb bound by assignment is a function this does not follow.
+    assert "/items/aliased" not in paths
+    # A class name a parameter shadows may hold another class at registration.
+    assert "/shadow" not in paths
+    # A verb the view never binds fails in Flask; the verb it binds stays.
+    assert ("PUT", "/items/put") not in rows
+    assert rows[("GET", "/items/put")] == "app/views/base.py::CrudView::get"
 
 
 def test_flask_restful_resources_bind_under_the_api_and_blueprint_prefix(tmp_path: Path) -> None:
@@ -253,6 +303,9 @@ def test_flask_restful_resources_bind_under_the_api_and_blueprint_prefix(tmp_pat
         assert rows[("GET", path)] == "app/api.py::Todo::get"
         assert rows[("PUT", path)] == "app/api.py::Todo::put"
     assert ("POST", "/api/v1/todos/{param}") not in rows
+    # `methods=` passes through add_resource to Flask.
+    assert rows[("PUT", "/api/v1/put/{param}")] == "app/api.py::Todo::put"
+    assert ("GET", "/api/v1/put/{param}") not in rows
 
 
 def test_a_smorest_route_on_a_class_serves_the_verbs_the_class_defines(tmp_path: Path) -> None:
@@ -262,6 +315,8 @@ def test_a_smorest_route_on_a_class_serves_the_verbs_the_class_defines(tmp_path:
     # `methods=` on the decorator still limits the verbs.
     assert rows[("GET", "/pets/{param}")] == "app/pets.py::Pet::get"
     assert ("DELETE", "/pets/{param}") not in rows
+    # A class this reads no verb for keeps the decorator's own row.
+    assert rows[("GET", "/pets/empty")] == "app/pets.py::Empty"
 
 
 def test_bases_are_searched_in_python_method_resolution_order(tmp_path: Path) -> None:

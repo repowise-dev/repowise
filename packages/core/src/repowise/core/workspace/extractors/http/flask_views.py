@@ -26,11 +26,13 @@ Precision over recall, every refusal stated:
 - a class name that resolves to more than one class, an import re-exported
   through a package, or a ``methods=`` list or class ``methods`` attribute this
   cannot read leave the route out rather than publish a guess;
-- a view wrapped in a call (``login_required(V.as_view("v"))``) is left out.
-
-A view whose class resolves but whose verb has no method of its own (a verb
-``methods=`` lists that the class never defines) binds the class, which is
-what serves the route, never a sibling method.
+- a view wrapped in a call (``login_required(V.as_view("v"))``) is left out;
+- a name the file rebinds (an assignment, a parameter) may not hold the class
+  or function it imports or defines at the registration, so it names nothing;
+- a verb or ``dispatch_request`` a class binds by assignment (``get = serve``)
+  is a function this does not follow, and a verb the class never binds
+  (``methods=["POST"]`` on a view with only ``get``) fails in Flask itself:
+  either verb's route is left out.
 """
 
 from __future__ import annotations
@@ -272,7 +274,8 @@ def _is_api_call(node: ast.Call, imports: dict[str, str | None]) -> bool:
 def _api_prefix(call: ast.Call, mount: Callable[[str], str | None]) -> str | None:
     prefix_node = _keyword(call, "prefix")
     own = "" if prefix_node is None else _string(prefix_node)
-    if own is None:
+    # `url_part_order` reorders blueprint, prefix and path; only the default is read.
+    if own is None or _keyword(call, "url_part_order") is not None:
         return None
     app = call.args[0] if call.args else _keyword(call, "app")
     if app is None:
@@ -294,13 +297,16 @@ def add_resources(tree: ast.Module, apis: dict[str, str]) -> Iterator[Registrati
         view = _dotted(call.args[0]) if call.args else None
         if view is None:
             continue
+        # Extra keywords reach Flask's add_url_rule, `methods=` among them.
+        methods_node = _keyword(call, "methods")
+        methods = None if methods_node is None else read_methods(methods_node)
         for path in filter(None, map(_string, call.args[1:])):
             yield Registration(
                 receiver=receiver,
                 path=path,
                 line=call.lineno,
                 view=view,
-                methods=None,
+                methods=methods,
                 api_prefix=apis[receiver],
             )
 
@@ -364,6 +370,19 @@ def _absolute(node: ast.ImportFrom, package: list[str]) -> str:
 class _Module:
     classes: dict[str, ast.ClassDef]
     imports: dict[str, str | None]
+    #: Names an assignment or a parameter binds somewhere in the file: what
+    #: such a name holds at the registration is not the import or the class.
+    rebound: frozenset[str]
+
+
+def _rebound(tree: ast.Module) -> frozenset[str]:
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            out.add(node.id)
+        elif isinstance(node, ast.arg):
+            out.add(node.arg)
+    return frozenset(out)
 
 
 #: A class in the walk: ``("repo", file, name)`` or ``("base", dotted)``.
@@ -424,7 +443,7 @@ class ClassViews:
         if tree is None:
             return None
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-        return _Module(classes, imports_of(tree, file_path))
+        return _Module(classes, imports_of(tree, file_path), _rebound(tree))
 
     # -- names ----------------------------------------------------------------
 
@@ -434,6 +453,8 @@ class ClassViews:
         if module is None:
             return None
         head, _, rest = expr.partition(".")
+        if head in module.rebound:
+            return None
         if not rest and head in module.classes:
             return ("repo", file_path, head)
         target = module.imports.get(head)
@@ -457,6 +478,29 @@ class ClassViews:
         if module is None or name not in module.classes:
             return None
         return ("repo", found[0].file_path, name)
+
+    def function(self, file_path: str, expr: str) -> IndexedSymbol | None:
+        """The repo function a ``view_func`` name means: defined in the file, or
+        imported from a module the index holds; None rather than a guess."""
+        module = self.module(file_path)
+        if module is None:
+            return None
+        head, _, rest = expr.partition(".")
+        if head in module.rebound:
+            return None
+        target = module.imports.get(head)
+        if target is None:
+            local = [s for s in self.index.symbols_for_file(file_path) if s.name == expr]
+            return (
+                local[0] if not rest and len(local) == 1 and local[0].kind == "function" else None
+            )
+        dotted = f"{target}.{rest}" if rest else target
+        found = [
+            s
+            for s in self.index.symbols_named(dotted.rsplit(".", 1)[-1])
+            if s.kind == "function" and _same_name(s.qualified_name, dotted)
+        ]
+        return found[0] if len(found) == 1 else None
 
     def _class_symbol(self, node: _Node) -> IndexedSymbol | None:
         return self._member(node[1], node[2], None)
@@ -506,13 +550,17 @@ class ClassViews:
             out.append(resolved)
         return out or [("base", _OBJECT)]
 
-    def defines(self, node: _Node, name: str) -> bool:
+    def binding(self, node: _Node, name: str) -> str | None:
+        """How the class body binds *name* last: ``def``, ``assign`` or None."""
         module = self.module(node[1])
         cls = module.classes.get(node[2]) if module is not None else None
-        return cls is not None and any(
-            isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef) and s.name == name
-            for s in cls.body
-        )
+        found: str | None = None
+        for stmt in cls.body if cls is not None else ():
+            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and stmt.name == name:
+                found = "def"
+            elif name in _assigned(stmt):
+                found = "assign"
+        return found
 
     def methods_attr(self, node: _Node) -> tuple[str, ...] | None:
         """A class-level ``methods = [...]``: the verbs, ``()`` unreadable, None absent."""
@@ -529,6 +577,14 @@ class ClassViews:
             if any(isinstance(t, ast.Name) and t.id == "methods" for t in targets):
                 return read_methods(value)
         return None
+
+
+def _assigned(stmt: ast.stmt) -> list[str]:
+    if isinstance(stmt, ast.Assign):
+        return [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+    if isinstance(stmt, ast.AnnAssign | ast.AugAssign) and isinstance(stmt.target, ast.Name):
+        return [stmt.target.id]
+    return []
 
 
 def _same_name(qualified: str, dotted: str) -> bool:
@@ -572,34 +628,32 @@ class _View:
                 return declared if node == self.order[0] else ()
         if self.kind == "dispatch":
             return ("GET",)
-        return tuple(v for v in _VERB_ORDER if any(self.views.defines(n, v.lower()) for n in repo))
+        return tuple(v for v in _VERB_ORDER if any(self.views.binding(n, v.lower()) for n in repo))
 
-    def handler(self, verb: str) -> Handler:
-        """The method serving *verb*; the class itself when it has none."""
-        override = self._dispatch_override()
-        if override is not None:
-            return self._method(override, "dispatch_request")
-        if self.kind == "verb" and verb in HTTP_METHODS:
-            for node in self.order:
-                if node[0] == "repo" and self.views.defines(node, verb.lower()):
-                    return self._method(node, verb.lower())
-        return Handler(self.cls.symbol_id, self.cls.name)
-
-    def _dispatch_override(self) -> _Node | None:
-        """The repo class whose ``dispatch_request`` Flask calls, if one comes
-        before the framework base that would dispatch by verb."""
-        for node in self.order:
-            if node[0] == "base" and _FRAMEWORK_BASES.get(node[1]):
-                return None
-            if node[0] == "repo" and self.views.defines(node, "dispatch_request"):
-                return node
-        return None
-
-    def _method(self, node: _Node, name: str) -> Handler:
+    def handler(self, verb: str) -> Handler | None:
+        """The method serving *verb*, or None when this cannot name it."""
+        found = self._first("dispatch_request", stop_at_base=True)
+        if found is None and self.kind == "verb" and verb in HTTP_METHODS:
+            found = self._first(verb.lower(), stop_at_base=False)
+        if found is None or found[1] != "def":
+            return None
+        node, _, name = found
         sym = self.views._member(node[1], node[2], name)
-        if sym is None:
-            return Handler(self.cls.symbol_id, self.cls.name)
-        return Handler(sym.symbol_id, f"{node[2]}.{name}")
+        return Handler(sym.symbol_id, f"{node[2]}.{name}") if sym is not None else None
+
+    def _first(self, name: str, *, stop_at_base: bool) -> tuple[_Node, str, str] | None:
+        """The first class in the order binding *name*, and how. With
+        *stop_at_base*, a Flask view base ends the search: its own
+        ``dispatch_request`` is the one that dispatches by verb."""
+        for node in self.order:
+            if node[0] == "base":
+                if stop_at_base and _FRAMEWORK_BASES.get(node[1]):
+                    return None
+                continue
+            how = self.views.binding(node, name)
+            if how is not None:
+                return node, how, name
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +689,14 @@ class ClassViewRoutes:
         One it cannot resolve keeps the decorator's own reading, as before.
         """
         cls = self._decorated.get(line)
-        return cls is not None and self._view(cls.name) is not None
+        if cls is None:
+            return False
+        view = self._view(cls.name)
+        if view is None:
+            return False
+        methods = decorator_methods(cls, line)
+        # A class this reads no verb for keeps the decorator's row too.
+        return bool(methods if methods is not None else view.verbs())
 
     def contracts(self) -> list[Contract]:
         out: list[Contract] = []
@@ -672,8 +733,14 @@ class ClassViewRoutes:
             return []
         path = compose_prefix(base, flask_path(reg.path))
         if reg.function:
+            # Resolved here, never by the line lookup, which would take the
+            # function registering the route (or the next one down).
+            fn = self._views.function(self._ctx.rel_path, reg.view) if self._views else None
+            if fn is None:
+                return []
             verbs = reg.methods if reg.methods is not None else ("GET",)
-            return self._build(reg, path, verbs, lambda _verb: Handler("", reg.view))
+            handler = Handler(fn.symbol_id, fn.name)
+            return self._build(reg, path, verbs, lambda _verb: handler)
         view = self._view(reg.view)
         if view is None:
             return []
@@ -685,13 +752,15 @@ class ClassViewRoutes:
         reg: Registration,
         path: str,
         verbs: tuple[str, ...],
-        handler_of: Callable[[str], Handler],
+        handler_of: Callable[[str], Handler | None],
     ) -> list[Contract]:
         out: list[Contract] = []
         for verb in dict.fromkeys(verbs):
             if verb not in HTTP_METHODS:
                 continue
             handler = handler_of(verb)
+            if handler is None:
+                continue
             c = build_provider_contract(
                 self._ctx,
                 method=verb,
