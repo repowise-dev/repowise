@@ -678,3 +678,15 @@ def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
     monkeypatch.chdir(member)
     (row,) = [s for s in plugins_report()["sources"] if s["source"] == "synctest"]
     assert row["configured"] is True
+
+
+def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monkeypatch) -> None:
+    from repowise.cli.ui import env_persistence, repo_environ
+
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.delenv("REPOWISE_TEST_DUP", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        "REPOWISE_TEST_DUP=first\nREPOWISE_TEST_DUP=last\n", encoding="utf-8"
+    )
+    assert repo_environ(tmp_path)["REPOWISE_TEST_DUP"] == "first"
