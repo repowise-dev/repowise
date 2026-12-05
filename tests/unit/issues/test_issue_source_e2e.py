@@ -434,3 +434,85 @@ def test_repowise_plugins_lists_the_issue_source(installed) -> None:
     )
     # The built-in forge source is listed beside it, with no plugin.
     assert rows["forge"]["plugin"] is None
+
+
+_INIT = (
+    "--no-prose",
+    "--embedder",
+    "mock",
+    "--no-editor-setup",
+    "--no-hook",
+    "--no-agents",
+    "--no-codex",
+    "--no-claude-md",
+    "--no-workspace",
+    "--no-distill-hook",
+    "--no-cost-tracking",
+    "-y",
+)
+
+
+def _init(repo: Path):
+    from repowise.cli.helpers import release_update_lock
+
+    try:
+        return CliRunner().invoke(cli, ["init", str(repo), *_INIT])
+    finally:
+        release_update_lock(repo)
+
+
+def test_init_syncs_the_tracker_first_and_counts_a_linked_commit(tmp_path, installed):
+    from repowise.core.source_sync import LEDGER_KEY
+
+    repo, linked = _repo(tmp_path)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        result = _init(repo)
+    finally:
+        TRACKER.clear()
+    assert result.exit_code == 0, result.output
+    assert "issue-source fake-tracker: stored 1 issue link (1 to a bug or incident)." in " ".join(
+        result.output.split()
+    )
+    first = _snapshot(repo)
+    # Counted on the first index, with no sync and update after it.
+    assert first["meta"]["cart.py"] == 1
+    assert first["events"] == [(linked, "cart.py", "code_fix")]
+    assert first["commits"][linked][0] is True
+    assert first["quotes"] == {"cart.py": ["ENG-42 (bug): Checkout fails on an empty cart"]}
+    state = _state(repo)
+    # The walk already read the links: no re-walk is due.
+    assert state[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_VERSION
+    entry = state[LEDGER_KEY]["issue-source:fake-tracker"]
+    assert entry["last_state"] == "stored" and entry["last_stored_at"]
+    assert SECRET not in json.dumps(state)
+
+
+def test_init_with_no_configured_source_syncs_nothing(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands import sources_cmd
+    from repowise.core.source_sync import LEDGER_KEY
+
+    def never(*_a, **_k):
+        raise AssertionError("no source is configured, so nothing is opened or fetched")
+
+    monkeypatch.setattr(sources_cmd, "_sync_into_new_index", never)
+    repo, linked = _repo(tmp_path)
+    result = _init(repo)
+    assert result.exit_code == 0, result.output
+    assert "Sources" not in result.output
+    assert LEDGER_KEY not in _state(repo)
+    assert _snapshot(repo)["commits"][linked][0] is False
+
+
+def test_a_failing_source_does_not_fail_init(tmp_path, installed, monkeypatch) -> None:
+    def broken(self, request):
+        raise RuntimeError("tracker down")
+
+    monkeypatch.setattr(FakeTracker, "fetch", broken)
+    repo, linked = _repo(tmp_path)
+    result = _init(repo)
+    assert result.exit_code == 0, result.output
+    assert "issue-source fake-tracker: failed" in " ".join(result.output.split())
+    after = _snapshot(repo)
+    assert after["meta"]["cart.py"] == 0
+    assert after["commits"][linked][0] is False
