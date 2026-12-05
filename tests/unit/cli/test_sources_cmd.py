@@ -614,6 +614,8 @@ def test_a_ledger_replace_that_never_lands_still_moves_the_cursor(
     _sync(root)
     assert installed.requests[-1].cursor == "2"  # the window is not stored again
     assert len(_stored(root)[0]) == 2
+
+
 def _member(name: str, tmp_path: Path, factory: pytest.TempPathFactory, token: str | None) -> Path:
     """A workspace member with the synctest database set and *token* in its own .env."""
     root = tmp_path / name
@@ -645,7 +647,7 @@ def test_each_workspace_member_syncs_with_its_own_env_token(
         sources_cmd.sync_after_update(member)
     assert [r.credentials[TOKEN.key] for r in installed.requests] == ["tok-primary", "tok-other"]
     # The member without a token never saw another member's, and nothing lasted.
-    assert LEDGER_KEY not in _state(bare)
+    assert not (bare / ".repowise" / "sources").exists()
     assert os.environ[TOKEN.env.name] == "tok-primary"
 
 
