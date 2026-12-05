@@ -19,7 +19,7 @@ from .test_cpuprofile import _profile, _sym
 # which runs the TypeScript itself) and `vitest run` under Bun 1.4.5 (Vitest 3.2
 # compiles test/v.test.ts and src/lib.ts before they run).
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cpuprofile_ts"
-read = profile_formats.get("cpuprofile").read
+read = read_profile = profile_formats.get("cpuprofile").read
 
 
 def _symbols() -> dict[str, list]:
@@ -162,12 +162,27 @@ def test_one_function_seen_twice_is_not_two() -> None:
     assert accept_source_positions(run, "/w", _symbols()).frames == run.frames
 
 
-def test_a_path_in_another_case_still_checks_against_the_index() -> None:
-    run = read(_frames(("heavy", "SRC/Lib.ts", 7, 21), ("mapper", "SRC/Lib.ts", 29, 22)))
+@pytest.mark.parametrize(("platform", "read"), [("win32", True), ("linux", False)])
+def test_a_path_in_another_case_matches_the_index_only_where_paths_fold(
+    monkeypatch: pytest.MonkeyPatch, platform: str, read: bool
+) -> None:
+    from repowise.core.evidence import profile_convert
+
+    monkeypatch.setattr(profile_convert.sys, "platform", platform)
+    run = read_profile(_frames(("heavy", "SRC/Lib.ts", 7, 21), ("mapper", "SRC/Lib.ts", 29, 22)))
 
     out = accept_source_positions(run, "/w", _symbols())
 
-    assert set(_languages(out).values()) == {"javascript"}
+    assert set(_languages(out).values()) == {"javascript" if read else "typescript"}
+
+
+def test_a_dependency_frame_is_charged_to_its_caller_once_a_file_is_read() -> None:
+    run = read_profile(_frames(("heavy", "src/lib.ts", 7, 21), ("mapper", "src/lib.ts", 29, 22),
+                               ("dep", "node_modules/dep/index.ts", 0, 10)))
+
+    out = accept_source_positions(run, "/w", _symbols())
+
+    assert _languages(out)["node_modules/dep/index.ts"] == "javascript"
 
 
 def test_a_function_node_names_module_keeps_its_name() -> None:

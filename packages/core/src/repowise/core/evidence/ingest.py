@@ -19,7 +19,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import local_symbol_id, module_symbol_id
+from repowise.core.ingestion.symbol_identity import (
+    MODULE_SYMBOL_NAME,
+    local_symbol_id,
+    module_symbol_id,
+)
 from repowise.core.test_paths import dotted_name_file, files_by_stem, nodeid_function
 
 from .format_v1 import EVIDENCE_FORMAT, MODULE_FUNCTION, EvidenceDocument
@@ -208,9 +212,7 @@ def join_entries(
     seen: set[Any] = set()
     index = route_index(routes) if evidence_kinds[doc.kind].join == "route" else {}
     for entry in doc.entries:
-        row, reason, path = _join(
-            doc.kind, entry, by_file, origins, changed, sites, index, junit=doc.tool_name == "junit"
-        )
+        row, reason, path = _join(doc.kind, entry, by_file, origins, changed, sites, index)
         if row is not None and reason is not None:
             # Kept without its function: a benchmark or test is a series anyway.
             joined.unlinked[reason] += 1
@@ -241,8 +243,6 @@ def _join(
     changed: frozenset[str],
     sites: Sequence[StatementSite] = (),
     routes: RouteIndex | None = None,
-    *,
-    junit: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """(row, reason, path) for one entry.
 
@@ -254,9 +254,9 @@ def _join(
     with no call site takes the one function the join finds, else it is
     skipped. A route entry's row is kept and names the handler of the one
     stored route it matches (:func:`.route_join.match_route`), else none,
-    with *reason* saying why. A JUnit case of a JavaScript or TypeScript file
-    (*junit*) links to its test file (:func:`_test_file_case`); a v1 entry
-    names its function itself.
+    with *reason* saying why. A test entry whose function is the file's module
+    (``__module__``: a JavaScript case, ``profile_formats.junit``) links to
+    its test file (:func:`_test_file_case`).
     """
     spec = evidence_kinds[kind]
     optional = spec.keeps_unlinked
@@ -279,7 +279,7 @@ def _join(
         symbol_id = None
     elif path in changed:
         reason, symbol_id = "dirty_file", None
-    elif kind == "test_timing" and junit and _cases_are_callbacks(path):
+    elif kind == "test_timing" and location["function"] == MODULE_SYMBOL_NAME:
         symbol_id, reason = _test_file_case(path, by_file)
     elif kind == "profile" and location["function"] == MODULE_FUNCTION:
         # A module body's row: the reserved id, no symbol to look up.
@@ -299,31 +299,14 @@ def _join(
     return spec.row(entry, symbol_id), reason, path
 
 
-#: Languages whose test cases are callbacks passed to ``it(...)`` / ``test(...)``.
-#: C++ case macros are too (``test_case.runs_module_callbacks``), but the graph
-#: reads ``TEST(...)`` as a function of its own, so its cases keep the name lookup.
-_CALLBACK_CASE_LANGUAGES = frozenset({"javascript", "typescript"})
-
-
-def _cases_are_callbacks(path: str) -> bool:
-    """Whether *path*'s language writes its test cases as callbacks (``it("adds", () => ...)``)."""
-    from pathlib import PurePosixPath
-
-    from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
-
-    return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix.lower()) in _CALLBACK_CASE_LANGUAGES
-
-
 def _test_file_case(
     path: str, by_file: Mapping[str, Mapping[str, list[IndexedSymbol]]]
 ) -> tuple[str | None, str | None]:
     """The test file's module symbol for a case of *path*, a file of callback cases.
 
-    The case is an anonymous function the index holds no symbol for, and its
-    name (``cart > adds an item``) is a string that may match a helper of the
-    file, so it is never looked up: the graph files the callback's calls under
-    the module, and the test file is the case a runner takes
-    (``analysis.function_test_map``).
+    The case is an anonymous function the index holds no symbol for: the graph
+    files the callback's calls under the module, and the test file is the case
+    a runner takes (``analysis.function_test_map``).
     """
     if path not in by_file:
         return None, "unknown_file"

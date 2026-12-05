@@ -449,7 +449,7 @@ def test_only_javascript_and_typescript_cases_join_their_file() -> None:
 
 def test_a_v1_test_that_names_its_function_keeps_it() -> None:
     doc = parse_evidence(json.dumps({
-        "format": "repowise-evidence-v1", "kind": "test_timing", "tool": {"name": "custom"},
+        "format": "repowise-evidence-v1", "kind": "test_timing", "tool": {"name": "junit"},
         "tests": [{"id": "test/cart.test.js::addsItem", "path": "test/cart.test.js",
                    "function": "addsItem", "duration_s": 0.1, "outcome": "passed"}],
     }))

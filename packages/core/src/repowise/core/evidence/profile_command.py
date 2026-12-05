@@ -740,6 +740,7 @@ _BUN_VALUES = frozenset({
     "-r", "--preload", "--require", "--import", "--cwd", "-c", "--config", "--env-file",
     "--tsconfig-override", "-d", "--define", "-l", "--loader", "--conditions", "--main-fields",
     "--extension-order", "--port", "--console-depth", "--title", "--dns-result-order",
+    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime",
 })
 
 

@@ -93,6 +93,7 @@ a share of its inclusive weight, up to :data:`TOP_SPLIT` of each:
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1015,7 +1016,8 @@ def accept_source_positions(
     accepted, and the resolver skips the rest (``unsupported_language``).
     Only formats that give a column (a function's start, as V8 and Bun write
     it) qualify; files that differ from the index, and dependencies, are not
-    read.
+    read, and a dependency's frame is read as JavaScript once a file is
+    accepted, so its time goes to its caller.
     """
     typescript = [f for f in run.frames if f.language == "typescript"]
     if not typescript or any(f.column is None for f in typescript):
@@ -1023,27 +1025,21 @@ def accept_source_positions(
     from repowise.core.frame_resolver import dirty_path_checker
 
     is_dirty = dirty_path_checker(root, dirty_paths)
-    folded = {path.casefold(): path for path in symbols_by_file}
-    agreeing: dict[str, set[str]] = defaultdict(set)
-    disagreeing: set[str] = set()
-    for frame in typescript:
+
+    def index_path(frame: ProfileFrame) -> str | None:
         rel = _maintained_path(frame, root, is_dirty, origins)
-        rel = rel if rel is None or rel in symbols_by_file else folded.get(rel.casefold())
-        if rel is None:
-            continue
-        verdict = _ts_position_verdict(frame, symbols_by_file[rel])
-        if verdict is False:
-            disagreeing.add(rel)
-        elif verdict is not None:
-            agreeing[rel].add(verdict)
-    accepted = {rel for rel in agreeing if rel not in disagreeing}
-    if sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
+        return _index_spelling(rel, symbols_by_file) if rel is not None else None
+
+    accepted = _accepted_files(typescript, index_path, symbols_by_file)
+    if accepted is None:
         return run
-    accepted_folded = {rel.casefold() for rel in accepted}
 
     def read_as_source(frame: ProfileFrame) -> bool:
-        rel = next(iter(frame_paths([frame], root=root)), None)
-        return rel is not None and (rel in accepted or rel.casefold() in accepted_folded)
+        # A dependency or a file outside the checkout is charged to its caller,
+        # as a JavaScript one is; a maintained file only when it was vouched for.
+        if _maintained_path(frame, root, is_dirty, origins) is None:
+            return True
+        return index_path(frame) in accepted
 
     frames = tuple(
         replace(f, language="javascript")
@@ -1052,6 +1048,38 @@ def accept_source_positions(
         for f in run.frames
     )
     return replace(run, frames=frames)
+
+
+def _index_spelling(rel: str, symbols_by_file: Mapping[str, Sequence[IndexedSymbol]]) -> str | None:
+    """*rel* as the index spells it: exact, or case-folded on Windows, as the resolver reads it."""
+    if rel in symbols_by_file:
+        return rel
+    if sys.platform != "win32":
+        return None
+    folded = rel.casefold()
+    return next((p for p in symbols_by_file if p.casefold() == folded), None)
+
+
+def _accepted_files(
+    typescript: Sequence[ProfileFrame],
+    index_path: Callable[[ProfileFrame], str | None],
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+) -> set[str] | None:
+    """The files one of whose frames agrees and none disagrees, or None when they
+    name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all."""
+    agreeing: dict[str, set[str]] = defaultdict(set)
+    disagreeing: set[str] = set()
+    for frame in typescript:
+        rel = index_path(frame)
+        verdict = _ts_position_verdict(frame, symbols_by_file[rel]) if rel is not None else None
+        if verdict is False:
+            disagreeing.add(rel)
+        elif verdict is not None:
+            agreeing[rel].add(verdict)
+    accepted = {rel for rel in agreeing if rel not in disagreeing}
+    if sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
+        return None
+    return accepted
 
 
 def _ts_position_verdict(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> str | bool | None:

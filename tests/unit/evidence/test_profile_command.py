@@ -212,6 +212,7 @@ def test_bun_runs_a_typescript_script_under_its_own_profiler() -> None:
     assert plan.timed == ("bun", "run", "--smol", "scripts/bench.ts", "40000")
     # An option's value is not the script.
     assert _plan("bun", "--preload", "setup.ts", "app.ts").workload == "bun app.ts"
+    assert _plan("bun", "--jsx-import-source", "preact", "app.tsx").workload == "bun app.tsx"
 
 
 def test_a_windows_venv_launcher_reads_as_python(tmp_path: Path) -> None:
