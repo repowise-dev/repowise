@@ -280,9 +280,8 @@ def installed(monkeypatch):
 
     from repowise.core.issues import issue_sources
     from repowise.core.registry import plugins
-    from tests.unit.settings.plugin_double import _restore, _tables
+    from repowise.core.settings.registry import plugin_settings_set_aside
 
-    saved = _tables()
     impls, owners = dict(issue_sources._impls), dict(issue_sources._owners)
     eps = [
         importlib.metadata.EntryPoint(
@@ -298,15 +297,15 @@ def installed(monkeypatch):
     monkeypatch.setenv(TOKEN.env.name, SECRET)
     plugins.reset()
     try:
-        plugins.load_plugins()
-        yield
+        with plugin_settings_set_aside():
+            plugins.load_plugins()
+            yield
     finally:
         plugins.reset()
         issue_sources._impls.clear()
         issue_sources._impls.update(impls)
         issue_sources._owners.clear()
         issue_sources._owners.update(owners)
-        _restore(saved)
 
 
 def test_update_syncs_the_tracker_first_and_counts_a_new_linked_commit(tmp_path, installed):
