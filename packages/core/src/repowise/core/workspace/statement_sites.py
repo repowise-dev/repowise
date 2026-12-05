@@ -922,20 +922,26 @@ def _helper_run(helper: _Function, index: int) -> list[tuple[str, ast.Call]] | N
     """The links *helper* adds before running the builder its *index*-th parameter
     makes (``make().in_(...).execute()``, called once), without the ``execute``."""
     params = helper.params()
-    if index >= len(params) or _assigned(helper, params[index]):
-        return None
-    uses = [
-        n
-        for n in _own_nodes(helper)
-        if isinstance(n, ast.Name) and n.id == params[index] and isinstance(n.ctx, ast.Load)
-    ]
-    made = helper.module.parents.get(uses[0]) if len(uses) == 1 else None
-    if not (isinstance(made, ast.Call) and made.func is uses[0]):
+    use = _only_read(helper, params[index]) if index < len(params) else None
+    made = helper.module.parents.get(use) if use is not None else None
+    if not (isinstance(made, ast.Call) and made.func is use):
         return None
     links, _ = _chain(helper.module, made)
     if made.args or made.keywords or not links or links[-1][0] != "execute":
         return None
     return links[:-1]
+
+
+def _only_read(fn: _Function, name: str) -> ast.Name | None:
+    """The one place *fn* reads its parameter *name*, when it never rebinds it."""
+    if _assigned(fn, name):
+        return None
+    uses = [
+        n
+        for n in _own_nodes(fn)
+        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+    ]
+    return uses[0] if len(uses) == 1 else None
 
 
 def _has_params(args: ast.arguments) -> bool:
