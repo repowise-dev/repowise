@@ -13,6 +13,7 @@ from repowise.core.ingestion.languages.receiver_types import (
     RECEIVER_TYPE_LANGUAGES,
     CallAssignment,
     external_type_name,
+    holds_function,
     scan_call_assignments,
     scan_declarations,
     types_by_class,
@@ -32,6 +33,39 @@ def fields(source: str, language: str, methods: list[tuple[int, int]]) -> dict[s
     return types_by_class(
         scan_declarations(source, language), {"f.cs::C": (1, lines)}, methods, language
     ).get("f.cs::C", {})
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Cb As Action", "Cb"),
+        ("vbnet", "Public Convert aS fUnC(oF Integer, String)", "convert"),
+        ("vbnet", "Public Convert As Func(Of Integer,\n    String)", "Convert"),
+        ("vbnet", "Public Cb As EventHandler", "Cb"),
+        ("vbnet", "Public Event Changed(sender As Object)", "Changed"),
+        ("pascal", "property OnClick: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "property OnClick { don't inline }: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "PrOpErTy Callback: tthreadmethod ReAd FCallback;", "CALLBACK"),
+        ("pascal", "Callback: procedure of object;", "Callback"),
+    ],
+)
+def test_holds_function_recognizes_callable_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert holds_function(declaration, name, language)
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Count As Integer", "Count"),
+        ("pascal", "property Items: TStringList read FItems;", "Items"),
+        ("pascal", "property Signal: TSimpleEvent read FSignal;", "Signal"),
+        ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
+    ],
+)
+def test_holds_function_refuses_ordinary_members(language: str, declaration: str, name: str) -> None:
+    assert not holds_function(declaration, name, language)
 
 
 class TestJavaShapes:
