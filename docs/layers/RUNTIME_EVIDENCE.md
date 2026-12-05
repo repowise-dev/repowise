@@ -673,7 +673,8 @@ inherited from a base class in another file when the view does not define it,
 or the `dispatch_request` a class in the repo overrides, which then serves every
 verb. Without `methods=`, the verbs are the ones the class defines. A view whose
 bases include a class the repo does not define (a third-party mixin), or that
-the registration wraps in a call, stores no route. `methods=[HTTPMethod.GET]`
+the registration wraps in a call, stores no route, and so does a verb the class
+binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
 reads like `methods=["GET"]`.
 
 A statement row names the function that issues it. Every index stores the
@@ -1450,10 +1451,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
   long, optimize) leads with a `measured` block of up to 3 rows from the
   entry-point, load-test, production route and statement runs, each in its
-  `get_health` form in that order (a run's rows by share), a function the
-  question names first and a file it names kept among the 3, with the runs
+  `get_health` form in that order (a run's rows by share), the row of a route
+  the question writes (`GET /api/v1/products`, read as the join reads routes)
+  first, then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share. When the newest
+  its time). `answer` opens with the rows by name and share, an HTTP verb
+  written before a path is not read as a symbol name, and a verify step on a
+  file retrieval only guessed points at the top row instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
   `{status: not_ranked, note}` and `answer` opens with the note's first sentence,
