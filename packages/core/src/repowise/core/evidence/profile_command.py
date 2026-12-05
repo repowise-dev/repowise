@@ -861,6 +861,17 @@ def _jvm_plan(
             input_format="collapsed",
             value_kind="cpu",
         )
+    return _jfr_plan(base, rest, repo_root, which)
+
+
+def _jfr_plan(
+    base: ProfilePlan,
+    rest: tuple[str, ...],
+    repo_root: Path,
+    which: Callable[[str], str | None],
+) -> ProfilePlan | ProfileRefusal:
+    """*base* under JDK Flight Recorder, converted with ``jfr print``."""
+    head = base.workload
     jfr = _jfr_tool(rest[0], which)
     if jfr is None:
         return ProfileRefusal(
@@ -882,7 +893,7 @@ def _jvm_plan(
     return replace(
         base,
         profiler="jdk flight recorder",
-        run=(rest[0], options, *args),
+        run=(rest[0], options, *rest[1:]),
         # The text ``evidence setup``'s JVM recipe writes (``jfr print``).
         profile=f"{recording}.txt",
         input_format="jfr",
