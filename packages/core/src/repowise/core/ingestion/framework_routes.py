@@ -1317,9 +1317,11 @@ _FLASK_ROUTE_RE = re.compile(
     re.MULTILINE,
 )
 
-# `methods=["GET", "POST"]`, in either bracket style Flask accepts.
+# `methods=["GET", "POST"]`, in either bracket style Flask accepts. A verb may
+# also be the standard library's enum member (`HTTPMethod.GET`, Python 3.11),
+# which Flask reads as the string it equals.
 _FLASK_METHODS_RE = re.compile(r"methods\s*=\s*[\[(](?P<verbs>[^\])]*)[\])]")
-_FLASK_METHOD_LITERAL_RE = re.compile(r"""['"](\w+)['"]""")
+_FLASK_METHOD_LITERAL_RE = re.compile(r"""['"](\w+)['"]|\bHTTPMethod\.([A-Z]+)\b""")
 
 # The keyword itself, whatever its value. Seeing one the literal pattern above
 # could not read means the route serves verbs this file does not spell.
@@ -1401,7 +1403,7 @@ def _flask_verbs(args: str, verb: str) -> list[str]:
     if m is None:
         # Flask serves GET when `methods=` is absent.
         return [] if _FLASK_METHODS_KW_RE.search(args) else ["GET"]
-    return [v.upper() for v in _FLASK_METHOD_LITERAL_RE.findall(m.group("verbs"))]
+    return [(q or e).upper() for q, e in _FLASK_METHOD_LITERAL_RE.findall(m.group("verbs"))]
 
 
 def _flask_call_end(content: str, paren_offset: int) -> int:

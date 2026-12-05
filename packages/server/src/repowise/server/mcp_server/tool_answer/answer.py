@@ -186,6 +186,7 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
     lead_file,
@@ -363,7 +364,8 @@ async def _run_retrieval_pipeline(
     hits = filter_dicts_by_key(hits, "target_path", exclude_spec)
     _stamp_hybrid_rank(hits)
 
-    question_ids = _extract_question_identifiers(question)
+    # A speed question's `GET /path` names a route: the measured row answers it.
+    question_ids = _extract_question_identifiers(question) - route_verbs(question)
 
     # Coverage re-rank before any graph-aware bias so conjunctive matches survive.
     hits = _rerank_by_coverage(hits, question)
