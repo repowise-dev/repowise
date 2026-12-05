@@ -548,7 +548,8 @@ class _Profile:
                 value_kind=self.plan.value_kind,
                 allow_partial=False,
                 notices=self.notices,
-                measured_at=self.started,
+                # The profile's own start, when it records one, is later and closer (a build ran first).
+                ran_at=self.started,
             )
         except EvidenceRefusedError as exc:
             self.fail(exc.code, str(exc) + (f" {exc.hint}" if exc.hint else ""))

@@ -703,15 +703,9 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
-def _measured_field(said: datetime | None, recorded: datetime | None) -> dict[str, datetime]:
-    """The run row's ``measured_at``: the sender's time, else the file's; none when neither says.
-
-    Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC.
-    """
-    at = said if said is not None else recorded
-    if at is None:
-        return {}
-    return {"measured_at": at.astimezone(UTC) if at.tzinfo is not None else at}
+def _utc(at: datetime | None) -> datetime | None:
+    """Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC."""
+    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else at
 
 
 async def store_evidence(
@@ -729,6 +723,7 @@ async def store_evidence(
     verified: bool = False,
     measured_at: datetime | None = None,
     command: str | None = None,
+    ran_at: datetime | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -736,8 +731,11 @@ async def store_evidence(
     stale, and its settings rank the refreshed read model. *workload_class*
     None takes the class from the kind; *verified* lets a host that verified
     the sender store ``production`` (:func:`~.ingest.run_class`).
-    *measured_at* is when the run was measured, when the sender knows; else
-    the time the file records (:attr:`PreparedEvidence.measured_at`), if any.
+    *measured_at* is when the run was measured, when the sender knows: it
+    wins, and corrects a stored run's time on a re-add. Else the time the file
+    records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
+    caller ran the workload, ``perf profile``'s start); those only fill a time
+    a re-added run lacks.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -861,12 +859,14 @@ async def store_evidence(
         mapping_partial=partial,
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
-    fields.update(_measured_field(measured_at, prepared.measured_at))
+    if measured_at is not None:
+        fields["measured_at"] = _utc(measured_at)
     write = await save_evidence_run(
         session,
         repo.id,
         fields,
         rows,
+        inferred_measured_at=_utc(prepared.measured_at or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )

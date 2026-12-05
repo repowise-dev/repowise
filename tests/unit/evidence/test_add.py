@@ -306,6 +306,12 @@ def test_re_adding_a_run_stored_without_a_date_dates_it_from_its_file(indexed) -
     assert payload["restamped"] is True
     assert run.measured_at == datetime(2026, 11, 20, 10)
 
+    # A time the sender gave is never replaced by the file's on a plain re-add.
+    _ingest(root, report, measured_at=datetime(2026, 11, 22, tzinfo=UTC), **options)
+    _ingest(root, report, **options)
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 22)
+
 
 # ---------------------------------------------------------------------------
 # Several profiles of one run, the environment tag, unprofiled workers

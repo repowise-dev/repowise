@@ -41,7 +41,10 @@ def wall_time(value: Any, *, naive_is_utc: bool = False) -> datetime | None:
         if not naive_is_utc:
             return None
         at = at.replace(tzinfo=UTC)
-    return _plausible(at.astimezone(UTC))
+    try:
+        return _plausible(at.astimezone(UTC))
+    except OverflowError:  # 9999-12-31T23:59:59-01:00 lies past datetime.max in UTC
+        return None
 
 
 def epoch_time(nanoseconds: int) -> datetime | None:

@@ -383,12 +383,12 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 | `--input-format` | Read the file as this format instead of detecting it from the content. |
 | `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled, when its format does not say. For a v1 file, leave it out or pass the file's own `value_kind`. |
 | `--allow-partial` | Store a profile or query-count run even when more than half its entries did not map (flagged partial). |
-| `--measured-at` | When the run was measured: an ISO 8601 time with its UTC offset (`2026-12-05T09:00:00Z`), or `now` for a run that just finished. Default: the time the file records, below. |
+| `--measured-at` | When the run was measured: an ISO 8601 time with its UTC offset (`2026-12-05T09:00:00Z`), which wins over the file's, or `now` for a run that just finished, used when the file records no time. Default: the time the file records, below. |
 | `--format json` | The full result as JSON. |
 
 **When the run was measured.** A stored run keeps the time it ran, which its
-age (`age_days`, "Nd old") is read from. `--measured-at` names it; without
-it, the time the file itself records as an instant is read:
+age (`age_days`, "Nd old") is read from. A time `--measured-at` names wins;
+else the time the file itself records as an instant is read:
 
 | Format | Time read |
 |---|---|
@@ -404,10 +404,11 @@ stacks, pstats, `jfr print` text (local time without a zone), hyperfine,
 Vitest benchmarks and Criterion record none, and a file's modification time
 is never read (a copied profile carries the copy's), so such a run's age reads
 as unknown. Profiles merged into one run take the earliest start, and only
-when every one records it. Re-adding a run stored without a time fills it in.
-`repowise perf profile` passes the time its run started, and the
-`evidence setup` loop's ingest step, which runs right after the profile,
-passes `--measured-at now`.
+when every one records it. Re-adding a run stored without a time fills it in;
+a time given with `--measured-at` is kept until another is given. A file that
+records no time takes the time `repowise perf profile` started its run, or
+`--measured-at now`, which the `evidence setup` loop's ingest step passes
+since it runs right after the profile.
 
 It exits 1 when nothing was stored and 2 on a usage error. A run that reads
 but does not store has `stored: false` and a `reason` (`no_index`,

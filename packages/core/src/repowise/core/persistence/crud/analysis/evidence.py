@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
@@ -71,6 +71,7 @@ async def save_evidence_run(
     *,
     history_runs: int,
     max_runs: int,
+    inferred_measured_at: datetime | None = None,
 ) -> EvidenceWrite:
     """Store one run and its rows, then prune the history of its kind.
 
@@ -84,7 +85,10 @@ async def save_evidence_run(
     must cover everything the run row records. A run with no commit (a
     production window whose deployed commit is unknown) matches only a stored
     run with no commit, by ``run_key`` alone: the same file added again, by a
-    nightly job, is one measurement. Pruning keeps
+    nightly job, is one measurement. *inferred_measured_at* is a measurement
+    time no sender said (read from the file): it stands in for ``measured_at``
+    when the run has none, and on a restamp fills only a stored run that has
+    none, so a time a sender gave is never replaced. Pruning keeps
     *history_runs* per workload and *max_runs* per kind, never dropping a
     workload's newest run (:func:`prune_evidence_runs`).
     """
@@ -120,6 +124,8 @@ async def save_evidence_run(
         # A sender that says when the run was measured corrects the time (a source re-fetch).
         if run.get("measured_at") is not None:
             same.measured_at = run["measured_at"]
+        elif same.measured_at is None and inferred_measured_at is not None:
+            same.measured_at = inferred_measured_at
         # A run stored before the fold existed gets it from the same file.
         if same.timing_summary_json is None and run.get("timing_summary_json"):
             same.timing_summary_json = run["timing_summary_json"]
@@ -133,7 +139,13 @@ async def save_evidence_run(
             [
                 _full_row(
                     EvidenceRun.__table__,
-                    {**run, "id": run_id, "ingested_at": at, "repository_id": repository_id},
+                    {
+                        **run,
+                        "id": run_id,
+                        "ingested_at": at,
+                        "repository_id": repository_id,
+                        "measured_at": run.get("measured_at") or inferred_measured_at,
+                    },
                 )
             ],
         )

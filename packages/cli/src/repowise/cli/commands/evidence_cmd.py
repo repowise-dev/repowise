@@ -54,12 +54,13 @@ from repowise.core.evidence.profile_formats import profile_formats
 from repowise.core.evidence.profile_formats.model import wall_time
 
 
-def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | None:
-    """``--measured-at``: an ISO 8601 time with its UTC offset, or ``now``."""
+def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | None:
+    """``--measured-at``: an ISO 8601 time with its UTC offset, or ``now``
+    (kept as the word: the file's own time, when it records one, is closer)."""
     if value is None:
         return None
     if value.strip().lower() == "now":
-        return datetime.now(UTC)
+        return "now"
     at = wall_time(value)
     if at is None:
         raise click.BadParameter(
@@ -148,10 +149,11 @@ def evidence_group() -> None:
     "--measured-at",
     default=None,
     callback=_measured_at,
-    help="When the run was measured: an ISO 8601 time with its UTC offset, or now for a run "
-    "that just finished. Defaults to the time the file records (pprof, go test -json, "
-    "JUnit with an offset, pytest-benchmark, Google Benchmark, a v1 window's end); "
-    "without one the run's age reads as unknown.",
+    help="When the run was measured: an ISO 8601 time with its UTC offset, which wins over the "
+    "file's, or now for a run that just finished, used when the file records no time. "
+    "Defaults to the time the file records (pprof, go test -json, JUnit with an offset, "
+    "pytest-benchmark, Google Benchmark, a v1 window's end); without one the run's age "
+    "reads as unknown.",
 )
 @click.option(
     "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
@@ -170,7 +172,7 @@ def evidence_add(
     input_format: str | None,
     value_kind: str | None,
     allow_partial: bool,
-    measured_at: datetime | None,
+    measured_at: datetime | str | None,
     repo: str | None,
     verbose: bool,
     fmt: str,
@@ -242,7 +244,8 @@ def evidence_add(
             value_kind=value_kind,
             allow_partial=allow_partial,
             notices=notices,
-            measured_at=measured_at,
+            measured_at=None if measured_at == "now" else measured_at,
+            ran_at=datetime.now(UTC) if measured_at == "now" else None,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
@@ -270,13 +273,15 @@ def add_run(
     allow_partial: bool,
     notices: Any,
     measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
     :class:`EvidenceRefusedError` for a file it will not take, and
     ``click.BadParameter`` for an unreadable file or a class the kind refuses.
-    *environment* is the one named, None for the detected one; *measured_at*
-    None takes the time the file records, if any."""
+    *environment* is the one named, None for the detected one. *measured_at*
+    is the run's time as said; else the time the file records, else *ran_at*
+    (:func:`~repowise.core.evidence.add.store_evidence`)."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -313,6 +318,7 @@ def add_run(
             caps=caps,
             notices=notices,
             measured_at=measured_at,
+            ran_at=ran_at,
         )
     )
 
@@ -421,6 +427,7 @@ async def _store(
     caps: Any,
     notices: Any,
     measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Store the run (:func:`~repowise.core.evidence.add.store_evidence`) and say what happened."""
     from repowise.core.evidence.add import store_evidence
@@ -441,6 +448,7 @@ async def _store(
         caps=caps,
         command=command,
         measured_at=measured_at,
+        ran_at=ran_at,
     )
     payload = stored.payload
     conversion = payload.get("conversion")

@@ -208,6 +208,22 @@ def test_add_stores_the_time_measured_at_names(indexed) -> None:
     assert latest.measured_at >= before
 
 
+def test_measured_at_now_gives_way_to_the_time_the_file_records(indexed) -> None:
+    root, head = indexed
+    report = root / "junit.xml"
+    report.write_bytes(
+        b'<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00Z">'
+        b'<testcase classname="t" name="test_a" time="1.0" /></testsuite></testsuites>'
+    )
+
+    result = _add(str(report), "--workload", "tests", "--class", "unit_test", "--commit", head,
+                  "--measured-at", "now")
+
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 20, 10)
+
+
 def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:
     root, head = indexed
     result = _add(

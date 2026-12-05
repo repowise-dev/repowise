@@ -58,8 +58,6 @@ from .model import wall_time
 _ROOT = re.compile(rb"^(?:<\?xml[^>]*\?>|<!--.*?-->|\s)*<testsuites?[\s>/]", re.S)
 _ROOT_TAGS = ("testsuites", "testsuite")
 _OUTCOME_CHILDREN = (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
-# A suite's ``timestamp`` attribute: when it started.
-_SUITE_TIME = re.compile(rb"""<testsuites?\b[^>]*?\stimestamp\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 def sniff(head: bytes) -> bool:
@@ -247,8 +245,13 @@ def run_time(data: bytes) -> datetime | None:
     offset (pytest 9, Vitest). Surefire writes none; pytest before 8 and Ant write
     local time and jest-junit and Gradle UTC, all without an offset, so those name
     no instant and are not read."""
-    stamps = (double or single for double, single in _SUITE_TIME.findall(data))
-    times = [t for t in (wall_time(s.decode("ascii", "replace")) for s in stamps) if t is not None]
+    try:
+        root = _parse(data)
+    except EvidenceFormatError:
+        return None
+    # Parsed, so a suite quoted in a comment or in captured output is never read.
+    suites = [root, *root.iter("testsuite")] if root.tag == "testsuites" else root.iter("testsuite")
+    times = [t for t in (wall_time(s.get("timestamp")) for s in suites) if t is not None]
     return min(times, default=None)
 
 

@@ -210,10 +210,20 @@ def test_epoch_time_refuses_a_zero_or_a_clock_from_boot() -> None:
 
 
 def test_a_time_a_benchmark_printed_is_not_an_event_time() -> None:
-    printed = b'goos: linux\n  "Time": "2001-01-01T00:00:00Z"\nBenchmarkX-8  10  5 ns/op\n'
+    printed = b'goos: linux\n{"Time":"2001-01-01T00:00:00Z"}\nBenchmarkX-8  10  5 ns/op\n'
     assert _run_time("go-bench", printed) is None
+
+
+def test_a_suite_quoted_in_captured_output_is_not_read() -> None:
+    quoted = PYTEST9_JUNIT.replace(
+        b"</testsuite>",
+        b'<system-out><![CDATA[<testsuite timestamp="2001-01-01T00:00:00Z">]]></system-out>'
+        b"</testsuite>",
+    )
+    assert _run_time("junit", quoted) == datetime(2026, 12, 5, 15, 1, 17, 404081, tzinfo=UTC)
 
 
 def test_a_time_far_past_now_is_no_runs() -> None:
     assert wall_time("2999-01-01T00:00:00Z") is None
+    assert wall_time("9999-12-31T23:59:59-01:00") is None
     assert epoch_time(32_000_000_000 * 10**9) is None

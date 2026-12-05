@@ -50,8 +50,6 @@ _TEST2JSON = re.compile(r'^\{\s*(?:"Time"\s*:\s*"[^"]*"\s*,\s*)?"Action"\s*:')
 _FAILED = re.compile(r"^\s*--- FAIL: (Benchmark\S*)")
 _RAN = re.compile(r"^=== RUN\s+(Benchmark\S*)")
 _DECLARED = re.compile(r"(?m)^func\s+(Benchmark\w*)\s*\(")
-# A test2json event's own time, its first key; never a line a benchmark printed.
-_EVENT_TIME = re.compile(r'(?m)^\{\s*"Time"\s*:\s*"([^"]+)"')
 
 
 def _text(data: bytes) -> str:
@@ -299,8 +297,18 @@ class _Locator:
 def run_time(data: bytes) -> datetime | None:
     """When a ``go test -json`` run started: its earliest event's ``Time``, which
     test2json writes in RFC 3339 with its zone. Plain ``go test`` output records none."""
-    times = [t for t in map(wall_time, _EVENT_TIME.findall(_text(data))) if t is not None]
-    return min(times, default=None)
+    times = []
+    for line in _text(data).splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        # A test2json event names its action and package; a JSON line a benchmark printed need not.
+        if isinstance(event, dict) and "Action" in event and "Package" in event:
+            times.append(wall_time(event.get("Time")))
+    return min((t for t in times if t is not None), default=None)
 
 
 __all__ = ["run_time", "sniff", "to_v1"]
