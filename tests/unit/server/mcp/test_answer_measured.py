@@ -36,6 +36,10 @@ OTHER = "How does login check the password?"
         "Why does status take so long on a large index?",
         "Where does the time go in the export?",
         "Where is latency added on the search endpoint?",
+        "Which code paths in tests/agent/test_x.py are relevant for profiling?",
+        "What did the profiled run of the importer spend its time on?",
+        "How do I profile the indexer?",
+        "What does the CPU profile say about the parser?",
     ],
 )
 def test_speed_questions_route(question):
@@ -57,6 +61,19 @@ def test_speed_questions_route(question):
         "Where is the slow query log configured?",
         "How does the throughput metric get reported?",
         "Where is the latency histogram recorded?",
+        "Where is the profile picture uploaded?",
+        "How does the user profile get saved?",
+        "How does user profiling for ads work?",
+        "How does the profiling module parse speedscope files?",
+        "How is the AWS profile selected?",
+        "How do I edit my profile?",
+        "Where do we redirect to profile after login?",
+        "How should I profile users for fraud detection?",
+        "How do I enable profiling for the worker?",
+        "How does the profiling middleware get registered?",
+        "Which runtime profiles does the Docker build use?",
+        "How do I profile the customer for fraud detection?",
+        "Where is the CPU profile parser registered?",
         "",
     ],
 )
@@ -314,6 +331,51 @@ def test_two_runs_of_one_workload_name_it_once():
         "Measured by stored runtime evidence: `a.py::route` 65%, `b.py::hot` 30% "
         "of `production api` (rows in `measured`)."
     )
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_runs_name_them_by_a_short_id(
+    setup_mcp, session, materialized, monkeypatch
+):
+    # Stored ids are 32 hex; these two share their first 10 characters.
+    one, two = "0123456789" + "a" * 22, "0123456789" + "b" * 22
+    monkeypatch.setattr(_costs, "RUNS", {one: "entry_point", two: "load_test"})
+    await _seed(session, materialized, [_hot(LOGIN, run=two), _hot(SHARED, run=one, rank=2)])
+
+    block = (await _ask(SPEED))["measured"]
+    # Past what the two share, both by the same number of characters.
+    assert [r["run_id"] for r in block["rows"]] == [two[:11], one[:11]]
+    assert [run["run_id"] for run in block["runs"]] == [two[:11], one[:11]]
+    # Each starts exactly one run_id get_health lists, where the full id is.
+    listed = [run["run_id"] for run in (await _costs._measured())["runs"]]
+    for full in (two, one):
+        assert [i for i in listed if i.startswith(full[:11])] == [full]
+
+
+def test_a_short_run_id_is_eight_characters_unless_two_share_them():
+    from repowise.server.mcp_server.tool_answer.measured import _short_run_ids
+
+    def shorten(*ids, listed=()):
+        block = {
+            "rows": [{"symbol_id": "a.py::f", "run_id": i} for i in ids],
+            "runs": [{"workload": "w", "run_id": i} for i in ids],
+        }
+        _short_run_ids(block, listed)
+        assert [r["run_id"] for r in block["rows"]] == [r["run_id"] for r in block["runs"]]
+        return [r["run_id"] for r in block["runs"]]
+
+    assert shorten("a" * 32, "b" * 32) == ["a" * 8, "b" * 8]
+    assert shorten("ab", "cd") == ["ab", "cd"]
+    # A third id sharing 12 characters with one lengthens every id in the reply.
+    a, b, c = "f" * 32, "0" * 32, "f" * 12 + "e" * 20
+    assert shorten(a, b, c) == [a[:13], b[:13], c[:13]]
+    # A run the reader lists but the reply does not show counts too: on
+    # get_health the short id must still start one run's id.
+    assert shorten(a, b, listed=[a, b, "f" * 9 + "1" * 23]) == [a[:10], b[:10]]
+    # One run names no id.
+    block = {"rows": [{"symbol_id": "a.py::f"}], "runs": [{"workload": "w"}]}
+    _short_run_ids(block)
+    assert block == {"rows": [{"symbol_id": "a.py::f"}], "runs": [{"workload": "w"}]}
 
 
 @pytest.mark.asyncio
