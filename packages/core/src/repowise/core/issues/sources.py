@@ -148,7 +148,7 @@ def tracker_keys(text: str, projects: Iterable[str] | None = None) -> list[str]:
     Pass *projects* (``["ENG", "OPS"]``) to keep only those projects' keys; a
     tracker with known projects should, since ``UTF-8``-like words match too.
     Without *projects*, standards such as ``RFC-7231`` and ``SHA-256`` are
-    skipped. A named project is always kept, so a project called ``ISO`` links.
+    skipped. A named project is never skipped as a standard, so ``ISO-12`` links.
     """
     wanted = {p.upper() for p in projects} if projects is not None else None
     found: dict[str, None] = {}
