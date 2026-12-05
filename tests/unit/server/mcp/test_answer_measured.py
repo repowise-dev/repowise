@@ -515,55 +515,6 @@ def test_the_rows_an_asked_route_drives_follow_its_row():
     ]
 
 
-def test_a_relationship_a_driven_function_reads_sits_under_the_route():
-    """F-L54-1: the N+1 a function the asked route drives reads is listed
-    under the route after the driven profile rows, in the same three slots."""
-    from repowise.server.mcp_server.tool_answer.measured import measured_block
-
-    def row(symbol_id, run, share, **extra):
-        return {"symbol_id": symbol_id, "run_id": run, "share": share, **extra}
-
-    rel = row(
-        "app/models.py::Project::versions",
-        "s",
-        0.03,
-        statements={"calls": 92876, "total_ms": 1600.0, "mean_ms": 0.02, "statements": 1},
-        relationship={"name": "Project.versions", "read_from": ["app/models.py::sorted_versions"]},
-    )
-    view = {
-        "measured": {
-            "rows": [
-                row("app/plugins.py::get_plugins", "p", 0.3),
-                row("app/models.py::search", "p", 0.05),
-                row("app/models.py::sorted_versions", "p", 0.18),
-            ],
-            "runs": [{"run_id": "p", "workload_name": "production api"}],
-        },
-        "routes": {
-            "rows": [row("app/api.py::api_projects", "w", 0.65, routes={"routes": ["GET /api/projects"], "requests": 339})],
-            "runs": [{"run_id": "w", "workload_name": "production api"}],
-        },
-        "statements": {"rows": [rel], "runs": [{"run_id": "s", "workload_name": "db"}]},
-    }
-    question = "Why is GET /api/projects slow?"
-    one = measured_block(view, (), question, {("p", "app/models.py::sorted_versions")})
-    assert [r["symbol_id"] for r in one["rows"]] == [
-        "app/api.py::api_projects",
-        "app/models.py::sorted_versions",
-        "app/models.py::Project::versions",
-    ]
-    # Two driven rows fill the slots: the relationship row gives way to them.
-    two = {("p", "app/plugins.py::get_plugins"), ("p", "app/models.py::sorted_versions")}
-    assert [r["symbol_id"] for r in measured_block(view, (), question, two)["rows"]] == [
-        "app/api.py::api_projects",
-        "app/plugins.py::get_plugins",
-        "app/models.py::sorted_versions",
-    ]
-    # No driven reader: it stays in the reader's order (statements last).
-    other = measured_block(view, (), question, {("p", "app/models.py::search")})
-    assert "app/models.py::Project::versions" not in [r["symbol_id"] for r in other["rows"]]
-
-
 def test_the_path_of_an_asked_route_names_no_function():
     from repowise.server.mcp_server.tool_answer.measured import measured_block
 

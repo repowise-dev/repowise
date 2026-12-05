@@ -1415,6 +1415,11 @@ async def measured_costs(
     )
 
     ranked = await ranked_by_workload(session, repository_id)
+    # A relationship row names first the readers a leading run measured,
+    # however the request filters the runs, so the row reads the same.
+    shares = _self_shares(
+        [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    )
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
     # A verdict reads its whole run (a caller or helper may sit past the cut).
@@ -1524,12 +1529,6 @@ async def measured_costs(
                 "total": sum(len(rows) for _, rows in groups[key]),
             }
     if statements:
-        # A relationship row names first the readers a leading run measured.
-        shares: dict[str, float] = {}
-        for _, rows in whole:
-            for r in rows:
-                if r.self_share is not None and r.self_share > shares.get(r.symbol_id, 0.0):
-                    shares[r.symbol_id] = r.self_share
         view["statements"] = await _statement_group(
             session,
             repository_id,
@@ -2612,6 +2611,16 @@ async def _statement_group(
         ],
         "total": sum(len(found.rows) for found in statements),
     }
+
+
+def _self_shares(runs: list[tuple[Any, list[Any]]]) -> dict[str, float]:
+    """Each ranked function's largest self share over the leading *runs*."""
+    shares: dict[str, float] = {}
+    for _, rows in runs:
+        for r in rows:
+            if r.self_share is not None and r.self_share > shares.get(r.symbol_id, 0.0):
+                shares[r.symbol_id] = r.self_share
+    return shares
 
 
 def _relationship_row(

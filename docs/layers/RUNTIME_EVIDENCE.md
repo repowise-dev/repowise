@@ -1652,9 +1652,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   the question writes (`GET /api/v1/products`, read as the join reads routes)
   first, then the profile rows that route's handler drives (at least half of
   a row's time over the run's stored caller paths: where the route's time
-  goes), then a relationship row one of those functions reads (the N+1 under
-  the route, in the same 3 slots, so it shows only when they leave room), then
-  a function it names, and a file it names kept among the 3, with the runs
+  goes), then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
