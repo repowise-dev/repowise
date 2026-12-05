@@ -15,11 +15,25 @@ rule ``docs/layers/GRAPH.md`` applies to call edges:
 
 ``match_type`` (exact / candidate / manual), which the system graph, the API
 and the web views read, is derived from the strategy and never set on its own.
+
+Beside them, :data:`EXTRACTION_LAYER_KEY` records which layer of extraction read a
+contract: the symbol index or a text pattern.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
+
+#: ``meta`` key that says which layer of extraction read a contract, so the
+#: coverage metric can report it. Deliberately not ``meta["source"]``: eleven gRPC
+#: dialects already use that key for *dialect* provenance ("py_servicer",
+#: "go_client", "proto", ...), and reusing it would have left every gRPC contract
+#: classified as neither index- nor regex-sourced.
+EXTRACTION_LAYER_KEY = "extraction_layer"
+#: Its value for a contract read through the symbol index.
+LAYER_INDEX = "index"
+#: Its value for a contract read by a text pattern.
+LAYER_REGEX = "regex"
 
 
 class ContractOrigin(StrEnum):

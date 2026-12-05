@@ -27,11 +27,10 @@ import pytest
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.workspace.extractors.base import ScanContext
-from repowise.core.workspace.extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_INDEX
 from repowise.core.workspace.extractors.http.index_clients import extract_consumers
 from repowise.core.workspace.extractors.http.js_clients import JsClientsDialect
 from repowise.core.workspace.extractors.http.wrappers import confirm_wrappers
-from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 from ._repo_index import make_repo_index

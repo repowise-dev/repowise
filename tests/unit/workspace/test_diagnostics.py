@@ -8,7 +8,7 @@ from repowise.core.workspace.diagnostics import (
     UnmatchedReason,
     build_diagnostics,
 )
-from repowise.core.workspace.extractors.from_index import (
+from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
     LAYER_INDEX,
     LAYER_REGEX,
