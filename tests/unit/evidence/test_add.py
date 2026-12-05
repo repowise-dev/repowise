@@ -553,7 +553,25 @@ def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
     # Every frame is outside the checkout, yet it is this repository's code: not library time.
     assert payload["conversion"]["library_share"] == 1.0
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert "remedy" not in payload
     assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize("path", ["app.py", ".\\app.py"], ids=["posix", "windows"])
+def test_a_profile_naming_repo_files_by_a_short_path_says_to_record_full_filenames(
+    indexed, path
+) -> None:
+    # py-spy without --full-filenames: ``app.py`` for the indexed ``src/app.py``.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert payload["remedy"].endswith("Re-record with py-spy --full-filenames.")
 
 
 def test_a_profile_too_short_to_rank_says_so_and_a_long_one_does_not(indexed) -> None:
@@ -589,3 +607,25 @@ def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path)
     )
 
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    # Only a shorter tail of an indexed path reads as py-spy's short path; one
+    # the index holds in full, one that climbs out, or none never does.
+    assert ("remedy" in payload) == (path == "app.py")
+
+
+def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> None:
+    # A hand-written v1 profile naming ``build`` by three lines: one row, two
+    # duplicates, and a duplicate is not an entry that failed to map.
+    root, head = indexed
+    doc = {
+        "format": "repowise-evidence-v1", "kind": "profile", "value_kind": "wall",
+        "unit": "samples",
+        "symbols": [{"path": "src/app.py", "function": "build", "line": n, "total": 3}
+                    for n in (1, 2, 3)],
+    }
+
+    payload = _ingest(
+        root, json.dumps(doc).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["rows_written"]) == (True, 1)
+    assert payload["skipped"] == {"duplicate": 2}
