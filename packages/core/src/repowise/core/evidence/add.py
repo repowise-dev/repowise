@@ -847,6 +847,7 @@ async def store_evidence(
         await refresh_symbol_hotness(
             session, repo.id, head_commit=index_commit, repo_path=repo_path
         )
+    await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
     payload = {
         **summary,
         "stored": True,
@@ -860,6 +861,40 @@ async def store_evidence(
         # Only when the run ranks nothing, so every other result is unchanged.
         payload.update(await _unranked(session, repo.id, write.run_id, repo_path))
     return StoredEvidence(payload, rows_kept=len(rows))
+
+
+#: Run kinds the performance causes read (``crud.finalize_performance_opportunities``):
+#: measured hotspots from profiles, the ``queries`` facet from query counts, and
+#: the N+1 lead from production statement windows.
+_CAUSE_KINDS = frozenset({"profile", "query_count", "statement_stats"})
+
+
+async def _refresh_causes(
+    session: Any, repo_id: str, kind: str, commit: str | None, repo_path: Path
+) -> None:
+    """Rebuild the performance causes after a run they read is stored, so a
+    measured item reaches Fix first at once, not at the next update that
+    analyses a file (an update with nothing to analyse never rebuilds them).
+    Plans follow the repository's ``refactoring`` settings, as at index time.
+    Best effort: a failure leaves the causes as they were and the run stored."""
+    if kind not in _CAUSE_KINDS:
+        return
+    from repowise.core.analysis.health.config import HealthConfig
+    from repowise.core.analysis.health.refactoring.performance_fix import PerformancePlanPolicy
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+
+    try:
+        cfg = HealthConfig.load(repo_path)
+        policy = PerformancePlanPolicy(
+            enabled=cfg.refactoring_enabled and "performance_fix" not in cfg.disabled_refactorings,
+            min_confidence=cfg.refactoring_min_confidence,
+        )
+        async with session.begin_nested():
+            await finalize_performance_opportunities(
+                session, repo_id, analyzed_commit=commit, plan_policy=policy
+            )
+    except Exception as exc:  # best effort: the run is what was asked for
+        _log.warning("performance causes not rebuilt after evidence add: %s", exc)
 
 
 #: Skips for code nobody here maintains (the converter's and the join's): not

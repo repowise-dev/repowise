@@ -272,7 +272,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 | `--workspace` / `-w` | All stale workspace repos plus cross-repo analysis; see notes. | auto-detect |
 | `--repo` | One workspace repo by alias (implies `--workspace`). | |
 | `--no-cost-tracking` | Don't record spend; see notes. | tracking on |
-| `--agents` / `--no-agents` | Managed `AGENTS.md` after update. Persists. | |
+| `--agents` / `--no-agents` | Managed `AGENTS.md` after update. Persists. | refresh an existing one only |
 | `-v`, `--verbose` | Changed-file list, per-phase internals (cascade budget, decision-marker and evolution counts, best-effort skip warnings, generation report), debug logs. | compact summary |
 | `--progress` | `rich` bar, or `json` events on stdout for another process. | `rich` |
 
@@ -2580,7 +2580,7 @@ Tool list: [MCP Tools](../agent/MCP_TOOLS.md).
 
 ### `repowise generate-claude-md [PATH]`
 
-Generate `CLAUDE.md`; `init` and `update` keep it current. Text above the Repowise markers is kept; between them updates from the index.
+Generate `CLAUDE.md`; `init` writes it and `update` keeps an existing one current (it never creates one). Text above the Repowise markers is kept; between them updates from the index.
 
 ```bash
 repowise generate-claude-md --stdout
@@ -2595,7 +2595,7 @@ repowise generate-claude-md --stdout
 
 ### `AGENTS.md`
 
-`repowise init --codex` writes a managed `AGENTS.md`; `repowise update` refreshes it with `editor_files.agents_md` or `--agents`. Text outside the markers is kept.
+`repowise init --codex` writes a managed `AGENTS.md`; `repowise update` refreshes an existing Repowise section and creates the file only with `--agents`. Text outside the markers is kept.
 
 ### `repowise agents`
 

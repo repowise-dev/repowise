@@ -213,15 +213,22 @@ run that ranks any function, unless that run had uncommitted changes or was
 capped and does not hold the function). A module body's import-time row never becomes an item.
 
 **2. A measured hotspot with a next step leads Fix first.** Of several, the one
-with the largest self share leads; every other item keeps its place. Without a
-next step (no rule names what the time is) the item keeps the generic "find the
-repeated work" step, is listed, and never leads. The agent surfaces
+with the largest self share leads, and the others follow it by self share: each
+goes ahead of every static item, and ahead of a measured item with no step only
+when its run measured it larger. None goes below a static item, or a measured
+item with no step, that it was ahead of. Without a next step (no rule names
+what the time is, an `investigate` verdict) the item keeps the generic "find the repeated work" step, is listed by
+value, and is never lifted: on the labelled corpus half of those rows had no fix
+to make. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do
 next) carry only the measured hotspots that have a next step; the generated
 CLAUDE.md and AGENTS.md list none. With no such hotspot, a database loop cause
 a production statement row confirmed with its N+1 step leads instead, the
-largest share of its window's statement time first (see rule 3 and
-[Runtime evidence](RUNTIME_EVIDENCE.md)).
+largest share of its window's statement time first; with one, those causes
+follow the hotspots that have a step, ahead of static items (see rule 3 and
+[Runtime evidence](RUNTIME_EVIDENCE.md)). `repowise evidence add` rebuilds the
+causes as soon as it stores a profile, a query count or a statement window, so
+a new run reaches Fix first without waiting for an update.
 
 **3. Evidence confirms a static cause.** A cause carries `confirmed` when
 runtime evidence backs it: `query_count` when its query counts grow with the

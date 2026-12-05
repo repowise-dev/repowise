@@ -376,7 +376,11 @@ repowise generate-claude-md /path/to/repo --output /tmp/preview.md
 **Auto-generation during `init` and `update`:**
 
 `repowise init` generates CLAUDE.md after the persistence phase completes.
-`repowise update` regenerates it (best-effort) after each incremental sync.
+`repowise update` (and the post-commit auto-update) refreshes the Repowise
+section (best-effort) after each incremental sync. It only refreshes a file
+that already carries that section and never creates one, so a repository whose
+setup wrote no `CLAUDE.md` (Claude Code not chosen, or setup skipped) gets none
+from an update. The same holds for `AGENTS.md`, unless the run passes `--agents`.
 
 Both can be disabled:
 

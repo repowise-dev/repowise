@@ -796,13 +796,14 @@ A row with that step confirms the database loop cause it found: the open
 and whose loop holds the statement's line. The cause carries the row, reads as
 measured by the window's workload (so an unsized loop is no longer held as
 `unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
-from the next `repowise update`, as a measured hotspot does, enters Fix first with the statement's batch as its
+as soon as `repowise evidence add` stores the window, as a measured hotspot does, enters Fix first with the statement's batch as its
 first step, on that line. The item's why is the step's (statement, line,
 calls, mean), its fact and gain are the function's share of the window's
 statement time, and its verify is `compare this row in the next <workload>
 window`. It leads Fix first when no measured hotspot with a step may lead (a
 share of statement time is no share of a profile's self time, so a profile's
-measured item goes first); of several, the largest share leads. A function
+measured item goes first, and these causes follow the hotspots that have a step,
+ahead of every static item); of several, the largest share leads. A function
 with no such cause, or a loop reached only through a shared helper, keeps its
 row listed. A statement row with no step never leads and mints no measured
 hotspot and no Fix first item. A store with statement
