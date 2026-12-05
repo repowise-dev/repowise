@@ -1653,3 +1653,192 @@ class TestNoOwnerCopies:
             "go.mod",
             "pyproject.toml",
         } <= _manifest_owners().keys()
+
+
+# ============================================================================
+# Graph edge reads in evidence code, and SQLAlchemy model readers.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Who calls whom" owns call edges and
+# "SQLAlchemy models" owns reading a repository's mapped classes. Each known
+# copy names the "Planned consolidations" row that removes it. The lists only
+# shrink: an entry whose file no longer holds the copy fails until removed.
+
+_CORE = "packages/core/src/repowise/core/"
+
+# Evidence code joins runs to the index; a private edge read there picks its own
+# edge types and confidence floor beside the graph's.
+_EDGE_READ_SCOPE = (
+    _CORE + "evidence/",
+    _CORE + "workspace/statement_sites.py",
+    _CORE + "workspace/orm_queries.py",
+)
+
+_KNOWN_EDGE_READS: dict[str, str] = {
+    _CORE + "evidence/compare_history.py": (
+        "execution callees of a few nodes, by EXECUTION_EDGE_TYPES; row 'Edge reads in evidence'"
+    ),
+    _CORE + "evidence/suite_cost.py": (
+        "fixture binds (framework_binds, FIXTURE_HINT) of a few symbols; row 'Edge reads in evidence'"
+    ),
+    _CORE + "workspace/statement_sites.py": (
+        "graph_calls, the fallback of helper-call placement; row 'Helper-call placement in statement sites'"
+    ),
+}
+
+
+def _callee_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _selects_graph_edges(tree: ast.AST) -> bool:
+    """Whether *tree* builds a ``select(...)`` over ``GraphEdge`` or its columns.
+
+    Ceiling: the model by its own name only, so ``import GraphEdge as E`` passes.
+    Following import aliases is the upgrade if one appears.
+    """
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _callee_name(node.func) == "select"):
+            continue
+        for arg in node.args:
+            if any(isinstance(n, ast.Name) and n.id == "GraphEdge" for n in ast.walk(arg)):
+                return True
+    return False
+
+
+def _edge_reads() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel.startswith(_EDGE_READ_SCOPE) and _selects_graph_edges(src.tree)
+    }
+
+
+class TestNoEdgeReadsInEvidence:
+    def test_no_new_edge_read(self) -> None:
+        new = sorted(_edge_reads() - _KNOWN_EDGE_READS.keys())
+        assert not new, (
+            "A direct select(GraphEdge) in evidence code (docs/architecture/single-sources.md,"
+            " 'Who calls whom'):\n"
+            + "\n".join(f"  {rel}" for rel in new)
+            + "\n\nRead call edges through ExecutionGraphIndex.resolve_call_targets, or through"
+            " statement_sites.graph_calls in statement-site code."
+        )
+
+    def test_known_edge_reads_still_exist(self) -> None:
+        stale = sorted(_KNOWN_EDGE_READS.keys() - _edge_reads())
+        assert not stale, "No longer an edge read; remove from _KNOWN_EDGE_READS: " + ", ".join(
+            stale
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "q = select(GraphEdge).where(GraphEdge.edge_type == 'calls')",
+            "q = sa.select(GraphEdge.source_node_id, GraphEdge.target_node_id)",
+        ],
+    )
+    def test_the_guard_sees_an_edge_read(self, snippet: str) -> None:
+        assert _selects_graph_edges(ast.parse(snippet))
+
+    def test_the_guard_passes_other_selects(self) -> None:
+        assert not _selects_graph_edges(ast.parse("q = select(GraphNode).where(GraphNode.id == x)"))
+
+
+# Strings only a reader of SQLAlchemy model source needs. Matched inside any
+# non-docstring string or bytes literal, so a regex over the text counts too.
+_ORM_MARKERS = (
+    "__tablename__",
+    "mapped_column",
+    "declared_attr",
+    "declarative_base",
+    "DeclarativeBase",
+    "relationship(",
+)
+_MODEL_READER_HOME = _CORE + "workspace/orm_queries.py"
+# Repowise's own schema: its models and the code that reads their table names
+# at run time, never a repository's source.
+_OWN_SCHEMA = _CORE + "persistence/"
+
+_KNOWN_MODEL_READERS: dict[str, str] = {
+    _CORE + "analysis/health/perf/orm_models.py": (
+        "static N+1 and table scale, keyed by bare class name; row 'SQLAlchemy model reading'"
+        " (its Django half stays)"
+    ),
+    _CORE + "workspace/statement_sites.py": (
+        "_read_models, a bare-name model map for fallback attribution; row 'SQLAlchemy model reading'"
+    ),
+    _CORE + "workspace/extractors/data/orm_models.py": (
+        "contract table names by regex; row 'SQLAlchemy model reading'"
+    ),
+    _CORE + "analysis/health/refactoring/extract_helper.py": (
+        "not a model reader: names field constructors (dataclass, attrs, mapped_column) as"
+        " declarations an extracted helper leaves out"
+    ),
+}
+
+
+def _reads_models(tree: ast.AST) -> bool:
+    docstrings = _docstring_nodes(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or id(node) in docstrings:
+            continue
+        value = node.value
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        if isinstance(value, str) and any(marker in value for marker in _ORM_MARKERS):
+            return True
+    return False
+
+
+def _model_readers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if "/src/repowise/" in src.rel
+        and src.rel != _MODEL_READER_HOME
+        and not src.rel.startswith(_OWN_SCHEMA)
+        and _reads_models(src.tree)
+    }
+
+
+class TestNoNewModelReader:
+    def test_no_new_model_reader(self) -> None:
+        new = sorted(_model_readers() - _KNOWN_MODEL_READERS.keys())
+        assert not new, (
+            "A SQLAlchemy model reader outside workspace/orm_queries.py"
+            " (docs/architecture/single-sources.md, 'SQLAlchemy models'):\n"
+            + "\n".join(f"  {rel}" for rel in new)
+            + "\n\nRead models, columns and relationships through orm_queries._Models."
+        )
+
+    def test_known_model_readers_still_exist(self) -> None:
+        stale = sorted(_KNOWN_MODEL_READERS.keys() - _model_readers())
+        assert not stale, (
+            "No longer a model reader; remove from _KNOWN_MODEL_READERS: " + ", ".join(stale)
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'if name == "mapped_column": pass',
+            'R = re.compile(r"^__tablename__ = ")',
+            'MARK = b"relationship("',
+        ],
+    )
+    def test_the_guard_sees_a_model_reader(self, snippet: str) -> None:
+        assert _reads_models(ast.parse(snippet))
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'out = {"relationship": name}',  # a stored field, not a reader
+            'def f():\n    """Reads ``__tablename__``."""',
+        ],
+    )
+    def test_the_guard_passes_what_is_not_a_reader(self, snippet: str) -> None:
+        assert not _reads_models(ast.parse(snippet))
