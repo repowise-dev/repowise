@@ -101,9 +101,13 @@ CONTRACTS_FILENAME = "contracts.json"
 # function under that router's mount (#6362), puts the base a JS client
 # factory's call sites pass before the requests it builds (#6415), follows a Go
 # group taken from ``Use``, and drops the routes of a Go register function only
-# another copy's callers name. ``routes_fingerprint`` includes this version, so
-# stored HTTP routes and ``contracts.json`` refresh with it.
-CONTRACTS_VERSION = 18
+# another copy's callers name. Version 19 reads no JS local at a use where a
+# loop, catch or destructuring binds the name again, or a method with type
+# parameters or a return type names it as a parameter, or whose declaration a
+# ``%`` or ``=`` carries on past a line break, and reads one after a
+# ``for await`` loop that closed. ``routes_fingerprint`` includes this version,
+# so stored HTTP routes and ``contracts.json`` refresh with it.
+CONTRACTS_VERSION = 19
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
