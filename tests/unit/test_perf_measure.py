@@ -634,9 +634,7 @@ def test_siblings_on_two_filesystems_are_placed_apart(tmp_path: Path, monkeypatc
     (tmp_path / "base").mkdir()
     (tmp_path / "head").mkdir()
     devices = {str(tmp_path / "base"): 1, str(tmp_path / "head"): 2}
-    monkeypatch.setattr(
-        "repowise.core.perf_measure._device", lambda path: devices[str(path)]
-    )
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda path: devices[str(path)])
     reason = placed_apart(tmp_path / "base", tmp_path / "head")
     assert reason is not None and "another filesystem" in reason
 

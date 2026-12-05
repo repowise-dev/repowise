@@ -84,7 +84,10 @@ rounds of base, head and an A/A control that repeats one of them, changing the o
 round, and calls a change only when the 95% interval of the per-round head/base
 ratio clears the band the control measured on this machine in the same session.
 A result that looks like a change but does not clear the band runs up to twice
-the rounds and is decided once more, held to a 97.5% interval.
+the rounds and is decided once more, held to a 97.5% interval. The base checkout
+must sit beside the head (`../main`, one filesystem): where a checkout sits can move
+its time by a few percent that the control cannot see, so a base placed apart reads
+`noise` with the reason and where to put it.
 `--save` then `--against` compares runs from two different sessions, unpaired: a short
 CPU probe timed before every run is the same code in both, and the band a change
 must clear is how far that probe moved between the sessions plus the runs' own

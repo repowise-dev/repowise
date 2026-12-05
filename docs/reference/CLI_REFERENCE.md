@@ -1644,7 +1644,7 @@ repowise perf measure --against before -- mytool build
 | `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test`, `go test` and `cargo test`; `benchmark` for `go test -bench`, `cargo bench` and `pytest --benchmark-only`; else `entry_point` |
 | `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`; `java app.jar build` or `java com.acme.Main build`; `cargo run app build` with `--bin app`, `cargo test parse`) |
 | `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
-| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command |
+| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<workload>-<8 hex of the command>`, so profiling commands in turn keeps each one's baseline |
 | `--no-baseline` | Profile and store only. | off |
 | `--runs` | Timed runs for the baseline, at least 4. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
@@ -1708,7 +1708,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 |------|--------------|---------|
 | `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, a CPU probe time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
 | `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired: runs from two different sessions. A different command, or a baseline from other hardware, is refused. | |
-| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. | |
+| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. Put `DIR` beside the head (`../main`). | |
 | `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
@@ -1736,6 +1736,16 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
   interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
   session lands on all three runs of a round, so the per-round ratios cancel it.
+- `--base-dir` needs base and head side by side: the two run directories at the same depth,
+  differing in one path component (`/work/base` and `/work/head`, or `/w/a/pkg` and `/w/b/pkg`),
+  on one filesystem. The A/A control repeats a checkout in its own directory, so it cannot see what
+  the directory itself does to a run (another filesystem or image layer, a deeper path that module
+  lookups walk): an identical, unpatched copy of a Node CLI in `/work` against its install in
+  `/usr/lib` read 2.3% slower, past the 2% band. Placed apart, the verdict is `noise` whatever the
+  interval says (`too_cheap` still comes first), the result is never extended, a warning before
+  the runs and a `placed` line after them say where to put the base, and the JSON carries
+  `placed_apart` (the reason). Siblings written differently (one in an image layer, one copied at
+  run time) are taken as equal.
 - A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
   rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
   first (a pair starts only when it fits at the pace so far), and is decided once more over every
@@ -1777,7 +1787,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
   `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
   `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
-  `planned`, `extended`; paired only), `threshold`, `threshold_rule`
+  `planned`, `extended`; paired only), `placed_apart` (paired, only when base and head are not side
+  by side), `threshold`, `threshold_rule`
   (`aa_band`, `machine_drift` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
   `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
   `baseline_machine` and `baseline_measured_at`; unpaired only, `machine_drift` (`base_probe_s`,
