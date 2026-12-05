@@ -30,7 +30,7 @@ The run's time is split four ways, each stack into exactly one:
   Node's ``node:`` modules included) runs below its innermost repo frame, or
   anywhere on a stack with no repo frame;
 - ``repo_self``: neither, and the innermost repo frame is a production
-  function (``code_origin``): time in production repo code itself, the
+  function or template line (``code_origin``): time in production repo code itself, the
   built-ins and runtime it called included;
 - the rest: test or tooling code, module bodies, unresolved frames, and
   stacks with no repo frame that run only the runtime.
@@ -760,7 +760,8 @@ class _Tally:
             prev = above[k]
             if sid in self._templates:
                 # A template line is driven by the code that rendered it: the
-                # templates around it (a base layout, an include) are that render.
+                # templates around it (a base layout, an include, joined or not)
+                # are that render.
                 while prev >= 0 and self._is_template(frames[prev]):
                     prev = above[prev]
             if prev >= 0:
@@ -869,8 +870,11 @@ class _Tally:
         return key
 
     def _is_template(self, index: int) -> bool:
+        """A template's frame: joined to its line, or one whose line did not map."""
         hit = self._resolved.get(index)
-        return hit is not None and hit.template_line is not None
+        if hit is not None:
+            return hit.template_line is not None
+        return self._reasons[index] == "unmapped_template"
 
     def _running(self, frames: tuple[int, ...], symbol: IndexedSymbol) -> bool:
         """Whether one of *frames* is *symbol*'s own frame, not one folded into it."""
@@ -987,7 +991,8 @@ class _Tally:
         if sid is not None:
             self._own[sid] += weight
             self._own_n[sid] += samples
-        if hit is not None and hit.symbol is not None:
+        if hit is not None and (hit.symbol is not None or hit.template_line is not None):
+            # A template line is repo code too; a module body stays out (below).
             if not in_library and self._production(hit.path):
                 self.buckets["repo_self"] += weight
         elif sid is None:

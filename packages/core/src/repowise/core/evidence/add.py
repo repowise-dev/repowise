@@ -1668,16 +1668,17 @@ def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
     return {sid: text for sid, text in out.items() if sid not in twice}
 
 
-def _template_files(doc: Any, conversion: Any) -> dict[str, dict[str, Any]]:
+def _template_files(doc: Any, conversion: Any) -> dict[str, Any]:
     """The templates a converted profile's frames joined (``frame_resolver._template``),
     as files with no symbols, so their line rows join. A template is not indexed;
     only the resolver's read of the checkout vouches for one, so a hand-written
     document's template entry stays ``unknown_file``."""
     from .format_v1 import TEMPLATE_FUNCTION
+    from .ingest import TEMPLATE_FILE
 
     if conversion is None:
         return {}
-    return {e["path"]: {} for e in doc.entries if e.get("function") == TEMPLATE_FUNCTION}
+    return {e["path"]: TEMPLATE_FILE for e in doc.entries if e.get("function") == TEMPLATE_FUNCTION}
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from repowise.core.ingestion.symbol_identity import (
@@ -160,6 +161,11 @@ def _normalized_function_name(path: str, function: str) -> str:
     return function
 
 
+#: What ``by_file`` holds for a template a converted profile's frames joined
+#: (``add._template_files``): no symbols, and only template rows join to it.
+TEMPLATE_FILE: Mapping[str, list[IndexedSymbol]] = MappingProxyType({})
+
+
 def resolve_location(
     location: Mapping[str, Any],
     by_file: Mapping[str, Mapping[str, list[IndexedSymbol]]],
@@ -294,9 +300,9 @@ def _join(
         else:
             symbol_id, reason = None, "unknown_file"
     elif kind == "profile" and location["function"] == TEMPLATE_FUNCTION:
-        # A template line's row: *by_file* holds the template only when a
-        # profile's frame joined it (``add._template_files``).
-        if path in by_file and location["line"] is not None:
+        # A template line's row: only a template a profile's frame joined
+        # (``add._template_files``), never an indexed file.
+        if by_file.get(path) is TEMPLATE_FILE and location["line"] is not None:
             symbol_id, reason = template_row_id(path, location["line"]), None
         else:
             symbol_id, reason = None, "unknown_file"

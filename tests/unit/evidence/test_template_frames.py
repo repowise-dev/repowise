@@ -11,7 +11,7 @@ import pytest
 from repowise.core.evidence import parse_evidence
 from repowise.core.evidence.action_row import _row_label, action_row
 from repowise.core.evidence.format_v1 import template_row_id, template_row_line
-from repowise.core.evidence.ingest import join_entries
+from repowise.core.evidence.ingest import TEMPLATE_FILE, join_entries
 from repowise.core.evidence.profile_convert import convert_profile
 from repowise.core.evidence.profile_formats import profile_formats
 from repowise.core.evidence.verdict import _fn
@@ -59,6 +59,9 @@ def _resolve(*frames: ProfileFrame, **kw: Any):
     return resolve_frames(frames, root=ROOT, symbols_by_file={}, **kw)
 
 
+JINJA_RUNTIME = ProfileFrame(
+    "/usr/lib/python3.12/site-packages/jinja2/runtime.py", 1, "python", function="Context.call"
+)
 SYNC_RENDER = ProfileFrame(
     "/usr/lib/python3.12/site-packages/jinja2/environment.py",
     1,
@@ -92,10 +95,21 @@ def test_a_qualified_macro_name_must_match_its_scope() -> None:
     source = "{% macro row(o) %}<td>{{ o.name }}</td>{% endmacro %}\n{{ row(x) }}\n"
     line = _compiled_line(source, 1)
     sources = {"t/m.html": source.splitlines()}
-    good = _resolve(_tpl("t/m.html", line, "root.<locals>.macro"), read_lines=sources.get)
-    bad = _resolve(_tpl("t/m.html", line, "block_x.<locals>.macro"), read_lines=sources.get)
+    good = _resolve(
+        SYNC_RENDER, _tpl("t/m.html", line, "root.<locals>.macro"), read_lines=sources.get
+    )
+    bad = _resolve(
+        SYNC_RENDER, _tpl("t/m.html", line, "block_x.<locals>.macro"), read_lines=sources.get
+    )
     assert [r.template_line for r in good.resolved] == [1]
-    assert bad.skipped == {"unmapped_template": 1}
+    assert bad.skipped == {"outside_root": 1, "unmapped_template": 1}
+
+
+def test_a_functions_setup_code_maps_to_no_line() -> None:
+    # A block's first compiled lines resolve the names it reads: only the block
+    # tag's own line maps there, and no template line ran that code.
+    header = _compiled_line(LIST_SOURCE, 2)
+    assert jinja_template_line(LIST_SOURCE, "block_content", header) is None
 
 
 def test_an_async_render_compiles_the_async_way() -> None:
@@ -110,11 +124,40 @@ def test_a_run_that_shows_no_render_joins_only_where_both_ways_agree() -> None:
     line = _compiled_line(LIST_SOURCE, 4)
     sync = jinja_template_line(LIST_SOURCE, "block_content", line)
     both = jinja_template_line(LIST_SOURCE, "block_content", line, enable_async=True)
-    res = _resolve(_tpl(LIST, line, "block_content"))
+    res = _resolve(JINJA_RUNTIME, _tpl(LIST, line, "block_content"))
     if sync == both:
         assert [r.template_line for r in res.resolved] == [sync]
     else:
-        assert res.skipped == {"unmapped_template": 1}
+        assert res.skipped == {"outside_root": 1, "unmapped_template": 1}
+
+
+def test_a_run_with_no_jinja_frame_reads_no_frame_as_a_template() -> None:
+    # A Ruby or PHP frame named ``root`` is not a template's, however its file compiles.
+    frame = _tpl(LIST, _compiled_line(LIST_SOURCE, 4), "block_content")
+    assert _resolve(frame).skipped == {"unsupported_language": 1}
+
+
+def test_a_line_whose_mapping_moves_with_trim_blocks_is_left_out() -> None:
+    source = "{% if c %}\n{{ a }}\n{% endif %}\n{{ b }}\n"
+    sources = {"t/w.html": source.splitlines()}
+    env = jinja2.Environment(trim_blocks=True)
+    code = env.compile(source, raw=True)
+    pairs = code.rsplit("debug_info = '", 1)[1].split("'")[0].split("&")
+    trimmed = {int(t): int(c) for t, c in (p.split("=") for p in pairs)}
+    # An app with trim_blocks ran ``{{ a }}`` (line 2) at this compiled line; the
+    # default layout reads it as another line, so it joins as line 2 or not at all.
+    res = _resolve(SYNC_RENDER, _tpl("t/w.html", trimmed[2], "root"), read_lines=sources.get)
+    assert [r.template_line for r in res.resolved] in ([], [2])
+
+
+def test_an_app_filter_is_never_folded_into_a_constant() -> None:
+    from repowise.core.frame_resolver import _AnyName, _app_filter
+
+    filters = _AnyName(jinja2.Environment().filters)
+    assert filters["upper"] is str.upper or filters["upper"].__name__ == "do_upper"
+    assert filters["thousands"] is _app_filter
+    with pytest.raises(RuntimeError):
+        _app_filter("1000")
 
 
 @pytest.mark.parametrize(
@@ -246,12 +289,40 @@ def test_the_view_keeps_render_template_as_what_its_time_went_to() -> None:
 
 def test_template_rows_join_only_for_a_template_a_frame_vouched_for() -> None:
     doc = parse_evidence(json.dumps(_convert().document))
-    vouched = join_entries(doc, {LIST: {}, BASE: {}}, {}, frozenset())
+    vouched = join_entries(doc, {LIST: TEMPLATE_FILE, BASE: TEMPLATE_FILE}, {}, frozenset())
     ids = {r["symbol_id"] for r in vouched.rows}
     assert template_row_id(LIST, 4) in ids
-    hand_written = join_entries(doc, {}, {}, frozenset())
-    assert not {i for r in hand_written.rows if (i := r["symbol_id"]) and "<template>" in i}
-    assert hand_written.skipped["unknown_file"] >= 1
+    # Not vouched, or an ordinary indexed file: a hand-written <template> entry never joins.
+    for by_file in ({}, {LIST: {}, BASE: {}}):
+        hand_written = join_entries(doc, by_file, {}, frozenset())
+        assert not {i for r in hand_written.rows if (i := r["symbol_id"]) and "<template>" in i}
+        assert hand_written.skipped["unknown_file"] >= 1
+
+
+def test_a_template_lines_own_time_is_repo_code() -> None:
+    doc = json.loads(_speedscope())
+    doc["profiles"][0]["samples"].append([0, 1, 2, 3, 4, 5])  # ends on the template line
+    doc["profiles"][0]["weights"].append(3)
+    run = profile_formats.get("speedscope").read(json.dumps(doc).encode())
+    conv = convert_profile(
+        run, root=ROOT, symbols_by_file=SYMBOLS, read_lines=SOURCES.get, value_kind="wall"
+    )
+    # job_title's 1 s, the view's own 1 s and the template line's own 3 s.
+    assert conv.repo_self == 5
+
+
+def test_a_template_row_takes_no_function_worded_step() -> None:
+    from repowise.core.evidence.next_step import UNNAMED, Silence, explain
+
+    row = {
+        "symbol_id": template_row_id(LIST, 4),
+        "workload_class": "load_test",
+        "inside": [{"name": "Environment.getattr", "kind": "library", "share": 0.99}],
+        "drivers": [{"name": "list_officer", "symbol": VIEW.symbol_id, "share": 1.0}],
+    }
+    found = explain(row, "html")
+    assert isinstance(found, Silence) and found.reason == UNNAMED
+    assert found.callee == "Environment.getattr"
 
 
 def test_a_template_row_reads_as_its_file_and_line() -> None:
@@ -271,3 +342,22 @@ def test_a_template_rows_measured_renderer_is_its_caller() -> None:
     row = action_row(measured, drivers_json=drivers)
     assert row.caller_shares == {VIEW.symbol_id: 1.0}
     assert row.label == "template line 4"
+
+
+def test_a_template_around_the_line_that_did_not_map_is_still_skipped_to_the_view() -> None:
+    doc = json.loads(_speedscope())
+    doc["shared"]["frames"][4]["name"] = "block_unknown"  # base.html's frame no longer maps
+    run = profile_formats.get("speedscope").read(json.dumps(doc).encode())
+    conv = convert_profile(
+        run, root=ROOT, symbols_by_file=SYMBOLS, read_lines=SOURCES.get, value_kind="wall"
+    )
+    row = next(e for e in conv.document["symbols"] if e["path"] == LIST and e.get("line") == 4)
+    assert [d["function"] for d in row["drivers"]] == ["list_officer"]
+
+
+def test_the_parent_render_maps_to_the_extends_line() -> None:
+    source = '{% extends "base.html" %}\n{% import "forms.html" as f %}\n'
+    code = jinja2.Environment().compile(source, raw=True).splitlines()
+    render = next(i for i, t in enumerate(code, 1) if "parent_template.root_render_func(" in t)
+    # Jinja's own table gives the import's line 2; the work is the parent template's render.
+    assert jinja_template_line(source, "root", render) == 1
