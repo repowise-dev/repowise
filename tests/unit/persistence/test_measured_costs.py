@@ -1971,3 +1971,49 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     # plugins: 0.6 * 0.99 * 0.85 = 0.50 of its time under the handler.
     assert driven == {("r1", f"{APP}::plugins")}
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
+
+
+async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
+    async_session,
+) -> None:
+    """``driven by`` does not stop at a caller whose time is all in the row (a
+    wrapper, a loader that only parses): the stored driver chain is read past
+    it, and past any caller above that passes its time on too. A caller doing
+    other work as well ends it."""
+    repo = await insert_repo(async_session)
+    load, wrap, mid, outer = (f"{APP}::{n}" for n in ("load", "wrap", "mid", "outer"))
+    async_session.add_all(
+        [
+            GraphNode(repository_id=repo.id, node_id=load, node_type="symbol"),
+            GraphEdge(repository_id=repo.id, source_node_id=wrap, target_node_id=load,
+                      edge_type="calls"),
+        ]
+    )
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+
+    def cost(sid: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=sid, repository_id=repo.id, self_value=total / 2,
+            total_value=total,
+            drivers_json=json.dumps([{"symbol": d, "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all(
+        [
+            cost(load, 300.0, (wrap, 1.0)),
+            cost(wrap, 310.0, (mid, 1.0)),
+            cost(mid, 320.0, (outer, 0.7), ("src/b.py::cli", 0.3)),
+            cost(outer, 600.0, ("src/main.py::main", 1.0)),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("load")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+
+    assert row["caller_shares"] == {wrap: 1.0}
+    # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
+    assert row["driven_through"] == {
+        wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }

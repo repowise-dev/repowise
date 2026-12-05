@@ -84,7 +84,10 @@ rounds of base, head and an A/A control that repeats one of them, changing the o
 round, and calls a change only when the 95% interval of the per-round head/base
 ratio clears the band the control measured on this machine in the same session.
 A result that looks like a change but does not clear the band runs up to twice
-the rounds and is decided once more, held to a 97.5% interval.
+the rounds and is decided once more, held to a 97.5% interval. The base checkout
+must sit beside the head (`../main`, one filesystem): where a checkout sits can move
+its time by a few percent that the control cannot see, so a base placed apart reads
+`noise` with the reason and where to put it.
 `--save` then `--against` compares runs from two different sessions, unpaired: a short
 CPU probe timed before every run is the same code in both, and the band a change
 must clear is how far that probe moved between the sessions plus the runs' own
@@ -238,7 +241,9 @@ read, a program with no profiler flag).
   for it, and `--cov` leaves its packages out. A uv workspace member the root
   runs stays the root's.
 - A JavaScript `bin` target prints a `node --cpu-prof` command and its ingest
-  line; a TypeScript `bin` gets a reason only. The command writes into a
+  line; a TypeScript `bin` gets a reason only, with the recipe that does
+  profile it (`repowise perf profile -- bun <script>.ts`, or `node <script>.ts`
+  on Node 22.18 or later). The command writes into a
   directory of its own (`.repowise/node-bin-cli-js`), cleaned first, where
   every process and worker thread leaves its own `.cpuprofile`; the ingest line
   names that directory, so the run's files merge into one run. Node writes a
@@ -249,7 +254,10 @@ read, a program with no profiler flag).
   `node tests` target (`unit_test`): `node --cpu-prof` runs the runner's own
   script from the unit's `node_modules` (`node_modules/mocha/bin/mocha.js`),
   so the profile holds the tests and not the package manager. A unit whose
-  test files are mostly TypeScript gets a reason only.
+  test files are mostly TypeScript gets a reason only: Vitest and Jest compile
+  TypeScript before it runs, so their profile has positions in that output.
+  The reason names what works instead: a script that calls the code under
+  test, run by a runtime that runs TypeScript itself.
 - A `package.json` whose `packageManager` names a tool Repowise does not know
   (not npm, pnpm, Yarn or Bun) gets one note saying so and no install step:
   install the dependencies with that tool. The test command runs the runner
@@ -367,7 +375,7 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 | Flag | What it does |
 |---|---|
 | `--workload` | What ran, e.g. `cli build`. Required. Runs of one workload and environment form its history. |
-| `--class` | The workload class (below). Required. |
+| `--class` | The workload class (below). Required, except for a test report (JUnit XML, `go test -json`), which is `unit_test` unless named, and a production file. |
 | `--commit` | The full 40- or 64-character SHA measured. Required for a converted file. For a v1 file it defaults to `commit_sha`, must agree with it, and is required when the file has none. |
 | `--checkout-root` | The checkout the run used. Default: the repository root. |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes. Default: the file's `dirty`, else the working tree when `--commit` is HEAD. |
@@ -407,14 +415,19 @@ outside the checkout, and a short standard-library wait (`multiprocessing\pool.p
 `remedy` instead; for `file_too_large` the remedy is the `repowise config set
 evidence.max_file_mb <n>` line that admits the file. The text output names what was
 stored, what was skipped by reason and whether the run reads as stale. An
-`entry_point` profile that covers under 3 seconds is stored with a warning: a
-program that deferred its work or printed its usage measured little. The JSON
+`entry_point` profile too short to rank anything is stored with a warning: a
+program that deferred its work or printed its usage measured little. A profile
+that counted its samples is too short when the whole run holds fewer than
+`evidence.rank_min_samples` of them and ranks no function. One that counted
+none is too short when its wall-clock time is under 3 seconds. A CLI's cold start of a
+second or two that holds more samples is the workload, and gets no warning. The JSON
 result carries `stored`, `kind`, `workload`, `class`, `commit_sha`, `environment`,
 `index_commit`, `stale`, `dirty`, `entries`, `matched`, `skipped`, `unlinked`,
 `mapping_partial`, `unmatched_sample`, `tests_failed`, `input_format`, `profiles`,
 `conversion` (for a converted profile: `total`, `unit`, `repo_self_share`,
 `wait_share`, `library_share`, `child_process_share`, `explained_share`,
-`skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`),
+`skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`,
+`samples`: the run's sample count, null when its stacks did not count them),
 `warnings` when there is one, and once stored `run_id`, `restamped`,
 `rows_written`, `truncated` and `runs_pruned`. Every flag:
 [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-evidence).
@@ -525,7 +538,7 @@ migration.
 |---|---|---|
 | `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
 | `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
-| `cpuprofile` | `node --cpu-prof`, as `setup` prints, or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
+| `cpuprofile` | `node --cpu-prof`, as `setup` prints, `bun --cpu-prof` (`perf profile -- bun <script>.ts`), or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. Bun's `(module)` frame is a file's top level, as V8's unnamed one is. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
 | `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
@@ -535,9 +548,20 @@ migration.
   output is wall clock and pprof says its own sample type; for py-spy,
   collapsed stacks and other Speedscope exporters pass `--value-kind`.
 - **TypeScript and bundled code.** A profile whose frames name TypeScript files
-  of the checkout directly is refused: its positions are in compiled JavaScript.
-  Profile the emitted JavaScript with a `//# sourceMappingURL=` comment and a
-  local Source Map v3 file instead. Before joining, the shared converter maps
+  of the checkout directly joins only when its positions are the source's. Bun
+  and Node 22.18 and later (type stripping) run a `.ts` file as it is and
+  report where each function starts in it; Vitest, Jest and ts-node compile it
+  first and report positions in their output, under the same file name. The
+  run decides which: each frame whose name the index holds in its file must
+  start on the line a function of that name starts on. At least two agree and
+  none lies outside every function of its name (a multi-line signature, where
+  the runtime reports the parameter list's line, decides nothing), or the
+  whole profile is refused with the recipe that works: `repowise perf profile
+  -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later, with a
+  script that calls the code. Files that differ from the index and
+  dependencies are not read for the check, and a format without columns
+  never qualifies. Or profile the emitted JavaScript with a
+  `//# sourceMappingURL=` comment and a local Source Map v3 file. Before joining, the shared converter maps
   positions to the original checkout source (JavaScript or TypeScript), then
   applies the usual position, dirty-file and code-origin checks. Map sources
   are checkout-relative paths or webpack's `webpack://<namespace>/<path>`
@@ -631,6 +655,14 @@ migration.
 - A test is stored under its `path::qualname` id, the id coverage contexts
   use, and linked to its indexed test function, parameters cut
   (`test_adds[1]` and `addsItem()` link to `test_adds` and `addsItem`).
+  A JavaScript or TypeScript case (Vitest, Jest, Mocha) is a callback passed
+  to `it(...)` with no symbol of its own, and its name (`cart > adds an item`)
+  is a string, so it links to its test file's module symbol
+  (`test/cart.test.ts::__module__`), the case a runner takes, and never to a
+  function of the file that shares its name.
+- A test report is stored as `unit_test` unless `--class` names another
+  class. `repowise evidence tests` reads the stored timings: the slowest
+  tests and the groups of tests that make the suite slow.
 - A runner that does not write the file (pytest's default report, Surefire,
   Gradle) names the test by its dotted `classname`; the test is placed on the
   one indexed file that name leads to (`com.acme.CartTest` to
@@ -1367,8 +1399,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   lambdas, `internal` members (`check$module`) and companion objects join
   their source function. TypeScript and bundled code join
   their original source through a local external source map; a frame that
-  names a TypeScript file directly is refused, and so is a Go binary built
-  with `-trimpath`.
+  names a TypeScript file directly joins when the run's positions agree with
+  the index (Bun, Node's type stripping) and is refused otherwise, and so is
+  a Go binary built with `-trimpath`.
   A Rust frame (pprof-rs, or the collapsed stacks `perf profile` folds from
   `perf script`) joins by its line and demangled name, with the
   type checked for a method or trait impl; closures and async bodies charge
@@ -1511,6 +1544,35 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     started by a shared helper (`run_async(_read_view())`) is driven by that
     helper, since a sampled stack does not record where a coroutine was created,
     so its row is not covered through the helper's other callers.
+  - **Wait owners**: a wait is no function's self time, so a run blocked in a
+    function's subprocess, lock or sleep would rank nothing for it. Each
+    production function whose own waits (blocked directly below it, as its
+    run's `inside` names them) hold at least 25% of the run and half of its
+    own time takes a place after the rows ranked by self time, most waits
+    first. It is `ranked`, never a lead candidate, so Fix first is unchanged,
+    and its verdict (`waits`) or next step (for a subprocess it starts: run
+    one process for many inputs, or cache the output) says the time is a
+    wait. In a run counted in samples its share of them must reach
+    `evidence.rank_min_samples`. A run in a time unit (pyinstrument) is not
+    held to it, since that sampler puts a long wait in one or two samples
+    carrying its measured length. `hermes --version` (Hermes Agent, 1.8 s,
+    22 samples, 90% waits) ranked nothing. It now ranks
+    `version_info.py::_run_git`, 64% of the run waiting on `git`, driven by
+    `_git_version_info`, with the step to run one process or cache the output.
+  - **Driven by, along one path**: when a listed caller drives 90% or more of
+    the function and 90% or more of the caller's own time is in it (a
+    wrapper, an iterator's `next`, a loader that only parses), the callers
+    driving that caller are named after it, walking on past each caller on
+    one path in turn. Drivers are stored per function, not per path, so each
+    share is the least of the function's time that driver can have driven
+    (a driver of the caller's other work alone is not named):
+    `driven by: hermes_yaml.py::safe_load 100% (in turn driven by plugins_manifest.py::parse_manifest_file 99% through utils/files.py::fast_safe_load)`.
+    A driver reached past other callers on one path names them after
+    `through`, so none is hidden. The JSON row carries them in `driven_through`
+    (`{caller: {drivers: {driver: share}, via: {driver: [callers passed]}}}`),
+    only on such a row, and `get_context`'s `driven by` part reads the same. A
+    caller that drives part of the function, or spends its time elsewhere
+    too, is named alone as before.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).

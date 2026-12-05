@@ -3276,7 +3276,9 @@ class EvidenceTestTiming(Base):
     test_id: Mapped[str] = mapped_column(Text, primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     test_file: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The test function, when it resolved to an indexed symbol.
+    # The test function, when it resolved to an indexed symbol; a case written
+    # as a callback (JavaScript's ``it("...", () => ...)``) has none, so it is
+    # the test file's module symbol (``<path>::__module__``).
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     lineage_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # NULL when the test reported no duration (a skip, a collection error).

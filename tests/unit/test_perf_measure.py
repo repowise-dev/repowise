@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import sys
 from itertools import permutations
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from repowise.core.perf_measure import (
     machine_mismatch,
     machine_probe,
     machine_scope,
+    placed_apart,
     round_orders,
     save_baseline,
     spawn_cost,
@@ -615,3 +617,90 @@ def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
     name = baseline_name(label)
     assert name == expected
     assert baseline_path(tmp_path, name).name == f"{name}.json"
+
+
+def test_side_by_side_is_one_directory_apart_at_the_same_depth(tmp_path: Path) -> None:
+    for name in ("base", "head", "a/pkg", "b/pkg", "b/other", "deeper/base"):
+        (tmp_path / name).mkdir(parents=True)
+    assert placed_apart(tmp_path / "base", tmp_path / "head") is None
+    # Subdirectories of two sibling checkouts sit side by side too.
+    assert placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "pkg") is None
+    # Another depth, or more than one directory apart: module lookups walk another path.
+    deeper = placed_apart(tmp_path / "deeper" / "base", tmp_path / "head")
+    assert deeper is not None and "not beside the head" in deeper
+    two_apart = placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "other")
+    assert two_apart is not None and "not beside the head" in two_apart
+
+
+def test_siblings_on_two_filesystems_are_placed_apart(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "base").mkdir()
+    (tmp_path / "head").mkdir()
+    devices = {str(tmp_path / "base"): 1, str(tmp_path / "head"): 2}
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda path: devices[str(path)])
+    reason = placed_apart(tmp_path / "base", tmp_path / "head")
+    assert reason is not None and "another filesystem" in reason
+
+
+def test_placed_apart_holds_any_verdict_at_noise_and_is_never_extended() -> None:
+    head = _scaled(0.80)
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))
+    ]
+    assert _paired(_STEADY, control, head).verdict == "faster"
+    held = _paired(_STEADY, control, head, apart="the base runs in /usr/lib/x")
+    assert held.verdict == "noise" and not straddles(held)
+    assert held.to_json()["placed_apart"] == "the base runs in /usr/lib/x"
+    # Too cheap still comes first; a side-by-side document gains no key.
+    assert _paired(_STEADY, control, head, apart="x", spawn_s=0.9).verdict == "too_cheap"
+    assert "placed_apart" not in _paired(_STEADY, control, head).to_json()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("win"), reason="drive letters are Windows paths")
+def test_siblings_on_two_drives_are_placed_apart(monkeypatch) -> None:
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda _path: 0)
+    reason = placed_apart(Path("C:/w/main"), Path("D:/w/main"))
+    assert reason is not None and "another filesystem" in reason
+
+
+# Recorded on Modal (4 CPU, OpenClaw 2026.12.3, `node openclaw.mjs config get gateway.port`,
+# 40 paired rounds, seconds): base an install in the image layer (/usr/lib/node_modules),
+# head an identical, unpatched copy made at run time (/work).
+_PLACE_BASE = [2.295, 2.497, 2.291, 2.338, 2.294, 2.287, 2.448, 2.85, 2.344, 2.291, 2.291, 2.341,
+               2.289, 2.242, 2.289, 2.392, 2.288, 2.338, 2.395, 2.288, 2.439, 2.338, 2.241, 2.343,
+               2.341, 2.336, 2.293, 2.292, 2.34, 2.441, 2.44, 2.339, 2.395, 2.239, 2.24, 2.341,
+               2.752, 2.347, 2.338, 2.291]  # fmt: skip
+_PLACE_CONTROL = [2.391, 2.29, 2.285, 2.242, 2.337, 2.241, 2.541, 2.236, 2.29, 2.238, 2.244,
+                  2.292, 2.293, 2.243, 2.292, 2.242, 2.293, 2.288, 2.345, 2.242, 2.243, 2.288,
+                  2.294, 2.289, 2.294, 2.237, 2.29, 2.291, 2.291, 2.237, 2.296, 2.241, 2.389,
+                  2.291, 2.292, 2.341, 2.743, 2.242, 2.29, 2.243]  # fmt: skip
+_PLACE_HEAD = [2.241, 2.239, 2.285, 2.238, 2.339, 2.29, 2.397, 2.292, 2.291, 2.288, 2.243, 2.289,
+               2.244, 2.289, 2.24, 2.24, 2.289, 2.342, 2.293, 2.238, 2.243, 2.294, 2.287, 2.241,
+               2.289, 2.24, 2.24, 2.294, 2.295, 2.241, 2.335, 2.239, 2.34, 2.34, 2.287, 2.339,
+               2.243, 2.291, 2.244, 2.188]  # fmt: skip
+
+
+def test_recorded_identical_copies_apart_lean_where_the_control_cannot_see() -> None:
+    result = _paired(_PLACE_BASE, _PLACE_CONTROL, _PLACE_HEAD, planned_rounds=20)
+    # The same code, placed apart: the whole interval sits about 2% under 1, while the
+    # A/A control, which repeats each checkout in its own directory, reads 1.
+    assert result.interval.high < 0.99
+    assert result.control_median == pytest.approx(1.0, abs=0.002)
+    assert result.threshold == INTERLEAVED_FLOOR
+    held = _paired(
+        _PLACE_BASE, _PLACE_CONTROL, _PLACE_HEAD, planned_rounds=20, apart="/usr/lib vs /work"
+    )
+    assert held.verdict == "noise" and not straddles(held)
+
+
+def test_recorded_side_by_side_speedup_still_reads_faster() -> None:
+    # Recorded beside each other in /work: the base spins 40 ms first (`agents --help`).
+    base = [1.026, 1.076, 1.081, 1.075, 1.079, 1.079, 1.079, 1.08, 1.077, 1.082, 1.077, 1.081,
+            1.074, 1.08, 1.081, 1.08, 1.077, 1.081, 1.081, 1.078]  # fmt: skip
+    control = [1.077, 1.028, 1.08, 1.029, 1.079, 1.029, 1.079, 1.029, 1.074, 1.028, 1.081, 1.026,
+               1.079, 1.027, 1.083, 1.029, 1.081, 1.028, 1.079, 1.027]  # fmt: skip
+    head = [0.978, 1.033, 1.03, 1.028, 1.027, 1.028, 1.031, 1.029, 1.029, 1.029, 1.028, 1.03,
+            1.027, 1.029, 1.027, 1.028, 1.029, 1.031, 1.03, 1.029]  # fmt: skip
+    result = _paired(base, control, head, planned_rounds=20)
+    assert result.verdict == "faster" and result.interval.high < 0.96
+    assert "placed_apart" not in result.to_json()

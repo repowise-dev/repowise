@@ -120,7 +120,7 @@ _LAUNCHER_VALUES = frozenset(
 )
 #: Interpreter options whose value is the next word (``python -X importtime``).
 _PYTHON_VALUES = frozenset({"-X", "-W", "--check-hash-based-pycs"})
-_JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "bun", "deno", "tsx", "ts-node"})
+_JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "deno", "tsx", "ts-node"})
 #: Programs that start a JVM (or .NET) of their own before the program's: refused.
 _JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
 ASPROF = "asprof"
@@ -270,6 +270,8 @@ def plan_profile(
         plan = _go_plan(rest, repo_root)
     elif language == "node":
         plan = _node_plan(rest, repo_root)
+    elif language == "bun":
+        plan = _bun_plan(rest, repo_root)
     elif language == "jvm":
         plan = _jvm_plan(rest, repo_root, which, platform)
     elif language == "rust":
@@ -304,11 +306,11 @@ def _language(
     which: Callable[[str], str | None],
     repo_root: Path,
 ) -> str | None:
-    """``python``, ``go``, ``node``, ``jvm`` or ``rust`` for the program *rest* starts,
+    """``python``, ``go``, ``node``, ``bun``, ``jvm`` or ``rust`` for the program *rest* starts,
     or None when unknown."""
     if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
         return "python"
-    if name in ("go", "node"):
+    if name in ("go", "node", "bun"):
         return name
     if name == "java":
         return "jvm"
@@ -347,7 +349,8 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
         return ProfileRefusal(
             "unsupported",
             f"{name} starts its own process before yours, so its profile would hold the launcher "
-            "too: profile the node command it runs (repowise perf profile -- node <script> ...)",
+            "too: profile the node command it runs (repowise perf profile -- node <script> ...); "
+            "node 22.18 or later and bun run a TypeScript script as it is",
             language="node",
         )
     if name == "dotnet":
@@ -728,6 +731,71 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
         value_kind=None,
         workload=head,
         workload_class="unit_test" if "--test" in args else "entry_point",
+        timed=rest,
+    )
+
+
+#: ``bun`` options whose value is the next word (``--preload setup.ts``).
+_BUN_VALUES = frozenset({
+    "-r", "--preload", "--require", "--import", "--cwd", "-c", "--config", "--env-file",
+    "--tsconfig-override", "-d", "--define", "-l", "--loader", "--conditions", "--main-fields",
+    "--extension-order", "--port", "--console-depth", "--title", "--dns-result-order",
+    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime",
+})
+
+
+def _bun_words(args: Sequence[str]) -> list[str]:
+    """The words of ``bun ARGS`` that are not options or an option's value."""
+    words: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg.startswith("-"):
+            skip = arg in _BUN_VALUES
+        else:
+            words.append(arg)
+    return words
+
+
+#: Files ``bun`` runs itself, TypeScript included.
+_BUN_SCRIPTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+
+
+def _bun_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRefusal:
+    """``bun [run] <script>`` under ``bun --cpu-prof``.
+
+    Bun runs TypeScript itself and writes each function where it starts in the
+    ``.ts`` file, which ``evidence add`` checks against the index before it
+    joins (``profile_convert.accept_source_positions``). ``bun test`` and a
+    package script are refused: the first writes no profile, the second runs
+    its command in another process.
+    """
+    args = rest[1:]
+    if any(a.startswith("--cpu-prof") for a in args):
+        return ProfileRefusal("usage", "leave out --cpu-prof: perf profile adds it", language="bun")
+    words = _bun_words(args)
+    script = words[1] if words[:1] == ["run"] and len(words) > 1 else next(iter(words), None)
+    if script is None or not script.lower().endswith(_BUN_SCRIPTS):
+        return ProfileRefusal(
+            "unsupported",
+            "bun writes a CPU profile only of a script it runs itself (`bun test` writes none, "
+            "and a package script runs in another process): profile a script that runs the code: "
+            "repowise perf profile -- bun <script>.ts",
+            language="bun",
+        )
+    head = " ".join(["bun", _posix(script), *_name_words(args[args.index(script) + 1 :])])
+    profile = f"{PROFILE_DIR}/{_slug(head)}"
+    run = (rest[0], "--cpu-prof", f"--cpu-prof-dir={repo_root / profile}", *args)
+    return ProfilePlan(
+        language="bun",
+        profiler="bun --cpu-prof",
+        run=run,
+        profile=profile,
+        input_format="cpuprofile",
+        value_kind=None,
+        workload=head,
+        workload_class="entry_point",
         timed=rest,
     )
 
