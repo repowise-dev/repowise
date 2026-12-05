@@ -863,7 +863,9 @@ _JVM_PRIMITIVES = {
     "B": "byte", "C": "char", "D": "double", "F": "float",
     "I": "int", "J": "long", "S": "short", "Z": "boolean", "V": "void",
 }
-_JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;]+;)")
+# async-profiler's collapsed output writes a descriptor's ``;`` as ``|``, since ``;``
+# separates its frames: ``(Ljava/lang/String|I)V``.
+_JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;|]+[;|])")
 # javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``).
 _JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda[$-]\d+")
 # In a Kotlin file also a lambda nested in a lambda, ``name$lambda$2$0``.

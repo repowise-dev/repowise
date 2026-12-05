@@ -429,3 +429,13 @@ def test_rust_without_perf_names_the_install_line_and_off_linux_says_why() -> No
     assert any("linux-perf" in line for line in missing.install)
     assert isinstance(elsewhere, ProfileRefusal) and elsewhere.status == "unsupported"
     assert "Linux perf" in elsewhere.message
+
+
+def test_jvm_reading_past_argfiles_and_program_arguments() -> None:
+    plan = _plan("java", "@jvm.args", "-m", "app/com.acme.Main", "-agentpath:asyncProfiler", on_path=("jfr",))
+    toolchain = _plan("cargo", "+nightly", "run", "--", "build", on_path=("perf",))
+
+    # A program argument that reads like an agent is the program's, not a recorder of ours.
+    assert isinstance(plan, ProfilePlan) and plan.workload == "java app/com.acme.Main"
+    assert isinstance(toolchain, ProfilePlan) and toolchain.workload == "cargo run build"
+    assert toolchain.timed == ("cargo", "+nightly", "run", "--", "build")

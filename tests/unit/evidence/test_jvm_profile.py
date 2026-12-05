@@ -154,6 +154,11 @@ def test_the_fixture_converts_with_jdk_time_charged_to_the_repo_caller() -> None
             "com/acme/Cache.get(Ljava/lang/Object;[ILjava/util/Map$Entry;)V",
             (("com", "acme"), "Cache", "get", ("Object", "int[]", "Entry"), 0),
         ),
+        # async-profiler's collapsed output writes the descriptor's ``;`` as ``|``.
+        (
+            "com/acme/Cache.get(Ljava/lang/String|[ILjava/util/Map$Entry|)Ljava/lang/Object|",
+            (("com", "acme"), "Cache", "get", ("String", "int[]", "Entry"), 0),
+        ),
         ("com/acme/Cache.get:42_[j]", (("com", "acme"), "Cache", "get", None, 42)),
         ("com.acme.Cache.get_[j]:42", (("com", "acme"), "Cache", "get", None, 42)),
         ("com.acme.Cache.<init>()", (("com", "acme"), "Cache", "<init>", (), 0)),
@@ -193,6 +198,7 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
         "calc/Calc.main:123_[j];calc/Calc.sum:45_[j] 3",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(J)J 5",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(II)J 7",
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sum(J)J 1",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sorted(I)Ljava/util/List;;java/util/ArrayList.sort(Ljava/util/Comparator;)V 2",
     )
     frames, res = _joined(run)

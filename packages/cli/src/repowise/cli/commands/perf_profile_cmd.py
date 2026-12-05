@@ -290,7 +290,13 @@ class _Profile:
         job = self._job(timed, check, runs)
         if check:
             job.refuse_failing_base(check, self.here)
-        seconds = self._profile(profiled)
+        try:
+            seconds = self._profile(profiled)
+        finally:
+            # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
+            # outlives the run, converted or not.
+            for rel in self.plan.scratch if self.plan.convert else ():
+                (self.root / rel).unlink(missing_ok=True)
         payload = self._ingest()
         doc: dict[str, Any] = {
             "status": "profiled" if payload.get("stored") else "not_stored",
@@ -407,7 +413,12 @@ class _Profile:
                 )
         except (OSError, subprocess.SubprocessError) as exc:
             out.unlink(missing_ok=True)
-            self.fail("convert_failed", f"`{tool}` could not convert the recording: {exc}")
+            self.fail(
+                "convert_failed",
+                f"`{tool}` could not convert the recording within --timeout ({self.timeout:g} s) "
+                f"or could not start: {exc}. perf script reads each frame's source line, which "
+                "takes long on a long run: raise --timeout",
+            )
         if done.returncode != 0:
             out.unlink(missing_ok=True)
             tail = done.stderr.decode("utf-8", "replace")[-2000:]
@@ -417,7 +428,9 @@ class _Profile:
                 SimpleNamespace(output_tail=tail),
             )
         if plan.fold_perf_script:
-            fold = fold_perf_script(out.read_text(encoding="utf-8", errors="replace"), str(self.root))
+            fold = fold_perf_script(
+                out.read_text(encoding="utf-8", errors="replace"), str(self.root.resolve())
+            )
             out.write_text(fold.collapsed, encoding="utf-8")
             if fold.dropped:
                 self.notes.append(
@@ -427,15 +440,21 @@ class _Profile:
                 )
             if not fold.collapsed:
                 out.unlink(missing_ok=True)
+                if not fold.samples:
+                    self.fail(
+                        "no_profile",
+                        f"{plan.profiler} recorded no call-chain samples: a run this short is "
+                        "not sampled; profile a longer run",
+                        run,
+                    )
                 self.fail(
                     "no_profile",
-                    "no frame of the run names a file of this checkout, so the binary was built "
-                    'without line tables. Build with them (debug = "line-tables-only" under '
-                    "[profile.release] in Cargo.toml, or CARGO_PROFILE_RELEASE_DEBUG=line-tables-only "
-                    "in the environment of this run and of the baseline), then profile again",
+                    f"none of the run's {fold.samples} samples has a frame that names a file of "
+                    "this checkout: the binary was most likely built without line tables. Build "
+                    'with them (debug = "line-tables-only" under [profile.release] in Cargo.toml, '
+                    "or CARGO_PROFILE_RELEASE_DEBUG=line-tables-only in the environment of this run "
+                    "and of the baseline), then profile again",
                 )
-        for path in recordings:
-            path.unlink(missing_ok=True)
 
     def _exit_code(self, run: Any) -> int:
         """The program's exit code: the py-spy wrapper's file when it has one, else the run's.

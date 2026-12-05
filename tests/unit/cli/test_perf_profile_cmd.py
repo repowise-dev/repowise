@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,17 @@ def test_a_binary_without_line_tables_is_refused_with_the_build_setting(repo, mo
     doc = json.loads(result.stdout)
     assert doc["status"] == "no_profile" and "line-tables-only" in doc["message"]
     assert not (repo / ".repowise" / "app-build.collapsed").exists()
+
+
+def test_a_conversion_that_fails_stores_nothing_and_leaves_no_recording(repo, monkeypatch) -> None:
+    recording = _recorded(monkeypatch, repo, "")
+    plan = perf_profile_cmd._plan()
+    failing = replace(plan, convert=(sys.executable, "-c", "import sys;sys.stderr.write('bad data');sys.exit(4)"))
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: failing)
+
+    result = _profile("--no-baseline", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 2
+    doc = json.loads(result.stdout)
+    assert doc["status"] == "convert_failed" and "bad data" in doc["output_tail"]
+    assert not recording.exists() and not (repo / plan.profile).exists()

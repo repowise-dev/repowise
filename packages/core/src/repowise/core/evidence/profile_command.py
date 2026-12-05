@@ -759,7 +759,8 @@ _JAVA_PROFILING = re.compile(r"-XX:\+?StartFlightRecording|-agent(path|lib):.*as
 
 def _java_main(args: Sequence[str]) -> tuple[str | None, list[str]]:
     """``(program, its arguments)`` of ``java ARGS``: the main class, the jar's
-    name (``-jar``), the module (``-m``) or the source file, past JVM options."""
+    name (``-jar``), the module (``-m``) or the source file, past JVM options and
+    ``@argfiles`` (ceiling: a main class named only inside an argfile is not found)."""
     i = 0
     while i < len(args):
         arg = args[i]
@@ -770,7 +771,7 @@ def _java_main(args: Sequence[str]) -> tuple[str | None, list[str]]:
             return (PurePath(_posix(program)).name if arg == "-jar" else program), list(args[i + 2 :])
         if arg.startswith("--module="):
             return arg.split("=", 1)[1], list(args[i + 1 :])
-        if not arg.startswith("-"):
+        if not arg.startswith(("-", "@")):
             return _posix(arg), list(args[i + 1 :])
         i += 2 if arg in _JAVA_VALUES else 1
     return None, []
@@ -810,14 +811,14 @@ def _jvm_plan(
     platform: str,
 ) -> ProfilePlan | ProfileRefusal:
     args = rest[1:]
-    if any(_JAVA_PROFILING.match(a) for a in args):
+    program, after = _java_main(args)
+    if any(_JAVA_PROFILING.match(a) for a in args[: len(args) - len(after)]):
         return ProfileRefusal(
             "usage",
             "leave out -XX:StartFlightRecording and the async-profiler agent: perf profile adds "
             "the recorder",
             language="jvm",
         )
-    program, after = _java_main(args)
     if program is None:
         return ProfileRefusal(
             "usage",
@@ -973,7 +974,9 @@ def _rust_plan(
     platform: str,
 ) -> ProfilePlan | ProfileRefusal:
     if name == "cargo":
-        sub = rest[1] if len(rest) > 1 else ""
+        # ``cargo +nightly run``: the toolchain word stays on the command, off the name.
+        toolchain = 1 if rest[1:2] and rest[1].startswith("+") else 0
+        sub = rest[1 + toolchain] if len(rest) > 1 + toolchain else ""
         if sub not in _CARGO_CLASSES:
             return ProfileRefusal(
                 "usage",
@@ -981,7 +984,7 @@ def _rust_plan(
                 "or the binary cargo built",
                 language="rust",
             )
-        head = ["cargo", sub, *_cargo_words(sub, rest[2:])]
+        head = ["cargo", sub, *_cargo_words(sub, rest[2 + toolchain :])]
         cls = _CARGO_CLASSES[sub]
     else:
         head, cls = [name, *_name_words(rest[1:])], "entry_point"

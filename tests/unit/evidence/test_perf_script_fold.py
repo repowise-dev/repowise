@@ -90,3 +90,24 @@ def test_a_run_with_no_line_tables_folds_to_nothing() -> None:
     fold = fold_perf_script(script, ROOT)
 
     assert fold.collapsed == "" and fold.dropped == ("app",)
+
+
+def test_a_relative_source_path_is_the_checkouts_only_when_the_file_is_there(tmp_path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.rs").write_text("fn main() {}\n")
+    root = tmp_path.as_posix()
+    script = (
+        "app  7 \n"
+        "\t    1000 app::run\n"
+        "  src/main.rs:1\n"
+        "\t    2000 dep::call\n"
+        "  src/other.rs:4\n"
+        "\n"
+    )
+
+    fold = fold_perf_script(script, root)
+
+    # src/main.rs exists in the checkout; src/other.rs does not, so it stays as printed.
+    main = (tmp_path / "src" / "main.rs").resolve().as_posix()
+    assert fold.collapsed == f"dep::call (src/other.rs:4);app::run ({main}:1) 1\n"
+    assert fold.kept == ("app",)

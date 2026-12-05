@@ -23,6 +23,7 @@ caller can say so.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 from collections import Counter
@@ -45,11 +46,33 @@ class PerfFold:
     kept: tuple[str, ...]
     #: Command names of the processes left out: none of their frames was in the checkout.
     dropped: tuple[str, ...]
+    #: Samples read, kept or not.
+    samples: int = 0
+
+
+def _real(path: str) -> str:
+    """*path* with symlinks resolved. perf runs on Linux only, so elsewhere (tests on
+    Windows) the path is only normalised, never given a drive."""
+    if os.name == "posix":
+        return os.path.realpath(path)
+    return posixpath.normpath(path.replace("\\", "/"))
 
 
 def _under(path: str, root: str) -> bool:
-    path = posixpath.normpath(path.replace("\\", "/"))
     return path == root or path.startswith(root + "/")
+
+
+def _source_path(path: str, root: str, cache: dict[str, str]) -> str:
+    """*path* as an absolute path with symlinks resolved. A relative path (a crate
+    built with a relative DWARF name) is the checkout's only when that file exists
+    under *root*; any other stays as perf printed it, outside the checkout."""
+    if path not in cache:
+        candidate = path if os.path.isabs(path) else posixpath.join(root, path)
+        if os.path.isabs(path) or os.path.isfile(candidate):
+            cache[path] = _real(candidate)
+        else:
+            cache[path] = path
+    return cache[path]
 
 
 def _frame_text(sym: str, srcline: tuple[str, int] | None) -> str:
@@ -87,14 +110,18 @@ def _samples(text: str) -> list[tuple[str, int, list[tuple[str, tuple[str, int] 
 def fold_perf_script(text: str, root: str) -> PerfFold:
     """*text* (``perf script`` output) as collapsed stacks, keeping the processes that
     ran code under *root* (the checkout, an absolute path)."""
-    root = posixpath.normpath(root.replace("\\", "/"))
+    root = _real(root)
     stacks: dict[int, Counter[str]] = {}
     comms: dict[int, str] = {}
     in_checkout: set[int] = set()
-    for comm, pid, frames in _samples(text):
+    paths: dict[str, str] = {}
+    for comm, pid, raw in _samples(text):
         comms.setdefault(pid, comm)
-        if not frames:
+        if not raw:
             continue
+        frames = [
+            (sym, (_source_path(src[0], root, paths), src[1]) if src else None) for sym, src in raw
+        ]
         if any(src is not None and _under(src[0], root) for _, src in frames):
             in_checkout.add(pid)
         stack = ";".join(_frame_text(sym, src) for sym, src in reversed(frames))
@@ -104,10 +131,13 @@ def fold_perf_script(text: str, root: str) -> PerfFold:
         for pid in sorted(in_checkout)
         for stack, count in sorted(stacks[pid].items())
     ]
+    kept = {comms[p] for p in in_checkout}
     return PerfFold(
         collapsed="\n".join(lines) + ("\n" if lines else ""),
-        kept=tuple(sorted({comms[p] for p in in_checkout})),
-        dropped=tuple(sorted({comms[p] for p in comms if p not in in_checkout})),
+        kept=tuple(sorted(kept)),
+        # A name a kept process also had (a fork before its exec) is not named as left out.
+        dropped=tuple(sorted({comms[p] for p in stacks if p not in in_checkout} - kept)),
+        samples=sum(sum(c.values()) for c in stacks.values()),
     )
 
 
