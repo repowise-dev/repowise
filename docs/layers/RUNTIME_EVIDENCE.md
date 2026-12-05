@@ -357,7 +357,17 @@ re-record with `py-spy --full-filenames`, and the text output prints it. A store
 run that ranks no function says why in `unranked` (JSON) and a "Ranks no
 function" line: most time outside repo code, with the split and where the time
 is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
-when no function reached `evidence.rank_min_samples`. A file refused before it is read
+when no function reached `evidence.rank_min_samples`; `repowise health` prints
+the same reason, and its `--format json` carries it as `measured_costs`
+(`{status, note}`). A Python frame whose file is a relative path (py-spy without
+`--full-filenames` writes each file relative to the `sys.path` entry it was
+imported from, `app\work.py` on Windows) is read from the checkout root, with
+`/` for `\` and without case on Windows, only when that path is an indexed
+file; any other relative path (the standard library's `json\__init__.py`, a
+repo file named from a subdirectory, a path that climbs out with `..`) stays
+outside the checkout, and a short standard-library wait (`multiprocessing\pool.py`,
+`threading.py`) reads as a wait as its full path does. The profile does not record its working directory, so
+`--full-filenames` remains the exact way. A file refused before it is read
 (`file_too_large`, `invalid_evidence`) prints an `error`, `message` and
 `remedy` instead; for `file_too_large` the remedy is the `repowise config set
 evidence.max_file_mb <n>` line that admits the file. The text output names what was

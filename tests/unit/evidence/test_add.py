@@ -594,10 +594,52 @@ def test_a_profile_too_short_to_rank_says_so_and_a_long_one_does_not(indexed) ->
     assert long["stored"] is True and "unranked" not in long
 
 
-@pytest.mark.parametrize("path", ["src/app.py", "./src/app.py", ""], ids=["relative", "dot", "none"])
+@pytest.mark.parametrize(
+    "path",
+    ["src/app.py", "./src/app.py", r"src\app.py", r".\src/lib\..\app.py"],
+    ids=["relative", "dot", "backslash", "mixed"],
+)
+def test_a_relative_path_of_an_indexed_file_joins_from_the_checkout_root(indexed, path) -> None:
+    # py-spy without --full-filenames (backslashes on Windows) names files relative to sys.path.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert (payload["stored"], payload["matched"]) == (True, 1)
+    _, costs = _stored(root)
+    assert [c.symbol_id for c in costs] == ["src/app.py::build"]
+
+
+def test_a_short_path_profile_keeps_its_waits_off_the_caller(indexed) -> None:
+    # py-spy without --full-filenames names the standard library short too.
+    root, head = indexed
+    data = json.loads(_sampled(root, [["build", "pool"], ["build"]] * 20, [0.3, 0.1] * 20))
+    data["shared"]["frames"] = [
+        {"name": "build", "file": r"src\app.py", "line": 1},
+        {"name": "ApplyResult.get", "file": r"multiprocessing\pool.py", "line": 1},
+    ]
+
+    payload = _ingest(
+        root, json.dumps(data).encode(), workload="app", workload_class="entry_point", commit=head,
+    )
+
+    assert payload["stored"] is True
+    assert payload["conversion"]["wait_share"] == pytest.approx(0.75)
+    _, (cost,) = _stored(root)
+    assert cost.symbol_id == "src/app.py::build"
+    assert cost.self_value == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    "path", ["app.py", "../elsewhere/src/app.py", ""], ids=["subdirectory", "climbs_out", "none"]
+)
 def test_a_profile_whose_frames_may_be_repo_code_is_still_refused(indexed, path) -> None:
-    # A relative path is outside every root to the resolver, and a frame with
-    # no file cannot be placed: either may be this repository's own code.
+    # A relative path the index does not hold is outside every root, and a frame
+    # with no file cannot be placed: either may be this repository's own code.
     root, head = indexed
     data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
     data["shared"]["frames"][0]["file"] = path

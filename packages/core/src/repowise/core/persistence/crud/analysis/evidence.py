@@ -1497,6 +1497,24 @@ def unranked_command(status: str) -> str | None:
     return None
 
 
+async def unranked_status(session: AsyncSession, repository_id: str) -> dict[str, str]:
+    """Why nothing is ranked: ``status`` (:func:`unranked_reason`), the
+    ``command`` that moves it on (:func:`unranked_command`) and, for
+    ``not_ranked``, the ``note`` of the newest run (:func:`newest_unranked_note`).
+    Keys without a value are left out. Read where :func:`measured_costs` is
+    ``None``, by ``get_health`` and ``repowise health`` alike."""
+    status = await unranked_reason(session, repository_id)
+    out = {"status": status}
+    command = unranked_command(status)
+    if command:
+        out["command"] = command
+    if status == "not_ranked":
+        note = await newest_unranked_note(session, repository_id)
+        if note:
+            out["note"] = note
+    return out
+
+
 async def _workload_view_missing(session: AsyncSession, repository_id: str) -> bool:
     """A run is the basis of a fresh ranked function, yet ``workload_hotness``
     is empty: the per-workload view was never built.
