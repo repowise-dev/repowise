@@ -279,16 +279,16 @@ class PerformanceHealthService:
             # The measured hotspots with no next step the queue holds: stored
             # ``investigate``, so out of ``now``, and counted apart as the
             # headline counts them (``crud.performance_headline``).
-            investigate = (
-                await measured_hotspot_counts(
-                    self._session,
-                    self._repository_id,
-                    include_unverified=self._include_unverified,
-                    file_paths=query.file_paths,
-                )
-            ).investigate
-            if investigate > 0:
-                scopes["investigate"] = investigate
+            counts = await measured_hotspot_counts(
+                self._session,
+                self._repository_id,
+                include_unverified=self._include_unverified,
+                file_paths=query.file_paths,
+            )
+            # One stored before the state moved is still queued: counted once.
+            scopes["now"] -= counts.queued
+            if counts.investigate > 0:
+                scopes["investigate"] = counts.investigate
         return (
             fold_scoped_facets(grouped, query, judged=judged),
             scopes,

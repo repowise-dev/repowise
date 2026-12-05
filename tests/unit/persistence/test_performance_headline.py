@@ -222,3 +222,26 @@ def test_the_agent_summary_takes_a_stored_investigate_hotspot_out_of_no_strategy
     }
     # Stored before the state moved: queued, so it leaves the total instead.
     assert _without_hidden(queue, MeasuredHotspotCounts(1, 1, 0)) == {**queue, "total": 2}
+
+
+async def test_a_hotspot_stored_before_the_state_moved_is_counted_once(
+    async_session, tmp_path
+) -> None:
+    """Still ``plan_ready`` and queued until the next update: the tab's
+    ``now`` leaves it out as the headline does, and counts it to investigate."""
+    from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
+    from repowise.core.analysis.health.perf.serving import parse_query
+    from repowise.server.services.performance_health import PerformanceHealthService
+
+    repo = await _seed(async_session, tmp_path)
+    await async_session.execute(
+        update(PerformanceOpportunity)
+        .where(PerformanceOpportunity.file_path == "src/queued.py")
+        .values(biomarker_type=MEASURED_HOTSPOT)
+    )
+    await async_session.flush()
+    query, _ = parse_query(lift_defaults=True)
+    page = await PerformanceHealthService(async_session, repo.id, repo.id).page(
+        query, with_facets=True, scoped_facets=True
+    )
+    assert page.scopes == {"now": 0, "production": 2, "all": 3, "investigate": 1}
