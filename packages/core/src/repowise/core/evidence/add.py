@@ -1507,6 +1507,7 @@ async def _convert(
             symbols.update(original_symbols)
             origins.update(original_origins)
         working_tree = _working_tree_files(root, symbols, code)
+        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code.ran_at, reader)
         conversion = convert_profile(
             mapped,
             root=str(root),
@@ -1518,6 +1519,7 @@ async def _convert(
             map_sources=False,
             working_tree=working_tree,
             changed_reason=code.reason,
+            jinja_setup=jinja_setup,
         )
         return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
@@ -1779,6 +1781,44 @@ def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] 
     if proc.returncode != 0:
         return None
     return frozenset(p for p in proc.stdout.split("\0") if p)
+
+
+#: What a Python file that sets up Jinja holds (:mod:`repowise.core.jinja_setup`).
+_JINJA_SETUP_GREP = r"jinja2|Jinja2Templates|jinja_options|jinja_env|trim_blocks|lstrip_blocks"
+
+
+async def _jinja_setup(
+    session: Any, repo_id: str, frames: Sequence[Any], root: Path, rev: str | None, reader: Any
+) -> Any:
+    """The repo's Jinja whitespace settings, read from its Python at *rev* (on
+    disk when None), for a run that rendered Jinja; None otherwise, or when
+    git cannot list the files: a template frame then maps under all four.
+    Vendored and generated files are not the app's settings."""
+    if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
+        return None
+    from repowise.core.analysis.git_cli import run_git
+    from repowise.core.jinja_setup import read_jinja_setup
+
+    from .ingest import load_origins
+
+    where = [rev] if rev is not None else ["--untracked"]
+    try:
+        proc = run_git(
+            ["grep", "-l", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 1):  # 1: no file matched
+        return None
+    prefix = f"{rev}:" if rev is not None else ""
+    paths = [line.removeprefix(prefix) for line in proc.stdout.splitlines() if line]
+    origins = await load_origins(session, repo_id, paths)
+    sources = {
+        path: "\n".join(lines)
+        for path in paths
+        if origins[path] not in ("vendored", "generated") and (lines := reader(path)) is not None
+    }
+    return read_jinja_setup(sources, origins)
 
 
 def _read_at(root: Path, path: str, rev: str | None) -> bytes | None:

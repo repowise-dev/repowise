@@ -28,6 +28,7 @@ from urllib.parse import unquote
 
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
+from repowise.core.jinja_setup import ALL_LAYOUTS, JinjaSetup, Layout, run_layouts
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
@@ -185,6 +186,7 @@ def resolve_frames(
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
     changed_reason: SkipReason | None = None,
+    jinja_setup: JinjaSetup | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -202,6 +204,10 @@ def resolve_frames(
     is skipped whole. *changed_reason*, when given, counts those skips (a
     ``dirty`` file, an ``edited`` function) under itself: a profile of
     another commit than the indexed one (``changed_since_profile``).
+    *jinja_setup* is the repo's Jinja whitespace settings
+    (:func:`~repowise.core.jinja_setup.read_jinja_setup`): a template frame
+    then maps under the settings of the environments the run shows rendering,
+    instead of under all four.
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -260,12 +266,27 @@ def resolve_frames(
     reader = _read_once(read_lines) if read_lines is not None else None
     run_frames = tuple(frames)
     jinja_modes = _jinja_modes(run_frames)
+    layouts = (
+        run_layouts(
+            jinja_setup,
+            (frame.path.replace("\\", "/") for frame in run_frames),
+            (rel for frame in run_frames if (rel := paths.relative(frame.path)) is not None),
+        )
+        if jinja_modes
+        else ALL_LAYOUTS
+    )
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
     nested: dict[int, ResolvedFrame] = {}
     for i, frame in enumerate(run_frames):
         outcome = _resolve(
-            frame, paths, symbols_by_file, origins, reader, working_tree or {}, jinja_modes
+            frame,
+            paths,
+            symbols_by_file,
+            origins,
+            reader,
+            working_tree or {},
+            (jinja_modes, layouts),
         )
         if changed_reason is not None and outcome in ("dirty", "edited"):
             outcome = changed_reason
@@ -446,7 +467,7 @@ def _resolve(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
-    jinja_modes: tuple[bool, ...] = (),
+    jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
 ) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
@@ -461,8 +482,8 @@ def _resolve(
         "cpp",
         *_BY_NAME,
     ):
-        if jinja_modes and _is_jinja_frame(frame):
-            return _template(frame, rel, paths, origins, read_lines, jinja_modes)
+        if jinja[0] and _is_jinja_frame(frame):
+            return _template(frame, rel, paths, origins, read_lines, *jinja)
         return "unsupported_language"
     # A JVM or .NET frame without a line still has its type, method and parameters;
     # a Rust one its demangled path (:func:`_rust_by_name`); a C or C++ one
@@ -551,9 +572,6 @@ _JINJA_DEBUG_RE = re.compile(r"^debug_info = '([0-9=&]*)'$", re.MULTILINE)
 #: ``Template`` methods that render sync and async (``jinja2/environment.py``).
 _JINJA_SYNC_RENDER = frozenset({"render", "generate", "stream"})
 _JINJA_ASYNC_RENDER = frozenset({"render_async", "generate_async", "make_module_async"})
-#: ``(trim_blocks, lstrip_blocks)``: an app may set either, and they move
-#: compiled lines, so a frame's line must map the same under all four.
-_JINJA_WHITESPACE = ((False, False), (True, False), (False, True), (True, True))
 #: The extensions Jinja ships that add tags, so a template using one compiles.
 _JINJA_EXTENSIONS = ("jinja2.ext.do", "jinja2.ext.loopcontrols", "jinja2.ext.i18n")
 
@@ -573,6 +591,7 @@ def _template(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     jinja_modes: tuple[bool, ...],
+    layouts: tuple[Layout, ...],
 ) -> tuple[str, _Template] | SkipReason:
     """A Jinja frame joined to the template line it ran, in the one checkout file
     its path names. A template has no indexed symbols, so the file is read
@@ -590,7 +609,10 @@ def _template(
     if lines is None:
         return "no_source"
     source = "\n".join(lines)
-    found = {jinja_template_line(source, frame.function, frame.line, enable_async=m) for m in jinja_modes}
+    found = {
+        jinja_template_line(source, frame.function, frame.line, enable_async=m, layouts=layouts)
+        for m in jinja_modes
+    }
     # A run that does not show how Jinja rendered joins only where both ways agree.
     line = found.pop() if len(found) == 1 else None
     return "unmapped_template" if line is None else (rel, _Template(line))
@@ -624,7 +646,12 @@ def _jinja_modes(frames: Sequence[ProfileFrame]) -> tuple[bool, ...]:
 
 
 def jinja_template_line(
-    source: str, function: str, line: int, *, enable_async: bool = False
+    source: str,
+    function: str,
+    line: int,
+    *,
+    enable_async: bool = False,
+    layouts: tuple[Layout, ...] = ALL_LAYOUTS,
 ) -> int | None:
     """The line of the Jinja template *source* that compiled line *line* ran, or None.
 
@@ -636,10 +663,12 @@ def jinja_template_line(
     ``debug_info`` Jinja writes for its own tracebacks. Two checks first: the
     innermost compiled function holding *line* must be *function* (its
     qualified name, when the profiler wrote one), and the template line must
-    be written in that function. The app may set ``trim_blocks`` or
-    ``lstrip_blocks``, which move compiled lines, so the line must map the
-    same under all four settings; a line near a block tag often does not, and
-    is left out.
+    be written in that function. ``trim_blocks`` and ``lstrip_blocks`` move
+    compiled lines, so the line must map the same under every one of
+    *layouts* (:data:`~repowise.core.jinja_setup.Layout`): the app's own
+    settings where its code says them (:func:`~repowise.core.jinja_setup.run_layouts`),
+    else all four, where a line near a block tag often does not agree and is
+    left out.
 
     Ceiling: the template is compiled by the Jinja installed here with its
     built-in extensions. An app whose Jinja version lays out compiled code
@@ -648,12 +677,12 @@ def jinja_template_line(
     another line; so does a template holding a form feed or a Unicode line
     separator, which the checkout reader splits on and Jinja does not. The
     function check catches a shift across functions, not one inside a
-    function. Upgrade path: record the Jinja version and the environment's
-    options with the profile, then compile with exactly those.
+    function. Upgrade path: record the Jinja version with the profile, then
+    compile with exactly that version.
     """
     found = {
-        _mapped_line(_jinja_compiled(source, enable_async, trim), function, line)
-        for trim in _JINJA_WHITESPACE
+        _mapped_line(_jinja_compiled(source, enable_async, whitespace), function, line)
+        for whitespace in layouts
     }
     return found.pop() if len(found) == 1 else None
 
