@@ -204,8 +204,10 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         if ch in "'\"`":
             quote = ch
         elif tmpl_depth and ch == "}":
-            tmpl_depth.pop()
-            quote = "`"
+            tmpl_depth[-1] -= 1
+            if not tmpl_depth[-1]:
+                tmpl_depth.pop()
+                quote = "`"
         elif tmpl_depth and ch == "{":
             tmpl_depth[-1] += 1
         elif in_tag:
