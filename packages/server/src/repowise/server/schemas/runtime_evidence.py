@@ -227,8 +227,17 @@ class MeasuredRun(_OmitAbsentWindow):
     #: ranking for none of it: act there before the rows under them; absent
     #: when none does.
     covering: list[MeasuredCovering] | None = None
+    #: The command line stored with the run (``evidence add --command``), which
+    #: an entry point's verify reruns; absent when none was stored.
+    workload_command: str | None = None
 
-    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since", "covering")
+    _omit_absent: ClassVar[tuple[str, ...]] = (
+        "window",
+        "note",
+        "changed_since",
+        "covering",
+        "workload_command",
+    )
 
 
 class MeasuredOwner(_Strict):

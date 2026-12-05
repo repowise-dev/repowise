@@ -3101,6 +3101,10 @@ class EvidenceRun(Base):
     # verified source, never from a flag.
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     workload_name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The command line that ran the workload (``evidence add --command``, or
+    # read from the profile); NULL when not said, and a verify line then never
+    # prints the name as a command (``evidence.next_step.workload_command``).
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     # ``unit_test``, ``benchmark``, ``entry_point``, ``load_test``, ``production``.
     workload_class: Mapped[str] = mapped_column(String(16), nullable=False)
     # ``cpu`` or ``wall`` for time; NULL where the kind has none (counts).
@@ -3425,6 +3429,8 @@ class SymbolHotness(Base):
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     workload_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The basis run's ``workload_command``, for the row's verify line.
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     workload_class: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     evidence_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -679,3 +679,36 @@ def test_perf_events_that_do_not_count_time_are_refused() -> None:
     )
     with pytest.raises(EvidenceFormatError, match="not CPU or wall time"):
         profile_formats.get("pprof").read(data)
+
+
+_AT = "2026-12-05T10-00-00"
+
+
+@pytest.mark.parametrize(
+    ("exporter", "name", "command"),
+    [
+        # ``pyinstrument -r speedscope -o p.json app.py --fast``: the script by path.
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py --fast' at {_AT}", "python app.py --fast"),
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: tools\\run.py' at {_AT}", r"python tools\run.py"),
+        # ``-m pkg build`` and ``--from-path black src`` read alike: which ran is unknown.
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: black src' at {_AT}", None),
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: -c print(1)' at {_AT}", None),
+        # Two arguments or more: ``--label "hello world"`` reads as ``--label hello world``.
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py --label hello world' at {_AT}", None),
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py a b' at {_AT}", None),
+        # An argument a shell would read differently, after its quoting was lost.
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py a;b' at {_AT}", None),
+        ("pyinstrument@5.1.4", f"CPU profile for 'Program: app.py $HOME' at {_AT}", None),
+        # A custom --target-description, the recipe's own file, another tool.
+        ("pyinstrument@5.1.4", f"CPU profile for 'nightly build' at {_AT}", None),
+        ("pyinstrument@5.1.4", "python", None),
+        ("py-spy@0.4.4", "py-spy profile", None),
+        ("py-spy@0.4.4", f"CPU profile for 'Program: app.py' at {_AT}", None),
+    ],
+)
+def test_a_pyinstrument_file_names_the_script_it_ran(exporter, name, command) -> None:
+    run = profile_formats.get("speedscope").read(
+        _bytes({**PYINSTRUMENT, "exporter": exporter, "name": name})
+    )
+    assert run.command == command
+    assert profile_formats.get("speedscope").read(_bytes(PYINSTRUMENT)).command is None

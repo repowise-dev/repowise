@@ -320,12 +320,40 @@ def _fresh(path: str) -> str:
     return f"git clean -fqx -- {path}"
 
 
-def evidence_ingest_line(profile: str, workload: str, workload_class: str, commit: str) -> str:
-    """The ``evidence add`` line for a profile, run from the repository root."""
+def evidence_ingest_line(
+    profile: str, workload: str, workload_class: str, commit: str, command: str | None = None
+) -> str:
+    """The ``evidence add`` line for a profile, run from the repository root.
+
+    *command* is the workload's own command line without the profiler, which
+    the run stores (``--command``) so its verify line reruns it."""
+    stored = f' --command "{command}"' if command else ""
     return (
-        f'repowise evidence add {profile} --workload "{workload}" '
+        f'repowise evidence add {profile} --workload "{workload}"{stored} '
         f"--class {workload_class} --commit {commit}"
     )
+
+
+#: An entry point's command a verify line may print as typed: inside the
+#: ingest line's double quotes, no shell reads it differently.
+_PLAIN_COMMAND = re.compile(r"[\w ./:=+-]+")
+
+
+def _stored_command(workload_class: str, timed: str | None) -> str | None:
+    """The command an entry point's ingest line stores: *timed*, the program
+    without the profiler (:func:`_rerun`), when every shell reads it as written."""
+    if workload_class != "entry_point" or not timed or not _PLAIN_COMMAND.fullmatch(timed):
+        return None
+    return timed
+
+
+def _rerun(root: str, command: str) -> str | None:
+    """*command*, an entry point's program without the profiler, as its
+    ``timed`` field, for a unit at the repository root: ``perf measure`` runs
+    it where the verify line is typed. Ceiling: a nested unit's program gets
+    none, so its verify keeps the placeholder; storing one needs the unit's
+    directory with it."""
+    return None if root else command
 
 
 def _target(
@@ -359,7 +387,9 @@ def _target(
         if input_format is not None and not _readable(input_format):
             reason = f"This build of repowise does not read {input_format} files yet."
         elif commit:
-            ingest = evidence_ingest_line(profile, name, workload_class, commit)
+            ingest = evidence_ingest_line(
+                profile, name, workload_class, commit, _stored_command(workload_class, timed)
+            )
         else:
             reason = "Not a git checkout: evidence needs the commit it measured."
     return {
@@ -426,15 +456,20 @@ def _python_targets(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     launcher, needs = _python_launcher(stack)
+    # The unit's environment without the profiler: what an entry point's rerun runs in.
+    plain = " ".join(_env_prefix(stack))
     out: list[dict[str, Any]] = []
 
-    def profiled(cls: str, name: str, run: str, extra: Sequence[str] = ()) -> dict[str, Any]:
+    def profiled(
+        cls: str, name: str, run: str, extra: Sequence[str] = (), rerun: str | None = None
+    ) -> dict[str, Any]:
         workload, profile = _named(root, name, ".speedscope.json")
         suite = cls == "unit_test"
         command = _pyinstrument(launcher, _from(root, profile), run, _TEST_EXITS if suite else _CLEAN_EXITS)
         return _target(cls, workload, cwd=cwd, command=command, profile=profile, commit=commit,
                        input_format="speedscope", prerequisites=[*needs, *extra],
-                       note=SUBSET_NOTE if suite else None)
+                       note=SUBSET_NOTE if suite else None,
+                       timed=_rerun(root, f"{plain} {rerun}".strip()) if rerun else None)
 
     for name, (module, function) in sorted(console_scripts(repo_root / root).items()):
         argv = f"sys.argv=['{name}']+sys.argv[1:];"
@@ -442,7 +477,7 @@ def _python_targets(
             run = f"{argv}from {module} import {function.split('.')[0]};sys.exit({function}())"
         else:
             run = f"{argv}import runpy;runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
-        out.append(profiled("entry_point", name, run))
+        out.append(profiled("entry_point", name, run, rerun=name))
     for path in inputs.entry_files:
         rel = _owned(root, roots, path)
         if rel is None or not rel.endswith("/__main__.py"):
@@ -451,7 +486,7 @@ def _python_targets(
         if not _MODULE.fullmatch(module):
             continue
         run = f"sys.argv=['{module}']+sys.argv[1:];import runpy;runpy.run_module('{module}',run_name='__main__',alter_sys=True)"
-        out.append(profiled("entry_point", f"python -m {module}", run))
+        out.append(profiled("entry_point", f"python -m {module}", run, rerun=f"python -m {module}"))
     out += _served_apps(stack, repo_root, inputs, commit, roots)
     out = out[:PER_CLASS]
 
@@ -765,7 +800,8 @@ def _node_targets(
             continue
         command = f"node --cpu-prof --cpu-prof-dir={_from(root, profile)} {rel}"
         out.append(_target("entry_point", name, cwd=cwd, command=command, profile=profile, commit=commit,
-                           input_format="cpuprofile", prerequisites=[_fresh(_from(root, profile))]))
+                           input_format="cpuprofile", prerequisites=[_fresh(_from(root, profile))],
+                           timed=_rerun(root, f"node {rel}")))
     suite = _node_suite(stack, repo_root, inputs, commit, roots)
     return [*out, suite] if suite else out
 
@@ -891,20 +927,32 @@ def _awaiting_args(target: dict[str, Any]) -> dict[str, Any]:
     """An entry point with the arguments left for the agent: run as printed, it measures its usage screen.
 
     Its ingest line names the workload per arguments (``app <args>``), so an
-    ``init`` run and an ``update`` run of one program never share a history.
+    ``init`` run and an ``update`` run of one program never share a history,
+    and the command it stores (``--command``) takes the same arguments.
     """
     if target["class"] != "entry_point" or not target["command"] or target.get("serves"):
         return target
-    ingest = target["ingest"]
+    ingest, why = target["ingest"], _ARGS_REASON
     if ingest:
         workload = target["workload"]
         ingest = ingest.replace(f'--workload "{workload}"', f'--workload "{workload} {ARGS_PLACEHOLDER}"')
+        stored = f'--command "{target.get("timed")}"'
+        if stored in ingest:
+            ingest = ingest.replace(stored, f'{stored[:-1]} {ARGS_PLACEHOLDER}"')
+            why = f"{_ARGS_REASON} {_COMMAND_ARGS_REASON}"
     return {
         **target,
         "command": f"{target['command']} {ARGS_PLACEHOLDER}",
         "ingest": ingest,
-        "reason": target["reason"] or _ARGS_REASON,
+        "reason": target["reason"] or why,
     }
+
+
+#: Added to :data:`_ARGS_REASON` when the ingest line stores the command.
+_COMMAND_ARGS_REASON = (
+    "Replace it in the ingest line's --command too, with the full arguments (single quotes "
+    "around one with a space): the verify line reruns that command."
+)
 
 
 #: The workload classes a timing may come from. A unit-test suite runs far more

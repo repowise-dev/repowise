@@ -239,6 +239,9 @@ targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
 (`unit_test`). An entry point waits for its arguments. Until a run of the
 program is stored, `next_call` leads with `app`, its command and ingest line
 holding `<args>`, and carries the benchmark profile below under `fallback`.
+The ingest line stores the program without the profiler as
+`--command "app <args>"` (`uv run app <args>` under uv), so the run's `verify`
+reruns `app` with the same arguments.
 Once one is stored, `next_call` profiles the benchmark and names the entry
 point under `optional`:
 
@@ -282,7 +285,7 @@ no per-call hook (3.3% and 2.5% on the same two functions):
 
 ```bash
 py-spy record --format speedscope -o app.speedscope.json -- <command>
-repowise evidence add app.speedscope.json --workload "app <args>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
+repowise evidence add app.speedscope.json --workload "app <args>" --command "<command>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
 ```
 
 py-spy keeps samples only from the threads it judges busy, every such thread
@@ -1306,10 +1309,15 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
-    A run stores its workload's name, not its command, so the entry-point form
-    runs the name only when it reads as a command (an interpreter, a package
-    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
-    `-- <command that runs wiki compile>` for the agent to fill in.
+    The entry-point form runs the command stored with the run: the one
+    `evidence add --command` names, the one the `evidence setup` ingest line
+    passes (an entry point of a unit at the repository root), or the script a
+    pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument; a `-m` or
+    PATH program reads the same as a name there, so it gives none). A run with
+    no stored command runs the name only when it reads as a command (an
+    interpreter, a package runner, a build tool, `repowise` or a path first, or
+    it passes a flag); any other name reads `-- <command that runs wiki compile>`
+    for the agent to fill in.
     When the row's tests run under one command (pytest today), an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
     no speed verdict; a row without such tests reads as before.

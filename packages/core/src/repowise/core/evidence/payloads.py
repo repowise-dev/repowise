@@ -194,7 +194,9 @@ def function_payload(row: Any, findings: Sequence[Mapping[str, Any]] = ()) -> di
     if row.freshness == SUPERSEDED:
         payload["next_step"] = None
         return payload
-    step = next_step(payload, file_language(payload["file_path"]), findings)
+    # The run's command reaches the step's verify, not the route's fields.
+    facts = {**payload, "workload_command": getattr(row, "workload_command", None)}
+    step = next_step(facts, file_language(payload["file_path"]), findings)
     payload["next_step"] = step.as_dict() if step else None
     return payload
 

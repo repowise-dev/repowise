@@ -118,6 +118,7 @@ def check_options(
     commit: str | None,
     *,
     verified: bool = False,
+    command: str | None = None,
 ) -> None:
     """Refuse a usage error in the options before anything is read.
 
@@ -125,7 +126,10 @@ def check_options(
     kind needs none; any other kind is refused once read,
     :func:`~.ingest.run_class`). ``production`` passes only when *verified*:
     a host that checked who sent the run (CI with OIDC), never a flag.
+    *command* (``--command``), when given, is one line of text
+    (:func:`_check_command`).
     """
+    _check_command(command)
     if workload_class == "production" and not verified:
         raise _bad_option("--class", PRODUCTION_FLAG_REFUSAL)
     if workload_class is not None and workload_class not in (
@@ -142,6 +146,35 @@ def check_options(
     if commit is not None and not is_full_sha(commit):
         raise _bad_option(
             "--commit", "the full 40- or 64-character SHA, e.g. $(git rev-parse HEAD)."
+        )
+
+
+#: The longest ``--command`` stored; a verify line prints it whole.
+MAX_COMMAND_CHARS = 1000
+#: What a shell reads as more than one program's arguments: chaining, pipes,
+#: redirection, substitution and expansion. A stored command is printed in a
+#: verify line an agent runs, and a host stores what an uploader sent.
+_SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
+
+
+def _check_command(command: str | None) -> None:
+    """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
+    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
+    which also refuses ``<args>`` left unfilled): a verify line prints it as
+    one program for an agent to run. Quotes pass, for arguments with spaces."""
+    if command is None:
+        return
+    if not command.strip():
+        raise _bad_option("--command", "name the command that ran the workload, or leave it out.")
+    if len(command) > MAX_COMMAND_CHARS or any(ord(c) < 32 or ord(c) == 127 for c in command):
+        raise _bad_option(
+            "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
+        )
+    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+        raise _bad_option(
+            "--command",
+            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
+            "for an agent to run (fill in <args> if the line still holds it).",
         )
 
 
@@ -645,6 +678,7 @@ async def store_evidence(
     source: str = "cli",
     verified: bool = False,
     measured_at: datetime | None = None,
+    command: str | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -652,7 +686,10 @@ async def store_evidence(
     stale, and its settings rank the refreshed read model. *workload_class*
     None takes the class from the kind; *verified* lets a host that verified
     the sender store ``production`` (:func:`~.ingest.run_class`).
-    *measured_at* is when the run was measured, when the sender knows. Raises
+    *measured_at* is when the run was measured, when the sender knows.
+    *command* is the command line that ran the workload (``--command``,
+    checked here too, since a host may call this directly); without it the
+    profile's own, when it names one (:attr:`ProfileRun.command`). Raises
     :class:`EvidenceRefusedError`, before anything is written, for a profile
     that ran bundled or compiled code of the checkout or a class the kind
     does not take.
@@ -674,6 +711,7 @@ async def store_evidence(
         unlisted_count,
     )
 
+    _check_command(command)
     root = prepared.checkout_root
     index_commit = getattr(repo, "head_commit", None)
     head_sha = live_head_commit(repo_path, repo)
@@ -726,6 +764,7 @@ async def store_evidence(
         environment=environment,
         source=source,
         tests_failed=prepared.run.tests_failed if prepared.run is not None else None,
+        workload_command=_workload_command(command, prepared),
     )
     summary = _summary(doc, provenance, joined, partial, index_commit, head_sha)
     summary["input_format"] = prepared.format
@@ -980,6 +1019,15 @@ _DEPLOYED_COMMIT_UNKNOWN = {
 }
 
 
+def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | None:
+    """The command stored with the run: *command* as given, else the profile's
+    own when it fits :data:`MAX_COMMAND_CHARS`."""
+    if command is not None:
+        return command.strip()
+    found = prepared.run.command if prepared.run is not None else None
+    return found if found and len(found) <= MAX_COMMAND_CHARS else None
+
+
 def _is_profile(prepared: PreparedEvidence) -> bool:
     """A profile converted from its tool's file, or a v1 profile document."""
     return prepared.run is not None or (prepared.doc is not None and prepared.doc.kind == "profile")
@@ -1101,6 +1149,7 @@ async def ingest_evidence(
     measured_at: datetime | None = None,
     expect_kind: str | None = None,
     require_checkout: bool = True,
+    command: str | None = None,
 ) -> dict[str, Any]:
     """Read *data*, join it to the index of *repo* and store the run; what ``evidence add`` does.
 
@@ -1118,7 +1167,7 @@ async def ingest_evidence(
     (stored as no ``checkout_root``): only for v1 entries, which read no source.
     """
     commit = commit.lower() if commit is not None else None
-    check_options(workload, workload_class, environment, commit, verified=verified)
+    check_options(workload, workload_class, environment, commit, verified=verified, command=command)
     root: Path | None = (checkout_root or repo_path).resolve()
     if not root.is_dir():
         if require_checkout:
@@ -1160,6 +1209,7 @@ async def ingest_evidence(
         source=source,
         verified=verified,
         measured_at=measured_at,
+        command=command,
     )
     return stored.payload
 
@@ -1666,6 +1716,8 @@ def _summary(
     return {
         "kind": doc.kind,
         "workload": provenance.workload_name,
+        # Only when said, so a run without one reads as before.
+        **({"command": provenance.workload_command} if provenance.workload_command else {}),
         "class": provenance.workload_class,
         "commit_sha": commit,
         "environment": provenance.environment,

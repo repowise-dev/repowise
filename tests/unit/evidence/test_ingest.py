@@ -246,6 +246,14 @@ def test_a_failed_test_count_is_part_of_the_run_and_its_key() -> None:
     assert len(keys) == 4
 
 
+def test_a_stored_command_is_part_of_the_run_and_its_key() -> None:
+    base = RunProvenance("format", "entry_point", "a" * 40, "/repo", False)
+    told = RunProvenance("format", "entry_point", "a" * 40, "/repo", False, workload_command="black src")
+    other = RunProvenance("format", "entry_point", "a" * 40, "/repo", False, workload_command="black .")
+    # Each command is its own run; a run with none keeps its key (test_v1_golden).
+    assert len({run_key("{}", p, "profile") for p in (base, told, other)}) == 3
+
+
 def test_go_receiver_and_jvm_package_names_resolve_to_indexed_symbols() -> None:
     symbols = {
         "srv/cache.go": symbol_lookup(
