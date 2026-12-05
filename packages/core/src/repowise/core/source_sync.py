@@ -330,10 +330,12 @@ async def sync_source(
     store = planned.seam.store_for(session, repo, repo_path)
     outcome = await planned.seam.run(planned.source, request, store)
     state = "stored" if outcome.status == "ok" else outcome.status
+    # A fetch that stored everything may still say something about its runs.
+    notes = " ".join(getattr(outcome, "notes", None) or ()) or None
     result = _result(
         planned,
         state,
-        message=_masked(outcome.error, planned.credentials),
+        message=_masked(outcome.error or notes, planned.credentials),
         next_command=_next_command(planned, outcome.status),
         batches=len(outcome.stored),
         counts=planned.seam.tally(outcome.stored),
