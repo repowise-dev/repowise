@@ -280,4 +280,5 @@ def test_the_store_gives_the_reason_only_when_evidence_is_stored(tmp_path, tmp_p
             workload="client", workload_class="entry_point", commit=head)
     view = _load_measured_costs(tmp_path)
     assert list(view) == ["status", "note"] and view["status"] == "not_ranked"
-    assert view["note"].startswith("client: most time is outside repo code")
+    # Every frame outside the checkout: the note says to profile the process that runs repo code.
+    assert view["note"].startswith("client: no sampled frame is in repo code")
