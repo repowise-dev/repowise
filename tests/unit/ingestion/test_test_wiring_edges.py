@@ -103,6 +103,122 @@ def test_a_setup_path_resolves_against_the_config_or_any_directory_above() -> No
     assert resolve_setup_spec("@testing-library/jest-dom", "web/config/jest.config.js", ctx) is None
 
 
+def test_jest_non_root_rootdir_resolves_rootdir_setup_spec() -> None:
+    graph, parsed, ctx = _ctx(
+        {
+            "package.json": "{}",
+            "jest.config.js": (
+                'module.exports = { rootDir: "src", setupFilesAfterEnv: ["<rootDir>/setup.ts"] };'
+            ),
+            "src/setup.ts": "export const x = 1;\n",
+            "src/add.test.ts": "",
+            "pkg/package.json": "{}",
+            "pkg/jest.config.js": (
+                'module.exports = { rootDir: "src", setupFilesAfterEnv: ["<rootDir>/setup.ts"] };'
+            ),
+            "pkg/src/setup.ts": "",
+            "pkg/src/sub.test.ts": "",
+        }
+    )
+    assert resolve_setup_spec("<rootDir>/setup.ts", "jest.config.js", ctx) == "src/setup.ts"
+    assert resolve_setup_spec("<rootDir>/setup.ts", "pkg/jest.config.js", ctx) == "pkg/src/setup.ts"
+
+    added = _add_setup_edges(graph, parsed, ctx, ctx.path_set)
+    assert added == 3
+    assert graph.has_edge("src/add.test.ts", "src/setup.ts")
+    assert graph.has_edge("pkg/src/sub.test.ts", "pkg/src/setup.ts")
+
+
+def test_jest_multi_project_rootdirs_and_computed_rootdir() -> None:
+    graph, parsed, ctx = _ctx(
+        {
+            "package.json": "{}",
+            "setup.ts": "",
+            "jest.config.js": (
+                "module.exports = { projects: ["
+                '{ rootDir: "packages/a", setupFiles: ["<rootDir>/setup.ts"] }, '
+                '{ rootDir: "packages/b", setupFiles: ["<rootDir>/setup.ts"] }'
+                "] };"
+            ),
+            "packages/a/setup.ts": "",
+            "packages/b/setup.ts": "",
+            "packages/a/a.test.ts": "",
+            "packages/b/b.test.ts": "",
+            "packages/x/package.json": "{}",
+            "packages/x/jest.config.js": (
+                'module.exports = { rootDir: path.join(__dirname, "packages", "app"), '
+                'setupFiles: ["<rootDir>/setup.ts"] };'
+            ),
+            "packages/x/packages/setup.ts": "",
+            "packages/x/setup.ts": "",
+        }
+    )
+    # Multi-project config with distinct rootDir entries falls back to package directory.
+    assert resolve_setup_spec("<rootDir>/setup.ts", "jest.config.js", ctx) == "setup.ts"
+    # Computed path.join(__dirname, "packages", "app") must not mis-read "packages" as rootDir.
+    assert resolve_setup_spec("<rootDir>/setup.ts", "packages/x/jest.config.js", ctx) == (
+        "packages/x/setup.ts"
+    )
+    _add_setup_edges(graph, parsed, ctx, ctx.path_set)
+    assert graph.has_edge("packages/a/a.test.ts", "setup.ts")
+    assert graph.has_edge("packages/b/b.test.ts", "setup.ts")
+    assert not graph.has_edge("packages/b/b.test.ts", "packages/a/setup.ts")
+    assert not graph.has_edge("packages/a/a.test.ts", "packages/b/setup.ts")
+
+
+def test_jest_multi_project_does_not_cross_resolve_missing_or_sibling_setup() -> None:
+    config = (
+        "module.exports = { projects: ["
+        '{ rootDir: "packages/a", setupFiles: ["<rootDir>/setup.ts"] }, '
+        '{ rootDir: "packages/b", setupFiles: ["<rootDir>/setup.ts"] }'
+        "] };"
+    )
+    # Both project setup files present, no package-root setup.ts: neither resolves to the other.
+    graph, parsed, ctx = _ctx(
+        {
+            "package.json": "{}",
+            "jest.config.js": config,
+            "packages/a/setup.ts": "",
+            "packages/b/setup.ts": "",
+            "packages/a/a.test.ts": "",
+            "packages/b/b.test.ts": "",
+        }
+    )
+    assert resolve_setup_spec("<rootDir>/setup.ts", "jest.config.js", ctx) is None
+    assert _add_setup_edges(graph, parsed, ctx, ctx.path_set) == 0
+    assert not graph.has_edge("packages/b/b.test.ts", "packages/a/setup.ts")
+
+    # Project A's setup file missing while project B's exists: A must not get an edge to B.
+    graph, parsed, ctx = _ctx(
+        {
+            "package.json": "{}",
+            "jest.config.js": config,
+            "packages/b/setup.ts": "",
+            "packages/a/a.test.ts": "",
+            "packages/b/b.test.ts": "",
+        }
+    )
+    assert resolve_setup_spec("<rootDir>/setup.ts", "jest.config.js", ctx) is None
+    assert _add_setup_edges(graph, parsed, ctx, ctx.path_set) == 0
+    assert not graph.has_edge("packages/a/a.test.ts", "packages/b/setup.ts")
+
+
+def test_jest_dot_prefixed_rootdir_like_dotdotcache_is_resolved() -> None:
+    graph, parsed, ctx = _ctx(
+        {
+            "package.json": "{}",
+            "jest.config.js": (
+                'module.exports = { rootDir: "..cache", setupFilesAfterEnv: ["<rootDir>/setup.ts"] };'
+            ),
+            "..cache/setup.ts": "",
+            "src/a.test.ts": "",
+        }
+    )
+    assert resolve_setup_spec("<rootDir>/setup.ts", "jest.config.js", ctx) == "..cache/setup.ts"
+    assert _add_setup_edges(graph, parsed, ctx, ctx.path_set) == 1
+    assert graph.has_edge("src/a.test.ts", "..cache/setup.ts")
+
+
 def test_tests_a_config_runs_get_an_edge_to_its_setup_files() -> None:
     graph, parsed, ctx = _ctx(
         {
