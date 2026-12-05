@@ -5,8 +5,8 @@ off the builder chain, so a statement several functions could send names the
 one whose chain agrees. Nullable: rows stored before read as unknown, and
 ``STATEMENT_SITES_VERSION`` 2 re-reads the sites on the next update.
 
-Revision ID: 0158
-Revises: 0157
+Revision ID: 0159
+Revises: 0158
 Create Date: 2026-12-05
 """
 
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0158"
-down_revision: str | None = "0157"
+revision: str = "0159"
+down_revision: str | None = "0158"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
