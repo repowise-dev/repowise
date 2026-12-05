@@ -602,20 +602,24 @@ def declared_tables(mod: _Module) -> Iterator[tuple[str, str]]:
     counts, spelled as written."""
     for cls in mod.classes:
         for stmt in cls.body:
-            if isinstance(stmt, ast.Assign) and _binds(stmt, "__tablename__"):
-                table = _string(stmt.value)
-                if table is not None:
-                    yield cls.name, table
+            table = _string(getattr(stmt, "value", None)) if _binds(stmt, "__tablename__") else None
+            if table is not None:
+                yield cls.name, table
     for node in mod.nodes:
-        if not isinstance(node, ast.Assign) or _last(getattr(node.value, "func", None)) != "Table":
-            continue
-        table = _string(node.value.args[0]) if node.value.args else None  # type: ignore[attr-defined]
-        for target in node.targets if table is not None else ():
-            if isinstance(target, ast.Name):
-                yield target.id, table  # type: ignore[misc]
+        if isinstance(node, ast.Assign) and (table := _table_name(node.value)) is not None:
+            yield from ((t.id, table) for t in node.targets if isinstance(t, ast.Name))
 
 
-def _binds(stmt: ast.Assign, name: str) -> bool:
+def _table_name(value: ast.expr) -> str | None:
+    """``Table("users", ...)``: ``users``, as written."""
+    if not isinstance(value, ast.Call) or _last(value.func) != "Table" or not value.args:
+        return None
+    return _string(value.args[0])
+
+
+def _binds(stmt: ast.AST, name: str) -> bool:
+    if not isinstance(stmt, ast.Assign):
+        return False
     return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
 
 
