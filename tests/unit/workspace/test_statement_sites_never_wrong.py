@@ -199,3 +199,62 @@ def test_a_cron_job_built_at_run_time_keeps_plain_sql_open() -> None:
     assert match_statement(statement, [*code, *sites]).issuer == "ambiguous"
     # A job the text does not spell never claims a statement on its own.
     assert match_statement(statement, sites).issuer is None
+
+
+_SELECT_ITEM_PRICE = (
+    'WITH pgrst_source AS ( SELECT "public"."items"."id", "public"."items"."price" '
+    'FROM "public"."items" WHERE "public"."items"."id" = $1 ) SELECT $2'
+)
+_PRICES = (
+    "def prices(c, i):\n    return c.table('items').select('id, price').eq('id', i).execute()\n"
+)
+
+
+def _select_items(header: str, summary: str) -> str:
+    return f"{header}\n\n\n{summary}\n\n\n{_PRICES}"
+
+
+def test_a_select_of_a_module_constant_reads_its_columns() -> None:
+    texts = {
+        "app/x.py": _select_items(
+            "FIELDS = 'id, title'",
+            "def summary(c, i):\n    return c.table('items').select(FIELDS).eq('id', i).execute()",
+        )
+    }
+    assert _issuer(texts, _SELECT_ITEM_PRICE) == ("function", "app/x.py::prices")
+
+
+def test_a_select_of_an_imported_constant_reads_its_columns() -> None:
+    texts = {
+        "app/cols.py": "FIELDS = 'id, title'\n",
+        "app/x.py": _select_items(
+            "from app.cols import FIELDS",
+            "def summary(c, i):\n    return c.table('items').select(FIELDS).eq('id', i).execute()",
+        ),
+    }
+    assert _issuer(texts, _SELECT_ITEM_PRICE) == ("function", "app/x.py::prices")
+
+
+def test_a_select_of_a_constant_bound_in_both_branches_stays_unknown() -> None:
+    texts = {
+        "app/x.py": _select_items(
+            "import os\nif os.environ.get('X'):\n    FIELDS = 'id, title'\nelse:\n"
+            "    FIELDS = 'id, price'",
+            "def summary(c, i):\n    return c.table('items').select(FIELDS).eq('id', i).execute()",
+        )
+    }
+    assert _issuer(texts, _SELECT_ITEM_PRICE)[0] == "ambiguous"
+
+
+def test_a_select_of_a_local_or_parameter_shadowing_a_constant_stays_unknown() -> None:
+    local = (
+        "def summary(c, i):\n    FIELDS = pick()\n"
+        "    return c.table('items').select(FIELDS).eq('id', i).execute()"
+    )
+    param = (
+        "def summary(c, i, FIELDS):\n"
+        "    return c.table('items').select(FIELDS).eq('id', i).execute()"
+    )
+    for summary in (local, param):
+        texts = {"app/x.py": _select_items("FIELDS = 'id, title'", summary)}
+        assert _issuer(texts, _SELECT_ITEM_PRICE)[0] == "ambiguous"

@@ -691,8 +691,8 @@ class _ChainRead:
         if name != "select":
             self.columns = _columns(self.fn, first_arg)
             return
-        self.columns = _select_columns(link)
-        text = _string(first_arg)
+        text = _select_text(self.repo, self.mod, self.fn, link)
+        self.columns = _select_columns(text)
         if text is not None and ("(" in text or "!" in text):
             self.closed = False  # an embedded resource joins on more columns
 
@@ -882,8 +882,20 @@ def _assigned_name(node: ast.AST | None) -> str | None:
     return None
 
 
-def _select_columns(call: ast.Call) -> Columns | None:
-    text = _string(call.args[0]) if call.args else "*"
+def _select_text(repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call) -> str | None:
+    """The column list ``.select(...)`` spells: a literal, or a name holding a
+    module-level string constant (imported ones too). A name the function binds
+    or takes as a parameter is not a constant, so it stays unknown."""
+    if not call.args:
+        return "*"
+    arg = call.args[0]
+    if isinstance(arg, ast.Name):
+        value = _scoped_value(repo, mod, fn, arg.id)
+        return value.names[0] if value is not None and value.kind == "constant" else None
+    return _string(arg)
+
+
+def _select_columns(text: str | None) -> Columns | None:
     if text is None:
         return None
     names = [part.strip() for part in text.split(",")]
