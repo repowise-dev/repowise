@@ -1667,7 +1667,7 @@ repowise perf measure --against before -- mytool build
   run, where the `evidence setup` suite recipe keeps them.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
   text it becomes is the stored profile. `perf record` follows every process the command starts, so a process
-  none of whose frames lies in the checkout (cargo, the compiler) is left out of the profile and named in
+  none of whose frames lies in the checkout (cargo before it starts the program, the compiler) and a build script are left out of the profile and named in
   the notes. A Rust binary built without line tables names no file in any frame, so nothing is stored and
   the refusal names the setting: `debug = "line-tables-only"` under `[profile.release]`, or
   `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` in the environment of the run and of the baseline.
