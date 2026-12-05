@@ -335,6 +335,20 @@ def test_a_stored_run_refreshes_only_the_agent_files_setup_wrote(indexed) -> Non
     assert not (root / "AGENTS.md").exists()
 
 
+def test_a_user_written_claude_md_stays_untouched_when_only_agents_md_is_ours(indexed) -> None:
+    root, head = indexed
+    _agent_files(root, agents=True)
+    mine = root / ".claude" / "CLAUDE.md"
+    mine.parent.mkdir()
+    mine.write_bytes(b"# my own rules\r\n")
+    result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code == 0, result.output
+    assert mine.read_bytes() == b"# my own rules\r\n"
+    text = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# mine\n") and "\nold\n" not in text
+
+
 def test_an_uppercase_commit_is_stored_lowercase(indexed) -> None:
     root, head = indexed
     result = _add(str(_write(root)), "--workload", "w", "--class", "entry_point",
