@@ -110,15 +110,17 @@ def _cluster_parents(top: list[dict]) -> tuple[dict[str, int], dict[str, set[str
 
 async def _concept_pages(ctx: Any, candidates: set[str]) -> list[Any]:
     """Concept/layer page rows whose target path is one of *candidates*."""
+    from repowise.server.mcp_server._helpers import active_repo_id
+
     async with get_session(ctx.session_factory) as session:
-        return (
-            await session.execute(
-                select(Page.target_path, Page.title, Page.summary, Page.page_type).where(
-                    Page.target_path.in_(candidates),
-                    Page.page_type.in_(("module_page", "layer_page")),
-                )
-            )
-        ).all()
+        repo_id = await active_repo_id(session)
+        stmt = select(Page.target_path, Page.title, Page.summary, Page.page_type).where(
+            Page.target_path.in_(candidates),
+            Page.page_type.in_(("module_page", "layer_page")),
+        )
+        if repo_id is not None:
+            stmt = stmt.where(Page.repository_id == repo_id)
+        return (await session.execute(stmt)).all()
 
 
 def _tight_cluster_page(

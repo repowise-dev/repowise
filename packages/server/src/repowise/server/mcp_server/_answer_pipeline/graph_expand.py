@@ -149,23 +149,25 @@ def _seed_neighbors(
 
 
 async def _neighbor_pages(
-    session: Any, neighbors: set[str]
+    session: Any, neighbors: set[str], repo_id: str | None = None
 ) -> tuple[list[Any], dict[str, float]]:
     """File-page rows of *neighbors*, and each neighbour's PageRank."""
-    page_res = await session.execute(
-        select(Page.target_path, Page.summary, Page.page_type).where(
-            Page.target_path.in_(sorted(neighbors)),
-            Page.page_type == "file_page",
-        )
+    page_stmt = select(Page.target_path, Page.summary, Page.page_type).where(
+        Page.target_path.in_(sorted(neighbors)),
+        Page.page_type == "file_page",
     )
+    if repo_id is not None:
+        page_stmt = page_stmt.where(Page.repository_id == repo_id)
+    page_res = await session.execute(page_stmt)
     page_rows = list(page_res.all())
 
-    pr_res = await session.execute(
-        select(GraphNode.node_id, GraphNode.pagerank).where(
-            GraphNode.node_id.in_(sorted(neighbors)),
-            GraphNode.node_type == "file",
-        )
+    pr_stmt = select(GraphNode.node_id, GraphNode.pagerank).where(
+        GraphNode.node_id.in_(sorted(neighbors)),
+        GraphNode.node_type == "file",
     )
+    if repo_id is not None:
+        pr_stmt = pr_stmt.where(GraphNode.repository_id == repo_id)
+    pr_res = await session.execute(pr_stmt)
     pr_by_path = {row[0]: float(row[1] or 0.0) for row in pr_res.all()}
     return page_rows, pr_by_path
 
@@ -235,7 +237,7 @@ async def expand_via_graph(
         neighbors = _seed_neighbors(graph, set(seed_paths), existing, exclude_spec)
         if not neighbors:
             return hits
-        page_rows, pr_by_path = await _neighbor_pages(session, neighbors)
+        page_rows, pr_by_path = await _neighbor_pages(session, neighbors, repo_id=repo_id)
 
     if not page_rows:
         return hits

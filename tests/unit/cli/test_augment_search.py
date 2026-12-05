@@ -774,7 +774,7 @@ class _FakeFTS:
 
     rows: ClassVar[list] = []
 
-    def __init__(self, engine) -> None:
+    def __init__(self, engine, **_kw) -> None:
         pass
 
     async def search(self, query, limit=10):

@@ -111,7 +111,7 @@ async def test_native_page_pruning_preserves_complete_history(async_session):
         await async_session.execute(select(versions).where(versions.c.archive_id == archived["id"]))
     ).mappings().all()
     assert [json.loads(row["record_json"]) for row in rows] == [previous]
-    assert await async_session.get(Page, page_id) is None
+    assert await async_session.get(Page, (repo.id, page_id)) is None
 
 
 @pytest.mark.parametrize(
@@ -136,7 +136,7 @@ async def test_each_sweep_preserves_complete_retired_records(async_session, swee
 
         from repowise.core.pipeline.persist import TOMBSTONE_RETENTION
 
-        page = await session.get(Page, page_id)
+        page = await session.get(Page, (repo.id, page_id))
         page.freshness_status = "tombstone"
         page.metadata_json = json.dumps(
             {"tombstoned_at": (NOW - TOMBSTONE_RETENTION - timedelta(days=1)).isoformat()}

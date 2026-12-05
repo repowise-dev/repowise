@@ -233,7 +233,11 @@ def _drop_internal_ranking_fields(results: list[dict]) -> None:
 
 
 async def _load_page_info(
-    session, output: list[dict], *, with_git: bool = False
+    session,
+    output: list[dict],
+    *,
+    with_git: bool = False,
+    repo_id: str | None = None,
 ) -> tuple[dict, set, dict]:
     """Batch-load target paths, tombstones, and git.
 
@@ -241,10 +245,14 @@ async def _load_page_info(
     page_id -> target_path, ``tombstoned`` is the set of tombstoned page_ids,
     and ``git_map`` maps file_path -> GitMetadata (empty unless ``with_git``).
     """
+    from repowise.server.mcp_server._helpers import active_repo_id
+
+    effective_repo_id = repo_id if repo_id is not None else await active_repo_id(session)
     page_ids = [item["page_id"] for item in output]
-    res = await session.execute(
-        select(Page.id, Page.target_path, Page.freshness_status).where(Page.id.in_(page_ids))
-    )
+    stmt = select(Page.id, Page.target_path, Page.freshness_status).where(Page.id.in_(page_ids))
+    if effective_repo_id is not None:
+        stmt = stmt.where(Page.repository_id == effective_repo_id)
+    res = await session.execute(stmt)
     rows = res.all()
     page_info = {row[0]: row[1] for row in rows}
     tombstoned = {row[0] for row in rows if row[2] == "tombstone"}
@@ -253,9 +261,10 @@ async def _load_page_info(
     if with_git:
         target_paths = [tp for tp in page_info.values() if tp]
         if target_paths:
-            git_res = await session.execute(
-                select(GitMetadata).where(GitMetadata.file_path.in_(target_paths))
-            )
+            git_stmt = select(GitMetadata).where(GitMetadata.file_path.in_(target_paths))
+            if effective_repo_id is not None:
+                git_stmt = git_stmt.where(GitMetadata.repository_id == effective_repo_id)
+            git_res = await session.execute(git_stmt)
             git_map = {g.file_path: g for g in git_res.scalars().all()}
     return page_info, tombstoned, git_map
 

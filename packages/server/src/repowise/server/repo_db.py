@@ -144,7 +144,7 @@ async def ensure_repo_registration(
     sessions[rid] = factory
     engines.append(engine)
     try:
-        repo_fts = FullTextSearch(engine)
+        repo_fts = FullTextSearch(engine, repository_id=rid)
         await repo_fts.ensure_index()
         fts_map[rid] = repo_fts
     except Exception:

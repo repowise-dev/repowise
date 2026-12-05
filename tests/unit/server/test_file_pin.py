@@ -31,7 +31,7 @@ async def test_pin_creates_a_wanted_row_for_an_undocumented_file(
     assert resp.json()["pinned"] is True
 
     async with get_session(app.state.session_factory) as session:
-        page = await session.get(Page, "file_page:src/missing.py")
+        page = await session.get(Page, (repo["id"], "file_page:src/missing.py"))
         assert page is not None
         assert page.pinned is True
         assert page.provider_name == "template"  # reads as unwritten
@@ -67,7 +67,7 @@ async def test_pin_marks_an_existing_page(client: AsyncClient, app) -> None:
     assert resp.json()["pinned"] is True
 
     async with get_session(app.state.session_factory) as session:
-        page = await session.get(Page, "file_page:src/known.py")
+        page = await session.get(Page, (repo["id"], "file_page:src/known.py"))
         assert page is not None
         assert page.pinned is True
         assert page.content == "real prose"  # untouched
@@ -112,15 +112,10 @@ async def test_pin_refuses_a_path_outside_the_checkout(client: AsyncClient) -> N
 
 
 @pytest.mark.asyncio
-async def test_pin_refuses_a_page_belonging_to_another_repository(
+async def test_pin_allows_same_path_across_repositories_without_stealing(
     client: AsyncClient, app
 ) -> None:
-    """``Page.id`` is global, so two repositories sharing a path share an id.
-
-    ``file_detail`` already refuses to *read* the other repository's row; this
-    endpoint used to pin it, which let one repository's Doc tab mark another
-    repository's page.
-    """
+    """Two repositories sharing a path each own and pin their own Page row (#6748)."""
     from datetime import UTC, datetime
 
     first = await create_test_repo(client)
@@ -148,12 +143,18 @@ async def test_pin_refuses_a_page_belonging_to_another_repository(
     resp = await client.post(
         f"/api/repos/{second['id']}/files/src/shared.py/pin-doc"
     )
-    assert resp.status_code == 409
+    assert resp.status_code == 200
+    assert resp.json()["pinned"] is True
 
     async with get_session(app.state.session_factory) as session:
-        page = await session.get(Page, "file_page:src/shared.py")
-        assert page is not None
-        assert page.pinned in (False, None), "the other repository's page was pinned"
+        first_page = await session.get(Page, (first["id"], "file_page:src/shared.py"))
+        assert first_page is not None
+        assert first_page.pinned in (False, None), "the other repository's page was pinned"
+        assert first_page.content == "belongs to the first repo"
+
+        second_page = await session.get(Page, (second["id"], "file_page:src/shared.py"))
+        assert second_page is not None
+        assert second_page.pinned is True
 
 
 @pytest.mark.asyncio
@@ -187,7 +188,7 @@ async def test_pin_revives_a_tombstoned_page(client: AsyncClient, app) -> None:
     assert resp.status_code == 200
 
     async with get_session(app.state.session_factory) as session:
-        page = await session.get(Page, "file_page:src/back.py")
+        page = await session.get(Page, (repo["id"], "file_page:src/back.py"))
         assert page is not None
         assert page.pinned is True
         assert page.freshness_status == "stale"
