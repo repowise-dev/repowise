@@ -206,6 +206,11 @@ class ActionRow:
     #: At most :data:`ROW_CALLERS`, the ones the run measured first.
     callers: list[str] = field(default_factory=list)
     caller_shares: dict[str, float] = field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn, as shares of this function's time
+    #: (``evidence.covering.pass_through_drivers``).
+    driven_through: dict[str, dict[str, Any]] = field(default_factory=dict)
     owner: dict[str, Any] | None = None
     last_change: dict[str, Any] | None = None
     tests: list[str] | None = None
@@ -280,6 +285,8 @@ class ActionRow:
             out["verdict"] = self.verdict.as_dict()
         if self.relationship is not None:
             out["relationship"] = self.relationship
+        if self.driven_through:
+            out["driven_through"] = self.driven_through
         out["sources"] = self._sources()
         return out
 
@@ -289,6 +296,7 @@ class ActionRow:
             "lines": ("symbols", self.lines is not None),
             "callers": ("call_graph", self.callers_total is not None),
             "caller_shares": ("run_drivers", bool(self.caller_shares)),
+            "driven_through": ("run_drivers", bool(self.driven_through)),
             "owner": ("function_blame", self.owner is not None),
             "last_change": ("function_blame", self.last_change is not None),
             "tests": (self.tests_basis or "", self.tests is not None),
@@ -330,6 +338,7 @@ def action_row(
     routes: Mapping[str, Any] | None = None,
     verdict: Verdict | None = None,
     relationship: Mapping[str, Any] | None = None,
+    driven_through: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -355,6 +364,8 @@ def action_row(
     handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
     from :func:`.verdict.run_verdicts` over its run. *relationship*
     (:func:`relationship_facts`) makes a statement row a relationship's.
+    *driven_through* is :func:`.covering.pass_through_drivers` over its run,
+    kept for the listed callers only.
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
@@ -376,6 +387,9 @@ def action_row(
         callers_total=callers_total,
         callers=listed,
         caller_shares=shares,
+        driven_through={
+            w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by
+        },
         owner=history.get("owner"),
         last_change=history.get("last_change"),
         tests=tests.tests,
@@ -513,7 +527,7 @@ def _facts(row: Mapping[str, Any]) -> str:
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
     if row.get("samples") is not None:
-        parts.append(f"{row['samples']:,} samples")
+        parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
@@ -525,6 +539,11 @@ def _facts(row: Mapping[str, Any]) -> str:
     if row.get("on_static_findings"):
         parts.append(f"static cause {', '.join(row['on_static_findings'])}")
     return " · ".join(parts)
+
+
+def _samples_words(samples: int) -> str:
+    """``63 samples``; ``1 sample``."""
+    return f"{samples:,} sample{'s' if samples != 1 else ''}"
 
 
 def _statement_words(row: Mapping[str, Any]) -> list[str]:
@@ -598,11 +617,28 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
 
 def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None:
     """``driven by: <caller> 60%, ...``: each caller the run measured with the
-    share of the function's time it drove; ``None`` without one."""
+    share of the function's time it drove. A caller on one path with the
+    function names the callers driving it in turn (``driven_through``).
+    ``None`` without one."""
     shares = row.get("caller_shares") or {}
     if not shares:
         return None
-    return "driven by: " + ", ".join(f"{name(c)} {_pct(s)}" for c, s in shares.items())
+    through = row.get("driven_through") or {}
+
+    def words(caller: str, share: float) -> str:
+        text = f"{name(caller)} {_pct(share)}"
+        held = through.get(caller) or {}
+        if held.get("drivers"):
+            via = held.get("via") or {}
+            by = ", ".join(
+                f"{name(c)} {_pct(s)}"
+                + (f" through {' and '.join(map(name, via[c]))}" if via.get(c) else "")
+                for c, s in held["drivers"].items()
+            )
+            text += f" (in turn driven by {by})"
+        return text
+
+    return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())
 
 
 def _verdict_words(row: Mapping[str, Any]) -> str | None:

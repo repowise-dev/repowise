@@ -134,6 +134,7 @@ from .health import (
     upsert_health_metrics,
 )
 from .performance import (
+    driven_through,
     finalize_performance_opportunities,
     gated_performance_counts,
     get_health_finding_by_public_id,
@@ -195,6 +196,7 @@ __all__ = [
     "doc_drift_last_written",
     "doc_drift_pass_ran",
     "doc_drift_references_stored",
+    "driven_through",
     "empty_coverage_summary",
     "file_coverage_from_row",
     "finalize_performance_opportunities",

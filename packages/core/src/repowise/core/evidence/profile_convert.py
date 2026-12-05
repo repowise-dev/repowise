@@ -436,6 +436,8 @@ class ProfileConversion:
                 else {}
             ),
             "symbols": len(self.document["symbols"]),
+            # Samples in the whole run, when every stack counted them.
+            "samples": self.document.get("total_samples"),
         }
 
 

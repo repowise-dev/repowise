@@ -259,6 +259,17 @@ class MeasuredLastChange(_Strict):
     pr: int | None
 
 
+class MeasuredDrivenThrough(_Strict):
+    """The callers driving a caller on one path with a measured function."""
+
+    #: Each driver with the least share of the function's time it can have
+    #: driven (drivers are stored per function, not per path).
+    drivers: dict[str, float]
+    #: Per driver reached past other callers on one path, those callers,
+    #: nearest first. Absent when no driver was.
+    via: dict[str, list[str]] | None = None
+
+
 class MeasuredVerdict(_Strict):
     """Whether to act on a measured row, and why not when not (``evidence.verdict``)."""
 
@@ -300,6 +311,10 @@ class MeasuredRow(_Strict):
     #: The share of the function's time each listed caller drove, for the ones
     #: the run measured; empty when the run recorded no callers.
     caller_shares: dict[str, float] = Field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn. Absent otherwise.
+    driven_through: dict[str, MeasuredDrivenThrough] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None

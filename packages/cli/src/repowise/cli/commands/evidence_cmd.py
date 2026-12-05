@@ -391,6 +391,7 @@ async def _store(
 ) -> dict[str, Any]:
     """Store the run (:func:`~repowise.core.evidence.add.store_evidence`) and say what happened."""
     from repowise.core.evidence.add import store_evidence
+    from repowise.core.evidence.hotness import rank_floor
 
     target = await open_ingest_target(session, repo_path, what="evidence", out=notices)
     if target is None:
@@ -416,6 +417,11 @@ async def _store(
             workload_class,
             prepared.value_kind or prepared.run.value_kind,
             conversion,
+            min_samples=rank_floor(repo_path),
+            # A partly mapped run never ranks, and says so by its mark, not a note.
+            ranks=payload["stored"]
+            and not payload.get("mapping_partial")
+            and not payload.get("unranked"),
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
@@ -523,26 +529,54 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
 
 #: Seconds in one unit of a timed profile; a ``samples`` unit says nothing of time.
 _SECONDS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}
-#: An entry point measured for less than this most likely did no real work.
+#: An entry point measured for less than this most likely did no real work,
+#: when its profile counted no samples to say so.
 _SHORT_RUN_S = 3.0
 
 
 def _warn_short_run(
-    notices: Any, workload_class: str | None, value_kind: str | None, summary: dict[str, Any]
+    notices: Any,
+    workload_class: str | None,
+    value_kind: str | None,
+    summary: dict[str, Any],
+    *,
+    min_samples: int,
+    ranks: bool = False,
 ) -> None:
-    """Warn (never refuse) when an entry point's wall-clock profile covers only a few seconds.
+    """Warn (never refuse) when an entry point's profile is too short to rank anything.
 
     A program that deferred to another process or printed its usage exits 0
-    having measured nothing representative, and its run would still rank.
+    having measured nothing representative. A run that counted its samples is
+    too short when the whole run holds fewer than one function needs to rank
+    (*min_samples*, ``evidence.rank_min_samples``) and it ranks none (*ranks*:
+    a timed sampler puts a long wait in a few samples, and the function owning
+    it still ranks, ``evidence.hotness``). A run of a second or two that holds
+    more is a real workload (a CLI's cold start), and when its functions fall
+    under the floor the stored run says so itself (``Ranks no function: N
+    samples, too few ...``). A wall-clock profile that counted none falls back
+    to its length.
     """
-    per = _SECONDS.get(summary["unit"])
-    if workload_class != "entry_point" or value_kind != "wall" or per is None:
+    if workload_class != "entry_point":
         return
-    seconds = summary["total"] * per if summary.get("total") is not None else None
-    if seconds is None or seconds >= _SHORT_RUN_S:
-        return
+    samples = summary.get("samples")
+    if samples is not None:
+        if samples >= min_samples or ranks:
+            return
+        plural = "s" if samples != 1 else ""
+        held = (
+            f"holds {samples:,} sample{plural}, fewer than one function needs to rank "
+            f"({min_samples})"
+        )
+    else:
+        per = _SECONDS.get(summary["unit"])
+        if value_kind != "wall" or per is None or summary.get("total") is None:
+            return
+        seconds = summary["total"] * per
+        if seconds >= _SHORT_RUN_S:
+            return
+        held = f"covers {seconds:.1f} s"
     notices.print(
-        f"[yellow]This entry point's profile covers {seconds:.1f} s: a run "
+        f"[yellow]This entry point's profile {held}: a run "
         "that deferred its work or printed its usage measures little. Check its output, and "
         "if it did no real work, run it again with arguments that do.[/yellow]"
     )

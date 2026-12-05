@@ -407,14 +407,19 @@ outside the checkout, and a short standard-library wait (`multiprocessing\pool.p
 `remedy` instead; for `file_too_large` the remedy is the `repowise config set
 evidence.max_file_mb <n>` line that admits the file. The text output names what was
 stored, what was skipped by reason and whether the run reads as stale. An
-`entry_point` profile that covers under 3 seconds is stored with a warning: a
-program that deferred its work or printed its usage measured little. The JSON
+`entry_point` profile too short to rank anything is stored with a warning: a
+program that deferred its work or printed its usage measured little. A profile
+that counted its samples is too short when the whole run holds fewer than
+`evidence.rank_min_samples` of them and ranks no function. One that counted
+none is too short when its wall-clock time is under 3 seconds. A CLI's cold start of a
+second or two that holds more samples is the workload, and gets no warning. The JSON
 result carries `stored`, `kind`, `workload`, `class`, `commit_sha`, `environment`,
 `index_commit`, `stale`, `dirty`, `entries`, `matched`, `skipped`, `unlinked`,
 `mapping_partial`, `unmatched_sample`, `tests_failed`, `input_format`, `profiles`,
 `conversion` (for a converted profile: `total`, `unit`, `repo_self_share`,
 `wait_share`, `library_share`, `child_process_share`, `explained_share`,
-`skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`),
+`skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`,
+`samples`: the run's sample count, null when its stacks did not count them),
 `warnings` when there is one, and once stored `run_id`, `restamped`,
 `rows_written`, `truncated` and `runs_pruned`. Every flag:
 [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-evidence).
@@ -1511,6 +1516,35 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     started by a shared helper (`run_async(_read_view())`) is driven by that
     helper, since a sampled stack does not record where a coroutine was created,
     so its row is not covered through the helper's other callers.
+  - **Wait owners**: a wait is no function's self time, so a run blocked in a
+    function's subprocess, lock or sleep would rank nothing for it. Each
+    production function whose own waits (blocked directly below it, as its
+    run's `inside` names them) hold at least 25% of the run and half of its
+    own time takes a place after the rows ranked by self time, most waits
+    first. It is `ranked`, never a lead candidate, so Fix first is unchanged,
+    and its verdict (`waits`) or next step (for a subprocess it starts: run
+    one process for many inputs, or cache the output) says the time is a
+    wait. In a run counted in samples its share of them must reach
+    `evidence.rank_min_samples`. A run in a time unit (pyinstrument) is not
+    held to it, since that sampler puts a long wait in one or two samples
+    carrying its measured length. `hermes --version` (Hermes Agent, 1.8 s,
+    22 samples, 90% waits) ranked nothing. It now ranks
+    `version_info.py::_run_git`, 64% of the run waiting on `git`, driven by
+    `_git_version_info`, with the step to run one process or cache the output.
+  - **Driven by, along one path**: when a listed caller drives 90% or more of
+    the function and 90% or more of the caller's own time is in it (a
+    wrapper, an iterator's `next`, a loader that only parses), the callers
+    driving that caller are named after it, walking on past each caller on
+    one path in turn. Drivers are stored per function, not per path, so each
+    share is the least of the function's time that driver can have driven
+    (a driver of the caller's other work alone is not named):
+    `driven by: hermes_yaml.py::safe_load 100% (in turn driven by plugins_manifest.py::parse_manifest_file 99% through utils/files.py::fast_safe_load)`.
+    A driver reached past other callers on one path names them after
+    `through`, so none is hidden. The JSON row carries them in `driven_through`
+    (`{caller: {drivers: {driver: share}, via: {driver: [callers passed]}}}`),
+    only on such a row, and `get_context`'s `driven by` part reads the same. A
+    caller that drives part of the function, or spends its time elsewhere
+    too, is named alone as before.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).
