@@ -168,8 +168,7 @@ def _check_command(command: str | None) -> None:
         raise _bad_option("--command", "name the command that ran the workload, or leave it out.")
     if len(command) > MAX_COMMAND_CHARS or any(ord(c) < 32 or ord(c) == 127 for c in command):
         raise _bad_option(
-            "--command",
-            f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters.",
+            "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
         )
     if found := sorted(_SHELL_SYNTAX.intersection(command)):
         raise _bad_option(
@@ -226,7 +225,9 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
             if not found:
                 raise _bad_option("FILE", f"{path} matches no file.")
         elif path.is_dir():
-            found = sorted(p for p in path.iterdir() if p.is_file() and not p.name.startswith("."))
+            found = sorted(
+                p for p in path.iterdir() if p.is_file() and not p.name.startswith(".")
+            )
             if not found:
                 raise _bad_option("FILE", f"{path} holds no files to add.")
         else:
@@ -447,11 +448,8 @@ def prepare_evidence(
                 refuse_compiled_positions(run, str(checkout_root))
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
-    if (
-        doc is not None
-        and doc.kind == "test_timing"
-        and doc.entries
-        and all(e["outcome"] == "error" for e in doc.entries)
+    if doc is not None and doc.kind == "test_timing" and doc.entries and all(
+        e["outcome"] == "error" for e in doc.entries
     ):
         # A collection or session error fails every test before it runs: no time is a test's.
         raise EvidenceRefusedError(
@@ -613,7 +611,9 @@ def _check_value_kind(
         )
 
 
-def _measured_commit(commit: str | None, fmt: str, doc: EvidenceDocument | None) -> str | None:
+def _measured_commit(
+    commit: str | None, fmt: str, doc: EvidenceDocument | None
+) -> str | None:
     """The commit the run measured: *commit* or the file's, which must agree.
 
     A converted file's commit is what its tool recorded, never taken on its
@@ -985,11 +985,7 @@ def _mostly_unmapped(spec: Any, matched: int, entries: int) -> bool:
     or statement names none, so only the location kinds can be mostly unmapped."""
     from repowise.core.analysis.health.coverage.discovery import mostly_unmapped
 
-    return (
-        spec.join in LOCATION_JOINS
-        and not spec.keeps_unlinked
-        and mostly_unmapped(matched, entries)
-    )
+    return spec.join in LOCATION_JOINS and not spec.keeps_unlinked and mostly_unmapped(matched, entries)
 
 
 async def _unranked(
@@ -1380,9 +1376,7 @@ async def _convert(
     changed = code.changed
     from_disk: set[str] = set()
     reader = (
-        checkout_reader(root)
-        if code.ran_at is None
-        else _commit_reader(root, code.ran_at, from_disk)
+        checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at, from_disk)
     )
     # Read at the commit that ran, a bundle and its map place frames as they
     # ran; the functions they land on are checked like any other.
@@ -1395,9 +1389,7 @@ async def _convert(
     if any(f.language == "csharp" for f in run.frames):
         # A dotnet-trace export names types, not files: put each frame on its type's file.
         cs_symbols = await load_clr_symbols(session, repo_id)
-        run = replace(
-            run, frames=place_clr_frames(run.frames, root=str(root), symbols_by_file=cs_symbols)
-        )
+        run = replace(run, frames=place_clr_frames(run.frames, root=str(root), symbols_by_file=cs_symbols))
     if any(f.language in ("c", "cpp") and not f.path for f in run.frames):
         # A collapsed C++ stack names functions, not files: put each frame on its definition.
         cpp_symbols = await load_cpp_symbols(session, repo_id)
@@ -1414,18 +1406,14 @@ async def _convert(
         fold_case=sys.platform == "win32",
     )
     try:
-        mapped = remap_profile(
-            run, root=str(root), read_lines=reader, origins=origins, dirty_paths=map_dirty or ()
-        )
+        mapped = remap_profile(run, root=str(root), read_lines=reader,
+                               origins=origins, dirty_paths=map_dirty or ())
         code = _maps_from_disk(code, from_disk, mapped.frames != run.frames)
         # Load original sources as well as the bundle paths in the profile.
         extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
         if extra:
             original_symbols, original_origins = await load_frame_symbols(
-                session,
-                repo_id,
-                extra,
-                fold_case=sys.platform == "win32",
+                session, repo_id, extra, fold_case=sys.platform == "win32",
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
@@ -1517,9 +1505,7 @@ def _on_disk_file(
         head = run_git(["show", f"{code.base}:./{path}"], root, text=False)
         disk_parse = detector.parse_bytes(disk, path) if disk is not None else None
         head_parse = detector.parse_bytes(head.stdout, path) if head.returncode == 0 else None
-    except (
-        Exception
-    ):  # Any read or parser failure leaves the file skipped whole, never the add failed.
+    except Exception:  # Any read or parser failure leaves the file skipped whole, never the add failed.
         _log.debug("evidence add: no parse of %s as profiled", path, exc_info=True)
         return None
     if disk is None or disk_parse is None or head_parse is None:
@@ -1529,14 +1515,8 @@ def _on_disk_file(
     return WorkingTreeFile(
         symbols=[
             IndexedSymbol(
-                symbol_id=s.id,
-                name=s.name,
-                qualified_name=s.qualified_name,
-                kind=s.kind,
-                signature="",
-                file_path=path,
-                start_line=s.start_line,
-                end_line=s.end_line,
+                symbol_id=s.id, name=s.name, qualified_name=s.qualified_name, kind=s.kind,
+                signature="", file_path=path, start_line=s.start_line, end_line=s.end_line,
                 visibility="",
             )
             for s in disk_parse.symbols
@@ -1561,8 +1541,7 @@ def _same_bodies(
     ran_digest = _digest_by_id(path, ran, ran_raw)
     base_digest = _digest_by_id(path, base, base_raw)
     return same | {
-        sid
-        for sid in candidates - same
+        sid for sid in candidates - same
         if ran_digest.get(sid) is not None and ran_digest.get(sid) == base_digest.get(sid)
     }
 

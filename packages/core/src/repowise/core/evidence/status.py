@@ -166,7 +166,9 @@ def sampled_no_repo_code(skipped: Mapping[str, int], matched: int | None) -> boo
     return not matched and set(skipped) == {"outside_repo"} and skipped["outside_repo"] > 0
 
 
-def unranked_note(run: Any, *, top_samples: int | None, min_samples: int) -> str | None:
+def unranked_note(
+    run: Any, *, top_samples: int | None, min_samples: int
+) -> str | None:
     """Why a stored profile *run* that ranks no function ranks none, in one
     sentence; ``None`` when neither reason below holds (it is stale, say, or
     not a profile).
@@ -195,9 +197,7 @@ def unranked_note(run: Any, *, top_samples: int | None, min_samples: int) -> str
             f"{NO_REPO_CODE_STEP}"
         )
     if outside_repo_code(shares):
-        where = (
-            _where(shares, False) or "it is in start-up, imports and frames outside indexed code"
-        )
+        where = _where(shares, False) or "it is in start-up, imports and frames outside indexed code"
         return (
             f"most time is outside repo code ({split_words(shares)}), so no function ranks. "
             f"{where[0].upper()}{where[1:]}"
@@ -397,7 +397,9 @@ async def load_evidence_freshness(
         if ingest is not None
         else dict(ABSENT)
     )
-    runs, newest = await newest_evidence_run(session, repository_id, prefer_commit=reference_commit)
+    runs, newest = await newest_evidence_run(
+        session, repository_id, prefer_commit=reference_commit
+    )
     runtime = (
         freshness_entry(newest.commit_sha, newest.ingested_at, reference_commit, now)
         if newest is not None
