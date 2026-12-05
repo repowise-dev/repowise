@@ -15,13 +15,15 @@ gets a small ``measured`` block instead, ``status`` saying why and
 agent learns it can profile a run. When the newest stored run ranks nothing
 for a reason it knows (its time is outside repo code, or it was too short),
 ``note`` says so and the answer opens with it: that is the measured answer.
+A question that names a stored workload (its command, or a file it runs) is
+answered from that workload's runs alone, ``unit_test`` runs included.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
@@ -45,6 +47,17 @@ _OWN_ANSWER = frozenset({"git_history", "data_shape"})
 
 #: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``.
 _GROUPS = LEAD_ROW_GROUPS
+
+#: The profile runs' groups a question naming a workload reads, unit-test runs
+#: included: workloads are named from profile runs, never from production windows.
+_PROFILE_GROUPS = ("measured", "measured_in_tests")
+
+#: A file name (``test_x.py``), as a question writes a test file on its own.
+_FILE = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w*")
+
+#: A plain word (``python``, ``status``, ``main``) also names a tool or a
+#: concept, so as a workload's whole name or command it names nothing.
+_PLAIN_WORD = re.compile(r"[A-Za-z]+")
 
 #: The step a reply writes when it rests on a file retrieval guessed
 #: (:func:`.verify.verify_line` below high confidence, no body served).
@@ -122,6 +135,75 @@ def _route_key(label: str) -> str:
     return f"{method.upper()} {route_template(path)}"
 
 
+def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
+    """The stored workloads *question* names, from ``{name: commands}``.
+
+    By its whole name or command (``hermes status``, ``pytest -q tests/x.py``),
+    or as an installed program runs it (``openclaw config get`` for ``node
+    openclaw.mjs config get``: :func:`_as_program`); a plain word (``python``, ``main``) names nothing, and a name inside a
+    longer one the question names (``hermes`` in ``hermes --version``) is not
+    named. Failing that, by a test file or directory its name or command runs
+    (``tests/agent/test_x.py``, or ``test_x.py`` alone): a script that is not a
+    test (``manage.py``) runs under several commands, so its file alone names
+    none of them. Ceiling: a workload named only by a plain word is not
+    matched; it needs a ``--workload`` name that is not one.
+    """
+    whole = {
+        name
+        for name, commands in workloads.items()
+        if any(
+            _mentions(question, k)
+            for k in _as_program((name, *commands))
+            if not _PLAIN_WORD.fullmatch(k)
+        )
+    }
+    if whole:
+        return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
+    return frozenset(
+        name
+        for name, commands in workloads.items()
+        if any(_mentions(question, k) for k in _test_paths((name, *commands)))
+    )
+
+
+def _as_program(commands: Collection[str]) -> set[str]:
+    """*commands*, and each one that runs a script with arguments (``node
+    openclaw.mjs config get``) as the script's installed name runs it
+    (``openclaw config get``)."""
+    out = set(commands)
+    for command in commands:
+        tokens = command.split()
+        script = tokens[1].rsplit("/", 1)[-1] if len(tokens) > 2 else ""
+        if _FILE.fullmatch(script):
+            out.add(" ".join([script.split(".", 1)[0], *tokens[2:]]))
+    return out
+
+
+def _test_paths(commands: Collection[str]) -> set[str]:
+    """Each test file or directory *commands* run (``code_origin``), as a path
+    and, for a file, its name alone."""
+    from repowise.core.code_origin import path_origin
+
+    keys: set[str] = set()
+    for token in (t for c in commands for t in c.split()):
+        token = token.removeprefix("./").rstrip("/")
+        if token.startswith("-") or not token or path_origin(token) != "test":
+            continue
+        base = token.rsplit("/", 1)[-1]
+        if "/" in token:
+            keys.add(token)
+        if _FILE.fullmatch(base):
+            keys.add(base)
+    return keys
+
+
+def _mentions(text: str, key: str) -> bool:
+    """Whether *text* writes *key* whole, any case: not inside a longer name,
+    path or file name (``cli`` in ``cli.js``); a sentence's full stop may follow."""
+    pattern = rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)"
+    return bool(re.search(pattern, text, re.IGNORECASE))
+
+
 def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
     """Whether *row* is a route row for a route the question writes."""
     facts = row.get("routes") or {}
@@ -141,11 +223,13 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes, hint, in_scope, driven = await _measured_view(repo, scope, question)
+        view, prefixes, hint, in_scope, driven, workloads = await _measured_view(
+            repo, scope, question
+        )
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
-    block = measured_block(view, prefixes, question, driven)
+    block = measured_block(view, prefixes, question, driven, workloads)
     if block is not None:
         _lead_with(payload, block)
     elif hint is not None:
@@ -164,15 +248,27 @@ def _verify_the_lead(payload: dict[str, Any], symbol_id: str) -> None:
 
     The rows answer the question; a verify step resting on retrieval's weak
     guess (a script whose name shares a word with the question) sends the
-    agent away from them. A step already on the row's file stays.
+    agent away from them, and so does a step on another function of the
+    row's file (``api`` beside the row's ``api_projects``). A step already on
+    the row's function stays.
     """
     path, _, name = symbol_id.partition("::")
-    step = verify_line(Anchor(path, name.replace("::", ".") or None), "low")
+    shown = name.replace("::", ".") or None
+    step = verify_line(Anchor(path, shown), "low")
 
     on_path = re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])")
 
+    # The function by its last name, overload suffix off (``Cache::Read#1(Int32)``
+    # reads as ``Read``); a module's import-time row is the file itself.
+    leaf = re.split(r"[.:]+", name.split("#", 1)[0])[-1] if name else ""
+    on_name = (
+        re.compile(rf"`(?:[\w.]+\.)?{re.escape(leaf)}`") if leaf and leaf != "<module>" else None
+    )
+
     def swap(match: re.Match[str]) -> str:
-        return match.group() if on_path.search(match.group()) else step
+        text = match.group()
+        on_row = on_path.search(text) and (on_name is None or on_name.search(text))
+        return text if on_row else step
 
     for key in ("answer", "next_action_hint"):
         text = payload.get(key)
@@ -252,14 +348,21 @@ async def _no_lead_hint(session: Any, repo_id: str) -> dict[str, Any] | None:
 async def _measured_view(
     repo: str | None, scope: str | None, question: str = ""
 ) -> tuple[
-    dict[str, Any] | None, tuple[str, ...], dict[str, Any] | None, bool, set[tuple[str, str]]
+    dict[str, Any] | None,
+    tuple[str, ...],
+    dict[str, Any] | None,
+    bool,
+    set[tuple[str, str]],
+    frozenset[str],
 ]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
     it, when the repository has no row a speed answer may lead with
     (whatever the scope) why (:func:`_no_lead_hint`), whether the index
-    holds the scope (one it does not hold answers nothing), and the profile
-    rows a route *question* writes drives (:func:`_driven_rows`)."""
-    from repowise.core.evidence.payloads import view_leads
+    holds the scope (one it does not hold answers nothing), the profile
+    rows a route *question* writes drives (:func:`_driven_rows`) and the
+    stored workloads it names (:func:`_asked_workloads`; none beside a
+    route, which names its own rows). With workloads named, the hint is why
+    they rank nothing (:func:`_workload_hint`) and no other workload's."""
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
@@ -271,17 +374,57 @@ async def _measured_view(
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
-        hint = None if view_leads(view) else await _no_lead_hint(session, repo_id)
+        workloads, hint = await _asked_and_hint(session, repo_id, view, question)
         driven = await _driven_rows(session, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.
         if not scope or (view is None and not (hint or {}).get("note")):
-            return view, (), hint, True, driven
+            return view, (), hint, True, driven, workloads
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True, driven
+        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True, driven, workloads
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), (), hint, not scoped.missing, driven
+    return (None if scoped.missing else view), (), hint, not scoped.missing, driven, workloads
+
+
+async def _asked_and_hint(
+    session: Any, repo_id: str, view: dict[str, Any] | None, question: str
+) -> tuple[frozenset[str], dict[str, Any] | None]:
+    """The stored workloads *question* names (none beside a route) and the hint
+    when nothing in *view* answers it: why the named workloads rank nothing, or
+    without a named workload why the repository has no row to lead with."""
+    from repowise.core.evidence.payloads import view_leads
+    from repowise.core.persistence.crud import profile_workloads
+
+    if _asked_routes(question):
+        workloads: frozenset[str] = frozenset()
+    else:
+        workloads = _asked_workloads(question, await profile_workloads(session, repo_id))
+    if not workloads:
+        return workloads, None if view_leads(view) else await _no_lead_hint(session, repo_id)
+    if _workload_rows(view, workloads):
+        return workloads, None
+    return workloads, await _workload_hint(session, repo_id, workloads)
+
+
+def _workload_rows(view: dict[str, Any] | None, workloads: Collection[str]) -> bool:
+    """Whether *view* holds a row of one of *workloads*' runs, ``unit_test`` runs included."""
+    return any(
+        run.get("workload_name") in workloads
+        for _, run in _rows_in_scope(view or {}, (), _PROFILE_GROUPS)
+    )
+
+
+async def _workload_hint(
+    session: Any, repo_id: str, workloads: Collection[str]
+) -> dict[str, Any] | None:
+    """Why the named *workloads* rank nothing, when their newest run says so
+    (``crud.newest_unranked_note``); ``None`` otherwise, so another workload's
+    rows never answer for them."""
+    from repowise.core.persistence.crud import newest_unranked_note
+
+    note = await newest_unranked_note(session, repo_id, workloads=workloads)
+    return {"status": "not_ranked", "note": note} if note else None
 
 
 async def _driven_rows(
@@ -319,10 +462,15 @@ def measured_block(
     prefixes: tuple[str, ...] = (),
     question: str = "",
     driven: Collection[tuple[str, str]] = (),
+    workloads: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
     to verify a fix. ``None`` when no row is in scope.
+
+    With *workloads* (the stored workloads the question names) only their
+    runs' rows count, ``unit_test`` runs included: the question is about that
+    workload, so another workload's row never leads it.
 
     A route the question writes leads, then the profile rows that route's
     handler drives (*driven*, ``(run id, symbol id)``: where its time goes,
@@ -337,7 +485,14 @@ def measured_block(
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
     words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
     asked = _asked_routes(question)
-    candidates = list(enumerate(_rows_in_scope(view or {}, prefixes)))
+    groups = _PROFILE_GROUPS if workloads else _GROUPS
+    candidates = list(
+        enumerate(
+            (row, run)
+            for row, run in _rows_in_scope(view or {}, prefixes, groups)
+            if not workloads or run.get("workload_name") in workloads
+        )
+    )
     # Rows sit under a route only beside its row: a scope that leaves the
     # handler out keeps the reader's order.
     if not any(_names_route(row, asked) for _, (row, _run) in candidates):
@@ -398,12 +553,12 @@ def _names_function(symbol_id: str, words: set[str]) -> bool:
 
 
 def _rows_in_scope(
-    view: dict[str, Any], prefixes: tuple[str, ...]
+    view: dict[str, Any], prefixes: tuple[str, ...], groups: tuple[str, ...] = _GROUPS
 ) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """Each ranked row under *prefixes* with the run it came from, group by group."""
     from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-    for group in _GROUPS:
+    for group in groups:
         found = view.get(group) or {}
         by_id = {run["run_id"]: run for run in found.get("runs", [])}
         for row in found.get("rows", []):

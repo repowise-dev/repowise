@@ -1566,12 +1566,20 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
-  file retrieval only guessed points at the top row instead. When the newest
+  file retrieval only guessed, or on another function of the top row's file, points at
+  the top row's function instead. When the newest
   entry-point, load-test or production run ranks nothing and says why (most of
   its time outside repo code, or too few samples), `measured` is
   `{status: not_ranked, note}` and `answer` opens with the note's first sentence,
   `Stored runtime evidence for <workload>: <why it ranks nothing>.`, so an I/O- or library-bound program reads "the time
-  is in libraries: calling them less moves it" instead of best-guess files. A `scope` keeps
+  is in libraries: calling them less moves it" instead of best-guess files. A question
+  that names a stored profile workload (its whole name or command, `hermes status`,
+  also as its installed program runs a script (`openclaw config get` for
+  `node openclaw.mjs config get`), never a plain word such as `python`, or failing that a test file or directory
+  its command runs, by path or by file name) and
+  writes no route is answered from that workload's runs alone, unit-test runs
+  included: another workload's row never leads it. When the named workload ranks
+  nothing, its own run's note leads, and without one no rows are given. Unit-test runs still never lead an unscoped question. A `scope` keeps
   the rows under it. Words that also name other things stay out: `hotspot`
   (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
   hyphenated name (`faster-whisper`), the slow query log, and latency or
