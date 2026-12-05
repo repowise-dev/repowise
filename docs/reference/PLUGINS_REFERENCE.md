@@ -182,6 +182,10 @@ repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
 
+The variable can also go in the repository's `.repowise/.env`, and an exported
+one wins over the file. In a workspace each member reads its own `.env`, so a
+token one member sets is never used for another.
+
 A setting with no default (`None`) is required. If a key or variable is
 already in use, `register_settings` raises `ValueError` and the plugin is
 marked `failed`. A

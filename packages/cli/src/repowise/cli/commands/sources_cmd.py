@@ -165,11 +165,12 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
 
 def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
     """The sources to report, narrowed to *only*; refuses an unreadable config or unknown name."""
+    from repowise.cli.ui import repo_environ
     from repowise.core.repo_config import RepoConfigError, load_repo_config
     from repowise.core.source_sync import plan_sources
 
     try:
-        planned = plan_sources(load_repo_config(repo_path), root=repo_path)
+        planned = plan_sources(load_repo_config(repo_path), repo_environ(repo_path), root=repo_path)
     except RepoConfigError as exc:
         emit_refusal(
             "config_unreadable", str(exc), fmt, remedy="Fix the file, then run this again."
@@ -243,6 +244,7 @@ def _configured_at(repo_path: Path, *, before: bool) -> list[Any]:
     A broken config is the update's or the init's own to report. Raises what
     loading a plugin raises, which the caller turns into one line.
     """
+    from repowise.cli.ui import repo_environ
     from repowise.core.repo_config import RepoConfigError, load_repo_config
     from repowise.core.source_sync import plan_sources
 
@@ -250,9 +252,12 @@ def _configured_at(repo_path: Path, *, before: bool) -> list[Any]:
         config = load_repo_config(repo_path)
     except RepoConfigError:
         return []
+    # This repo's own .env, never another workspace member's. One that cannot
+    # be read raises, so the caller says the sources did not sync.
+    environ = repo_environ(repo_path)
     return [
         p
-        for p in plan_sources(config, root=repo_path)
+        for p in plan_sources(config, environ, root=repo_path)
         if p.configured and p.seam.before_update == before
     ]
 

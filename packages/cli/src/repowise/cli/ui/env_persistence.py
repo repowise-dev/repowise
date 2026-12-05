@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 _warned_plugin_keys = False
+#: What ``load_dotenv`` put into ``os.environ``: ``{key: (value, .env file)}``, so
+#: :func:`repo_environ` can tell another repo's ``.env`` from the user's own
+#: environment. Keys are spelled as ``os.environ`` spells them (upper case on Windows).
+_set_by_dotenv: dict[str, tuple[str, Path]] = {}
+
+
+def _env_key(key: str) -> str:
+    """*key* as ``os.environ`` stores it: Windows keeps variable names in upper case."""
+    return key.upper() if os.name == "nt" else key
 
 
 def load_dotenv(repo_path: Path) -> None:
@@ -22,7 +32,55 @@ def load_dotenv(repo_path: Path) -> None:
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
-    for line in env_file.read_text(encoding="utf-8").splitlines():
+    for key, value in _dotenv_pairs(env_file.read_text(encoding="utf-8")):
+        if is_plugin_control_var(_env_key(key)):
+            _warn_plugin_key(env_file, key)
+            continue
+        # Don't overwrite existing env vars (explicit env takes priority)
+        if key not in os.environ:
+            os.environ[key] = value
+            _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
+
+
+def repo_environ(repo_path: Path) -> dict[str, str]:
+    """The environment a command run in *repo_path* alone sees, leaving ``os.environ`` as it is.
+
+    A workspace command loads the primary repo's ``.env`` into the process, so
+    a member read from ``os.environ`` would get the primary's keys and miss its
+    own. This drops what ``load_dotenv`` added from another repo's ``.env``,
+    then layers *repo_path*'s ``.env`` under the rest exactly as ``load_dotenv``
+    would: the process environment wins, the first value of a repeated key
+    wins, and plugin selection keys are never read from the file. Raises
+    :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env`` that
+    cannot be read.
+    """
+    from repowise.core.registry.plugins import is_plugin_control_var
+    from repowise.core.repo_config import RepoConfigError
+
+    env_file = repo_path / ".repowise" / ".env"
+    own = env_file.resolve()
+
+    def from_elsewhere(key: str, value: str) -> bool:
+        origin = _set_by_dotenv.get(key)
+        return origin is not None and origin[0] == value and origin[1] != own
+
+    env = {k: v for k, v in os.environ.items() if not from_elsewhere(k, v)}
+    if not env_file.exists():
+        return env
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RepoConfigError(f"Could not read {env_file}: {exc}") from exc
+    for key, value in _dotenv_pairs(text):
+        key = _env_key(key)
+        if not is_plugin_control_var(key):
+            env.setdefault(key, value)
+    return env
+
+
+def _dotenv_pairs(text: str) -> Iterator[tuple[str, str]]:
+    """Each ``(key, value)`` a ``.env`` file's *text* sets, in file order, skipping empty values."""
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -44,12 +102,8 @@ def load_dotenv(repo_path: Path) -> None:
                 raw_value = raw_value[:hash_idx].rstrip()
         # Strip matching surrounding quotes
         value = _strip_quotes(raw_value)
-        if is_plugin_control_var(key):
-            _warn_plugin_key(env_file, key)
-            continue
-        # Don't overwrite existing env vars (explicit env takes priority)
-        if key and value and key not in os.environ:
-            os.environ[key] = value
+        if key and value:
+            yield key, value
 
 
 def _warn_plugin_key(env_file: Path, key: str) -> None:

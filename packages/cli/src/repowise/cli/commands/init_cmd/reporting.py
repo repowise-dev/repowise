@@ -208,10 +208,11 @@ def _next_step(repo_path: Path) -> Any:
 
 def _unsynced(repo_path: Path) -> tuple[str, ...]:
     """Configured sources that never synced; best effort, a closing panel never fails."""
+    from repowise.cli.ui import repo_environ
     from repowise.core.source_sync import unsynced_sources
 
     try:
-        return unsynced_sources(repo_path)
+        return unsynced_sources(repo_path, repo_environ(repo_path))
     except Exception:
         return ()
 

@@ -549,9 +549,13 @@ def record_result(
         replace_with_retry(tmp, path)
 
 
-def unsynced_sources(root: Path) -> tuple[str, ...]:
-    """Configured sources that have never stored a sync into the index at *root*, by name."""
+def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Configured sources that have never stored a sync into the index at *root*, by name.
+
+    *environ* is what the sources' settings resolve from (``os.environ`` when ``None``).
+    """
     from repowise.core.repo_config import load_repo_config
 
-    planned = [p for p in plan_sources(load_repo_config(root), root=root) if p.configured]
+    config = load_repo_config(root)
+    planned = [p for p in plan_sources(config, environ, root=root) if p.configured]
     return tuple(p.name for p in planned if not ledger_entry(root, p).get("last_stored_at"))
