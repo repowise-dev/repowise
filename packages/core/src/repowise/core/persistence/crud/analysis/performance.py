@@ -2157,7 +2157,7 @@ def _measured_row(
     found: Any,
     verdict: Any,
     comparisons: list[Any],
-    through: dict[str, dict[str, float]] | None = None,
+    through: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
     are what its run measured inside the function and calling it, *found*
@@ -2305,8 +2305,8 @@ async def rows_driven_by(
 
 async def driven_through(
     session: AsyncSession, repository_id: str, pairs: Collection[tuple[str, str]]
-) -> dict[tuple[str, str], dict[str, dict[str, float]]]:
-    """``{(run id, symbol id): {caller: {driver: share}}}``: for each of *pairs*
+) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
+    """``{(run id, symbol id): {caller: {"drivers": ..., "via": ...}}}``: for each of *pairs*
     (ranked profile rows), its measured caller on one path with it and the
     callers driving that one (``evidence.covering.pass_through_drivers``).
     Pairs with none are left out.
@@ -2345,7 +2345,7 @@ async def driven_through(
     by_run: dict[str, dict[str, Any]] = {}
     for (run_id, sid), row in known.items():
         by_run.setdefault(run_id, {})[sid] = row
-    out: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
+    out: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for run_id, sid in pairs:
         held = pass_through_drivers(sid, by_run.get(run_id, {}))
         if held:

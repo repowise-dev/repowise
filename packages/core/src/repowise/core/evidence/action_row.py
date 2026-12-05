@@ -210,7 +210,7 @@ class ActionRow:
     #: more of it, and 90% or more of its own time is here), the callers
     #: driving it in turn, as shares of this function's time
     #: (``evidence.covering.pass_through_drivers``).
-    driven_through: dict[str, dict[str, float]] = field(default_factory=dict)
+    driven_through: dict[str, dict[str, Any]] = field(default_factory=dict)
     owner: dict[str, Any] | None = None
     last_change: dict[str, Any] | None = None
     tests: list[str] | None = None
@@ -338,7 +338,7 @@ def action_row(
     routes: Mapping[str, Any] | None = None,
     verdict: Verdict | None = None,
     relationship: Mapping[str, Any] | None = None,
-    driven_through: Mapping[str, Mapping[str, float]] | None = None,
+    driven_through: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -622,9 +622,12 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
 
     def words(caller: str, share: float) -> str:
         text = f"{name(caller)} {_pct(share)}"
-        if through.get(caller):
-            by = ", ".join(f"{name(c)} {_pct(s)}" for c, s in through[caller].items())
-            text += f" (in turn driven by {by})"
+        held = through.get(caller) or {}
+        if held.get("drivers"):
+            by = ", ".join(f"{name(c)} {_pct(s)}" for c, s in held["drivers"].items())
+            via = held.get("via")
+            on = f" through {', '.join(map(name, via))}" if via else ""
+            text += f" (in turn driven by {by}{on})"
         return text
 
     return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())

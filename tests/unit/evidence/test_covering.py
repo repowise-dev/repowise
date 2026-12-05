@@ -324,14 +324,18 @@ def test_driven_by_walks_past_callers_that_pass_their_time_on() -> None:
     # ``fast_safe_load`` spent off the path could be either reader's.
     assert pass_through_drivers(f"{Y}::_load", by_id) == {
         f"{Y}::safe_load": {
-            "manifest.py::parse_manifest_file": 0.8982,
-            "config.py::_platform_manifests": 0.0836,
+            "drivers": {
+                "manifest.py::parse_manifest_file": 0.8982,
+                "config.py::_platform_manifests": 0.0836,
+            },
+            # The caller passed on the way is named, never hidden.
+            "via": ["files.py::fast_safe_load"],
         }
     }
     # A caller with no cost row in the run ends the walk at its name.
     del by_id["files.py::fast_safe_load"]
     assert pass_through_drivers(f"{Y}::_load", by_id) == {
-        f"{Y}::safe_load": {"files.py::fast_safe_load": 1.0}
+        f"{Y}::safe_load": {"drivers": {"files.py::fast_safe_load": 1.0}}
     }
 
 
@@ -361,7 +365,7 @@ def test_pass_through_drivers_stop_at_a_cycle_and_keep_the_heaviest() -> None:
         ),
     }
     assert pass_through_drivers("a.py::f", by_id, k=2) == {
-        "a.py::w": {"a.py::x": 0.5, "a.py::y": 0.3}
+        "a.py::w": {"drivers": {"a.py::x": 0.5, "a.py::y": 0.3}}
     }
 
 
@@ -387,4 +391,4 @@ def test_a_driver_of_the_callers_other_work_is_never_named() -> None:
         "a.py::f": _row("a.py::f", 100, 50, [("a.py::w", 0.9), ("a.py::v", 0.1)]),
         "a.py::w": _row("a.py::w", 100, 0, [("a.py::y", 0.9), ("a.py::x", 0.1)]),
     }
-    assert pass_through_drivers("a.py::f", by_id) == {"a.py::w": {"a.py::y": 0.8}}
+    assert pass_through_drivers("a.py::f", by_id) == {"a.py::w": {"drivers": {"a.py::y": 0.8}}}

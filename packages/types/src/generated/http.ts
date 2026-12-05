@@ -3321,6 +3321,12 @@ export interface MeasuredCovering {
   reason: string;
 }
 
+/** The callers driving a caller on one path with a measured function. */
+export interface MeasuredDrivenThrough {
+  drivers: Record<string, number>;
+  via?: string[] | null;
+}
+
 /** A caller that drove part of a measured function's time. */
 export interface MeasuredDriver {
   name: string;
@@ -3431,7 +3437,7 @@ export interface MeasuredRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
-  driven_through?: Record<string, Record<string, number>> | null;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -4821,7 +4827,7 @@ export interface RouteRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
-  driven_through?: Record<string, Record<string, number>> | null;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5426,7 +5432,7 @@ export interface StatementRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
-  driven_through?: Record<string, Record<string, number>> | null;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;

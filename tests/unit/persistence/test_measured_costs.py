@@ -2014,4 +2014,6 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
 
     assert row["caller_shares"] == {wrap: 1.0}
     # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
-    assert row["driven_through"] == {wrap: {outer: 0.68, "src/b.py::cli": 0.2533}}
+    assert row["driven_through"] == {
+        wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": [mid]}
+    }

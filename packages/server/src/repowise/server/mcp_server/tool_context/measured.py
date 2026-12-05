@@ -181,7 +181,7 @@ def _why_drivers_of(
     r: Any,
     findings: list[dict[str, Any]],
     callers: dict[str, list[str]],
-    through: dict[str, dict[str, float]] | None = None,
+    through: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     step = row_step(
         r.symbol_id,

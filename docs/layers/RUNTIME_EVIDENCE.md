@@ -1539,8 +1539,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     share is the least of the function's time that driver can have driven
     (a driver of the caller's other work alone is not named):
     `driven by: hermes_yaml.py::safe_load 100% (in turn driven by plugins_manifest.py::parse_manifest_file 99%)`.
-    The JSON row carries them in `driven_through` (`{caller: {driver: share}}`),
-    only on such a row, and `get_context`'s `driven by` part reads the same. A
+    A caller on one path the walk passed on the way is named after `through`,
+    so none is hidden. The JSON row carries them in `driven_through`
+    (`{caller: {drivers: {driver: share}, via: [...]}}`), only on such a row, and `get_context`'s `driven by` part reads the same. A
     caller that drives part of the function, or spends its time elsewhere
     too, is named alone as before.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
