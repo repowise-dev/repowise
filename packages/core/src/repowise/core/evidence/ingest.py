@@ -459,6 +459,26 @@ def cap_rows(
     return rows[:limit], max(len(rows) - limit, 0)
 
 
+#: How entries join the index. Bump it with any change that makes the same file,
+#: joined against the same index, store other rows (a join fix), so re-adding a
+#: run rebuilds its rows instead of restamping the old ones (``save_evidence_run``).
+JOIN_VERSION = 1
+
+
+def _join_version(kind: str) -> str:
+    """:data:`JOIN_VERSION`, with the version of the stored table the kind joins through."""
+    join = evidence_kinds[kind].join if kind in evidence_kinds else None
+    if join in ("statement", "site"):
+        from repowise.core.workspace.statement_sites import STATEMENT_SITES_VERSION
+
+        return f"join={JOIN_VERSION};sites={STATEMENT_SITES_VERSION}"
+    if join == "route":
+        from repowise.core.workspace.repo_routes import ROUTE_TABLE_VERSION
+
+        return f"join={JOIN_VERSION};routes={ROUTE_TABLE_VERSION}"
+    return f"join={JOIN_VERSION}"
+
+
 def run_key(
     text: str,
     provenance: RunProvenance,
@@ -467,12 +487,14 @@ def run_key(
     report_dir: str = "",
 ) -> str:
     """One measurement's identity: its content, everything the run row records,
-    the index it was joined against (a later index joins it afresh), and the
-    directory its test paths were read from (:func:`rebase_test_entries`)."""
+    the index it was joined against and how (a later index or join logic joins
+    it afresh), and the directory its test paths were read from
+    (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
     for part in (
         kind,
         str(index_commit),
+        _join_version(kind),
         provenance.workload_name,
         provenance.workload_class,
         provenance.environment,

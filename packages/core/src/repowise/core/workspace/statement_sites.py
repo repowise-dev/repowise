@@ -63,7 +63,7 @@ from .orm_queries import _string, read_orm_sites
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 3
+STATEMENT_SITES_VERSION = 4
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -668,6 +668,8 @@ class _ChainRead:
     verb_call: ast.Call | None = None
     #: Each ``.order(...)`` call, with whether it sits in the first chain.
     orders: list[tuple[bool, ast.Call]] = field(default_factory=list)
+    #: What ``.select(...)`` reads, its arguments joined; None when one is not a string.
+    select_text: str | None = None
 
     def read(self, name: str, link: ast.Call, first: bool) -> None:
         if name == "order":
@@ -694,8 +696,8 @@ class _ChainRead:
         if name != "select":
             self.columns = _columns(self.fn, first_arg)
             return
-        self.columns = _select_columns(link)
-        text = _string(first_arg)
+        text = self.select_text = _select_text(self.repo, self.mod, self.fn, link)
+        self.columns = _select_columns(text)
         if text is not None and ("(" in text or "!" in text):
             self.closed = False  # an embedded resource joins on more columns
 
@@ -713,7 +715,7 @@ class _ChainRead:
             return None
         if self.verb == "select":
             return Clauses(
-                star=_star(self.verb_call),
+                star=_star(self.select_text),
                 order=self._order(read_whole),
                 counted=_counted(self.verb_call),
             )
@@ -767,10 +769,14 @@ def _postgrest_table_site(
     if extended is not None:
         chains.extend(extended)
         closed = True
+    # ``rows_in(lambda: client.table("x").select(...), "id", ids)``: the helper's filters.
+    handed = _handed_on_filters(repo, mod, top) if not closed else None
+    closed = closed or handed is not None
     chain = _ChainRead(repo, mod, fn, closed)
     for i, links in enumerate(chains):
         for name, link in links:
             chain.read(name, link, first=i == 0)
+    chain.required.update(handed or ())
     if chain.conflicting:
         chain.verb, chain.columns, chain.closed = None, None, False
     site = StatementSite(
@@ -830,12 +836,10 @@ def _keyword_flag(
     return default
 
 
-def _star(select_call: ast.Call) -> bool | None:
-    """Whether ``.select(...)`` reads every column (``*``, or no argument)."""
-    texts = [_string(a) for a in select_call.args]
-    if any(t is None for t in texts):
+def _star(text: str | None) -> bool | None:
+    """Whether ``.select(...)`` reads every column (``*``), given :func:`_select_text`."""
+    if text is None:
         return None
-    text = ",".join(t for t in texts if t is not None) or "*"
     while (bare := _EMBEDDED_RE.sub("", text)) != text:
         text = bare  # an embedded resource's own ``*`` is not the table's
     return any(part.strip() == "*" for part in text.split(","))
@@ -874,6 +878,88 @@ def _extensions(
     return chains or None
 
 
+def _handed_on_filters(repo: _Repo, mod: _Module, top: ast.AST) -> list[str] | None:
+    """The columns a repo helper filters on when a ``lambda`` hands it the builder.
+
+    ``rows_in(lambda: client.table("x").select("id"), "user_id", ids)`` with
+    ``make().in_(col, chunk).execute()`` in ``rows_in``: the helper runs the
+    builder once, adding filters on a literal column or one its caller passes
+    as a literal. None (the builder stays open) when the helper may do
+    anything else with it.
+    """
+    lam = mod.parents.get(top)
+    call = mod.parents.get(lam) if lam is not None else None
+    if not (
+        isinstance(lam, ast.Lambda)
+        and lam.body is top
+        and not _has_params(lam.args)
+        and isinstance(call, ast.Call)
+        and lam in call.args
+        and not any(isinstance(a, ast.Starred) for a in call.args)
+    ):
+        return None
+    helper = _helper_of(repo, mod, call)
+    params = helper.params() if helper is not None else []
+    index = call.args.index(lam)
+    if helper is None or index >= len(params) or _assigned(helper, params[index]):
+        return None
+    uses = [
+        n
+        for n in _own_nodes(helper)
+        if isinstance(n, ast.Name) and n.id == params[index] and isinstance(n.ctx, ast.Load)
+    ]
+    made = helper.module.parents.get(uses[0]) if len(uses) == 1 else None
+    if not (isinstance(made, ast.Call) and made.func is uses[0] and not made.args):
+        return None
+    links, _ = _chain(helper.module, made)
+    if not links or links[-1][0] != "execute" or made.keywords:
+        return None
+    columns = []
+    for name, link in links[:-1]:
+        column = _helper_column(repo, mod, call, helper, link) if name in _FILTER_METHODS else None
+        if column is None:
+            return None
+        columns.append(column)
+    return columns
+
+
+def _has_params(args: ast.arguments) -> bool:
+    return bool(args.posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg)
+
+
+def _helper_column(
+    repo: _Repo, mod: _Module, call: ast.Call, helper: _Function, link: ast.Call
+) -> str | None:
+    """The column *link* (a filter in *helper*) tests: a literal, or a parameter
+    *call* passes a literal or constant for."""
+    first = link.args[0] if link.args else None
+    column = _string(first)
+    if (
+        column is None
+        and isinstance(first, ast.Name)
+        and first.id in helper.params()
+        and not _assigned(helper, first.id)
+    ):
+        arg = _argument(call, helper, first.id, bound=False)
+        value = _name_value(repo, mod, mod.enclosing(call), arg) if arg is not None else None
+        if value is not None and value.kind in ("literal", "constant") and len(value.names) == 1:
+            column = value.names[0]
+    return column.split("->")[0].strip().lower() if column else None
+
+
+def _helper_of(repo: _Repo, mod: _Module, call: ast.Call) -> _Function | None:
+    """The one module-level repo function a bare-name *call* calls, or None."""
+    if not isinstance(call.func, ast.Name):
+        return None
+    source = _import_of(mod, call, call.func.id)
+    home = mod if source is None else repo.module_named(source[0])
+    name = call.func.id if source is None else source[1]
+    found = [f for f in home.functions if f.name == name] if home is not None else []
+    if len(found) != 1 or "." in found[0].qualname or found[0].in_class:
+        return None
+    return found[0]
+
+
 def _assigned_name(node: ast.AST | None) -> str | None:
     """The one name ``name = ...`` binds, else None."""
     if (
@@ -885,8 +971,20 @@ def _assigned_name(node: ast.AST | None) -> str | None:
     return None
 
 
-def _select_columns(call: ast.Call) -> Columns | None:
-    text = _string(call.args[0]) if call.args else "*"
+def _select_text(repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call) -> str | None:
+    """The columns ``.select(...)`` reads, as PostgREST gets them: every argument
+    joined, each a literal or a string constant (``select(_FIELDS)``); "*" with
+    none; None when an argument holds anything else."""
+    texts = []
+    for arg in call.args:
+        value = _name_value(repo, mod, fn, arg)
+        if value is None or value.kind not in ("literal", "constant") or len(value.names) != 1:
+            return None
+        texts.append(value.names[0])
+    return ",".join(texts) or "*"
+
+
+def _select_columns(text: str | None) -> Columns | None:
     if text is None:
         return None
     names = [part.strip() for part in text.split(",")]
@@ -1238,8 +1336,8 @@ class _Calls:
     def __init__(self, repo: _Repo) -> None:
         self.by_name: dict[str, list[tuple[_Module, ast.Call]]] = {}
         self.indexed: set[str] = set()
-        #: Names read other than as the callee of a call: a function handed on.
-        self.referenced: set[str] = set()
+        #: Names read other than as the callee of a call (a function handed on), by name.
+        self.references: dict[str, list[tuple[_Module, ast.expr]]] = {}
         self.searched: set[str] = set()
         for mod in list(repo.modules.values()):
             self._index(mod)
@@ -1261,19 +1359,25 @@ class _Calls:
             elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
                 parent = mod.parents.get(node)
                 if not (isinstance(parent, ast.Call) and parent.func is node):
-                    self.referenced.add(node.id if isinstance(node, ast.Name) else node.attr)
+                    name = node.id if isinstance(node, ast.Name) else node.attr
+                    self.references.setdefault(name, []).append((mod, node))
 
     def of(self, repo: _Repo, target: _Function) -> tuple[list[tuple[_Module, ast.Call]], bool]:
         """Calls that reach *target*, and whether every call by its name was placed."""
         self.ensure(repo, target.name)
         found, unplaced = [], False
         for mod, call in self.by_name.get(target.name, ()):
-            if _calls(repo, mod, call, target):
+            if _refers_to(repo, mod, call.func, target):
                 found.append((mod, call))
             else:
-                unplaced = unplaced or _maybe_calls(repo, mod, call, target)
-        # Passed by reference, it may run with any arguments.
-        referenced = target.name in self.referenced or repo.named_uncalled(target.name)
+                unplaced = unplaced or _may_name(repo, mod, call.func, target)
+        # Passed by reference, it may run with any arguments; a reference this
+        # can show names another function (``to_thread(_one)`` on a nested
+        # ``_one``) does not count.
+        referenced = repo.named_uncalled(target.name) or any(
+            _refers_to(repo, m, node, target) or _may_name(repo, m, node, target)
+            for m, node in self.references.get(target.name, ())
+        )
         return found, not unplaced and not referenced
 
     def ensure(self, repo: _Repo, name: str) -> None:
@@ -1322,17 +1426,22 @@ def _import_source(mod: _Module, stmt: ast.ImportFrom) -> str:
 
 
 def _calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -> bool:
-    """Whether *call* is a call of *target* this can show: a bare name the module
-    defines or imports (at the top or in the calling function) from *target*'s
-    module, ``self.name`` in its class, or ``module.name`` on its module."""
-    func = call.func
+    """Whether *call* is a call of *target* this can show (:func:`_refers_to`)."""
+    return _refers_to(repo, mod, call.func, target)
+
+
+def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func* (a call's callee, or a reference) names *target*, as this can
+    show: a bare name the module defines or imports (at the top or in the
+    enclosing function) from *target*'s module, ``self.name`` in its class, or
+    ``module.name`` on its module."""
     if isinstance(func, ast.Name):
-        return _calls_by_name(repo, mod, func.id, target, call)
+        return _calls_by_name(repo, mod, func.id, target, func)
     if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
         return False
     owner = func.value.id
     if owner in ("self", "cls"):
-        caller = mod.enclosing(call)
+        caller = mod.enclosing(func)
         return (
             target.in_class
             and mod is target.module
@@ -1349,10 +1458,10 @@ def _module_level(target: _Function) -> bool:
     return "." not in target.qualname and not target.in_class
 
 
-def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, call: ast.Call) -> bool:
+def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: ast.AST) -> bool:
     if not _module_level(target):
         return False
-    source = _import_of(mod, call, name)
+    source = _import_of(mod, at, name)
     if mod is target.module:
         return source is None
     return (
@@ -1362,15 +1471,15 @@ def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, call
     )
 
 
-def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -> bool:
-    """Whether a call by *target*'s name that :func:`_calls` did not place may still reach it.
+def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func*, *target*'s name that :func:`_refers_to` did not place, may still be it.
 
-    Only a call this can show goes elsewhere is left out: a bare ``name(...)``
-    the calling module defines itself or imports from another module, or
-    ``mod.name(...)`` on another module. ``obj.name(...)`` on an object the
-    index cannot type, or a name a star import may bring, may be *target*.
+    Only a name this can show is another function is left out: a bare ``name``
+    the module defines itself (at its top, or nested in a function around
+    *func*) or imports from another module, or ``mod.name`` on another module.
+    ``obj.name`` on an object the index cannot type, or a name a star import
+    may bring, may be *target*.
     """
-    func = call.func
     name = target.name
 
     def elsewhere(dotted: str) -> bool:
@@ -1386,11 +1495,9 @@ def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -
         )
 
     if isinstance(func, ast.Name):
-        if mod is not target.module and any(
-            f.name == func.id and "." not in f.qualname for f in mod.functions
-        ):
+        if mod is not target.module and _defines(mod, func, func.id):
             return False
-        source = _import_of(mod, call, func.id)
+        source = _import_of(mod, func, func.id)
         if source is not None:
             return not elsewhere(source[0])
         return mod is not target.module
@@ -1404,6 +1511,25 @@ def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -
         if alias is not None:
             return not elsewhere(alias)
     return True
+
+
+def _defines(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether *mod* defines a function *name* that a bare *name* at *at* reads:
+    at its top level, or nested in a function around *at*."""
+    around = set()
+    fn = mod.enclosing(at)
+    while fn is not None:
+        around.add(fn.node)
+        fn = mod.enclosing(fn.node)
+    for f in mod.functions:
+        if f.name != name or f.in_class:
+            continue
+        outer = mod.enclosing(f.node)
+        if (outer is None and "." not in f.qualname) or (
+            outer is not None and outer.node in around
+        ):
+            return True
+    return False
 
 
 def _argument(call: ast.Call, target: _Function, param: str, *, bound: bool) -> ast.expr | None:

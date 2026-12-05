@@ -236,6 +236,22 @@ def test_the_run_key_covers_the_provenance() -> None:
     assert run_key("{ }", base, "profile") != key
 
 
+def test_the_run_key_covers_how_the_kind_joins(monkeypatch) -> None:
+    from repowise.core.evidence import ingest
+    from repowise.core.workspace import repo_routes, statement_sites
+
+    base = RunProvenance("api", "production", "a" * 40, "/repo", False)
+    keys = {kind: run_key("{}", base, kind) for kind in ("profile", "statement_stats", "route_latency")}
+    monkeypatch.setattr(statement_sites, "STATEMENT_SITES_VERSION", 99)
+    # Statement sites read another way: only a statement run joins afresh.
+    assert run_key("{}", base, "statement_stats") != keys["statement_stats"]
+    assert run_key("{}", base, "profile") == keys["profile"]
+    monkeypatch.setattr(repo_routes, "ROUTE_TABLE_VERSION", 99)
+    assert run_key("{}", base, "route_latency") != keys["route_latency"]
+    monkeypatch.setattr(ingest, "JOIN_VERSION", ingest.JOIN_VERSION + 1)
+    assert run_key("{}", base, "profile") != keys["profile"]
+
+
 def test_a_failed_test_count_is_part_of_the_run_and_its_key() -> None:
     base = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False)
     red = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False, tests_failed=2)

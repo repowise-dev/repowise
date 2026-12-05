@@ -685,9 +685,17 @@ string in its Python code, with the table or database function, the verb, the
 columns or arguments it sends and the columns it filters on. A table name held
 in a constant, passed through a helper (the caller that names it holds the
 site) or read from a constant table a loop walks is followed; a name only known
-at run time is kept as a site with no name. `cron.schedule(...)` jobs in SQL or
-Python files are sites with no function. Test, docs-example, vendored and build
-files issue nothing.
+at run time is kept as a site with no name. A `.select(...)` column list held in a
+string constant is read like a literal one, and several arguments are joined as
+the client joins them. A helper's open site goes only when every call of it
+names the table; a function elsewhere that shares its name (a nested `_one`
+handed to `to_thread`) does not count as a call. A builder a `lambda` hands to a
+repo helper that runs it (`rows_in(lambda: client.table("x").select("id"),
+"user_id", ids)`) takes the filters the helper adds. `cron.schedule(...)` jobs
+in SQL or Python files are sites with no function. Test, docs-example, vendored
+and build files issue nothing. When a Repowise upgrade reads sites or routes
+differently, the next `repowise update` reads them again, even at the same
+commit.
 
 A SQLAlchemy query (Core or ORM, 1.4 or 2.0 style) is often built in one
 function and sent in another, so its site sits where it is sent: `execute`,
@@ -1114,7 +1122,9 @@ so those rows keep the indexed body digest and read `earlier commit, same
 body` instead of stale. When the run measured HEAD but the index is at an
 older commit, `add` says to run `repowise update` and add the file again. The same
 file added again with the same flags against the same index restamps the stored
-run instead of adding a second one; after `repowise update` it is joined afresh.
+run instead of adding a second one; after `repowise update`, or after an upgrade
+that joins entries differently (a join fix, statement sites or routes read
+another way), it is joined afresh and stored as a new run.
 
 A function measured at an earlier commit keeps its rank while its body is
 unchanged since that commit (`earlier commit, same body`). Comments and layout
