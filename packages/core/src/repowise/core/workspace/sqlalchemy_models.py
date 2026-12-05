@@ -145,8 +145,11 @@ class Models:
             self._read_module(mod, backrefs)
         for owner, rel in backrefs:
             found = self.targets(rel.path, owner)
+            # Unsure unless the declaring module names one model: its own,
+            # imported from the repo, or the one model of that name.
+            unsure = len(found) > 1 or self.resolved(rel.path, owner) is None
             for model in found:
-                back = replace(rel, path=model.path, unsure=len(found) > 1)
+                back = replace(rel, path=model.path, unsure=unsure)
                 model.relationships.setdefault(rel.attr, back)
                 if rel.lazy in _JOINED_LAZY or rel.lazy == "?":
                     model.adds = True  # the backref joins into the target's own select
@@ -193,12 +196,17 @@ class Models:
             return None  # a class of its own that maps no table
         return self.by_name.get(name)
 
+    def resolved(self, path: str, name: str | None) -> Model | None:
+        """The one model *name* is in the module at *path* (see :meth:`named`)."""
+        mod = self.repo.modules.get(path) if name else None
+        return self.named(mod, name) if mod is not None and name else None
+
     def targets(self, path: str, name: str | None) -> list[Model]:
-        """The models a relationship's target names, read from the module at *path*."""
+        """The models a relationship's target names, read from the module at
+        *path*: the one it resolves to, else every model of that name."""
         if not name:
             return []
-        mod = self.repo.modules.get(path)
-        found = self.named(mod, name) if mod is not None else None
+        found = self.resolved(path, name)
         if found is not None:
             return [found]
         return [m for m in self.by_key.values() if m.name == name]
@@ -365,7 +373,9 @@ class Models:
             model.complete = model.whole = False
             model.mapped_bases.append(f"{base_mod.path}::{base_cls.name}")
             return
+        own = dict(model.relationships)
         self._read_body(base_cls, model, backrefs)
+        model.relationships.update(own)  # the class's own declaration (or a nearer base's) wins
         for inner in base_cls.bases:
             self._read_base(base_mod, inner, model, backrefs, depth + 1)
 
@@ -587,15 +597,26 @@ def tablename(cls: ast.ClassDef) -> str | None:
 def declared_tables(mod: _Module) -> Iterator[tuple[str, str]]:
     """``(name, table)`` for each class of *mod* with a ``__tablename__`` and
     each ``name = Table("table", ...)`` it assigns: what a bare name maps to
-    before imports are read (:mod:`.statement_sites`' model names)."""
+    before imports are read (:mod:`.statement_sites`' model names). Every
+    literal ``__tablename__`` of a class and every name an assignment binds
+    counts, spelled as written."""
     for cls in mod.classes:
-        table = tablename(cls)
-        if table is not None:
-            yield cls.name, table
+        for stmt in cls.body:
+            if isinstance(stmt, ast.Assign) and _binds(stmt, "__tablename__"):
+                table = _string(stmt.value)
+                if table is not None:
+                    yield cls.name, table
     for node in mod.nodes:
-        model = _table_assign(mod, node)
-        if model is not None:
-            yield model.name, model.table
+        if not isinstance(node, ast.Assign) or _last(getattr(node.value, "func", None)) != "Table":
+            continue
+        table = _string(node.value.args[0]) if node.value.args else None  # type: ignore[attr-defined]
+        for target in node.targets if table is not None else ():
+            if isinstance(target, ast.Name):
+                yield target.id, table  # type: ignore[misc]
+
+
+def _binds(stmt: ast.Assign, name: str) -> bool:
+    return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
 
 
 #: A Python source that may declare a model: only such files are parsed up front.
@@ -610,18 +631,23 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     from .statement_sites import _Repo
 
     repo = _Repo(texts)
-    for path, text in texts.items():
-        if path.endswith(".py") and DECLARES_RE.search(text):
+    for path in texts:
+        text = texts.get(path) if path.endswith(".py") else None
+        if text is not None and DECLARES_RE.search(text):
             repo.module(path)
     models = Models(repo)
     return models if models.by_key else None
 
 
 def _returned_relationship(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.Call | None:
-    """The first ``return relationship(...)`` of a ``declared_attr`` method."""
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Return) and _callee(node.value) in _RELATIONSHIP_CALLS:
-            return node.value  # type: ignore[return-value]
+    """The ``relationship(...)`` a ``declared_attr`` method returns, when its
+    body is that one ``return`` (a docstring aside): a branch or a helper may
+    build something else per class, so then none is read."""
+    body = fn.body[1:] if fn.body and _string(getattr(fn.body[0], "value", None)) else fn.body
+    if len(body) == 1 and isinstance(body[0], ast.Return):
+        value = body[0].value
+        if isinstance(value, ast.Call) and _callee(value) in _RELATIONSHIP_CALLS:
+            return value
     return None
 
 
@@ -681,15 +707,24 @@ def _read_column(model: Model, attr: str, call: ast.Call) -> None:
     for arg in [*call.args, *(kw.value for kw in call.keywords)]:
         if _callee(arg) == "ForeignKey":
             _read_foreign_key(model, column, arg)
+    # Any ``ForeignKey`` in the column, however it is passed (``*[...]``, a helper's argument).
+    model.fk_refs.update(ref for n in ast.walk(call) if (ref := _fk_ref(n)) is not None)
+
+
+def _fk_ref(node: ast.AST) -> str | None:
+    """What a ``ForeignKey(...)`` call references as written, lower-cased: the
+    table of ``"table.col"``, the class of ``Model.col``; None for anything else."""
+    if not isinstance(node, ast.Call) or _callee(node) != "ForeignKey":
+        return None
+    first = node.args[0] if node.args else _keyword(node, "column")
+    written = _string(first) or (ast.unparse(first) if isinstance(first, ast.Attribute) else "")
+    refs = written.split(".")
+    return refs[-2].lower() if len(refs) >= 2 and refs[-2] else None
 
 
 def _read_foreign_key(model: Model, column: str, call: ast.Call) -> None:
     """``ForeignKey("table.col")`` (or ``"schema.table.col"``) on *column*."""
     first = call.args[0] if call.args else _keyword(call, "column")
-    written = _string(first) or (ast.unparse(first) if isinstance(first, ast.Attribute) else "")
-    refs = written.split(".")
-    if len(refs) >= 2 and refs[-2]:
-        model.fk_refs.add(refs[-2].lower())
     spelled = _string(first)
     parts = spelled.split(".") if spelled else []
     if len(parts) < 2 or column in model.fks:

@@ -1203,3 +1203,31 @@ def test_django_foreign_key_read_on_iterator_rows_still_hits(tmp_path: Path):
         """,
     )
     assert len(hits) == 1
+
+
+def test_sa_model_imported_under_another_name_no_hit(tmp_path: Path):
+    """``selectinload(Incident.owner)`` would not run where only ``Ticket`` is bound."""
+    _require_python()
+    models = _write(
+        tmp_path,
+        "models.py",
+        """
+        class Incident:
+            __tablename__ = "incidents"
+            owner = relationship("User")
+        """,
+    )
+    loop = _write(
+        tmp_path,
+        "loop.py",
+        """
+        from models import Incident as Ticket
+
+        def f(session):
+            for t in session.query(Ticket).all():
+                print(t.owner.name)
+        """,
+    )
+    fcx = FileComplexity(functions=[], classes=[])
+    collect_lazy_loads([(loop, fcx)], [models, loop])
+    assert [h for h in fcx.perf_hits if h.kind == _KIND] == []

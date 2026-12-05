@@ -112,7 +112,10 @@ class _Types:
     path: str
 
     def sqlalchemy(self, name: str | None) -> str | None:
-        return self.index.sqlalchemy_model(self.path, name) if name else None
+        """The model's key; None for a name that is not its class name (an
+        ``import ... as`` alias): the fix names the class as the file spells it."""
+        key = self.index.sqlalchemy_model(self.path, name) if name else None
+        return key if key is not None and key.rsplit("::", 1)[-1] == name else None
 
     def django(self, name: str | None) -> str | None:
         typed = name in self.index.models and name not in self.index.custom_managers

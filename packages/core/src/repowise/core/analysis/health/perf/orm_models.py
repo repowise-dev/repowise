@@ -13,11 +13,16 @@ declared in file B. Byte-prefiltered so a repo with no ORM pays nothing.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from ..complexity.ast_utils import _node_text
 from .reduction_idioms import field_text, ident, walk
+
+log = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -350,7 +355,7 @@ def _resolve_inherited(
 def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) -> ModelIndex:
     raw: dict[str, list[_RawClass]] = {}
     pending: list[tuple[str, str, Relation]] = []
-    texts: dict[str, str] = {}
+    paths: dict[str, str] = {}
     for pf in parsed_files:
         info = pf.file_info
         if info.language != "python":
@@ -358,7 +363,7 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
         source = read_source(info.abs_path)
         if source is None:
             continue
-        texts[info.path] = source.decode("utf-8", "replace")
+        paths[info.path] = info.abs_path
         if not any(h in source for h in _RELATION_HINTS + _MANAGER_HINTS):
             continue
         try:
@@ -373,7 +378,7 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
     merged = _merge_collisions(raw)
     cache: dict[str, dict[str, Relation]] = {}
     resolved = {name: _resolve_inherited(name, merged, cache) for name in merged}
-    sqlalchemy = _sqlalchemy_models(texts)
+    sqlalchemy = _sqlalchemy_models(_Sources(paths, read_source))
     return ModelIndex(
         relations=resolved,
         models=frozenset(merged),
@@ -383,12 +388,40 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
     )
 
 
-def _sqlalchemy_models(texts: dict[str, str]) -> Models | None:
+class _Sources(Mapping[str, str]):
+    """Repo-relative path -> source text, read when asked: only the files the
+    reader parses stay in memory (as their parsed modules)."""
+
+    def __init__(self, paths: dict[str, str], read_source: SourceReader) -> None:
+        self._paths = paths
+        self._read = read_source
+
+    def __getitem__(self, path: str) -> str:
+        source = self._read(self._paths[path])
+        if source is None:
+            raise KeyError(path)
+        return source.decode("utf-8", "replace")
+
+    def get(self, path: str, default: Any = None) -> Any:
+        try:
+            return self[path]
+        except KeyError:
+            return default
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+
+def _sqlalchemy_models(texts: Mapping[str, str]) -> Models | None:
     from repowise.core.workspace.sqlalchemy_models import read_models
 
     try:
         return read_models(texts)
-    except Exception:  # an unreadable schema leaves the SQLAlchemy checks silent
+    except Exception as exc:  # an unreadable schema leaves the SQLAlchemy checks silent
+        log.debug("sqlalchemy_models_failed", error=str(exc))
         return None
 
 

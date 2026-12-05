@@ -130,3 +130,86 @@ def test_reads_of_a_relationship_name_one_model_owns():
 
 def test_no_model_reads_none():
     assert read_models({"a.py": "x = 1\n"}) is None
+
+
+def test_a_backref_onto_a_class_imported_from_outside_the_repo_is_unsure():
+    models = _models(
+        app__models="""
+        class Account(Base):
+            __tablename__ = "accounts"
+        """,
+        app__billing="""
+        from vendor.models import Account
+
+        class Invoice(Base):
+            __tablename__ = "invoices"
+            account = relationship(Account, backref="invoices")
+        """,
+    )
+    assert models.get("app/models.py::Account").relationships["invoices"].unsure
+    assert "invoices" not in models.relationships_of("app/models.py::Account")
+
+
+def test_a_declared_attr_that_does_more_than_return_a_relationship_is_not_read():
+    models = _models(
+        app__models="""
+        class OwnerMixin:
+            @declared_attr
+            def owner(cls):
+                if cls.__name__ == "Incident":
+                    return relationship("User")
+                return None
+
+        class Incident(OwnerMixin, Base):
+            __tablename__ = "incidents"
+        """,
+    )
+    assert models.relationships_of("app/models.py::Incident") == {}
+
+
+def test_declared_tables_are_spelled_as_written():
+    from repowise.core.workspace.sqlalchemy_models import declared_tables
+    from repowise.core.workspace.statement_sites import _Repo
+
+    repo = _Repo(
+        {
+            "m.py": textwrap.dedent(
+                """
+                audit = log = Table("AuditLog", metadata)
+
+                class User(Base):
+                    __tablename__ = "Users"
+                """
+            )
+        }
+    )
+    assert sorted(declared_tables(repo.module("m.py"))) == [
+        ("User", "Users"),
+        ("audit", "AuditLog"),
+        ("log", "AuditLog"),
+    ]
+
+
+def test_a_class_relationship_wins_over_its_mixin():
+    models = _models(
+        app__models="""
+        class OwnerMixin:
+            owner = relationship("User")
+
+        class Incident(OwnerMixin, Base):
+            __tablename__ = "incidents"
+            owner = relationship("User", lazy="joined")
+        """,
+    )
+    assert models.relationships_of("app/models.py::Incident")["owner"].lazy == "joined"
+
+
+def test_a_foreign_key_passed_any_way_is_a_reference():
+    models = _models(
+        app__models="""
+        class Item(Base):
+            __tablename__ = "items"
+            node_id = Column(Integer, *[ForeignKey("nodes.node_id")])
+        """,
+    )
+    assert models.get("app/models.py::Item").fk_refs == {"nodes"}
