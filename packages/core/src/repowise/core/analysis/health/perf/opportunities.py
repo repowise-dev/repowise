@@ -617,6 +617,20 @@ def _statement_led(
     }
 
 
+def _with_window(
+    measured: Mapping[str, str],
+    hot: frozenset[str],
+    held: tuple[str, str, Mapping[str, Any]] | None,
+) -> tuple[Mapping[str, str], frozenset[str]]:
+    """*measured* and *hot* for one group: with its statement-led function
+    added when a window led it. The window counted the loop's per-item
+    statements in production, which confirms the cause as a leading run's
+    measurement does; a profile's workload stays first."""
+    if held is None:
+        return measured, hot
+    return {held[0]: held[1], **measured}, hot | {held[0]}
+
+
 def build_performance_opportunities(
     findings: list[Any],
     *,
@@ -662,11 +676,7 @@ def build_performance_opportunities(
     led = _statement_led(groups, statement_rows or {})
     for key, members in groups.items():
         held = led.get(key)
-        group_measured, group_hot = measured or {}, hot
-        if held is not None:
-            # The window counted the loop's per-item statements in production:
-            # that confirms the cause as a leading run's measurement does.
-            group_measured, group_hot = {held[0]: held[1], **group_measured}, hot | {held[0]}
+        group_measured, group_hot = _with_window(measured or {}, hot, held)
         opportunity = _assemble(
             key,
             members,
