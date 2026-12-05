@@ -1674,15 +1674,22 @@ _EDGE_READ_SCOPE = (
     _CORE + "workspace/orm_queries.py",
 )
 
-_KNOWN_EDGE_READS: dict[str, str] = {
+# File -> (how many queries over GraphEdge it builds, the reason). A count, so
+# a second read in a listed file still fails.
+_KNOWN_EDGE_READS: dict[str, tuple[int, str]] = {
     _CORE + "evidence/compare_history.py": (
-        "execution callees of a few nodes, by EXECUTION_EDGE_TYPES; row 'Edge reads in evidence'"
+        1,
+        "execution callees of a few nodes, by EXECUTION_EDGE_TYPES; row 'Edge reads in evidence'",
     ),
     _CORE + "evidence/suite_cost.py": (
-        "fixture binds (framework_binds, FIXTURE_HINT) of a few symbols; row 'Edge reads in evidence'"
+        1,
+        "fixture binds (framework_binds, FIXTURE_HINT) of a few symbols;"
+        " row 'Edge reads in evidence'",
     ),
     _CORE + "workspace/statement_sites.py": (
-        "graph_calls, the fallback of helper-call placement; row 'Helper-call placement in statement sites'"
+        1,
+        "read_statement_sites' calls edges, the fallback of helper-call placement;"
+        " row 'Helper-call placement in statement sites'",
     ),
 }
 
@@ -1695,44 +1702,64 @@ def _callee_name(func: ast.expr) -> str | None:
     return None
 
 
-def _selects_graph_edges(tree: ast.AST) -> bool:
-    """Whether *tree* builds a ``select(...)`` over ``GraphEdge`` or its columns.
+_QUERY_CALLS = frozenset({"select", "select_from", "join", "outerjoin", "query"})
+
+
+def _names_graph_edge(node: ast.AST) -> bool:
+    """``GraphEdge``, ``models.GraphEdge`` or a column of either."""
+    return any(
+        (isinstance(n, ast.Name) and n.id == "GraphEdge")
+        or (isinstance(n, ast.Attribute) and n.attr == "GraphEdge")
+        for n in ast.walk(node)
+    )
+
+
+def _graph_edge_queries(tree: ast.AST) -> int:
+    """How many ``select``, ``select_from``, ``join`` or ``query`` calls in *tree*
+    name ``GraphEdge`` or its columns.
 
     Ceiling: the model by its own name only, so ``import GraphEdge as E`` passes.
     Following import aliases is the upgrade if one appears.
     """
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and _callee_name(node.func) == "select"):
-            continue
-        for arg in node.args:
-            if any(isinstance(n, ast.Name) and n.id == "GraphEdge" for n in ast.walk(arg)):
-                return True
-    return False
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and _callee_name(node.func) in _QUERY_CALLS
+        and any(_names_graph_edge(arg) for arg in node.args)
+    )
 
 
-def _edge_reads() -> set[str]:
-    return {
-        src.rel
-        for src in _parsed()
-        if src.rel.startswith(_EDGE_READ_SCOPE) and _selects_graph_edges(src.tree)
-    }
+def _edge_reads() -> dict[str, int]:
+    found = {}
+    for src in _parsed():
+        if src.rel.startswith(_EDGE_READ_SCOPE) and src.tree is not None:
+            count = _graph_edge_queries(src.tree)
+            if count:
+                found[src.rel] = count
+    return found
 
 
 class TestNoEdgeReadsInEvidence:
     def test_no_new_edge_read(self) -> None:
-        new = sorted(_edge_reads() - _KNOWN_EDGE_READS.keys())
+        known = {rel: count for rel, (count, _) in _KNOWN_EDGE_READS.items()}
+        new = sorted(
+            (rel, count) for rel, count in _edge_reads().items() if count > known.get(rel, 0)
+        )
         assert not new, (
-            "A direct select(GraphEdge) in evidence code (docs/architecture/single-sources.md,"
+            "A direct query over GraphEdge in evidence code (docs/architecture/single-sources.md,"
             " 'Who calls whom'):\n"
-            + "\n".join(f"  {rel}" for rel in new)
-            + "\n\nRead call edges through ExecutionGraphIndex.resolve_call_targets, or through"
-            " statement_sites.graph_calls in statement-site code."
+            + "\n".join(f"  {rel}: {count} (listed: {known.get(rel, 0)})" for rel, count in new)
+            + "\n\nRead call edges through ExecutionGraphIndex.resolve_call_targets."
         )
 
     def test_known_edge_reads_still_exist(self) -> None:
-        stale = sorted(_KNOWN_EDGE_READS.keys() - _edge_reads())
-        assert not stale, "No longer an edge read; remove from _KNOWN_EDGE_READS: " + ", ".join(
-            stale
+        found = _edge_reads()
+        stale = sorted(
+            rel for rel, (count, _) in _KNOWN_EDGE_READS.items() if found.get(rel, 0) < count
+        )
+        assert not stale, "Fewer edge reads than listed; lower or remove in _KNOWN_EDGE_READS: " + (
+            ", ".join(stale)
         )
 
     @pytest.mark.parametrize(
@@ -1740,13 +1767,20 @@ class TestNoEdgeReadsInEvidence:
         [
             "q = select(GraphEdge).where(GraphEdge.edge_type == 'calls')",
             "q = sa.select(GraphEdge.source_node_id, GraphEdge.target_node_id)",
+            "q = select(models.GraphEdge)",
+            "q = select(func.count()).select_from(GraphEdge)",
+            "rows = session.query(GraphEdge).all()",
         ],
     )
     def test_the_guard_sees_an_edge_read(self, snippet: str) -> None:
-        assert _selects_graph_edges(ast.parse(snippet))
+        assert _graph_edge_queries(ast.parse(snippet)) == 1
+
+    def test_the_guard_counts_each_read(self) -> None:
+        tree = ast.parse("a = select(GraphEdge.id)\nb = select(GraphEdge.confidence)")
+        assert _graph_edge_queries(tree) == 2
 
     def test_the_guard_passes_other_selects(self) -> None:
-        assert not _selects_graph_edges(ast.parse("q = select(GraphNode).where(GraphNode.id == x)"))
+        assert not _graph_edge_queries(ast.parse("q = select(GraphNode).where(GraphNode.id == x)"))
 
 
 # Strings only a reader of SQLAlchemy model source needs. Matched inside any
@@ -1757,8 +1791,10 @@ _ORM_MARKERS = (
     "declared_attr",
     "declarative_base",
     "DeclarativeBase",
-    "relationship(",
 )
+# Ordinary text can hold it: counted only as the whole literal (a callee name
+# matched against source bytes), never inside a sentence.
+_ORM_WHOLE_MARKERS = frozenset({"relationship("})
 _MODEL_READER_HOME = _CORE + "workspace/orm_queries.py"
 # Repowise's own schema: its models and the code that reads their table names
 # at run time, never a repository's source.
@@ -1775,6 +1811,7 @@ _KNOWN_MODEL_READERS: dict[str, str] = {
     _CORE + "workspace/extractors/data/orm_models.py": (
         "contract table names by regex; row 'SQLAlchemy model reading'"
     ),
+    # Permanent, like the "not a commit id" entries above: no row removes it.
     _CORE + "analysis/health/refactoring/extract_helper.py": (
         "not a model reader: names field constructors (dataclass, attrs, mapped_column) as"
         " declarations an extracted helper leaves out"
@@ -1790,7 +1827,9 @@ def _reads_models(tree: ast.AST) -> bool:
         value = node.value
         if isinstance(value, bytes):
             value = value.decode("latin-1")
-        if isinstance(value, str) and any(marker in value for marker in _ORM_MARKERS):
+        if not isinstance(value, str):
+            continue
+        if value in _ORM_WHOLE_MARKERS or any(marker in value for marker in _ORM_MARKERS):
             return True
     return False
 
@@ -1837,6 +1876,7 @@ class TestNoNewModelReader:
         "snippet",
         [
             'out = {"relationship": name}',  # a stored field, not a reader
+            'log.info("ignore relationship( in examples")',
             'def f():\n    """Reads ``__tablename__``."""',
         ],
     )
