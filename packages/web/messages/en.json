@@ -1586,6 +1586,7 @@
       "neverSynced": "Never synced",
       "stored": "Stored {batches, plural, one {# batch} other {# batches}}",
       "syncStates": {
+        "not_due": "Not due yet",
         "unavailable": "Unavailable",
         "refused": "Refused",
         "failed": "Failed"

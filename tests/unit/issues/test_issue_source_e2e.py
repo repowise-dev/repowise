@@ -482,9 +482,12 @@ def test_init_syncs_the_tracker_first_and_counts_a_linked_commit(tmp_path, insta
     state = _state(repo)
     # The walk already read the links: no re-walk is due.
     assert state[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_VERSION
-    entry = state[LEDGER_KEY]["issue-source:fake-tracker"]
+    # The ledger has a file per source, never state.json.
+    assert LEDGER_KEY not in state
+    (ledger,) = (repo / ".repowise" / "sources").glob("issue-source_fake-tracker-*.json")
+    entry = json.loads(ledger.read_text(encoding="utf-8"))
     assert entry["last_state"] == "stored" and entry["last_stored_at"]
-    assert SECRET not in json.dumps(state)
+    assert SECRET not in json.dumps(state) and SECRET not in json.dumps(entry)
 
 
 def test_init_with_no_configured_source_syncs_nothing(tmp_path, monkeypatch) -> None:
@@ -500,6 +503,7 @@ def test_init_with_no_configured_source_syncs_nothing(tmp_path, monkeypatch) -> 
     assert result.exit_code == 0, result.output
     assert "Sources" not in result.output
     assert LEDGER_KEY not in _state(repo)
+    assert not (repo / ".repowise" / "sources").exists()
     assert _snapshot(repo)["commits"][linked][0] is False
 
 

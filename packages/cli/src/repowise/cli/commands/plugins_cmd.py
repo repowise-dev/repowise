@@ -174,12 +174,9 @@ def _source_rows(rows: list[dict], config: dict) -> list[dict]:
 
     ``plugin`` is ``None`` for a source built into repowise.
     """
-    from repowise.core.source_sync import LEDGER_KEY, not_configured, plan_sources, sync_command
-    from repowise.core.workspace.state import read_repo_state
+    from repowise.core.source_sync import ledger_entry, not_configured, plan_sources, sync_command
 
     root = Path.cwd()
-    ledger = read_repo_state(root).get(LEDGER_KEY)
-    ledger = ledger if isinstance(ledger, dict) else {}
     owner = {seam: r["name"] for r in rows for seam in r["seams"]}
     out = []
     for p in plan_sources(config, root=root):
@@ -192,7 +189,7 @@ def _source_rows(rows: list[dict], config: dict) -> list[dict]:
                 "configured": p.configured,
                 "message": refusal["message"] if refusal else None,
                 "next_command": refusal["next_command"] if refusal else sync_command(p.name),
-                "last_sync": _last_sync(ledger.get(p.ledger_id)),
+                "last_sync": _last_sync(ledger_entry(root, p) or None),
             }
         )
     return out
