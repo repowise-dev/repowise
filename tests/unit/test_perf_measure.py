@@ -620,7 +620,7 @@ def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
 
 
 def test_side_by_side_is_one_directory_apart_at_the_same_depth(tmp_path: Path) -> None:
-    for name in ("base", "head", "a/pkg", "b/pkg", "deeper/base"):
+    for name in ("base", "head", "a/pkg", "b/pkg", "b/other", "deeper/base"):
         (tmp_path / name).mkdir(parents=True)
     assert placed_apart(tmp_path / "base", tmp_path / "head") is None
     # Subdirectories of two sibling checkouts sit side by side too.
@@ -628,7 +628,8 @@ def test_side_by_side_is_one_directory_apart_at_the_same_depth(tmp_path: Path) -
     # Another depth, or more than one directory apart: module lookups walk another path.
     deeper = placed_apart(tmp_path / "deeper" / "base", tmp_path / "head")
     assert deeper is not None and "not beside the head" in deeper
-    assert placed_apart(tmp_path / "a" / "pkg", tmp_path / "head" / "pkg") is not None
+    two_apart = placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "other")
+    assert two_apart is not None and "not beside the head" in two_apart
 
 
 def test_siblings_on_two_filesystems_are_placed_apart(tmp_path: Path, monkeypatch) -> None:
