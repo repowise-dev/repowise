@@ -297,11 +297,7 @@ class _Linear:
         wanted = set(keys)
         for chunk in _chunks(keys, BATCH):
             for issue in self._query(_ISSUES_QUERY, {"ids": chunk})["issues"].get("nodes") or ():
-                if not issue or not issue.get("identifier"):
-                    continue
-                for name in [issue["identifier"], *(issue.get("previousIdentifiers") or ())]:
-                    if name in wanted:
-                        out[name] = issue
+                out.update(dict.fromkeys(_identifiers(issue) & wanted, issue))
         return out
 
     def attachments(self, urls: list[str]) -> Iterator[dict[str, Any]]:
@@ -347,27 +343,39 @@ _REFUSALS["403"] = _REFUSALS["FORBIDDEN"]
 
 def _failure(response: httpx.Response, errors: list[Any]) -> Exception:
     status = response.status_code
-    first = next((e for e in errors if isinstance(e, Mapping)), {})
-    extensions = first.get("extensions") or {}
-    code = str(extensions.get("code") or "")
+    message, code, user_error = _first_error(errors)
     if status == 429 or code == "RATELIMITED":
-        at = _reset_at(response.headers)
-        when = f"after {at:%Y-%m-%d %H:%M:%S} UTC" if at else "within the hour"
-        return SourceUnavailable(f"Linear's rate limit is used up; sync again {when}.")
+        return _rate_limited(response.headers)
     refusal = _REFUSALS.get(code) or _REFUSALS.get(str(status))
     if refusal:
         return SourceRefused(refusal.format(token=TOKEN.key, status=status))
-    if status < 500 and errors and extensions.get("userError"):
+    if status < 500 and user_error:
         # A user error (a key sent the wrong way, a query Linear no longer takes):
         # Linear's own words say what to change, and they never quote the token.
-        message = str(first.get("message") or code)[:200]
-        return SourceRefused(f"Linear refused the query ({status}): {message}")
+        return SourceRefused(f"Linear refused the query ({status}): {message or code}")
     what = (
-        f"answered {status}"
-        if status >= 500 or not errors
-        else f"answered with an error ({code or 'untyped'})"
+        f"answered with an error ({code or 'untyped'})"
+        if errors and status < 500
+        else f"answered {status}"
     )
     return SourceUnavailable(f"Linear {what}; sync again later.")
+
+
+def _first_error(errors: list[Any]) -> tuple[str, str, bool]:
+    """``(message, code, user error)`` of the first GraphQL error, cut to fit a message."""
+    first = next((e for e in errors if isinstance(e, Mapping)), {})
+    extensions = first.get("extensions") or {}
+    return (
+        str(first.get("message") or "")[:200],
+        str(extensions.get("code") or ""),
+        bool(extensions.get("userError")),
+    )
+
+
+def _rate_limited(headers: Mapping[str, str]) -> SourceUnavailable:
+    at = _reset_at(headers)
+    when = f"after {at:%Y-%m-%d %H:%M:%S} UTC" if at else "within the hour"
+    return SourceUnavailable(f"Linear's rate limit is used up; sync again {when}.")
 
 
 def _reset_at(headers: Mapping[str, str]) -> datetime | None:
@@ -378,6 +386,13 @@ def _reset_at(headers: Mapping[str, str]) -> datetime | None:
             if stamp.isdigit():
                 return datetime.fromtimestamp(int(stamp) / 1000, UTC)
     return None
+
+
+def _identifiers(issue: Mapping[str, Any] | None) -> set[str]:
+    """Every identifier *issue* has had: its own and those from before a move."""
+    if not issue or not issue.get("identifier"):
+        return set()
+    return {issue["identifier"], *(issue.get("previousIdentifiers") or ())}
 
 
 def _next(page: Mapping[str, Any]) -> str | None:
