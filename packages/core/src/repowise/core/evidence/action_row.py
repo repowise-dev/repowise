@@ -231,6 +231,10 @@ class ActionRow:
     #: Whether to act on it and why not when not (:mod:`.verdict`), for a row
     #: of a run that leads; ``None`` on every other row.
     verdict: Verdict | None = None
+    #: A production statement row whose statements an ORM relationship's own
+    #: load sent (:func:`relationship_facts`): ``symbol_id`` is then the
+    #: relationship's key, not a function. ``None`` on every other row.
+    relationship: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -274,6 +278,8 @@ class ActionRow:
             out["routes"] = self.routes
         if self.verdict is not None:
             out["verdict"] = self.verdict.as_dict()
+        if self.relationship is not None:
+            out["relationship"] = self.relationship
         out["sources"] = self._sources()
         return out
 
@@ -294,6 +300,7 @@ class ActionRow:
             "on_static_findings": ("performance_findings", bool(self.on_static_findings)),
             "slower": ("compare", self.slower is not None),
             "verdict": ("run_inside", self.verdict is not None),
+            "relationship": ("statement_sites", self.relationship is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -322,6 +329,7 @@ def action_row(
     statements: Mapping[str, Any] | None = None,
     routes: Mapping[str, Any] | None = None,
     verdict: Verdict | None = None,
+    relationship: Mapping[str, Any] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -345,7 +353,8 @@ def action_row(
     function's ``evidence.measured_fold.StatementCost``. *routes* makes it
     a production route row (:func:`route_facts`); *measured* is then the
     handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
-    from :func:`.verdict.run_verdicts` over its run.
+    from :func:`.verdict.run_verdicts` over its run. *relationship*
+    (:func:`relationship_facts`) makes a statement row a relationship's.
     """
     symbol_id = measured.symbol_id
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
@@ -380,6 +389,7 @@ def action_row(
         statements=dict(statements) if statements is not None else None,
         routes=dict(routes) if routes is not None else None,
         verdict=verdict,
+        relationship=dict(relationship) if relationship is not None else None,
     )
 
 
@@ -395,6 +405,31 @@ def statement_facts(cost: Any) -> dict[str, Any]:
         "mean_ms": cost.total_ms / calls if calls else None,
         "statements": cost.statements,
     }
+
+
+def relationship_facts(key: str, site: Any | None) -> dict[str, Any]:
+    """What a relationship row says about the relationship whose own load sent
+    its statements, from *key* (``<file>::<Owner>::<attr>``) and its stored
+    statement site (``None`` when the index no longer holds it): its ``name``
+    as the code spells it (``Owner.attr``), where it is ``defined``
+    (``file:line``) and ``read_from``, the functions whose code reads the
+    attribute (context, not the issuer: a template or serializer may read it
+    too; ``None`` when the reader could not tell), at most
+    :data:`READ_FROM_LISTED` of them, ``read_from_total`` counting all."""
+    from .statement_join import SiteRelationship
+
+    rel = site.relationship if site is not None else None
+    read_from = rel.read_from if rel is not None else None
+    return {
+        "name": SiteRelationship(key).name,
+        "defined": f"{site.file_path}:{site.line}" if site is not None else None,
+        "read_from": list(read_from[:READ_FROM_LISTED]) if read_from is not None else None,
+        "read_from_total": len(read_from) if read_from is not None else None,
+    }
+
+
+#: Functions a relationship row's JSON form lists as reading it (``read_from_total`` counts all).
+READ_FROM_LISTED = 10
 
 
 def route_facts(cost: Any) -> dict[str, Any]:
@@ -464,6 +499,8 @@ def _tests_words(row: Mapping[str, Any]) -> str:
 def _facts(row: Mapping[str, Any]) -> str:
     """The measurement and who and what stands behind it, on one line."""
     parts = []
+    if row.get("relationship"):
+        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
     if row.get("statements"):
         parts.extend(_statement_words(row))
     elif row.get("routes"):
@@ -502,6 +539,19 @@ def _statement_words(row: Mapping[str, Any]) -> list[str]:
         parts.append(f"{facts['mean_ms']:.3g} ms mean")
     n = facts["statements"]
     parts.append(f"{n} statement{'s' if n != 1 else ''}")
+    return parts
+
+
+def _relationship_words(rel: Mapping[str, Any]) -> list[str]:
+    """``relationship Project.versions_obj (models.py:839)``, ``read from: f, g``:
+    whose own load sent a relationship row's statements, and the code reading it."""
+    defined = f" ({rel['defined']})" if rel.get("defined") else ""
+    parts = [f"loaded by relationship {rel['name']}{defined}"]
+    read_from = rel.get("read_from")
+    if read_from:
+        total = rel.get("read_from_total") or len(read_from)
+        more = f" and {total - ROW_CALLERS} more" if total > ROW_CALLERS else ""
+        parts.append(f"read from: {', '.join(map(_short, read_from[:ROW_CALLERS]))}{more}")
     return parts
 
 
@@ -614,7 +664,30 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
         out["on_static_findings"] = row["on_static_findings"]
     if row.get("label"):
         out["label"] = row["label"]  # "import time": a module body's row
-    return out | _statements_compact(row.get("statements")) | _routes_compact(row.get("routes"))
+    return (
+        out
+        | _statements_compact(row.get("statements"))
+        | _routes_compact(row.get("routes"))
+        | _relationship_compact(row.get("relationship"))
+    )
+
+
+def _relationship_compact(rel: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A relationship row's ``relationship`` (``Owner.attr``), where it is
+    ``defined`` and up to :data:`ROW_CALLERS` functions it is ``read_from``
+    (the rest counted in ``read_from_total``); nothing on any other row."""
+    if not rel:
+        return {}
+    out: dict[str, Any] = {"relationship": rel["name"]}
+    if rel.get("defined"):
+        out["defined"] = rel["defined"]
+    read_from = rel.get("read_from")
+    if read_from:
+        out["read_from"] = read_from[:ROW_CALLERS]
+        total = rel.get("read_from_total") or len(read_from)
+        if total > ROW_CALLERS:
+            out["read_from_total"] = total
+    return out
 
 
 def _statements_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -649,11 +722,13 @@ def run_verify(run: Mapping[str, Any]) -> str | None:
 
 
 __all__ = [
+    "READ_FROM_LISTED",
     "ROW_CALLERS",
     "VERIFY_BENCHMARK",
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "relationship_facts",
     "route_facts",
     "row_check",
     "row_compact",

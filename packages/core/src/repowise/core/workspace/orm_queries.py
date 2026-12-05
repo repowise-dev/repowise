@@ -36,7 +36,12 @@ load (lazy, ``selectin``), an expired instance's refresh after a commit, a
 deferred column's load on first access. Each adds a site with no function
 (``via="lazy"``): per relationship on its target, per mapped model its
 columns by primary key, per deferred column that column by primary key. A
-statement one of them could send is never named for a function.
+statement one of them could send is never named for a function. A
+relationship's site sits where it is declared and, when its load is a plain
+lazy load by one foreign key, says that load whole (the target's columns, the
+key filter), so the join can name the relationship itself
+(``issuer="relationship"``), with the code lines that read the attribute when
+its name is that relationship's alone.
 
 A send whose first ``FROM`` the reader cannot place keeps open sites at the
 send on every table its function names; a send or ``get`` named like a
@@ -55,7 +60,12 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
+from repowise.core.evidence.statement_join import (
+    Clauses,
+    Columns,
+    SiteRelationship,
+    StatementSite,
+)
 from repowise.core.pyparse import parse_python
 
 if TYPE_CHECKING:
@@ -175,6 +185,12 @@ class _Relationship:
     path: str = ""
     #: Loads one row (``Mapped[B]``, ``uselist=False``), never a collection.
     scalar: bool = False
+    #: Where it is declared: the ``relationship(...)`` call, or a backref's
+    #: name inside the other model's ``relationship(...)``.
+    at: tuple[str, int] = ("", 0)
+    #: Its join is the foreign key alone: no ``secondary=``, ``primaryjoin=``,
+    #: ``foreign_keys=`` or ``remote_side=`` on either side.
+    plain: bool = False
 
 
 @dataclass
@@ -198,6 +214,17 @@ class _Model:
     deferred: set[str] = field(default_factory=set)
     #: A mapped class (a ``Table`` maps none: nothing loads or refreshes it on its own).
     mapped: bool = True
+    #: column name -> the table its ``ForeignKey("table.col")`` references.
+    fks: dict[str, str] = field(default_factory=dict)
+    #: A foreign key the reader did not read (``ForeignKeyConstraint``, a
+    #: ``ForeignKey`` not spelled as a ``"table.column"`` string).
+    fk_unread: bool = False
+    #: Every relationship and foreign key the class may declare was read: none
+    #: can sit in a ``declared_attr``, a call the reader does not know, an
+    #: unresolved or mapped base, ``__table__`` or ``__mapper_args__``. A
+    #: library's base (outside the repo) may add columns, never a relationship
+    #: onto the repo's own tables.
+    whole: bool = True
     relationships: dict[str, _Relationship] = field(default_factory=dict)
     path: str = ""
     line: int = 0
@@ -348,13 +375,14 @@ class _Models:
     ) -> None:
         name = _last(base)
         if name is None or depth > 4:
-            model.complete = False
+            model.complete = model.whole = False
             return
         if isinstance(base, ast.Attribute) and name == "Model":
             return  # Flask-SQLAlchemy's ``db.Model``
         found = self._resolve_class(mod, base, name)
         if found is None:
-            model.complete = False  # two classes of that name, and no import says which
+            # Two classes of that name, and no import says which.
+            model.complete = model.whole = False
             return
         if not found:
             if _outside_base(mod, name):
@@ -373,7 +401,7 @@ class _Models:
         base_mod, base_cls = found
         if _tablename(base_cls) is not None:
             model.inherits = True
-            model.complete = False
+            model.complete = model.whole = False
             return
         self._read_body(base_cls, model, backrefs)
         for inner in base_cls.bases:
@@ -407,7 +435,8 @@ class _Models:
         for stmt in cls.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if any(_last(d) == "declared_attr" for d in stmt.decorator_list):
-                    model.complete = False  # a column or relationship built per class
+                    # A column or relationship built per class.
+                    model.complete = model.whole = False
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 self._read_member(model, stmt.target.id, stmt.value, stmt.annotation, backrefs)
             elif isinstance(stmt, ast.Assign):
@@ -425,8 +454,12 @@ class _Models:
     ) -> None:
         if attr.startswith("__") or attr in _SETTINGS:
             if attr in ("__table__", "__mapper_args__"):
-                model.complete = False
+                model.complete = model.whole = False
                 model.mapper_args = model.mapper_args or attr == "__mapper_args__"
+            if attr == "__table_args__" and value is not None:
+                model.fk_unread |= any(
+                    _callee(n) == "ForeignKeyConstraint" for n in ast.walk(value)
+                )
             return
         if isinstance(value, ast.Call):
             self._read_called(model, attr, value, annotation, backrefs)
@@ -438,7 +471,7 @@ class _Models:
         if not _mapped(annotation):
             return
         if self._names_model(annotation):
-            model.complete = False
+            model.complete = model.whole = False
         else:
             model.columns[attr] = attr.lower()
 
@@ -465,7 +498,8 @@ class _Models:
         elif called in ("column_property", "query_expression"):
             model.adds = True
         elif called not in _NOT_COLUMNS:
-            model.complete = False  # deferred(), composite(), or a call that may make a column
+            # deferred(), composite(), or a call that may make a column (or a relationship).
+            model.complete = model.whole = False
 
     def _names_model(self, annotation: ast.expr) -> bool:
         for node in ast.walk(annotation):
@@ -488,15 +522,32 @@ class _Models:
         if lazy in _JOINED_LAZY or lazy == "?":
             model.adds = True
         target = _relationship_target(call, annotation)
-        model.relationships[attr] = _Relationship(
-            attr, target, lazy, model.path, _scalar(call, annotation)
-        )
         backref = _keyword(call, "backref")
+        plain = _plain_join(call) and (not isinstance(backref, ast.Call) or _plain_join(backref))
+        model.relationships[attr] = _Relationship(
+            attr, target, lazy, model.path, _scalar(call, annotation),
+            at=(model.path, call.lineno), plain=plain,
+        )  # fmt: skip
         if backref is None:
             return
         name, back_lazy = _backref(backref)
         # The reverse side is an attribute of the target that loads this model.
-        backrefs.append((target, _Relationship(name or "?", model.name, back_lazy, model.path)))
+        back = _Relationship(
+            name or "?", model.name, back_lazy, model.path,
+            at=(model.path, backref.lineno), plain=plain,
+        )  # fmt: skip
+        backrefs.append((target, back))
+
+
+#: Keywords that make a relationship's join something other than its one foreign key.
+_JOIN_KEYWORDS = ("secondary", "primaryjoin", "secondaryjoin", "foreign_keys", "remote_side")
+
+
+def _plain_join(call: ast.Call) -> bool:
+    """Whether a ``relationship(...)`` or ``backref(...)`` joins by its foreign key alone."""
+    return all(_keyword(call, k) is None for k in _JOIN_KEYWORDS) and not any(
+        kw.arg is None for kw in call.keywords
+    )
 
 
 def _scalar(call: ast.Call, annotation: ast.expr | None) -> bool:
@@ -610,6 +661,19 @@ def _read_column(model: _Model, attr: str, call: ast.Call) -> None:
     model.columns[attr] = column
     if _is_true(_keyword(call, "primary_key")):
         model.pk.add(column)
+    for arg in [*call.args, *(kw.value for kw in call.keywords)]:
+        if _callee(arg) == "ForeignKey":
+            _read_foreign_key(model, column, arg)
+
+
+def _read_foreign_key(model: _Model, column: str, call: ast.Call) -> None:
+    """``ForeignKey("table.col")`` (or ``"schema.table.col"``) on *column*."""
+    spelled = _string(call.args[0] if call.args else _keyword(call, "column"))
+    parts = spelled.split(".") if spelled else []
+    if len(parts) < 2 or column in model.fks:
+        model.fk_unread = True
+        return
+    model.fks[column] = parts[-2].lower()
 
 
 def _defers(call: ast.Call) -> bool:
@@ -1153,18 +1217,67 @@ def _implicit_where(model: _Model) -> bool:
     return model.inherits or model.mapper_args
 
 
-def _lazy_site(model: _Model, rel: _Relationship, target: _Model) -> StatementSite:
-    """The site with no function a relationship's own load gives on its target."""
+def _lazy_site(
+    model: _Model,
+    rel: _Relationship,
+    target: _Model,
+    reads: tuple[tuple[str, int], ...] | None = None,
+    *,
+    keyed: bool = True,
+) -> StatementSite:
+    """The site with no function a relationship's own load gives on its target,
+    where the relationship is declared. Its relationship carries the key
+    filter of a plain lazy load by one foreign key (:func:`_key_filter`), so
+    the join can name the relationship; the site itself says no more than
+    before (a candidate for the same statements)."""
     columns = None
     if target.complete and not target.adds and rel.lazy not in ("dynamic", "write_only"):
         # At least the target's columns; a selectin load adds the key it groups by.
         columns = Columns(frozenset(target.columns.values()), frozenset(), False)
     # A lazy, selectin or immediate load selects from the target itself.
     plain = rel.lazy in ("select", True, "selectin", "immediate") and target.complete
+    path, line = rel.at if rel.at[0] else (model.path, model.line)
+    relationship = None
+    if rel.attr != "?" and model.name:
+        relationship = SiteRelationship(
+            f"{model.path}::{model.name}::{rel.attr}",
+            reads,
+            key_filter=_key_filter(model, rel, target) if keyed else None,
+            loads=frozenset(target.loaded()),
+        )
     return StatementSite(
-        model.path, model.line, "sql", "table", target.table, "select", "lazy",
+        path, line, "sql", "table", target.table, "select", "lazy",
         columns=columns, clauses=Clauses(derived=False) if plain else None,
+        relationship=relationship,
     )  # fmt: skip
+
+
+def _read_whole(owner: _Model, rel: _Relationship, target: _Model) -> bool:
+    """Whether *rel*'s join is a plain lazy load between two models the reader
+    read whole (see :func:`_key_filter`)."""
+    plain = rel.plain and rel.lazy in ("select", True) and owner is not target
+    read = owner.whole and target.whole and not (owner.fk_unread or target.fk_unread)
+    return plain and read and not target.adds and owner.table != target.table
+
+
+def _key_filter(owner: _Model, rel: _Relationship, target: _Model) -> Columns | None:
+    """The filter column of a plain lazy load of *rel* (owner -> target):
+    ``WHERE $1 = target.fk`` when exactly one target column references the
+    owner's table and none of the owner's the target's (one-to-many). None whenever the
+    join is anything else or the reader did not read it whole: another
+    ``lazy=``, a ``secondary`` / ``primaryjoin`` / ``foreign_keys`` /
+    ``remote_side``, a self-reference, keys both ways or several, an unread
+    foreign key, a ``declared_attr``, a repo base or mixin the reader could
+    not resolve, or inheritance (:attr:`_Model.whole`). A plain relationship
+    has exactly one foreign-key path between its two tables (SQLAlchemy
+    refuses to map it otherwise), so the key read is the key."""
+    if not _read_whole(owner, rel, target):
+        return None
+    to_owner = [c for c, t in target.fks.items() if t == owner.table]
+    to_target = [c for c, t in owner.fks.items() if t == target.table]
+    # Many-to-one (the key on the owner) loads by the target's primary key: the
+    # text of the target's own refresh, so it could never name the relationship.
+    return Columns(frozenset(to_owner)) if len(to_owner) == 1 and not to_target else None
 
 
 def _send_site(path: str, line: int, v: _Variant, criteria: bool) -> StatementSite:
@@ -1462,13 +1575,172 @@ class _Reader:
         a ``selectinload`` or ``lazyload`` option can load it on its own), and
         each mapped model's refresh and deferred-column loads."""
         out = []
+        reads = self._relationship_reads()
+        hidden = self._hidden_relationships()
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
-                out.append(_lazy_site(model, rel, target))
+                keyed = hidden is not None and not {model.name, target.name} & hidden
+                out.append(_lazy_site(model, rel, target, reads.get(rel.attr), keyed=keyed))
         for model in self.models.by_key.values():
             if model.mapped:
                 out.extend(_load_sites(model))
         return out
+
+    def _hidden_relationships(self) -> set[str] | None:
+        """The model class names a relationship the reader cannot place may
+        load or belong to: a target it cannot resolve (``lambda: B``, a name of
+        two classes), or ``Model.attr = relationship(...)`` assigned after the
+        class. None when a class may be mapped where no model is read
+        (``map_imperatively``, ``mapper(...)``, a ``__table__`` class): then any
+        relationship may have a twin the reader never sees."""
+        if any(_IMPERATIVE_RE.search(t) for p, t in self.repo.texts.items() if p.endswith(".py")):
+            return None
+        out: set[str] = set()
+        for model, rel in self.models.relationships():
+            if not self.models.targets(rel.path, rel.target):
+                out.update(n for n in (model.name, rel.target) if n)
+        for mod in self.repo.modules.values():
+            for cls in mod.classes:
+                if _tablename(cls) is None and _sets_table(cls):
+                    return None
+            out.update(_assigned_relationships(mod))
+        return out
+
+    def _relationship_reads(self) -> dict[str, tuple[tuple[str, int], ...]]:
+        """Each relationship name with every production code line reading
+        ``obj.name`` (file, line), for a name only one mapped model's
+        relationship has (no other relationship or column is called that, and
+        no other class declares it: a field, a property, ``self.name = ...``):
+        the attribute is then that relationship whoever reads it. A read off a
+        class or module (``Project.versions`` in ``selectinload(...)``) loads
+        nothing and is left out. Every Python file is read, not only the
+        parsed ones. A name used elsewhere is left out (unknown)."""
+        from repowise.core.code_origin import path_origin
+
+        names = self._own_relationship_names()
+        if not names:
+            return {}
+        found: dict[str, list[tuple[str, int]]] = {a: [] for a in names}
+        shared: set[str] = set()
+        pattern = re.compile(rf"\.\s*({'|'.join(sorted(map(re.escape, names)))})\b")
+        for path, text in self.repo.texts.items():
+            tree = self._tree(path, text) if pattern.search(text) else None
+            if tree is None:
+                continue
+            shared |= _declared_elsewhere(tree, names)
+            if path_origin(path) == "production":
+                _attribute_reads(tree, path, found)
+        return {a: tuple(sorted(set(lines))) for a, lines in found.items() if a not in shared}
+
+    def _own_relationship_names(self) -> dict[str, str]:
+        """Each relationship name one mapped model alone uses (no column of
+        any model is called that), with that model's class name."""
+        owners: dict[str, list[str]] = {}
+        taken: set[str] = set()
+        for model in self.models.by_key.values():
+            taken.update(model.columns)
+            for attr in model.relationships:
+                owners.setdefault(attr, []).append(model.name)
+        return {a: o[0] for a, o in owners.items() if len(o) == 1 and a not in taken and a != "?"}
+
+    def _tree(self, path: str, text: str) -> ast.AST | None:
+        """A Python file's tree, parsed already or now; None when unread."""
+        if not path.endswith(".py"):
+            return None
+        mod = self.repo.modules.get(path)
+        try:
+            return mod.tree if mod is not None else parse_python(text)
+        except (SyntaxError, ValueError):
+            return None  # unread: its reads stay unlisted
+
+
+#: A class mapped without a declarative model the reader reads.
+_IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")
+
+
+def _sets_table(cls: ast.ClassDef) -> bool:
+    """Whether a class body maps a ``__table__`` (no ``__tablename__`` to read)."""
+    return any(
+        isinstance(stmt, ast.Assign | ast.AnnAssign) and _assigns(stmt, "__table__")
+        for stmt in cls.body
+    )
+
+
+def _assigned_relationships(mod: _Module) -> set[str]:
+    """The class names ``Model.attr = relationship(...)`` adds a relationship to
+    outside the class body, at a module's top level."""
+    return {
+        target.value.id
+        for node in mod.nodes
+        if isinstance(node, ast.Assign) and _callee(node.value) in _RELATIONSHIP_CALLS
+        for target in node.targets
+        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+    }
+
+
+def _attribute_reads(tree: ast.AST, path: str, found: dict[str, list[tuple[str, int]]]) -> None:
+    """Add each line of *tree* that reads an attribute named in *found* off an
+    object, not off a name the file imports or a class it defines."""
+    named = _bound_names(tree)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and node.attr in found
+            and not (isinstance(node.value, ast.Name) and node.value.id in named)
+        ):
+            found[node.attr].append((path, node.lineno))
+
+
+def _bound_names(tree: ast.AST) -> set[str]:
+    """The names *tree* imports or binds to a class: a read off one is a
+    class's or a module's attribute, not an instance's."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            out.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ClassDef):
+            out.add(node.name)
+    return out
+
+
+def _declared_elsewhere(tree: ast.AST, owners: Mapping[str, str]) -> set[str]:
+    """The names of *owners* (attribute -> its model's class name) that a class
+    other than that model declares: a class-level field (a dataclass or
+    Pydantic one), a method or property of that name, or ``self.name = ...``.
+    Then ``obj.name`` may be that class's, not the relationship."""
+    return {
+        name
+        for cls in ast.walk(tree)
+        if isinstance(cls, ast.ClassDef)
+        for name in _members(cls)
+        if owners.get(name, cls.name) != cls.name
+    }
+
+
+def _members(cls: ast.ClassDef) -> Iterator[str]:
+    """The attribute names *cls* declares: body fields and methods, and what
+    its methods set on ``self``."""
+    for stmt in cls.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield stmt.name
+        elif isinstance(stmt, ast.AnnAssign):
+            yield from _target_names(stmt.target)
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                yield from _target_names(target)
+    for node in ast.walk(cls):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and _is_self(node.value):
+            yield node.attr
+
+
+def _target_names(target: ast.expr) -> Iterator[str]:
+    if isinstance(target, ast.Name):
+        yield target.id
+
+
+def _is_self(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) and node.id == "self"
 
 
 _WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")

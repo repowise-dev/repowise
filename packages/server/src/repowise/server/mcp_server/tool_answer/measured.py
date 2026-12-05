@@ -445,8 +445,16 @@ def _run(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _row_name(row: dict[str, Any]) -> str:
+    """A row's function, or the relationship whose own loads a statement row's are."""
+    if row.get("relationship"):
+        return f"relationship `{row['relationship']}`"
+    return f"`{row['symbol_id']}`"
+
+
 def _lead_sentence(block: dict[str, Any]) -> str:
-    """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``."""
+    """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``
+    (a relationship's row: ``relationship `Owner.attr` 3%``)."""
     runs = block["runs"]
     workload = {run.get("run_id"): run["workload"] for run in runs}
     parts = []
@@ -456,7 +464,7 @@ def _lead_sentence(block: dict[str, Any]) -> str:
         # Beside other runs each row names its own workload; one run is named last.
         name = workload.get(row["run_id"]) if "run_id" in row else None
         where = f" of `{name}`" if name else ""
-        parts.append(f"`{row['symbol_id']}`{cost}{where}")
+        parts.append(f"{_row_name(row)}{cost}{where}")
     one = runs[0]["workload"] if len(runs) == 1 else None
     tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."

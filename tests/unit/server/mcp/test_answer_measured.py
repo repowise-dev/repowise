@@ -588,3 +588,39 @@ async def test_the_handlers_own_profile_row_is_not_read_as_under_its_route(monke
     # No route in the question: nothing is read.
     assert await _driven_rows(None, view, "Why is the API slow?") == set()
     assert len(asked) == 1
+
+
+def test_a_relationships_row_leads_the_answer_by_the_relationships_name():
+    """A statement row an ORM relationship's own load sent names that
+    relationship, where it is declared and who reads it, in the lead too."""
+    from repowise.server.mcp_server.tool_answer.measured import _lead_sentence, measured_block
+
+    key = "app/models.py::Project::versions"
+    row = {
+        "symbol_id": key,
+        "run_id": "w",
+        "share": 0.3,
+        "statements": {"calls": 9000, "total_ms": 900.0, "mean_ms": 0.1, "statements": 1},
+        "relationship": {
+            "name": "Project.versions",
+            "defined": "app/models.py:42",
+            "read_from": ["app/views.py::a", "app/views.py::b", "app/views.py::c", "app/x.py::d"],
+        },
+    }
+    view = {"statements": {"rows": [row], "runs": [{"run_id": "w", "workload_name": "db"}]}}
+    block = measured_block(view, (), "What is slow in production?")
+    (shown,) = block["rows"]
+    assert shown == {
+        "symbol_id": key,
+        "share": 0.3,
+        "calls": 9000,
+        "mean_ms": 0.1,
+        "relationship": "Project.versions",
+        "defined": "app/models.py:42",
+        "read_from": ["app/views.py::a", "app/views.py::b", "app/views.py::c"],
+        "read_from_total": 4,
+    }
+    assert _lead_sentence(block) == (
+        "Measured by stored runtime evidence: relationship `Project.versions` 30% of `db` "
+        "(rows in `measured`)."
+    )

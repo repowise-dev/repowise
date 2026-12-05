@@ -15,6 +15,9 @@ an evidence source's batches alike. Never a wrong function before recall:
   function, so the row names it;
 * ``ambiguous``: sites in more than one function could (or one the index
   cannot name), so it names none;
+* ``relationship``: only one ORM relationship's own load (a lazy load, no
+  code line) could send it, and that load's text is read whole (its columns
+  and key filter): the row names the relationship, never a function;
 * ``database_schedule``: only a database schedule (``cron.schedule``) runs
   it, no code does;
 * ``None``: no site matches; the row stays unjoined.
@@ -47,7 +50,7 @@ from dataclasses import asdict, astuple, dataclass, field, replace
 CHANNELS = ("postgrest", "sql")
 VERBS = ("select", "insert", "update", "delete", "call")
 #: What a join says about a statement (``None``: unjoined).
-ISSUERS = ("function", "ambiguous", "database_schedule")
+ISSUERS = ("function", "relationship", "ambiguous", "database_schedule")
 
 _NAME = r'(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)'
 _QUALIFIED_RE = re.compile(rf"({_NAME})(?:\s*\.\s*({_NAME}))?(?:\s*\.\s*({_NAME}))?")
@@ -294,6 +297,8 @@ class StatementShape:
     columns: frozenset[str] | None = None
     filters: frozenset[str] | None = None
     clauses: Clauses = field(default_factory=Clauses)
+    #: A select whose whole ``WHERE`` is ``$n = t.col`` (:func:`lazy_key`): ``col``.
+    lazy_key: str | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -480,7 +485,8 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
     clauses = Clauses()
     if channel == "sql":
         clauses = _form(text, source.start(), columns, derived=False)
-    return StatementShape(channel, "select", name, schema, columns, filters, clauses)
+    key = lazy_key(text) if channel == "sql" else None
+    return StatementShape(channel, "select", name, schema, columns, filters, clauses, key)
 
 
 def select_list(text: str) -> str | None:
@@ -672,6 +678,22 @@ def _bool_parts(clause: str) -> list[str]:
     return parts
 
 
+#: The whole ``WHERE`` of a lazy load SQLAlchemy writes for a one-to-many
+#: relationship: one parameter, first, equal to one column, and nothing after
+#: (``WHERE $1::INTEGER = versions.project_id``).
+_LAZY_KEY_RE = re.compile(
+    rf"\bWHERE\s+\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*$",
+    re.I,
+)
+
+
+def lazy_key(text: str) -> str | None:
+    """The column a statement's whole ``WHERE`` compares one parameter (written
+    first) with, as a lazy load writes it; None for any other ``WHERE``."""
+    found = _LAZY_KEY_RE.search(" ".join(text.split()))
+    return _split_qualified(found.group(1))[1] if found else None
+
+
 #: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
 #: ``jsonb_to_recordset``, ``json_array_elements``, ``unnest``), an ``= ANY ($1)``
 #: or ``IN (...)`` filter, a range or inequality on a parameter (``id > $1``: a
@@ -694,6 +716,57 @@ def batched_statement(text: str | None) -> bool | None:
     if not text:
         return None
     return _BATCHED_RE.search(text) is not None
+
+
+@dataclass(frozen=True)
+class SiteRelationship:
+    """The ORM relationship whose own load a site with no function stands for.
+
+    ``key`` names it as the join's issuer: ``<owner's file>::<Owner>::<attr>``.
+    ``reads`` are the code lines that read the attribute (``(file, line)``),
+    ``read_from`` the functions holding them once
+    :func:`~repowise.core.workspace.statement_sites.attach_functions` ran;
+    each None when the reader could not tell (the attribute's name is not the
+    relationship's alone). Context, never the issuer: a template or a
+    serializer may read it too.
+    """
+
+    key: str
+    reads: tuple[tuple[str, int], ...] | None = None
+    read_from: tuple[str, ...] | None = None
+    #: The filter column of its own load (``WHERE $1 = target.fk``); None when
+    #: the reader could not tell (then it is never named).
+    key_filter: Columns | None = None
+    #: The target's columns that load (at least these).
+    loads: frozenset[str] = frozenset()
+
+    @property
+    def name(self) -> str:
+        """``Owner.attr``, as the code spells it."""
+        owner, _, attr = self.key.rpartition("::")
+        return f"{owner.rpartition('::')[2]}.{attr}"
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "key": self.key,
+            "reads": [list(r) for r in self.reads] if self.reads is not None else None,
+            "read_from": list(self.read_from) if self.read_from is not None else None,
+            "key_filter": self.key_filter.as_json() if self.key_filter is not None else None,
+            "loads": sorted(self.loads),
+        }
+
+    @classmethod
+    def from_json(cls, raw: object) -> SiteRelationship | None:
+        if not isinstance(raw, dict) or not isinstance(raw.get("key"), str):
+            return None
+        reads, read_from = raw.get("reads"), raw.get("read_from")
+        return cls(
+            raw["key"],
+            tuple((str(p), int(n)) for p, n in reads) if isinstance(reads, list) else None,
+            tuple(str(f) for f in read_from) if isinstance(read_from, list) else None,
+            Columns.from_json(raw.get("key_filter")),
+            frozenset(str(c) for c in raw.get("loads") or ()),
+        )
 
 
 @dataclass(frozen=True)
@@ -725,6 +798,8 @@ class StatementSite:
     #: What the builder chain says beyond verb and columns (PostgREST only);
     #: None: nothing read.
     clauses: Clauses | None = None
+    #: The relationship whose own load this site is (``via="lazy"`` only).
+    relationship: SiteRelationship | None = None
 
     @property
     def scheduled(self) -> bool:
@@ -806,6 +881,9 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
         return StatementMatch(None)
     found = tuple(s for s in sites if _agrees(s, shape))
     code = [s for s in found if not s.scheduled]
+    loaded_by = _one_relationship(found, shape)
+    if loaded_by is not None:
+        return StatementMatch("relationship", loaded_by, found)
     if not code:
         # Only a schedule whose job names this table or function says it runs it.
         named = any(s.name is not None for s in found)
@@ -827,6 +905,33 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     ):
         return StatementMatch("function", issuer, narrowed)
     return StatementMatch("ambiguous", sites=found)
+
+
+def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> str | None:
+    """The key of the one relationship whose own load sends the statement: every
+    candidate is a relationship's load, each knows its key filter, and exactly
+    one relationship's filter and columns are the statement's (the others'
+    filters say they load by another key). None otherwise: any other candidate
+    (a function's site, an open builder, a model's refresh, a schedule) or a
+    relationship whose load the reader could not read leaves the statement to
+    the function rules, as it was."""
+    if not found or shape.columns is None or shape.lazy_key is None:
+        return None
+    keys = set()
+    for site in found:
+        rel = site.relationship
+        if rel is None or rel.key_filter is None or not rel.loads:
+            return None
+        if _loads_it(rel, shape):
+            keys.add(rel.key)
+    return next(iter(keys)) if len(keys) == 1 else None
+
+
+def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
+    """Whether *rel*'s own load says what *shape* says: its key filter (the whole
+    ``WHERE``), its target's columns."""
+    assert rel.key_filter is not None and shape.columns is not None
+    return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
 
 
 def _says_derived(found: Sequence[StatementSite], shape: StatementShape) -> bool:
@@ -878,6 +983,7 @@ __all__ = [
     "VERBS",
     "Clauses",
     "Columns",
+    "SiteRelationship",
     "StatementMatch",
     "StatementShape",
     "StatementSite",

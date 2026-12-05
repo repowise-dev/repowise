@@ -149,6 +149,8 @@ UNJOINED = "unjoined"
 class StatementCost(NamedTuple):
     """One function's production statements in one run: the ``measured`` row
     ``evidence.action_row.action_row`` reads, plus what the statements did.
+    With ``issuer`` ``relationship``, ``symbol_id`` is an ORM relationship's
+    key (``<file>::<Owner>::<attr>``) whose own loads sent them, not a function.
 
     ``self_share`` is the function's statement time as a share of all the
     statement time the run stored (the window's top statements when the
@@ -170,13 +172,20 @@ class StatementCost(NamedTuple):
     total_share: float | None = None
     samples: int | None = None
     freshness: str | None = None
+    #: ``function``, or ``relationship`` when ``symbol_id`` is a relationship's key.
+    issuer: str = "function"
+
+
+#: What the join names a statement for, so its time counts toward a row.
+NAMED_ISSUERS = ("function", "relationship")
 
 
 class StatementRun(NamedTuple):
     """One production statement run, folded."""
 
     run: Any
-    #: Every function exactly one statement site names, costliest first.
+    #: Every function exactly one statement site names, costliest first, then
+    #: every relationship whose own load alone sends a statement, costliest first.
     rows: list[StatementCost]
     #: All the statement time and statements the run stored.
     total_ms: float
@@ -191,15 +200,15 @@ class StatementRun(NamedTuple):
 StatementPoint = tuple[str, "str | None", "str | None", int, "float | None"]
 
 
-_Sums = dict[str, dict[str, list[float]]]
+_Sums = dict[str, dict[Any, list[float]]]
 
 
 def _sum_statements(
     points: Iterable[StatementPoint], keep: set[str]
 ) -> tuple[_Sums, _Sums, dict[str, list[float]]]:
-    """Per kept run: ``[ms, calls, statements]`` per function the join named,
-    ``[ms, statements]`` per label on no single function, and the run's
-    ``[ms, statements]``."""
+    """Per kept run: ``[ms, calls, statements]`` per ``(issuer, symbol id)`` the
+    join named (a function or a relationship), ``[ms, statements]`` per label
+    on no single one, and the run's ``[ms, statements]``."""
     by_fn: _Sums = {rid: {} for rid in keep}
     other: _Sums = {rid: {} for rid in keep}
     totals: dict[str, list[float]] = {rid: [0.0, 0] for rid in keep}
@@ -209,8 +218,8 @@ def _sum_statements(
         ms = float(total_ms or 0.0)
         totals[run_id][0] += ms
         totals[run_id][1] += 1
-        if issuer == "function" and symbol_id:
-            acc = by_fn[run_id].setdefault(symbol_id, [0.0, 0, 0])
+        if issuer in NAMED_ISSUERS and symbol_id:
+            acc = by_fn[run_id].setdefault((issuer, symbol_id), [0.0, 0, 0])
             acc[1] += calls or 0
         else:
             acc = other[run_id].setdefault(issuer or UNJOINED, [0.0, 0])
@@ -231,7 +240,8 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
     latest word, and an older window never adds to it.
 
     A statement counts toward a function only when the join named exactly
-    that function (``issuer == "function"``): an ``ambiguous`` statement
+    that function (``issuer == "function"``), and toward a relationship only
+    when its own load alone sends it (``issuer == "relationship"``): an ``ambiguous`` statement
     (several functions could issue it), a ``database_schedule`` one (only a
     ``cron.schedule`` job runs it) or an unjoined one is never put on a
     function; each is counted under its label in ``unattributed``. Shares
@@ -251,10 +261,15 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
     out = []
     for run in sorted((r for r in runs if r.id in keep), key=_age_key, reverse=True):
         whole, count = totals[run.id]
-        ranked = sorted(by_fn[run.id].items(), key=lambda kv: (-kv[1][0], kv[0]))
+        # Functions rank as they always did; relationships follow them, by time.
+        ranked = sorted(
+            by_fn[run.id].items(), key=lambda kv: (kv[0][0] != "function", -kv[1][0], kv[0][1])
+        )
         rows = [
-            StatementCost(sid, run.id, rank, share(ms, whole), ms, int(calls), int(n))
-            for rank, (sid, (ms, calls, n)) in enumerate(ranked, start=1)
+            StatementCost(
+                sid, run.id, rank, share(ms, whole), ms, int(calls), int(n), issuer=issuer
+            )
+            for rank, ((issuer, sid), (ms, calls, n)) in enumerate(ranked, start=1)
         ]
         unattributed = {
             label: {"statements": int(n), "total_ms": ms, "share": share(ms, whole)}
@@ -406,6 +421,7 @@ def _handler_cost(sid: str, held: list[_HeldRoute]) -> tuple[Any, ...]:
 
 
 __all__ = [
+    "NAMED_ISSUERS",
     "UNJOINED",
     "MeasuredFold",
     "QueryPoint",
