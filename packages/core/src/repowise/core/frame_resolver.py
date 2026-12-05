@@ -581,8 +581,10 @@ def _template(
     if paths.is_dirty(rel):
         return "dirty"
     origin = (origins or {}).get(rel) or path_origin(rel)
-    if origin in ("generated", "vendored"):
-        return origin  # type: ignore[return-value]
+    if origin == "generated":
+        return "generated"
+    if origin == "vendored":
+        return "vendored"
     lines = read_lines(rel) if read_lines is not None else None
     if lines is None:
         return "no_source"
@@ -680,7 +682,7 @@ def _mapped_line(compiled: _JinjaLayout | None, function: str, line: int) -> int
     return mapped[-1][0]
 
 
-class _AnyName(dict):  # type: ignore[type-arg]
+class _AnyName(dict[str, Any]):
     """Filters or tests by any name: a template's own filters are the app's, and
     compiling needs only that one exists (its call is written the same way)."""
 

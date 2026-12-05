@@ -757,13 +757,7 @@ class _Tally:
                 leaf = self._leaf_key(frames[-1])
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
-            prev = above[k]
-            if sid in self._templates:
-                # A template line is driven by the code that rendered it: the
-                # templates around it (a base layout, an include, joined or not)
-                # are that render.
-                while prev >= 0 and self._is_template(frames[prev]):
-                    prev = above[prev]
+            prev = self._driver_at(frames, sid, above, above[k])
             if prev >= 0:
                 key = self._driver_key(frames, prev)
             elif k > 0:
@@ -868,6 +862,15 @@ class _Tally:
             return self._symbol_key(nested.path, nested.symbol)
         key, _ = self._repo_key(frames[at], callee=False)
         return key
+
+    def _driver_at(self, frames: tuple[int, ...], sid: str, above: list[int], prev: int) -> int:
+        """The position of *sid*'s driver, *prev* (the repo frame above it), or for
+        a template line the code that rendered it: the templates around it (a
+        base layout, an include, joined or not) are that render."""
+        if sid in self._templates:
+            while prev >= 0 and self._is_template(frames[prev]):
+                prev = above[prev]
+        return prev
 
     def _is_template(self, index: int) -> bool:
         """A template's frame: joined to its line, or one whose line did not map."""
