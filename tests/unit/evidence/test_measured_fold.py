@@ -145,6 +145,24 @@ def test_fold_statements_puts_only_exactly_joined_statements_on_a_function() -> 
     }
 
 
+def test_fold_statements_puts_a_relationships_loads_on_its_own_row() -> None:
+    """A statement only a relationship's own load sends counts toward that
+    relationship's row (never a function's), ranked after the functions so
+    theirs never move."""
+    rel = "src/models.py::Project::versions"
+    points = [
+        ("new", rel, "relationship", 900, 300.0),
+        ("new", "src/a.py::save", "function", 10, 200.0),
+        ("new", None, "ambiguous", 3, 500.0),
+    ]
+    (new,) = fold_statements([_window("new", "orders-db", 2)], points)
+    assert new.rows == [
+        StatementCost("src/a.py::save", "new", 1, 0.2, 200.0, 10, 1),
+        StatementCost(rel, "new", 2, 0.3, 300.0, 900, 1, issuer="relationship"),
+    ]
+    assert new.unattributed == {"ambiguous": {"statements": 1, "total_ms": 500.0, "share": 0.5}}
+
+
 def test_fold_statements_without_a_complete_run_is_empty() -> None:
     assert fold_statements([], []) == []
     assert (

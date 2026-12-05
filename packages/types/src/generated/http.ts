@@ -5391,6 +5391,14 @@ export interface StatementGroup {
   total: number;
 }
 
+/** The ORM relationship whose own load sent a statement row's statements. */
+export interface StatementRelationship {
+  name: string;
+  defined: string | null;
+  read_from: string[] | null;
+  read_from_total?: number | null;
+}
+
 /**
  * One function's production statements in one run, as a measured row.
  *
@@ -5429,6 +5437,7 @@ export interface StatementRow {
   verdict?: MeasuredVerdict | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
+  relationship?: StatementRelationship | null;
 }
 
 /** A production statement workload's newest run. */

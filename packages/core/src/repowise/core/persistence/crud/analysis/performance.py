@@ -1376,7 +1376,7 @@ async def measured_costs(
     they name. Each row is ``evidence.action_row.action_row``'s JSON form.
     Stale evidence and code outside production are never rows.
     """
-    from ....evidence.action_row import route_facts, statement_facts
+    from ....evidence.action_row import route_facts
     from ....evidence.hotness import LEAD_CLASSES
     from ....ingestion.symbol_identity import file_of_symbol
     from .evidence import (
@@ -1384,7 +1384,6 @@ async def measured_costs(
         ranked_by_workload,
         route_costs,
         statement_costs,
-        statement_steps,
         step_findings,
     )
 
@@ -1419,10 +1418,12 @@ async def measured_costs(
         key: [(run, rows[: max(limit, 0)]) for run, rows in runs] for key, runs in groups.items()
     }
     statement_rows = [r for found in statements for r in found.rows[: max(limit, 0)]]
+    # A relationship's row names no function: no lines, callers, tests or step.
+    function_rows = [r for r in statement_rows if r.issuer == "function"]
     route_rows = [r for found in routes for r in found.rows[: max(limit, 0)]]
     ids = sorted(
         {r.symbol_id for runs in shown.values() for _, rows in runs for r in rows}
-        | {r.symbol_id for r in statement_rows}
+        | {r.symbol_id for r in function_rows}
         | {r.symbol_id for r in route_rows}
     )
     spans = await _symbol_spans(session, repository_id, {file_of_symbol(i) for i in ids})
@@ -1490,29 +1491,9 @@ async def measured_costs(
                 "total": sum(len(rows) for _, rows in groups[key]),
             }
     if statements:
-        by_run = {found.run.id: found.run for found in statements}
-        steps = await statement_steps(
-            session,
-            repository_id,
-            statement_rows,
-            {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+        view["statements"] = await _statement_group(
+            session, repository_id, statements, statement_rows, (spans, context, covered), at
         )
-        view["statements"] = {
-            "runs": [_statement_run(found, at) for found in statements],
-            "rows": [
-                _window_row(
-                    r,
-                    by_run[r.run_id],
-                    spans,
-                    context,
-                    covered,
-                    statements=statement_facts(r),
-                    step=steps.get((r.run_id, r.symbol_id)),
-                )
-                for r in statement_rows
-            ],
-            "total": sum(len(found.rows) for found in statements),
-        }
     if routes:
         by_run = {found.run.id: found.run for found in routes}
         view["routes"] = {
@@ -2433,6 +2414,70 @@ def _route_run(found: Any, at: datetime) -> dict[str, Any]:
         "unattributed": found.unattributed,
         "window": production_window(run),
     }
+
+
+async def _statement_group(
+    session: AsyncSession,
+    repository_id: str,
+    statements: list[Any],
+    rows: list[Any],
+    functions: tuple[dict[str, list[Any]], _FunctionContext, dict[str, set[str]]],
+    at: datetime,
+) -> dict[str, Any]:
+    """The ``statements`` group of :func:`measured_costs`: each window run and
+    its shown *rows*, a function's with its context (*functions*: its spans,
+    callers and tests, static causes) and next step, a relationship's with
+    where it is declared and who reads it (:func:`_relationship_row`)."""
+    from ....evidence.action_row import statement_facts
+    from ..statement_sites import relationship_loads
+    from .evidence import statement_steps
+
+    spans, context, covered = functions
+    by_run = {found.run.id: found.run for found in statements}
+    steps = await statement_steps(
+        session,
+        repository_id,
+        [r for r in rows if r.issuer == "function"],
+        {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+    )
+    loads = await relationship_loads(
+        session, repository_id, {r.symbol_id for r in rows if r.issuer != "function"}
+    )
+    return {
+        "runs": [_statement_run(found, at) for found in statements],
+        "rows": [
+            _window_row(
+                r,
+                by_run[r.run_id],
+                spans,
+                context,
+                covered,
+                statements=statement_facts(r),
+                step=steps.get((r.run_id, r.symbol_id)),
+            )
+            if r.issuer == "function"
+            else _relationship_row(r, by_run[r.run_id], loads.get(r.symbol_id))
+            for r in rows
+        ],
+        "total": sum(len(found.rows) for found in statements),
+    }
+
+
+def _relationship_row(cost: Any, run: Any, site: Any) -> dict[str, Any]:
+    """A relationship's production statements (``StatementCost`` with issuer
+    ``relationship``) as a measured row: its numbers, the relationship
+    (``evidence.action_row.relationship_facts``, from its stored site; only its
+    name when the index no longer holds it) and the next window as its verify.
+    No function issued them, so no lines, callers, tests, owner or step."""
+    from ....evidence.action_row import action_row, relationship_facts, statement_facts
+
+    return action_row(
+        cost,
+        workload_name=run.workload_name,
+        workload_class=run.workload_class,
+        statements=statement_facts(cost),
+        relationship=relationship_facts(cost.symbol_id, site),
+    ).as_dict()
 
 
 def _window_runs(

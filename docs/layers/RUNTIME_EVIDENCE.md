@@ -751,7 +751,22 @@ line of code shows: a relationship's own load (lazy, `selectin`, from a
 template or a serializer the index cannot see), an instance's refresh after a
 commit, a deferred column read on access. Each relationship, and each mapped
 model's refresh and deferred-column loads, adds a site with no function, so
-such a statement stays `ambiguous`. A send through a method the repo itself
+such a statement is never named for a function. A relationship's site sits
+where the relationship is declared (the `relationship(...)` line, or a
+backref's line inside the other model's `relationship(...)`). When its own
+load is a plain lazy load by one foreign key (one column of the target
+references the owner's table, no `secondary`, `primaryjoin`, `foreign_keys` or
+`remote_side` on either side, `lazy` left at `select`, every relationship and
+key of both models read), the site also knows that load's text: the target's
+columns and its key filter (`WHERE $1 = target.fk`). The production functions
+that read the attribute (`.versions` on anything) are listed with it when no
+other class declares that name (a column, a field, a property, `self.name =`);
+a read off the class (`selectinload(Project.versions)`) is not one. A
+statement is read as such a load only when its whole `WHERE` is that one
+comparison, parameter first; a `selectinload` (`IN`, `= ANY`), an `ORDER BY` or
+any other condition is not. A relationship the index cannot place (a target it cannot resolve, one assigned
+after the class, a class mapped imperatively) keeps every relationship it may
+twin from being named. A send through a method the repo itself
 defines under a send's name (a wrapper's `execute`) is not read as a send, and
 a site at a send or builder the index could not fully read never names a
 function on its own. A literal SQL site carries the same form (items, a call, `*`)
@@ -783,6 +798,7 @@ know rules nothing out. The row's `issuer` says what it found:
 | `issuer` | Meaning |
 |---|---|
 | `function` | Every matching site sits in one function; `symbol_id` names it |
+| `relationship` | Every matching site is an ORM relationship's own load, and exactly one relationship's key filter and columns are the statement's: a lazy load no line of code shows (the N+1 shape). `symbol_id` is the relationship's key, `<owner's file>::<Owner>::<attr>`, never a function |
 | `ambiguous` | Sites in more than one function could issue it, or one whose table is only known at run time; no function is named |
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |
@@ -799,7 +815,16 @@ time its statements took. A row is the same action row as a profile's, with
 statements) and `verify` the next production window. Only a statement whose
 `issuer` is `function` counts toward a function; the run's `unattributed`
 counts the rest by `issuer` (`ambiguous`, `database_schedule`, `unjoined`), so
-no statement is ever put on a function the join did not name.
+no statement is ever put on a function the join did not name. A statement
+whose `issuer` is `relationship` counts toward a row of its own, keyed by the
+relationship and listed after the function rows (theirs never move): the same numbers, plus `relationship` with its `name`
+(`Project.versions`), where it is `defined` (`file:line`) and `read_from`, up
+to ten functions whose code reads the attribute (`read_from_total` counts them all). `read_from` is where to look for the
+loop, not who sent the statement: a template or a serializer may read it too.
+Such a row has no lines, callers, owner, tests or next step, and never leads or
+confirms a Fix first item. `get_answer` names it as ``relationship
+`Project.versions` `` in its lead; `get_health` and `repowise health` show the
+relationship, where it is defined and up to three readers.
 
 One rule reads a statement row into a next step (`statement_per_item`), an N+1
 the window and the code agree on. It fires when the function's costliest

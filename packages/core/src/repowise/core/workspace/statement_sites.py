@@ -1798,10 +1798,25 @@ def read_python_sites(
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
     if inputs is not None:
-        inputs["files"] = sorted(repo.modules)
-        inputs["names"] = names
-        inputs["helpers"] = sorted(calls.searched)
+        _record_inputs(inputs, repo, names, calls, sites)
     return sorted(set(sites), key=_site_order)
+
+
+def _record_inputs(
+    inputs: dict[str, list[str]],
+    repo: _Repo,
+    names: list[str],
+    calls: _Calls,
+    sites: list[StatementSite],
+) -> None:
+    """What a read depended on (see :func:`read_python_sites`). A file that
+    reads a relationship moves its ``read_from``; a new one names it."""
+    rels = [s.relationship for s in sites if s.relationship is not None]
+    read = {path for rel in rels for path, _ in rel.reads or ()}
+    inputs["files"] = sorted({*repo.modules, *read})
+    attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
+    inputs["names"] = sorted({*names, *attrs})
+    inputs["helpers"] = sorted(calls.searched)
 
 
 def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], list[str]]:
@@ -1856,7 +1871,8 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
-    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via)
+    rel = s.relationship.key if s.relationship is not None else ""
+    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
 
 
 # ---------------------------------------------------------------------------
@@ -1943,16 +1959,24 @@ def _literal(string: re.Match[str]) -> str:
 def attach_functions(
     sites: Iterable[StatementSite], spans: Mapping[str, list[tuple[int, int, str]]]
 ) -> list[StatementSite]:
-    """*sites* with the innermost function holding each one (``spans``: file -> (start, end, id))."""
+    """*sites* with the innermost function holding each one (``spans``: file ->
+    (start, end, id)), and a relationship's site with the functions holding
+    the lines that read it (``read_from``; a read outside any function adds none)."""
     out = []
     for site in sites:
-        symbol_id = None
-        if not site.scheduled:
-            holding = [s for s in spans.get(site.file_path, ()) if s[0] <= site.line <= s[1]]
-            if holding:
-                symbol_id = min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2]
-        out.append(replace(site, symbol_id=symbol_id))
+        symbol_id = None if site.scheduled else _holding(spans, site.file_path, site.line)
+        rel = site.relationship
+        if rel is not None and rel.reads is not None:
+            held = {_holding(spans, path, line) for path, line in rel.reads}
+            rel = replace(rel, read_from=tuple(sorted(f for f in held if f is not None)))
+        out.append(replace(site, symbol_id=symbol_id, relationship=rel))
     return out
+
+
+def _holding(spans: Mapping[str, list[tuple[int, int, str]]], path: str, line: int) -> str | None:
+    """The innermost function of *spans* holding *path*'s *line*."""
+    holding = [s for s in spans.get(path, ()) if s[0] <= line <= s[1]]
+    return min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2] if holding else None
 
 
 def read_sites(
@@ -2064,7 +2088,8 @@ async def read_statement_sites(
         ).all()
     )
     sites = await asyncio.to_thread(read_sites, texts, inputs, graph)
-    files = sorted({s.file_path for s in sites})
+    reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
+    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(

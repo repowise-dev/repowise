@@ -189,3 +189,36 @@ def test_statements_added_again_after_the_sites_are_read_again_join_afresh(index
     asyncio.run(reread_sites())
     third = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
     assert third["restamped"] is False
+
+
+def test_a_statement_a_relationships_load_alone_sends_is_kept_for_the_relationship() -> None:
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    key = "src/models.py::Project::versions"
+    load = StatementSite(
+        "src/models.py", 9, "sql", "table", "versions", "select", "lazy",
+        columns=Columns(frozenset({"id", "project_id"}), frozenset(), False),
+        relationship=SiteRelationship(
+            key, key_filter=Columns(frozenset({"project_id"})), loads=frozenset({"id", "project_id"})
+        ),
+    )  # fmt: skip
+    doc = parse_evidence(
+        json.dumps(
+            {
+                "format": EVIDENCE_FORMAT,
+                "kind": "statement_stats",
+                "statements": [
+                    {
+                        "statement_fp": "5" * 16,
+                        "query": "SELECT versions.id, versions.project_id FROM versions "
+                        "WHERE $1::INTEGER = versions.project_id",
+                        "calls": 900,
+                    }
+                ],
+            }
+        )
+    )
+    joined = join_entries(doc, {}, {}, frozenset(), [*SITES, load])
+    (row,) = joined.rows
+    assert (row["symbol_id"], row["issuer"], row["site_line"]) == (key, "relationship", None)
+    assert joined.unlinked == {"relationship": 1}

@@ -338,7 +338,7 @@ class MeasuredRow(_Strict):
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``.
+    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 
@@ -353,6 +353,21 @@ class StatementFacts(_Strict):
     statements: int
 
 
+class StatementRelationship(_Strict):
+    """The ORM relationship whose own load sent a statement row's statements."""
+
+    #: ``Owner.attr``, as the code spells it.
+    name: str
+    #: ``file:line`` where it is declared; null when the index no longer holds it.
+    defined: str | None
+    #: Functions whose code reads the attribute: context, not the issuer (a
+    #: template or serializer may read it too), at most ten; null when the
+    #: reader could not tell.
+    read_from: list[str] | None
+    #: How many functions read it, listed or not; null with ``read_from``.
+    read_from_total: int | None = None
+
+
 class StatementRow(MeasuredRow):
     """One function's production statements in one run, as a measured row.
 
@@ -365,6 +380,10 @@ class StatementRow(MeasuredRow):
 
     freshness: MeasuredFreshness | None = None
     statements: StatementFacts
+    #: Set when an ORM relationship's own load sent the statements (the join's
+    #: ``relationship`` issuer): ``symbol_id`` is then the relationship's key
+    #: (``<file>::<Owner>::<attr>``), with no lines, callers, owner or tests.
+    relationship: StatementRelationship | None = None
 
 
 class UnattributedStatements(_Strict):
