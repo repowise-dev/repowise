@@ -76,6 +76,17 @@ class Relationship:
     #: A backref whose owner the declaring module does not resolve: put on
     #: every model of that name, so it may belong to none of them.
     unsure: bool = False
+    #: Its join goes through this association table (``secondary=``: the
+    #: ``Table``'s Python name, or its table name as a string) and nothing
+    #: else says how: no ``primaryjoin`` / ``secondaryjoin`` / ``foreign_keys``
+    #: / ``remote_side`` on either side.
+    secondary: str | None = None
+    #: ``secondary=`` is a string: SQLAlchemy reads it as a table name.
+    secondary_table: bool = False
+    #: Its join is the one foreign key column ``foreign_keys=`` names
+    #: (``(class, attribute)``; class ``""``: the declaring class) and nothing
+    #: else, on either side.
+    foreign_key: tuple[str, str] | None = None
 
 
 @dataclass
@@ -87,10 +98,16 @@ class Model:
     #: attribute -> column name.
     columns: dict[str, str] = field(default_factory=dict)
     pk: set[str] = field(default_factory=set)
+    #: A primary key the reader may not have read whole (``primary_key=`` not a
+    #: literal, a ``PrimaryKeyConstraint``).
+    pk_unread: bool = False
     #: Every column is read, so an entity select sends exactly these.
     complete: bool = True
     #: An entity select may send more (a joined relationship, a column_property).
     adds: bool = False
+    #: Of those, more than a joined relationship's ``LEFT OUTER JOIN`` (a
+    #: ``column_property``, a ``lazy=`` the reader cannot read).
+    extra: bool = False
     #: A subclass of another mapped class: its FROM is not its own table alone.
     inherits: bool = False
     #: Declares ``__mapper_args__`` (polymorphic loading may add a ``WHERE``).
@@ -105,7 +122,8 @@ class Model:
     #: ``ForeignKey`` not spelled as a ``"table.column"`` string).
     fk_unread: bool = False
     #: Every relationship and foreign key the class may declare was read: none
-    #: can sit in a ``declared_attr``, a call the reader does not know, an
+    #: can sit in a ``declared_attr`` other than one ``return`` of a column or
+    #: relationship call, a call the reader does not know, an
     #: unresolved or mapped base, ``__table__`` or ``__mapper_args__``. A
     #: library's base (outside the repo) may add columns, never a relationship
     #: onto the repo's own tables.
@@ -153,6 +171,7 @@ class Models:
                 model.relationships.setdefault(rel.attr, back)
                 if rel.lazy in _JOINED_LAZY or rel.lazy == "?":
                     model.adds = True  # the backref joins into the target's own select
+                    model.extra = model.extra or rel.lazy == "?"
         #: Per relationship name, the production lines reading it (see :meth:`reads_of`).
         self._reads: dict[str, tuple[tuple[str, int], ...]] | None = None
 
@@ -235,6 +254,19 @@ class Models:
         if other is not None:
             return self.named(other, expr.attr)
         return None
+
+    def secondary(self, rel: Relationship) -> Model | None:
+        """The ``Table`` a relationship's ``secondary=`` names: a Python name as
+        the declaring module resolves it; a string, as SQLAlchemy reads it, the
+        one ``Table`` of that table name."""
+        if rel.secondary is None:
+            return None
+        found = None if rel.secondary_table else self.resolved(rel.at[0], rel.secondary)
+        if rel.secondary_table:
+            spelled = rel.secondary.lower()
+            tables = [m for m in self.by_key.values() if not m.mapped and m.table == spelled]
+            found = tables[0] if len(tables) == 1 else None
+        return found if found is not None and not found.mapped else None
 
     def relationships(self) -> Iterator[tuple[Model, Relationship]]:
         for model in self.by_key.values():
@@ -373,9 +405,14 @@ class Models:
             model.complete = model.whole = False
             model.mapped_bases.append(f"{base_mod.path}::{base_cls.name}")
             return
-        own = dict(model.relationships)
+        own, own_columns = dict(model.relationships), dict(model.columns)
         self._read_body(base_cls, model, backrefs)
         model.relationships.update(own)  # the class's own declaration (or a nearer base's) wins
+        if any(model.columns[a] != c for a, c in own_columns.items()):
+            # A mixin column the class shadows under another column name: its
+            # key may be read onto the wrong column.
+            model.whole = False
+        model.columns.update(own_columns)
         for inner in base_cls.bases:
             self._read_base(base_mod, inner, model, backrefs, depth + 1)
 
@@ -406,18 +443,35 @@ class Models:
     ) -> None:
         for stmt in cls.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if any(_last(d) == "declared_attr" for d in stmt.decorator_list):
-                    # A column or relationship built per class.
-                    model.complete = model.whole = False
-                    call = _returned_relationship(stmt)
-                    if call is not None:
-                        self._read_relationship(model, stmt.name, call, stmt.returns, backrefs)
+                # A ``__tablename__`` built per class: the reader read the class's own.
+                declared = any(_declared_attr(d) for d in stmt.decorator_list)
+                if declared and stmt.name != "__tablename__":
+                    self._read_declared_attr(model, stmt, backrefs)
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 self._read_member(model, stmt.target.id, stmt.value, stmt.annotation, backrefs)
             elif isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
                     if isinstance(target, ast.Name):
                         self._read_member(model, target.id, stmt.value, None, backrefs)
+
+    def _read_declared_attr(
+        self,
+        model: Model,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        backrefs: list[tuple[str | None, Relationship]],
+    ) -> None:
+        """A column or relationship built per class: read when the body is one
+        ``return Column(...)`` / ``mapped_column(...)`` / ``relationship(...)``,
+        as the same call in the class body; anything else (a branch, a helper,
+        a ``__table_args__``) leaves the model not whole."""
+        call = _returned_call(fn)
+        called = _callee(call)
+        if call is not None and called in _COLUMN_CALLS:
+            _read_column(model, fn.name, call)
+        elif call is not None and called in _RELATIONSHIP_CALLS:
+            self._read_relationship(model, fn.name, call, fn.returns, backrefs)
+        else:
+            model.complete = model.whole = False
 
     def _read_member(
         self,
@@ -434,6 +488,9 @@ class Models:
             if attr == "__table_args__" and value is not None:
                 model.fk_unread |= any(
                     _callee(n) == "ForeignKeyConstraint" for n in ast.walk(value)
+                )
+                model.pk_unread |= any(
+                    _callee(n) == "PrimaryKeyConstraint" for n in ast.walk(value)
                 )
             return
         if isinstance(value, ast.Call):
@@ -471,7 +528,7 @@ class Models:
         elif called in _RELATIONSHIP_CALLS:
             self._read_relationship(model, attr, value, annotation, backrefs)
         elif called in ("column_property", "query_expression"):
-            model.adds = True
+            model.adds = model.extra = True
         elif called not in _NOT_COLUMNS:
             # deferred(), composite(), or a call that may make a column (or a relationship).
             model.complete = model.whole = False
@@ -496,12 +553,14 @@ class Models:
         lazy = _lazy(_keyword(call, "lazy"))
         if lazy in _JOINED_LAZY or lazy == "?":
             model.adds = True
+            model.extra = model.extra or lazy == "?"
         target = _relationship_target(call, annotation)
         backref = _keyword(call, "backref")
-        plain = _plain_join(call) and (not isinstance(backref, ast.Call) or _plain_join(backref))
+        plain, secondary, secondary_table, foreign_key = _join_of(call, backref, model)
         model.relationships[attr] = Relationship(
             attr, target, lazy, model.path, _scalar(call, annotation),
-            at=(model.path, call.lineno), plain=plain,
+            at=(model.path, call.lineno), plain=plain, secondary=secondary,
+            secondary_table=secondary_table, foreign_key=foreign_key,
         )  # fmt: skip
         if backref is None:
             return
@@ -509,7 +568,8 @@ class Models:
         # The reverse side is an attribute of the target that loads this model.
         back = Relationship(
             name or "?", model.name, back_lazy, model.path,
-            at=(model.path, backref.lineno), plain=plain,
+            at=(model.path, backref.lineno), plain=plain, secondary=secondary,
+            secondary_table=secondary_table, foreign_key=foreign_key,
         )  # fmt: skip
         backrefs.append((target, back))
 
@@ -523,6 +583,52 @@ def _plain_join(call: ast.Call) -> bool:
     return all(_keyword(call, k) is None for k in _JOIN_KEYWORDS) and not any(
         kw.arg is None for kw in call.keywords
     )
+
+
+#: How a relationship joins: (plain, secondary, secondary_table, foreign_key),
+#: see :class:`Relationship`.
+_Join = tuple[bool, str | None, bool, tuple[str, str] | None]
+_UNREAD_JOIN: _Join = (False, None, False, None)
+
+
+def _join_of(call: ast.Call, backref: ast.expr | None, model: Model) -> _Join:
+    """How a relationship (and its backref) joins: by its foreign key alone
+    (``plain``), through one association table (``secondary``), or by the one
+    column ``foreign_keys=`` names. Each only when no other join keyword, and
+    no ``**kwargs``, is on either call."""
+    if isinstance(backref, ast.Call) and not _plain_join(backref):
+        return _UNREAD_JOIN
+    if any(kw.arg is None for kw in call.keywords) or len(call.args) > 1:
+        return _UNREAD_JOIN  # ``**kwargs``, or a positional ``secondary`` / ``primaryjoin``
+    given = {k for k in _JOIN_KEYWORDS if _keyword(call, k) is not None}
+    if not given:
+        return True, None, False, None
+    if given == {"secondary"}:
+        secondary = _keyword(call, "secondary")
+        if isinstance(secondary, ast.Name):
+            return False, secondary.id, False, None
+        return False, _string(secondary), True, None
+    if given == {"foreign_keys"}:
+        return False, None, False, _foreign_key_column(_keyword(call, "foreign_keys"), model)
+    return _UNREAD_JOIN
+
+
+def _foreign_key_column(node: ast.expr | None, model: Model) -> tuple[str, str] | None:
+    """The one column ``foreign_keys=`` names, as ``(class, attribute)``:
+    ``[B.col]``, ``B.col``, ``"B.col"``, ``"[B.col]"``, or the declaring class's
+    own ``col`` / ``cls.col``. None for anything else (several, a ``Table``'s ``c``)."""
+    if isinstance(node, ast.List | ast.Tuple | ast.Set):
+        node = node.elts[0] if len(node.elts) == 1 else None
+    spelled = _string(node)
+    if spelled is not None:
+        parts = spelled.strip().strip("[]").strip().split(".")
+        return (parts[0], parts[1]) if len(parts) == 2 and all(parts) else None
+    if isinstance(node, ast.Name):
+        return (model.name, node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        owner = node.value.id
+        return (model.name if owner == "cls" else owner, node.attr)
+    return None
 
 
 def _scalar(call: ast.Call, annotation: ast.expr | None) -> bool:
@@ -643,15 +749,22 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     return models if models.by_key else None
 
 
-def _returned_relationship(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.Call | None:
-    """The ``relationship(...)`` a ``declared_attr`` method returns, when its
-    body is that one ``return`` (a docstring aside): a branch or a helper may
-    build something else per class, so then none is read."""
+def _declared_attr(decorator: ast.expr) -> bool:
+    """``@declared_attr``, ``@sa.orm.declared_attr``, ``@declared_attr.cascading``
+    or ``.directive``: a member built per class."""
+    if isinstance(decorator, ast.Attribute) and _last(decorator.value) == "declared_attr":
+        return True
+    return _last(decorator) == "declared_attr"
+
+
+def _returned_call(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.Call | None:
+    """The call a ``declared_attr`` method returns, when its body is that one
+    ``return`` (a docstring aside): a branch or a helper may build something
+    else per class, so then none is read."""
     body = fn.body[1:] if fn.body and _string(getattr(fn.body[0], "value", None)) else fn.body
     if len(body) == 1 and isinstance(body[0], ast.Return):
         value = body[0].value
-        if isinstance(value, ast.Call) and _callee(value) in _RELATIONSHIP_CALLS:
-            return value
+        return value if isinstance(value, ast.Call) else None
     return None
 
 
@@ -706,8 +819,11 @@ def _read_column(model: Model, attr: str, call: ast.Call) -> None:
         model.deferred.add(column)  # left out of an entity select, loaded on access
         model.complete = False
     model.columns[attr] = column
-    if _is_true(_keyword(call, "primary_key")):
+    is_key = _keyword(call, "primary_key")
+    if _is_true(is_key):
         model.pk.add(column)
+    elif is_key is not None and not isinstance(is_key, ast.Constant):
+        model.pk_unread = True
     for arg in [*call.args, *(kw.value for kw in call.keywords)]:
         if _callee(arg) == "ForeignKey":
             _read_foreign_key(model, column, arg)
@@ -805,6 +921,9 @@ def _read_table_column(model: Model, arg: ast.Call) -> bool:
     model.columns[column] = column.lower()
     if _is_true(_keyword(arg, "primary_key")):
         model.pk.add(column.lower())
+    for key in [*arg.args, *(kw.value for kw in arg.keywords)]:
+        if _callee(key) == "ForeignKey":
+            _read_foreign_key(model, column.lower(), key)
     return True
 
 

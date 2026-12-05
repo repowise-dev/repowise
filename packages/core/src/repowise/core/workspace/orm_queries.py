@@ -37,9 +37,10 @@ deferred column's load on first access. Each adds a site with no function
 (``via="lazy"``): per relationship on its target, per mapped model its
 columns by primary key, per deferred column that column by primary key. A
 statement one of them could send is never named for a function. A
-relationship's site sits where it is declared and, when its load is a plain
-lazy load by one foreign key, says that load whole (the target's columns, the
-key filter), so the join can name the relationship itself
+relationship's site sits where it is declared and, when the reader read its
+join whole, says how its loads filter (a one-to-many's key filter and the
+target's columns, a many-to-many's association table and key columns, or that
+it is a many-to-one), so the join can name the relationship itself
 (``issuer="relationship"``), with the code lines that read the attribute when
 its name is that relationship's alone.
 
@@ -222,7 +223,8 @@ class _Variant:
     counted: bool = False
     #: The columns its ``WHERE`` tests (``required`` in every branch, ``optional``
     #: in some; not ``closed`` when a condition is unread); None: no claim at all
-    #: (SQLAlchemy adds a condition of its own, ``session.get``, ``with_parent``).
+    #: (SQLAlchemy adds a condition the reader does not read: ``with_parent``,
+    #: polymorphic loading).
     filters: Columns | None = _NO_WHERE
 
 
@@ -634,12 +636,17 @@ def _lazy_site(
     reads: tuple[tuple[str, int], ...] | None = None,
     *,
     keyed: bool = True,
+    secondary: Model | None = None,
 ) -> StatementSite:
     """The site with no function a relationship's own load gives on its target,
-    where the relationship is declared. Its relationship carries the key
-    filter of a plain lazy load by one foreign key (:func:`_key_filter`), so
-    the join can name the relationship; the site itself says no more than
-    before (a candidate for the same statements)."""
+    where the relationship is declared. Its relationship carries how that load
+    filters, when the reader read the join whole: the key filter of a
+    one-to-many (:func:`_key_filter`), the association table's columns of a
+    many-to-many (:func:`_through`), or that it is a many-to-one
+    (:func:`_to_one`); so the join can name the relationship. The site itself
+    says no more than before (a candidate for the same statements). *keyed*
+    False: a relationship the reader cannot see may share the target, so none
+    of the three is said."""
     columns = None
     if target.complete and not target.adds and rel.lazy not in ("dynamic", "write_only"):
         # At least the target's columns; a selectin load adds the key it groups by.
@@ -654,6 +661,8 @@ def _lazy_site(
             reads,
             key_filter=_key_filter(model, rel, target) if keyed else None,
             loads=frozenset(target.loaded()),
+            through=_through(model, rel, target, secondary) if keyed else None,
+            to_one=keyed and _to_one(model, rel, target),
         )
     return StatementSite(
         path, line, "sql", "table", target.table, "select", "lazy",
@@ -662,32 +671,86 @@ def _lazy_site(
     )  # fmt: skip
 
 
-def _read_whole(owner: Model, rel: Relationship, target: Model) -> bool:
-    """Whether *rel*'s join is a plain lazy load between two models the reader
-    read whole (see :func:`_key_filter`)."""
-    plain = rel.plain and rel.lazy in ("select", True) and owner is not target
+#: ``lazy=`` modes whose own statements a relationship's key filter is read for:
+#: a lazy load (``WHERE $1 = t.fk``) and a subquery-eager one (joined on ``t.fk``).
+_KEYED_LAZY = ("select", True, "subquery")
+
+
+def _read_whole(owner: Model, target: Model) -> bool:
+    """Whether a relationship between *owner* and *target* joins two models the
+    reader read whole (every foreign key and relationship either can declare),
+    two tables, and the target's selects add nothing but its joined loads."""
     read = owner.whole and target.whole and not (owner.fk_unread or target.fk_unread)
-    return plain and read and not target.adds and owner.table != target.table
+    return read and owner is not target and owner.table != target.table and not target.extra
+
+
+def _fk_column(rel: Relationship, model: Model) -> str | None:
+    """The column ``foreign_keys=`` names, when it is *model*'s."""
+    if rel.foreign_key is None or rel.foreign_key[0] != model.name:
+        return None
+    return model.columns.get(rel.foreign_key[1])
 
 
 def _key_filter(owner: Model, rel: Relationship, target: Model) -> Columns | None:
-    """The filter column of a plain lazy load of *rel* (owner -> target):
-    ``WHERE $1 = target.fk`` when exactly one target column references the
-    owner's table and none of the owner's the target's (one-to-many). None whenever the
-    join is anything else or the reader did not read it whole: another
-    ``lazy=``, a ``secondary`` / ``primaryjoin`` / ``foreign_keys`` /
-    ``remote_side``, a self-reference, keys both ways or several, an unread
-    foreign key, a ``declared_attr``, a repo base or mixin the reader could
-    not resolve, or inheritance (:attr:`Model.whole`). A plain relationship
-    has exactly one foreign-key path between its two tables (SQLAlchemy
-    refuses to map it otherwise), so the key read is the key."""
-    if not _read_whole(owner, rel, target):
+    """The filter column of a lazy load of *rel* (owner -> target) when it is a
+    one-to-many: ``WHERE $1 = target.fk``. A plain join (no join keywords) has
+    it when exactly one target column references the owner's table and none
+    of the owner's the target's; ``foreign_keys=`` naming one target column
+    that references the owner's table has that column. None whenever the join
+    is anything else, its ``lazy=`` sends other statements (joined, selectin),
+    or the reader did not read it whole: another join keyword, a
+    self-reference, keys both ways or several, an unread foreign key, a
+    ``declared_attr`` it could not read, a repo base or mixin it could not
+    resolve, or inheritance (:attr:`Model.whole`). A plain relationship has
+    exactly one foreign-key path between its two tables (SQLAlchemy refuses
+    to map it otherwise), so the key read is the key."""
+    if rel.lazy not in _KEYED_LAZY or not _read_whole(owner, target):
+        return None
+    named = _fk_column(rel, target)
+    if named is not None:
+        return Columns(frozenset({named})) if target.fks.get(named) == owner.table else None
+    if not rel.plain:
         return None
     to_owner = [c for c, t in target.fks.items() if t == owner.table]
     to_target = [c for c, t in owner.fks.items() if t == target.table]
     # Many-to-one (the key on the owner) loads by the target's primary key: the
     # text of the target's own refresh, so it could never name the relationship.
     return Columns(frozenset(to_owner)) if len(to_owner) == 1 and not to_target else None
+
+
+def _to_one(owner: Model, rel: Relationship, target: Model) -> bool:
+    """Whether *rel* is a many-to-one the reader read whole: the key on the
+    owner (one plain foreign key to the target, none back, or the owner's
+    column ``foreign_keys=`` names). Its loads go by the target's key, column
+    first, whatever its ``lazy=``."""
+    if not _read_whole(owner, target):
+        return False
+    named = _fk_column(rel, owner)
+    if named is not None:
+        return owner.fks.get(named) == target.table
+    if not rel.plain:
+        return False
+    to_owner = [c for c, t in target.fks.items() if t == owner.table]
+    to_target = [c for c, t in owner.fks.items() if t == target.table]
+    return len(to_target) == 1 and not to_owner
+
+
+def _through(
+    owner: Model, rel: Relationship, target: Model, secondary: Model | None
+) -> tuple[str, str, str] | None:
+    """A many-to-many's association table and its two key columns (to the
+    owner, to the target), when the reader read that table whole and exactly
+    one of its columns references each side. Any ``lazy=``: its loads filter
+    on the association table, never ``WHERE $1 = t.fk`` alone."""
+    if secondary is None or secondary.mapped or not secondary.complete or secondary.fk_unread:
+        return None
+    if not _read_whole(owner, target):
+        return None  # a relationship the reader cannot see may share the table (or is self-referential)
+    to_owner = [c for c, t in secondary.fks.items() if t == owner.table]
+    to_target = [c for c, t in secondary.fks.items() if t == target.table]
+    if len(to_owner) != 1 or len(to_target) != 1:
+        return None
+    return (secondary.table, to_owner[0], to_target[0])
 
 
 def _send_site(path: str, line: int, v: _Variant, criteria: bool) -> StatementSite:
@@ -715,15 +778,17 @@ def _unplaced_filters(value: _Value) -> Columns | None:
         plain = v.items is not None and all(s is not None and not s[1] for s in sources)
         if v.explicit is not None and v.explicit[1]:
             plain = False
-        found.append(v.filters if plain and not v.adds else None)
+        found.append(v.filters if plain else None)
     return _either(found) if found else None
 
 
 def _send_filters(v: _Variant, first: _Source) -> Columns | None:
     """What a send of *v* says its ``WHERE`` tests (a count's: its subquery's).
-    A joined load may move it into a subquery, and a select over a subquery
-    reads as that subquery's filters when it has none of its own: neither says."""
-    if v.adds or first[1]:
+    A joined load that wraps a limited query moves the ``WHERE`` into that
+    subquery, which the statement then reads as its own (the outer select has
+    none), so the same columns either way. A select over a subquery the code
+    built does not say."""
+    if first[1]:
         return None
     return v.filters
 
@@ -990,7 +1055,8 @@ class _Reader:
             for target in self.models.targets(rel.path, rel.target):
                 keyed = hidden is not None and not {model.name, target.name} & hidden
                 reads = self.models.reads_of(rel)
-                out.append(_lazy_site(model, rel, target, reads, keyed=keyed))
+                secondary = self.models.secondary(rel)
+                out.append(_lazy_site(model, rel, target, reads, keyed=keyed, secondary=secondary))
         for model in self.models.by_key.values():
             if model.mapped:
                 out.extend(_load_sites(model))
@@ -1456,7 +1522,14 @@ class _Walker:
         items: tuple[_Item, ...] | None = tuple(_entity(model))
         if any(kw.arg in ("options", None) for kw in node.keywords):
             items = None
-        value = self.build(node, "select", _Variant(items, adds=model.adds, filters=None))
+        # Its ``WHERE`` is the primary key, column first (``t.id = $1``), unless
+        # polymorphic loading adds a condition of its own; a key the reader may
+        # not have read whole (a base outside the repo, a constraint) is a floor.
+        by_key = None
+        if model.pk and not _implicit_where(model):
+            whole_key = model.complete and not model.pk_unread
+            by_key = Columns(frozenset(model.pk), closed=whole_key)
+        value = self.build(node, "select", _Variant(items, adds=model.adds, filters=by_key))
         if sent:
             self.r.send(self.mod, node.lineno, value)
         else:

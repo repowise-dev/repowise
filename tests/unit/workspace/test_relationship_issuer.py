@@ -181,7 +181,8 @@ UNREAD_JOINS = {
     "secondary": 'relationship("Project", secondary="links", backref="versions_obj")',
     "primaryjoin": 'relationship("Project", primaryjoin="Project.id == Version.project_id", '
     'backref="versions_obj")',
-    "foreign_keys": 'relationship("Project", foreign_keys=[project_id], backref="versions_obj")',
+    "foreign_keys_two": 'relationship("Project", foreign_keys=[project_id, version], '
+    'backref="versions_obj")',
     "backref_primaryjoin": 'relationship("Project", backref=backref("versions_obj", '
     'primaryjoin="Project.id == Version.project_id"))',
     "lazy_selectin": 'relationship("Project", backref=backref("versions_obj", lazy="selectin"))',
@@ -198,6 +199,17 @@ def test_a_join_the_reader_does_not_read_whole_never_names() -> None:
     for why, call in UNREAD_JOINS.items():
         match, _ = _match(MODELS.replace(declared, call))
         assert match.issuer != "relationship", why
+
+
+def test_foreign_keys_naming_the_one_key_column_reads_as_that_key() -> None:
+    declared = (
+        'relationship(\n        "Project", backref=backref("versions_obj", cascade="all, delete-orphan")\n'
+        "    )"
+    )
+    for spelled in ("[project_id]", '"Version.project_id"', "project_id"):
+        call = f'relationship("Project", foreign_keys={spelled}, backref="versions_obj")'
+        match, _ = _match(MODELS.replace(declared, call))
+        assert (match.issuer, match.symbol_id) == ("relationship", KEY), spelled
 
 
 def test_an_unread_foreign_key_or_class_member_never_names() -> None:

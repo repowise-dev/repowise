@@ -15,9 +15,10 @@ an evidence source's batches alike. Never a wrong function before recall:
   function, so the row names it;
 * ``ambiguous``: sites in more than one function could (or one the index
   cannot name), so it names none;
-* ``relationship``: only one ORM relationship's own load (a lazy load, no
-  code line) could send it, and that load's text is read whole (its columns
-  and key filter): the row names the relationship, never a function;
+* ``relationship``: only one ORM relationship's own load (a lazy or
+  subquery-eager load, no code line) could send it, and that load's text is
+  read whole (its columns and key filter, or its join chain): the row names
+  the relationship, never a function;
 * ``database_schedule``: only a database schedule (``cron.schedule``) runs
   it, no code does;
 * ``None``: no site matches; the row stays unjoined.
@@ -299,6 +300,8 @@ class StatementShape:
     clauses: Clauses = field(default_factory=Clauses)
     #: A select whose whole ``WHERE`` is ``$n = t.col`` (:func:`lazy_key`): ``col``.
     lazy_key: str | None = None
+    #: A subquery-eager load (:func:`eager_join`): how it joins the rows it loads.
+    eager: tuple[str, ...] | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -543,6 +546,7 @@ def _derived_shape(
         return None
     form = _form(text, source.start(), _selected(text, source.start()), derived=True)
     inner_columns = tuple(sorted(shape.columns)) if shape.columns is not None else None
+    tail = text[source.end() + len(inner) + 1 :]
     return StatementShape(
         channel,
         "select",
@@ -551,6 +555,7 @@ def _derived_shape(
         _selected(text, source.start()),
         shape.filters if outer == frozenset() else None,
         replace(form, inner=inner_columns),
+        eager=eager_join(tail) if outer == frozenset() else None,
     )
 
 
@@ -694,6 +699,56 @@ def lazy_key(text: str) -> str | None:
     return _split_qualified(found.group(1))[1] if found else None
 
 
+#: One join of a subquery-eager load's outer ``FROM``: ``[LEFT OUTER] JOIN t
+#: [AS a] ON x.c = y.d``, each side one qualified column.
+_EAGER_JOIN_RE = re.compile(
+    rf"\s*(LEFT\s+OUTER\s+JOIN|JOIN)\s+({_NAME})(?:\s+AS\s+({_NAME}))?\s+ON\s+"
+    rf"({_NAME})\s*\.\s*({_NAME})\s*=\s*({_NAME})\s*\.\s*({_NAME})",
+    re.I,
+)
+_EAGER_HEAD_RE = re.compile(r"\s*AS\s+(anon_\d+)\b", re.I)
+_EAGER_REST_RE = re.compile(r"\s*(?:ORDER\s+BY\b.*)?$", re.I | re.S)
+
+
+def eager_join(tail: str) -> tuple[str, ...] | None:
+    """How a subquery-eager load joins the rows it loads, from the text after
+    its ``FROM (SELECT ...)``; None for anything else. SQLAlchemy (1.4 and 2.0)
+    writes ``AS anon_1``, then joins down to the target, which is the one
+    table it does not alias, then the target's joined loads (aliased), then
+    an optional ``ORDER BY``:
+
+    * one-to-many: ``JOIN t ON anon_1.o_id = t.fk``: ``("key", t, fk)``;
+    * many-to-many: ``JOIN s AS s_1 ON anon_1.o_id = s_1.o_col JOIN t ON
+      t.id = s_1.t_col``: ``("through", t, s, o_col, t_col)``.
+
+    A many-to-one (``JOIN t ON t.id = anon_1.o_t_id``) and any other shape
+    read None."""
+    head = _EAGER_HEAD_RE.match(tail)
+    if head is None:
+        return None
+    joins, at = [], head.end()
+    while (found := _EAGER_JOIN_RE.match(tail, at)) is not None:
+        joins.append([_unquote(g) if g else None for g in found.groups()])
+        at = found.end()
+    plain = [i for i, j in enumerate(joins) if j[2] is None]
+    if not joins or _EAGER_REST_RE.match(tail, at) is None or len(plain) != 1:
+        return None
+    i = plain[0]
+    kind, table, _, left, left_col, right, right_col = joins[i]
+    if kind != "join" or any(j[0] != "join" for j in joins[:i]):
+        return None
+    # The owner's key: the subquery's column, or the hop before the target.
+    owner = (head.group(1).lower(), *(j[2] for j in joins[:i]))
+    if right == table and left in owner:
+        return ("key", table, right_col)
+    previous = joins[i - 1] if i > 0 else None
+    through = previous is not None and right == previous[2] == previous[5] != previous[3]
+    if left == table and previous is not None and through:
+        # ``JOIN s AS s_1 ON <owner key> = s_1.o_col JOIN t ON t.id = s_1.t_col``
+        return ("through", table, previous[1], previous[6], right_col)
+    return None
+
+
 #: A statement that carries a set: a row list (PostgREST's ``json_to_recordset``,
 #: ``jsonb_to_recordset``, ``json_array_elements``, ``unnest``), an ``= ANY ($1)``
 #: or ``IN (...)`` filter, a range or inequality on a parameter (``id > $1``: a
@@ -739,6 +794,13 @@ class SiteRelationship:
     key_filter: Columns | None = None
     #: The target's columns that load (at least these).
     loads: frozenset[str] = frozenset()
+    #: A many-to-many join the reader read: the association table, its column
+    #: holding the owner's key, its column holding the target's
+    #: (``WHERE $1 = s.owner_col AND t.id = s.target_col``).
+    through: tuple[str, str, str] | None = None
+    #: A many-to-one the reader read: its loads go by the target's own key
+    #: (``WHERE t.id = $1``), the text of the target's refresh.
+    to_one: bool = False
 
     @property
     def name(self) -> str:
@@ -746,26 +808,41 @@ class SiteRelationship:
         owner, _, attr = self.key.rpartition("::")
         return f"{owner.rpartition('::')[2]}.{attr}"
 
+    @property
+    def known(self) -> bool:
+        """Whether the reader read how its loads filter (one of its three joins)."""
+        return self.key_filter is not None or self.through is not None or self.to_one
+
     def as_json(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "key": self.key,
             "reads": [list(r) for r in self.reads] if self.reads is not None else None,
             "read_from": list(self.read_from) if self.read_from is not None else None,
             "key_filter": self.key_filter.as_json() if self.key_filter is not None else None,
             "loads": sorted(self.loads),
         }
+        # Only when read: a row stored before these existed stays as it was.
+        if self.through is not None:
+            out["through"] = list(self.through)
+        if self.to_one:
+            out["to_one"] = True
+        return out
 
     @classmethod
     def from_json(cls, raw: object) -> SiteRelationship | None:
         if not isinstance(raw, dict) or not isinstance(raw.get("key"), str):
             return None
-        reads, read_from = raw.get("reads"), raw.get("read_from")
+        reads, read_from, through = raw.get("reads"), raw.get("read_from"), raw.get("through")
         return cls(
             raw["key"],
             tuple((str(p), int(n)) for p, n in reads) if isinstance(reads, list) else None,
             tuple(str(f) for f in read_from) if isinstance(read_from, list) else None,
             Columns.from_json(raw.get("key_filter")),
             frozenset(str(c) for c in raw.get("loads") or ()),
+            (str(through[0]), str(through[1]), str(through[2]))
+            if isinstance(through, list) and len(through) == 3
+            else None,
+            raw.get("to_one") is True,
         )
 
 
@@ -880,6 +957,12 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     if shape is None:
         return StatementMatch(None)
     found = tuple(s for s in sites if _agrees(s, shape))
+    if shape.eager is not None and all(s.via == "lazy" for s in found):
+        # No code site could have built the text itself (``select_from`` a
+        # subquery, a literal string): only the subquery loader wrote it.
+        eager = _eager_relationship(sites, shape)
+        if eager is not None:
+            return StatementMatch("relationship", eager[0], eager[1])
     code = [s for s in found if not s.scheduled]
     loaded_by = _one_relationship(found, shape)
     if loaded_by is not None:
@@ -920,9 +1003,10 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
     keys = set()
     for site in found:
         rel = site.relationship
-        if rel is None or rel.key_filter is None or not rel.loads:
+        if rel is None or not rel.known or not rel.loads:
             return None
-        if _loads_it(rel, shape):
+        # A many-to-many or many-to-one load filters otherwise: never this text.
+        if rel.key_filter is not None and _loads_it(rel, shape):
             keys.add(rel.key)
     return next(iter(keys)) if len(keys) == 1 else None
 
@@ -932,6 +1016,48 @@ def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
     ``WHERE``), its target's columns."""
     assert rel.key_filter is not None and shape.columns is not None
     return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
+
+
+def _eager_relationship(
+    sites: Sequence[StatementSite], shape: StatementShape
+) -> tuple[str, tuple[StatementSite, ...]] | None:
+    """The one relationship whose subquery-eager load sends *shape*
+    (:func:`eager_join`), with its sites. Only SQLAlchemy's subquery loader
+    writes that text, for a relationship onto the table it does not alias, so
+    the candidates are the relationship sites on that table: each must say how
+    it joins (a load the reader could not read may be the one), and exactly
+    one join and its columns must be the statement's."""
+    assert shape.eager is not None
+    if shape.columns is None:
+        return None
+    keys, matched = set(), []
+    for site in sites:
+        if site.via != "lazy" or site.name != shape.eager[1]:
+            continue
+        rel = site.relationship
+        if rel is None:
+            if site.filters is None:
+                return None  # a relationship the reader could not name
+            continue  # a model's refresh or deferred-column load
+        if not rel.known or not rel.loads:
+            return None
+        if _eager_loads_it(rel, shape):
+            keys.add(rel.key)
+            matched.append(site)
+    return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
+
+
+def _eager_loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
+    """Whether *rel*'s subquery-eager load joins as *shape* says, with its columns."""
+    assert shape.eager is not None and shape.columns is not None
+    columns = frozenset(c.lower() for c in shape.columns)
+    if not frozenset(c.lower() for c in rel.loads) <= columns:
+        return False
+    if shape.eager[0] == "key":
+        key = rel.key_filter
+        return key is not None and key.closed and {c.lower() for c in key.required} == {shape.eager[2]}
+    through = tuple(c.lower() for c in rel.through) if rel.through is not None else None
+    return through == shape.eager[2:]
 
 
 def _says_derived(found: Sequence[StatementSite], shape: StatementShape) -> bool:
@@ -988,6 +1114,7 @@ __all__ = [
     "StatementShape",
     "StatementSite",
     "batched_statement",
+    "eager_join",
     "match_statement",
     "match_statements",
     "select_list",
