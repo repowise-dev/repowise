@@ -53,6 +53,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
+from repowise.core.pyparse import parse_python
 
 if TYPE_CHECKING:
     from .statement_sites import _Calls, _Function, _Module, _Repo
@@ -1377,7 +1378,7 @@ def _wrappers(texts: Mapping[str, str]) -> dict[str, int]:
         if not found or path_origin(path) in ("test", "docs_example"):
             continue
         try:
-            tree = ast.parse(text)
+            tree = parse_python(text)
         except (SyntaxError, ValueError):
             out.update(dict.fromkeys(found, 99))  # unread: may take anything
             continue
