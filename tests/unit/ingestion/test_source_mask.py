@@ -60,5 +60,15 @@ def test_template_literals_still_span_lines() -> None:
     assert mask_source(text, ".ts", strings=True) == "const t = ` \n    `;\n"
 
 
+def test_an_object_literal_inside_an_interpolation_does_not_end_it() -> None:
+    text = "const t = `${{a: 1}.a + fetch(url)}`;\n"
+    assert mask_source(text, ".js", strings=True) == text
+
+
+def test_nested_templates_resume_the_outer_template_after_their_own_brace() -> None:
+    text = "const t = `a${`b${x}c`}d`;\n"
+    assert mask_source(text, ".ts", strings=True) == "const t = ` ${` ${x} `} `;\n"
+
+
 def test_a_regex_literal_is_still_masked() -> None:
     assert mask_source("const r = /ab/;\n", ".ts", strings=True) == "const r = /   ;\n"
