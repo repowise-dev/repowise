@@ -954,6 +954,14 @@ def _shadowed(mod: _Module, at: ast.AST, name: str) -> bool:
     return False
 
 
+def _last_owner(node: ast.Attribute) -> str:
+    """The name an attribute chain starts from (``a`` in ``a.b.c``), or ""."""
+    owner: ast.expr = node
+    while isinstance(owner, ast.Attribute):
+        owner = owner.value
+    return owner.id if isinstance(owner, ast.Name) else ""
+
+
 def _has_params(args: ast.arguments) -> bool:
     return bool(args.posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg)
 
@@ -1016,6 +1024,8 @@ def _select_text(repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call
     texts = []
     for arg in call.args:
         # A literal or a module constant; a local may be rebound in ways not read.
+        if isinstance(arg, ast.Attribute) and _shadowed(mod, arg, _last_owner(arg)):
+            return None  # ``fields.COLS`` on a parameter named like a module
         value = _name_value(repo, mod, fn, arg)
         literal = _string(arg) is not None
         if value is None or not (literal or value.kind == "constant") or len(value.names) != 1:
@@ -1559,6 +1569,8 @@ def _defines(mod: _Module, at: ast.AST, name: str) -> bool:
     around = set()
     fn = mod.enclosing(at)
     while fn is not None:
+        if _declares_outer(fn, name):
+            return False  # ``global name``: the module's binding, whatever is nested
         around.add(fn.node)
         fn = mod.enclosing(fn.node)
     for f in mod.functions:
@@ -1570,6 +1582,13 @@ def _defines(mod: _Module, at: ast.AST, name: str) -> bool:
         ):
             return True
     return False
+
+
+def _declares_outer(fn: _Function, name: str) -> bool:
+    return any(
+        isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+        for node in _own_nodes(fn)
+    )
 
 
 def _argument(call: ast.Call, target: _Function, param: str, *, bound: bool) -> ast.expr | None:

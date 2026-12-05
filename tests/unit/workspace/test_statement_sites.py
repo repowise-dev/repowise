@@ -594,6 +594,15 @@ def test_a_helper_named_like_another_modules_function_closes_on_its_callers() ->
     )
     assert [s.line for s in _by_name(read_python_sites(texts))[(None, "select")]] == [2]
 
+    # ``global _one`` reads the module's ``_one`` (a star import may bring the helper).
+    texts["app/docs.py"] = (
+        "import asyncio\nfrom app.outbox import *\n\n\n"
+        "async def page(client):\n    def _one():\n        return 1\n\n"
+        "    def run():\n        global _one\n        return asyncio.to_thread(_one, client)\n\n"
+        "    return await run()\n"
+    )
+    assert [s.line for s in _by_name(read_python_sites(texts))[(None, "select")]] == [2]
+
 
 async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_path: Path) -> None:
     from repowise.cli.commands.update_cmd.command import _reread_versioned_tables
@@ -697,9 +706,17 @@ async def unpacked(client, pick):
 
 async def shadowed(client, FIELDS):
     return await client.table("t").select(FIELDS).execute()
+
+
+async def module_named(client, fields):
+    return await client.table("u").select(fields.COLS).execute()
 """
 
 
 def test_a_select_of_a_local_or_parameter_reads_no_columns() -> None:
-    for site in read_python_sites({"app/q.py": _LOCAL_SELECT}):
+    texts = {
+        "app/q.py": "from app import fields\n" + _LOCAL_SELECT,
+        "app/fields.py": 'COLS = "id"\n',
+    }
+    for site in read_python_sites(texts):
         assert site.columns is None and site.clauses.star is None
