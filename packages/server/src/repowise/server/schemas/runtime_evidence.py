@@ -300,6 +300,10 @@ class MeasuredRow(_Strict):
     #: The share of the function's time each listed caller drove, for the ones
     #: the run measured; empty when the run recorded no callers.
     caller_shares: dict[str, float] = Field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn, as shares of this function's time; absent otherwise.
+    driven_through: dict[str, dict[str, float]] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None

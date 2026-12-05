@@ -1451,6 +1451,11 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    through = await driven_through(
+        session,
+        repository_id,
+        {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows},
+    )
     no_calls = await _runs_without_calls(session, whole)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
@@ -1484,6 +1489,7 @@ async def measured_costs(
                         found[(r.run_id, r.symbol_id)],
                         verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
+                        through.get((r.run_id, r.symbol_id)),
                     )
                     for run, rows in runs
                     for r in rows
@@ -2150,11 +2156,13 @@ def _measured_row(
     found: Any,
     verdict: Any,
     comparisons: list[Any],
+    through: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
     are what its run measured inside the function and calling it, *found*
-    its next step or why it has none (:func:`_explain`) and *verdict* its
-    run's verdict on it (:func:`_run_verdicts`)."""
+    its next step or why it has none (:func:`_explain`), *verdict* its
+    run's verdict on it (:func:`_run_verdicts`) and *through* the callers
+    driving its caller on one path with it (:func:`driven_through`)."""
     from ....evidence.action_row import action_row
     from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
@@ -2180,6 +2188,7 @@ def _measured_row(
         compare=comparisons,
         static_causes=covered.get(symbol_id, ()),
         verdict=verdict,
+        driven_through=through,
     ).as_dict()
 
 
@@ -2291,6 +2300,90 @@ async def rows_driven_by(
             if any(driven_share(sid, caller, by_id) >= DRIVES for caller in callers)
         )
     return out
+
+
+async def driven_through(
+    session: AsyncSession, repository_id: str, pairs: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, dict[str, float]]]:
+    """``{(run id, symbol id): {caller: {driver: share}}}``: for each of *pairs*
+    (ranked profile rows), its measured caller on one path with it and the
+    callers driving that one (``evidence.covering.pass_through_drivers``).
+    Pairs with none are left out.
+
+    Read up the stored driver chain one level per statement, only past callers
+    on one path, so a row with none costs one read of its callers' costs. Each ``CostRow`` holds raw values, not shares: the fold
+    compares a function with its caller in the same run only.
+    """
+    from ....evidence.covering import ONE_PATH, pass_through_drivers
+
+    if not pairs:
+        return {}
+    known: dict[tuple[str, str], Any] = {}
+    await _read_cost_rows(session, repository_id, set(pairs), known)
+    walk = {pair for pair in pairs if pair in known}
+    walked: set[tuple[str, str]] = set()
+    while walk:
+        walked |= walk
+        callers = {
+            (run_id, str(d["symbol"]))
+            for run_id, sid in walk
+            for d in known[(run_id, sid)].drivers
+            if d.get("symbol")
+        }
+        await _read_cost_rows(session, repository_id, callers - known.keys(), known)
+        # Go on only past a caller on one path with the function under it.
+        walk = {
+            (run_id, caller)
+            for run_id, sid in walk
+            for d in known[(run_id, sid)].drivers
+            if (caller := str(d.get("symbol") or ""))
+            and (run_id, caller) in known
+            and float(d.get("share") or 0.0) >= ONE_PATH
+            and known[(run_id, sid)].inclusive >= ONE_PATH * known[(run_id, caller)].inclusive
+        } - walked
+    by_run: dict[str, dict[str, Any]] = {}
+    for (run_id, sid), row in known.items():
+        by_run.setdefault(run_id, {})[sid] = row
+    out: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
+    for run_id, sid in pairs:
+        held = pass_through_drivers(sid, by_run.get(run_id, {}))
+        if held:
+            out[(run_id, sid)] = held
+    return out
+
+
+async def _read_cost_rows(
+    session: AsyncSession,
+    repository_id: str,
+    pairs: Collection[tuple[str, str]],
+    into: dict[tuple[str, str], Any],
+) -> None:
+    """Each of *pairs*' stored cost as an ``evidence.covering.CostRow`` of raw
+    values (inclusive and self), with its ``drivers``, into *into*."""
+    from ....evidence.covering import CostRow
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    runs = sorted({run for run, _ in pairs})
+    for batch in chunked(sorted({sid for _, sid in pairs})):
+        found = await session.execute(
+            select(
+                EvidenceSymbolCost.run_id,
+                EvidenceSymbolCost.symbol_id,
+                EvidenceSymbolCost.self_value,
+                EvidenceSymbolCost.total_value,
+                EvidenceSymbolCost.drivers_json,
+            ).where(
+                EvidenceSymbolCost.repository_id == repository_id,
+                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.symbol_id.in_(batch),
+            )
+        )
+        for run_id, sid, own, total, drivers in found:
+            if (run_id, sid) in pairs:
+                into[(run_id, sid)] = CostRow(
+                    sid, total or 0.0, own or 0.0, (), json_list(drivers) or ()
+                )
 
 
 async def _run_cost_rows(
@@ -2552,6 +2645,7 @@ __all__ = [
     "LEADS_WITH_STEP",
     "PerformanceHeadline",
     "agent_hidden",
+    "driven_through",
     "fill_static_costs",
     "finalize_performance_opportunities",
     "gated_performance_counts",

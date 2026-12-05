@@ -46,6 +46,7 @@ from repowise.core.evidence.next_step import STEP_CLASSES
 from repowise.core.evidence.payloads import json_list
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import (
+    driven_through,
     hotness_for_symbols,
     measured_callers,
     production_window_claims,
@@ -146,7 +147,13 @@ async def _why_and_drivers(
             [r for r in fresh if r.inside_json and r.workload_class in STEP_CLASSES],
         )
         callers = await measured_callers(session, repository_id, fresh)
-        held = {r.symbol_id: _why_drivers_of(r, findings, callers) for r in fresh}
+        through = await driven_through(
+            session, repository_id, {(r.run_id, r.symbol_id) for r in fresh if r.run_id}
+        )
+        held = {
+            r.symbol_id: _why_drivers_of(r, findings, callers, through.get((r.run_id, r.symbol_id)))
+            for r in fresh
+        }
     except Exception:  # Optional parts: the measured line stands without them.
         _log.debug("get_context: measured why/drivers failed", exc_info=True)
         return {}
@@ -171,7 +178,10 @@ async def _windows(session: AsyncSession, repository_id: str, rows: Any) -> dict
 
 
 def _why_drivers_of(
-    r: Any, findings: list[dict[str, Any]], callers: dict[str, list[str]]
+    r: Any,
+    findings: list[dict[str, Any]],
+    callers: dict[str, list[str]],
+    through: dict[str, dict[str, float]] | None = None,
 ) -> list[str]:
     step = row_step(
         r.symbol_id,
@@ -188,6 +198,7 @@ def _why_drivers_of(
         next_step=step,
         callers=callers.get(r.symbol_id, ()),
         drivers_json=r.drivers_json,
+        driven_through=through,
     )
     return row_why_drivers(row.as_dict())
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from repowise.core.analysis.lineage import FunctionBody
@@ -544,3 +545,91 @@ def test_a_run_stored_without_a_measurement_time_orders_by_ingest_and_claims_no_
     ]
     row = _derive(runs, {"r1": [_cost("parse", 200)], "r2": [_cost("parse", 200)]})["src/m.py::parse"]
     assert (row["run_id"], row["measured_at"]) == ("r1", None)
+
+
+# Wait owners: a function whose own waits hold the run takes a place.
+
+
+def _waiter(name: str, *, total: float, wait: float, cost: float = 0.0,
+            samples: int | None = None) -> CostFacts:
+    """A row blocked *wait* of its *total* directly below it (its ``inside``)."""
+    inside = [{"name": "subprocess.run", "kind": "wait", "share": wait}]
+    if wait < 1.0:
+        inside.append({"name": "(own code)", "kind": "own", "share": round(1.0 - wait, 4)})
+    return CostFacts(
+        symbol_id=f"src/m.py::{name}", lineage_id=None, body_digest="d", total_value=total,
+        self_value=cost, total_samples=None, call_count=None, self_samples=samples,
+        inside_json=json.dumps(inside),
+    )
+
+
+def _workloads(runs, costs):
+    ids = {c.symbol_id for rows in costs.values() for c in rows}
+    return derive_hotness(
+        runs, costs, _current(*ids), _origins("src/m.py"), head_commit=HEAD, rules=RULES
+    ).workloads
+
+
+def test_the_function_owning_the_runs_waits_ranks_when_no_self_time_does() -> None:
+    # `hermes --version`: 90% waits, 66% of the run blocked in `_run_git`'s subprocess.
+    run = _run(total=1000, samples=1890, split=(10, 900, 80))
+    owner = _waiter("_run_git", total=660, wait=0.99, samples=1)
+    caller = _waiter("_git_version_info", total=780, wait=0.14, samples=2)
+    rows = _workloads([run], {"r1": [owner, caller]})
+    assert [(w["symbol_id"], w["rank"], w["tier"]) for w in rows] == [
+        ("src/m.py::_run_git", 1, "ranked")
+    ]
+
+
+def test_the_wait_owner_follows_the_self_ranked_rows() -> None:
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    hot = _cost("hot", 200, samples=400)
+    owner = _waiter("waits", total=400, wait=0.95)
+    rows = _workloads([run], {"r1": [hot, owner]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [
+        ("src/m.py::hot", 1), ("src/m.py::waits", 2)
+    ]
+    # Never a lead: its cost is a wait, not its own code.
+    assert rows[1]["tier"] == "ranked"
+
+
+def test_no_wait_owner_under_a_quarter_of_the_run_or_mostly_busy() -> None:
+    run = _run(total=1000, samples=2000, split=(10, 900, 80))
+    cases = {
+        # Under a quarter of the run.
+        "small": [_waiter("a", total=240, wait=1.0)],
+        # Mostly its own work, not waiting.
+        "busy": [_waiter("a", total=1000, wait=0.4)],
+    }
+    for name, costs in cases.items():
+        assert _workloads([run], {"r1": costs}) == [], name
+
+
+def test_two_functions_sharing_the_waits_both_rank_most_waits_first() -> None:
+    # A cold `hermes --version`: `git status` in one function, the update check in another.
+    run = _run(total=6.0, samples=29, unit="s", split=(0.02, 5.8, 0.15))
+    status = _waiter("_git_version_info", total=3.45, wait=0.76)
+    update = _waiter("_git_run", total=2.36, wait=0.99)
+    small = _waiter("_run_git", total=0.81, wait=0.99)
+    rows = _workloads([run], {"r1": [small, update, status]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [
+        ("src/m.py::_git_version_info", 1), ("src/m.py::_git_run", 2)
+    ]
+
+
+def test_the_wait_owner_needs_the_sample_floor_in_its_share_of_counted_ticks() -> None:
+    owner = _waiter("a", total=600, wait=1.0)
+    few = _run(total=1000, samples=40, split=(10, 900, 80))  # 60% of 40 samples: 24 < 30
+    assert _workloads([few], {"r1": [owner]}) == []
+    enough = _run(total=1000, samples=60, split=(10, 900, 80))
+    assert [w["rank"] for w in _workloads([enough], {"r1": [owner]})] == [1]
+    # A timed sampler (pyinstrument, seconds): a long wait is a few samples
+    # carrying its measured length, so the count is no floor.
+    timed = _run(total=1.8, samples=22, unit="s", split=(0.02, 1.6, 0.15))
+    owner = _waiter("a", total=1.19, wait=0.99)
+    assert [w["rank"] for w in _workloads([timed], {"r1": [owner]})] == [1]
+
+
+def test_a_run_without_its_wait_split_ranks_no_wait_owner() -> None:
+    run = _run(total=1000, samples=2000)
+    assert _workloads([run], {"r1": [_waiter("a", total=900, wait=1.0)]}) == []

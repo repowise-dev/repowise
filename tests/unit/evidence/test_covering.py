@@ -290,3 +290,86 @@ def test_driven_share_through_a_cycle_does_not_depend_on_the_order_it_is_walked(
     flipped = {**forward, f"{P}::leaf": _row("leaf", 0.4, 0.4, [("b", 0.5), ("a", 0.5)])}
     got = {round(driven_share(f"{P}::leaf", caller, m), 6) for m in (forward, backward, flipped)}
     assert got == {0.75}
+
+
+# ``driven by`` past callers that pass their time on.
+
+Y = "hermes_yaml.py"
+
+
+def _yaml_chain() -> dict[str, CostRow]:
+    """Hermes: ``_load`` driven whole by ``safe_load`` (all its time is in
+    ``_load``), driven by ``fast_safe_load`` (the same), driven by two
+    manifest readers."""
+    rows = [
+        _row(f"{Y}::_load", 0.110, 0.10, [(f"{Y}::safe_load", 1.0)]),
+        _row(f"{Y}::safe_load", 0.111, 0.0, [("files.py::fast_safe_load", 1.0)]),
+        _row(
+            "files.py::fast_safe_load",
+            0.112,
+            0.0,
+            [("manifest.py::parse_manifest_file", 0.9), ("config.py::_platform_manifests", 0.1)],
+        ),
+        _row("manifest.py::parse_manifest_file", 0.5, 0.1, [("discovery.py::scan", 1.0)]),
+    ]
+    return {r.symbol_id: r for r in rows}
+
+
+def test_driven_by_walks_past_callers_that_pass_their_time_on() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    by_id = _yaml_chain()
+    # ``parse_manifest_file`` does more than call ``fast_safe_load``: the walk stops there.
+    assert pass_through_drivers(f"{Y}::_load", by_id) == {
+        f"{Y}::safe_load": {
+            "manifest.py::parse_manifest_file": 0.9,
+            "config.py::_platform_manifests": 0.1,
+        }
+    }
+    # A caller with no cost row in the run ends the walk at its name.
+    del by_id["files.py::fast_safe_load"]
+    assert pass_through_drivers(f"{Y}::_load", by_id) == {
+        f"{Y}::safe_load": {"files.py::fast_safe_load": 1.0}
+    }
+
+
+def test_a_caller_whose_time_goes_elsewhere_too_is_not_walked_past() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    by_id = _yaml_chain()
+    # ``safe_load`` spends a third of its time on something besides ``_load``:
+    # its callers' shares are not ``_load``'s.
+    by_id[f"{Y}::safe_load"] = _row(
+        f"{Y}::safe_load", 0.165, 0.0, [("files.py::fast_safe_load", 1.0)]
+    )
+    assert pass_through_drivers(f"{Y}::_load", by_id) == {}
+    assert pass_through_drivers("missing.py::f", by_id) == {}
+
+
+def test_pass_through_drivers_stop_at_a_cycle_and_keep_the_heaviest() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    by_id = {
+        "a.py::f": _row("a.py::f", 0.5, 0.4, [("a.py::w", 1.0)]),
+        "a.py::w": _row(
+            "a.py::w",
+            0.5,
+            0.0,
+            [("a.py::f", 0.1), ("a.py::x", 0.5), ("a.py::y", 0.3), ("a.py::z", 0.1)],
+        ),
+    }
+    assert pass_through_drivers("a.py::f", by_id, k=2) == {
+        "a.py::w": {"a.py::x": 0.5, "a.py::y": 0.3}
+    }
+
+
+def test_a_caller_driving_part_of_the_function_is_not_one_path_with_it() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    by_id = {
+        "a.py::f": _row("a.py::f", 0.5, 0.4, [("a.py::w", 0.85), ("a.py::v", 0.15)]),
+        "a.py::w": _row("a.py::w", 0.43, 0.0, [("a.py::x", 1.0)]),
+        "a.py::v": _row("a.py::v", 0.08, 0.0, [("a.py::x", 1.0)]),
+    }
+    # ``w`` holds all of its time in ``f`` but drives only 85% of it.
+    assert pass_through_drivers("a.py::f", by_id) == {}
