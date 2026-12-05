@@ -19,6 +19,7 @@ from itertools import pairwise
 from types import MappingProxyType
 
 from ...ingestion.models import Symbol
+from ..health.duplication.limits import DuplicationLimits, looks_minified
 from ..symbol_body import BodyRow, body_digest, body_parts, file_body_rows, rows_between
 from .analyzer import language_of
 
@@ -104,8 +105,15 @@ class MoveMap:
 
 
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
-    """The normalized body of each named symbol in *path*, read from its *raw* bytes."""
+    """The normalized body of each named symbol in *path*, read from its *raw* bytes.
+
+    A minified or generated file has none: its symbols all start on one line, so
+    each would take the token rows of the whole file as its body, and a bundle of
+    thousands of symbols would hold thousands of copies of it.
+    """
     language = language_of(path)
+    if looks_minified(raw, DuplicationLimits()):
+        return []
     rows = file_body_rows(language, raw, path) if language else []
     if not rows:
         return []
