@@ -669,21 +669,24 @@ _INTERPRETERS = frozenset(
 _FLAG = re.compile(r"--?[A-Za-z][\w.=:/-]*")
 
 
-def workload_command(workload_name: str) -> str:
-    """*workload_name* as the command ``perf measure`` runs: the name itself when
-    it reads as a command line (it opens with a program in :data:`_LAUNCHERS`,
-    an interpreter given a script or option, or a path to a program,
+def workload_command(workload_name: str, command: str | None = None) -> str:
+    """The command ``perf measure`` runs for *workload_name*: *command*, the
+    run's stored command line (``evidence add --command`` or the profile's
+    own), when it has one. Otherwise the name itself when it reads as a
+    command line (it opens with a program in :data:`_LAUNCHERS`, an
+    interpreter given a script or option, or a path to a program,
     :data:`_PROGRAM_PATH`, or passes a flag, ``mytool load --fast``), else a
     placeholder naming it. Program names match as typed: ``Python startup`` is
     a label.
 
-    ``evidence add --workload`` takes any text ("wiki compile") and the run
-    stores no command, so a name that does not read as a command line is never
+    ``evidence add --workload`` takes any text ("wiki compile"), so without a
+    stored command a name that does not read as a command line is never
     printed as one. A unit's recipe name (``packages/cli: repowise status``)
-    reads as a name too. Ceiling: a repository's own console script by bare
-    name (``black src``) gets the placeholder. Upgrade path: store the command
-    with the run.
+    reads as a name too, and so does a repository's own console script by
+    bare name (``black src``): its run needs the command stored.
     """
+    if command:
+        return command
     placeholder = f"<command that runs {workload_name}>"
     first, *rest = workload_name.split() or [""]
     if first.endswith(":"):
@@ -702,11 +705,15 @@ def _launches(program: str, args: Sequence[str]) -> bool:
 
 
 def verify_command(
-    workload_name: str | None, workload_class: str | None, check: str | None = None
+    workload_name: str | None,
+    workload_class: str | None,
+    check: str | None = None,
+    command: str | None = None,
 ) -> str | None:
     """How to check a change against *workload_name*: ``perf measure`` for an
-    entry point (:func:`workload_command`), the load run again for a load test,
-    the next window for production.
+    entry point (:func:`workload_command`, *command* being the run's stored
+    command line), the load run again for a load test, the next window for
+    production.
 
     *check* is the command running the function's tests: ``perf measure``
     runs it on each side as its ``--check``, so a fix that changes behaviour
@@ -717,7 +724,8 @@ def verify_command(
     if workload_class == "entry_point":
         flag = f' --check "{check}"' if check else ""
         return (
-            f"repowise perf measure --save before{flag} -- {workload_command(workload_name)} "
+            f"repowise perf measure --save before{flag} -- "
+            f"{workload_command(workload_name, command)} "
             "before the change, then --against before after it"
         )
     if workload_class == "load_test":
@@ -728,6 +736,14 @@ def verify_command(
     if workload_class == "production":
         return f"compare this row in the next {workload_name} window"
     return None
+
+
+def row_verify_command(row: Mapping[str, Any]) -> str | None:
+    """:func:`verify_command` for a row carrying its run's ``workload_name``,
+    ``workload_class`` and, when stored, ``workload_command``."""
+    return verify_command(
+        row.get("workload_name"), row.get("workload_class"), command=row.get("workload_command")
+    )
 
 
 def static_finding(
@@ -1038,7 +1054,7 @@ def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -
         rule=family,
         why=f"{static['reason']} (measured: {why})" if static and static.get("reason") else why,
         next=step,
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=str(lead.get("name") or ""),
         share=round(share, 4),
         leaf=str(leaf["name"]) if leaf and family in _LEAF_RULES else None,
@@ -1068,7 +1084,7 @@ def _eager_default(
             "the lookup, so one is built on every call, even when the key is already there"
         ),
         next=_eager_next(fact["file_path"], line, call, where),
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=callee,
         share=round(share, 4),
     )
@@ -1105,7 +1121,7 @@ def _unused_import(
             f"them skips loading it; a name the module reads from {package} at import time keeps "
             "the load, so move that read too"
         ),
-        verify=verify_command(row.get("workload_name"), row.get("workload_class")),
+        verify=row_verify_command(row),
         callee=package,
         share=round(share, 4),
     )
@@ -2098,6 +2114,7 @@ __all__ = [
     "next_step",
     "package_calls",
     "reads_at_import",
+    "row_verify_command",
     "static_finding",
     "verify_command",
     "workload_command",

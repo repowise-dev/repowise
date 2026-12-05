@@ -3478,6 +3478,7 @@ export interface MeasuredRun {
   note?: string | null;
   changed_since?: MeasuredChanged[] | null;
   covering?: MeasuredCovering[] | null;
+  workload_command?: string | null;
 }
 
 /** Whether to act on a measured row, and why not when not (``evidence.verdict``). */
@@ -3577,6 +3578,7 @@ export interface NewerRun {
   commit: string | null;
   measured_at: string | null;
   reason: "ahead_of_index" | "not_ranked" | "stale";
+  note?: string | null;
 }
 
 export interface NextAction {

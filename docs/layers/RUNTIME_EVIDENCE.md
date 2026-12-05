@@ -241,6 +241,9 @@ targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
 (`unit_test`). An entry point waits for its arguments. Until a run of the
 program is stored, `next_call` leads with `app`, its command and ingest line
 holding `<args>`, and carries the benchmark profile below under `fallback`.
+The ingest line stores the program without the profiler as
+`--command "app <args>"` (`uv run app <args>` under uv), so the run's `verify`
+reruns `app` with the same arguments.
 Once one is stored, `next_call` profiles the benchmark and names the entry
 point under `optional`:
 
@@ -284,7 +287,7 @@ no per-call hook (3.3% and 2.5% on the same two functions):
 
 ```bash
 py-spy record --format speedscope -o app.speedscope.json -- <command>
-repowise evidence add app.speedscope.json --workload "app <args>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
+repowise evidence add app.speedscope.json --workload "app <args>" --command "<command>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
 ```
 
 py-spy keeps samples only from the threads it judges busy, every such thread
@@ -1275,6 +1278,23 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     the workload again to measure them`. A function another run measured fresh
     is ranked there instead and not named here. A production run whose waits
     note fires points at the production statements and routes when they are stored.
+  - **Newer run that ranks nothing**: when a workload's newest run ranks no
+    function and an older run of it still does, the older run's rows are
+    listed and the run names the newer one in `newer_run`: its commit, the day
+    it ran (`measured_on` in `get_health` and `get_answer`, `measured_at` in
+    the REST view), why it ranks nothing (`ahead_of_index`, `not_ranked`,
+    `stale`) and, for `not_ranked`, the run's `note` when one is known (most of
+    its time outside repo code, or too few samples to rank). The rows then read
+    as the older run's, not the program's current state.
+  - **Why nothing ranks**: with no ranked row, the status (`stale`,
+    `ahead_of_index`, `needs_update`, `not_ranked`) is read from the runs of a
+    class that may lead a speed answer (entry point, load test, production)
+    when one is stored (a partly mapped run decides nothing), else from every
+    run, and the `note` beside `not_ranked` comes from the same runs. Stale
+    unit-test rows never read `stale` over a current run of the program, and a
+    workload whose newest run is at the indexed commit but mapped none of the
+    functions an older run left stale reads `not_ranked`, so that run's `note`
+    and the agent's speed line still reach the agent.
   - **Covering function**: rows rank by self time, so a caller whose time is all
     in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
     `share`: its inclusive share, `through`, `reason`), the production function
@@ -1309,10 +1329,15 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
     function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
     `repowise perf measure` for an entry point, the load again for a load test).
-    A run stores its workload's name, not its command, so the entry-point form
-    runs the name only when it reads as a command (an interpreter, a package
-    runner, a build tool, `repowise` or a path first, or it passes a flag); any other name reads
-    `-- <command that runs wiki compile>` for the agent to fill in.
+    The entry-point form runs the command stored with the run: the one
+    `evidence add --command` names, the one the `evidence setup` ingest line
+    passes (an entry point of a unit at the repository root), or the script a
+    pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument; a `-m` or
+    PATH program reads the same as a name there, so it gives none). A run with
+    no stored command runs the name only when it reads as a command (an
+    interpreter, a package runner, a build tool, `repowise` or a path first, or
+    it passes a flag); any other name reads `-- <command that runs wiki compile>`
+    for the agent to fill in.
     When the row's tests run under one command (pytest today), an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
     no speed verdict; a row without such tests reads as before.

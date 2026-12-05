@@ -119,25 +119,26 @@ async def test_not_ranked_says_why_for_the_newest_run(setup_mcp, session, materi
     from repowise.core.persistence.models import EvidenceSymbolCost
 
     await _seed(session, materialized, [_hot(LOGIN, tier="measured")])
-    # The newest run (``r3``, by id at one time) is short: its costliest function
+    # The newest run that may lead (``r2``, by id at one time; ``r3`` is a unit-test
+    # run, which never speaks for the program's) is short: its costliest function
     # holds 29 self samples, one under the floor.
     session.add(EvidenceSymbolCost(
-        run_id="r3", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
     ))
     await session.commit()
     assert await _measured() == {
         "basis": "unknown",
         "status": "not_ranked",
-        "note": "w-r3: 1,000 samples, too few to rank any function (the costliest holds 29, "
+        "note": "w-r2: 1,000 samples, too few to rank any function (the costliest holds 29, "
         "ranking needs >= 30): profile a longer run or repeat the workload",
     }
 
     # Most of its time outside repo code: that is the reason, whatever the samples.
-    run = await session.get(EvidenceRun, "r3")
+    run = await session.get(EvidenceRun, "r2")
     run.repo_self_value, run.library_value = 0.0, 900.0
     await session.commit()
     assert (await _measured())["note"] == (
-        "w-r3: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
+        "w-r2: most time is outside repo code (repo code itself 0%, waits 30%, libraries 90%), "
         "so no function ranks. Libraries hold 90%: calling them less (caching, batching, fewer "
         "queries) moves it"
     )
@@ -353,6 +354,15 @@ def test_a_run_names_its_newer_unranked_run_only_when_it_has_one() -> None:
     newer = {"run_id": "r2", "commit": "d" * 40, "measured_at": None, "reason": "ahead_of_index"}
     assert _measured_run({**run, "newer_run": newer})["newer_run"] == {
         "commit": "d" * 12, "reason": "ahead_of_index",
+    }
+    # A newer run that ranks nothing for a known reason says when it ran and why.
+    note = "most time is outside repo code (repo code itself 0%), so no function ranks"
+    newer = {
+        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked", "note": note,
+    }
+    assert _measured_run({**run, "newer_run": newer})["newer_run"] == {
+        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
     }
 
 
@@ -719,3 +729,36 @@ async def test_no_note_when_a_function_clears_the_floor_or_the_run_is_partial(
     run.mapping_partial = True
     await session.commit()
     assert await unranked_notes(session, materialized, [run], min_samples=30) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_run_stored_with_its_command_verifies_with_that_command(
+    setup_mcp, session, materialized
+):
+    await _seed(session, materialized, [_hot(LOGIN)])
+    run = await session.get(EvidenceRun, "r1")
+    run.workload_command = "black src"
+    await session.commit()
+
+    (run,) = (await _measured())["runs"]
+
+    assert run["verify"] == (
+        "repowise perf measure --save before -- black src before the change, "
+        "then --against before after it"
+    )
+    # The command reaches the verify line only: the run's fields are as they were.
+    assert "workload_command" not in run and run["workload_name"] == "w-r1"
+
+
+@pytest.mark.asyncio
+async def test_a_load_test_run_with_a_command_reads_as_before(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(LOGIN, run="r2")])
+    before = await _measured()
+    run = await session.get(EvidenceRun, "r2")
+    run.workload_command = "locust -f load.py"
+    await session.commit()
+
+    # Only an entry point's verify reruns a command: a load test's block is byte-identical.
+    assert json.dumps(await _measured(), sort_keys=True, default=str) == json.dumps(
+        before, sort_keys=True, default=str
+    )

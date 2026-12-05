@@ -38,6 +38,8 @@ class Ranked(NamedTuple):
     workload_name: str | None
     workload_class: str | None
     rank: int
+    #: The command line stored with the run, which the rerun runs.
+    workload_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,7 @@ def measured_changes(
             row.workload_name if row else None,
             row.workload_class if row else None,
             tests.get(symbol_id),
+            row.workload_command if row else None,
         )
         if verify is not None and basis is not None:
             out.append(MeasuredChange(symbol_id, verify, basis, row))

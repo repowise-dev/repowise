@@ -1644,3 +1644,86 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
     view = await measured_costs(async_session, repo.id, now=NOW)
     assert "covering" not in view["measured"]["runs"][0]
     assert view["measured"]["rows"] == before["measured"]["rows"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "rows", "reason"),
+    [
+        # Stale unit-test rows beside a current program run that mapped nothing:
+        # the program run decides, so the reason is its own, not the tests'.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale")], "not_ranked"),
+        # Only unit-test runs are stored: they decide, as before.
+        ({"t1": "unit_test"}, [("t1", "stale")], "stale"),
+        # The program's own rows are stale: fresh unit-test rows do not hide it.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "current"), ("p1", "stale")], "stale"),
+        # Both current: nothing changes.
+        ({"t1": "unit_test", "p1": "entry_point"}, [("t1", "stale"), ("p1", "current")], "not_ranked"),
+    ],
+)
+async def test_runs_that_may_lead_decide_why_nothing_ranks(async_session, runs, rows, reason) -> None:
+    repo = await insert_repo(async_session)
+    async_session.add_all(_run(repo.id, run_id, cls=cls) for run_id, cls in runs.items())
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f{i}", "tier": "measured", "run_id": run, "freshness": fresh}
+            for i, (run, fresh) in enumerate(rows)
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason
+    assert await measured_status(async_session, repo.id) == reason
+
+
+async def test_the_note_comes_from_the_runs_that_decide_why_nothing_ranks(async_session) -> None:
+    """A newer unit-test run never stands in for a program run whose time is
+    outside repo code: the status and its note read the same run."""
+    from repowise.core.persistence.crud import newest_unranked_note
+
+    repo = await insert_repo(async_session)
+    program = _run(repo.id, "p1", day=10, repo_self=0.0)
+    program.wait_value, program.library_value = 0.0, 1000.0
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=12)
+    async_session.add_all([program, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [{"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "t1", "freshness": "stale"}],
+    )
+    assert await unranked_reason(async_session, repo.id) == "not_ranked"
+    note = await newest_unranked_note(async_session, repo.id)
+    assert note.startswith("w-p1: most time is outside repo code")
+
+
+@pytest.mark.parametrize(
+    ("partial", "reason"),
+    [
+        # The program's newest run is at the indexed commit and mapped none of
+        # the functions its older run holds as stale: current evidence ranks nothing.
+        (False, "not_ranked"),
+        # A partly mapped run never ranks, so it decides nothing: the stale rows do.
+        (True, "stale"),
+    ],
+)
+async def test_a_current_program_run_that_mapped_nothing_is_not_stale(
+    async_session, partial, reason
+) -> None:
+    repo = await insert_repo(async_session)
+    repo.head_commit = "d" * 40
+    old = _run(repo.id, "p0", day=10)
+    new = _run(repo.id, "p1", day=12, repo_self=0.0)
+    new.workload_name, new.commit_sha, new.mapping_partial = old.workload_name, "d" * 40, partial
+    tests_run = _run(repo.id, "t1", cls="unit_test", day=11)
+    async_session.add_all([old, new, tests_run])
+    await async_session.flush()
+    await replace_symbol_hotness(
+        async_session,
+        repo.id,
+        [
+            {"symbol_id": f"{APP}::f", "tier": "measured", "run_id": "p0", "freshness": "stale"},
+            {"symbol_id": f"{APP}::g", "tier": "measured", "run_id": "t1", "freshness": "stale"},
+        ],
+    )
+    assert await unranked_reason(async_session, repo.id) == reason
