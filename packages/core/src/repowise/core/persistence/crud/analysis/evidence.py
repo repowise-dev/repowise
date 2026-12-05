@@ -11,7 +11,7 @@ repository (one delete, bulk inserts) by ``repowise.core.evidence.hotness``;
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from itertools import zip_longest
@@ -200,6 +200,19 @@ async def stores_lead_run(session: AsyncSession, repository_id: str) -> bool:
         EvidenceRun.workload_class.in_(sorted(LEAD_CLASSES)),
     )
     return (await session.execute(found.limit(1))).first() is not None
+
+
+async def profile_workload_names(session: AsyncSession, repository_id: str) -> set[str]:
+    """The workload name of every stored profile run that may rank (not a
+    benchmark), whether it ranks anything or not: what a question can name. One read."""
+    from ....evidence.hotness import BENCHMARK_CLASS
+
+    names = select(EvidenceRun.workload_name).where(
+        EvidenceRun.repository_id == repository_id,
+        EvidenceRun.kind == "profile",
+        EvidenceRun.workload_class != BENCHMARK_CLASS,
+    )
+    return {n for n in (await session.execute(names.distinct())).scalars() if n}
 
 
 async def prune_evidence_runs(
@@ -1583,7 +1596,11 @@ async def _top_samples(session: AsyncSession, runs: Mapping[str, Any]) -> dict[s
 
 
 async def newest_unranked_note(
-    session: AsyncSession, repository_id: str, *, lead_only: bool = False
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    lead_only: bool = False,
+    workloads: Collection[str] = (),
 ) -> str | None:
     """Why the newest profile run that may rank (not a benchmark, not partly
     mapped) ranks nothing, prefixed with its workload (:func:`unranked_notes`,
@@ -1594,7 +1611,8 @@ async def newest_unranked_note(
     (``evidence.hotness.LEAD_CLASSES``): a newer unit-test run does not speak
     for the program's runs. Without it, the newest run of such a class is
     read when one is stored, and the newest of any class only when none is,
-    as :func:`unranked_reason` decides."""
+    as :func:`unranked_reason` decides. *workloads* reads only those
+    workloads' runs, of any class but ``benchmark``: the ones a question names."""
     from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
     from ...models import Repository
 
@@ -1603,6 +1621,10 @@ async def newest_unranked_note(
         if lead_only
         else EvidenceRun.workload_class != BENCHMARK_CLASS
     )
+    if workloads:
+        which = (EvidenceRun.workload_class != BENCHMARK_CLASS) & EvidenceRun.workload_name.in_(
+            sorted(workloads)
+        )
     runs = (
         await session.execute(
             select(EvidenceRun).where(
@@ -1738,6 +1760,7 @@ __all__ = [
     "newer_unranked",
     "newest_unranked_note",
     "production_window_claims",
+    "profile_workload_names",
     "prune_evidence_runs",
     "ranked_by_workload",
     "replace_symbol_hotness",
