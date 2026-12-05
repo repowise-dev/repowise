@@ -349,7 +349,11 @@ stored with no rows when its time is outside repo code (under 10% in repo code
 itself, every frame left out ran outside the checkout or in generated or
 vendored code, every frame names its file, and no frame names a file of this
 repository from outside the checkout), so "the time is outside your code" is kept as its split; a profile
-whose repo frames did not resolve is still `nothing_matched`. A stored profile
+whose repo frames did not resolve is still `nothing_matched`. When a refused
+profile's Python frames name repo files by a shorter relative path (`mypkg/x.py`
+for the indexed `src/mypkg/x.py`: py-spy without `--full-filenames`, in a src
+layout or run from a subdirectory), the result carries a `remedy` that says to
+re-record with `py-spy --full-filenames`, and the text output prints it. A stored profile
 run that ranks no function says why in `unranked` (JSON) and a "Ranks no
 function" line: most time outside repo code, with the split and where the time
 is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
@@ -792,7 +796,8 @@ or as a count under a reason. Nothing is matched by path suffix.
 **v1 entries** name their function. The join is an exact lookup: the qualified
 name or the id after the file first, a bare name only when the file declares
 nothing else under it (never with `"exact": true`), the start line to settle
-two candidates. Skip reasons: `unknown_file`, `unknown_symbol`,
+two candidates, so overloads that share one name (a JVM profile names every
+overload `JsonWriter.value`) each keep their row. Skip reasons: `unknown_file`, `unknown_symbol`,
 `ambiguous_symbol`, `generated`, `vendored`, `dirty_file` (the file differs
 from the commit measured, checked when that commit is HEAD) and `duplicate`. A
 benchmark or test keeps its row without its function and is counted under
@@ -908,12 +913,15 @@ is counted there as `unplaced`.
   `functions` route also gives each function a `next_step`: what its time is
   (`why`), what to do (`next`) and how to check a change for that workload
   (`verify`), read from the callee family holding at least half of its time and
-  that callee's leaf (a stat per entry in a directory walk, an import inside the
-  function, templates read and compiled per render, an ETag hash per response,
-  an ORM read per call, and so on). It is null when the profile does not say:
-  no dominant callee, its own code, a wait, the framework spine, a response
-  write, a database write per request, or `runtime.cgocall` time with no
-  database call above it. A database step says "N+1" only when a static
+  that callee's leaf (a stat per entry in a directory walk, a file type check
+  then a stat per path, an import inside the function, templates read and
+  compiled per render, an ETag hash per response, an ORM read per call, and so
+  on). It is null when the profile does not say: no dominant callee, its own
+  code, a wait, the framework spine, a response write (a bare `end` or `write`
+  counts only when its time ends in a socket write, since file and archive
+  writers share the names), a template engine statting template files on
+  disk at each render (an include's path or a cached template's freshness), a database write per request, or
+  `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
   driver, or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
@@ -1271,7 +1279,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule). `investigate` never claims nothing can be done.
+    rule, a template engine statting its files at each render). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.

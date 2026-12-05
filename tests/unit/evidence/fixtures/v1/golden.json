@@ -391,6 +391,18 @@
      "self_value": 1.0,
      "total_samples": null,
      "total_value": null
+    },
+    {
+     "call_count": null,
+     "drivers": null,
+     "function": "build",
+     "inside": null,
+     "line": null,
+     "path": "src/app.py",
+     "self_samples": null,
+     "self_value": 2.0,
+     "total_samples": null,
+     "total_value": null
     }
    ],
    "explained": 580.0,
@@ -398,7 +410,6 @@
    "libraries": 120.0,
    "repo_self": 310.0,
    "skipped": {
-    "duplicate": 1,
     "no_value": 1,
     "not_an_object": 1,
     "other": 2,
@@ -448,6 +459,7 @@
    "skipped": {
     "ambiguous_symbol": 1,
     "dirty_file": 1,
+    "duplicate": 1,
     "generated": 1,
     "unknown_symbol": 1
    },

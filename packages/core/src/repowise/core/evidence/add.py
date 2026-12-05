@@ -714,7 +714,9 @@ async def store_evidence(
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
     outside = await _stores_as_outside(session, repo.id, prepared, doc, joined)
-    partial = not outside and _mostly_unmapped(spec, joined.matched, len(doc.entries))
+    # A duplicate names a function already matched: not an entry that failed to map.
+    measured = len(doc.entries) - joined.skipped["duplicate"]
+    partial = not outside and _mostly_unmapped(spec, joined.matched, measured)
     provenance = RunProvenance(
         workload_name=workload,
         workload_class=stored_class,
@@ -743,7 +745,7 @@ async def store_evidence(
         summary["warnings"] = warnings
     refused = _not_stored(partial and not allow_partial, bool(joined.rows) or outside)
     if refused is not None:
-        return StoredEvidence({**summary, "stored": False, "reason": refused})
+        return await _refused(session, repo.id, prepared, summary, refused)
 
     rows, truncated = cap_rows(doc.kind, joined.rows, caps)
     if doc.kind == "profile":
@@ -837,13 +839,45 @@ def _outside_repo_code(doc: EvidenceDocument, skipped: Mapping[str, int]) -> boo
     return outside_repo_code(shares) and set(doc.skipped) | set(skipped) <= _NOT_REPO_CODE
 
 
-async def _names_repo_files(session: Any, repository_id: str, run: Any) -> bool:
+#: A refused profile whose Python frames name repo files by a short relative
+#: path: py-spy without ``--full-filenames`` writes each file relative to the
+#: ``sys.path`` entry it came from (``mypkg/x.py`` for ``src/mypkg/x.py``).
+_FULL_FILENAMES = (
+    "Its Python frames name repo files by a path relative to where they were "
+    "imported from, which cannot be placed in the checkout. Re-record with "
+    "py-spy --full-filenames."
+)
+
+
+async def _refused(
+    session: Any,
+    repository_id: str,
+    prepared: PreparedEvidence,
+    summary: dict[str, Any],
+    reason: str,
+) -> StoredEvidence:
+    """A run not stored, with a ``remedy`` when its frames name repo files by
+    a short py-spy path (:data:`_FULL_FILENAMES`)."""
+    payload = {**summary, "stored": False, "reason": reason}
+    if prepared.run is not None and await _names_repo_files(
+        session, repository_id, prepared.run, short_python=True
+    ):
+        payload["remedy"] = _FULL_FILENAMES
+    return StoredEvidence(payload)
+
+
+async def _names_repo_files(
+    session: Any, repository_id: str, run: Any, *, short_python: bool = False
+) -> bool:
     """Whether a frame of *run* names a file this repository indexes from
     outside the checkout: an absolute path that ends with an indexed path (the
     profile ran another checkout of this code), or a relative path that an
     indexed path ends with (it was written from a subdirectory). Compared
-    without case. Read only for a run with no frame in the checkout, so the one
-    statement runs rarely.
+    without case. Read only for a run with no frame in the checkout or one that
+    is refused, so the one statement runs rarely. *short_python* reads only Python frames whose
+    relative path is a shorter tail of an indexed path (py-spy without
+    ``--full-filenames``); a relative path that is an indexed file in full is
+    read from the checkout root and is no such frame.
 
     Ceiling: a library file that shares a root-level file's name (a vendored
     ``utils.py`` beside the repo's own) reads as this code too, and the run is
@@ -852,7 +886,11 @@ async def _names_repo_files(session: Any, repository_id: str, run: Any) -> bool:
 
     from repowise.core.persistence.models import WikiSymbol
 
-    frames = {f.path.replace("\\", "/").casefold() for f in run.frames if f.path}
+    frames = {
+        f.path.replace("\\", "/").casefold()
+        for f in run.frames
+        if f.path and (not short_python or f.language == "python")
+    }
     if not frames:
         return False
     indexed = {
@@ -868,15 +906,24 @@ async def _names_repo_files(session: Any, repository_id: str, run: Any) -> bool:
     # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
     # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
     tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
-    for frame in frames:
-        parts = [p for p in frame.split("/") if p and p != "."]
-        if not parts:
-            continue
-        if "/".join(parts) in tails and not _absolute(frame):
-            return True
-        if any("/".join(parts[i:]) in indexed for i in range(len(parts))):
-            return True
-    return False
+    names = _names_by_short_path if short_python else _names_indexed_file
+    return any(names(frame, indexed, tails) for frame in frames)
+
+
+def _names_indexed_file(frame: str, indexed: set[str], tails: set[str]) -> bool:
+    """A relative *frame* path an indexed path ends with, or any path ending with one."""
+    parts = [p for p in frame.split("/") if p and p != "."]
+    if not parts:
+        return False
+    if "/".join(parts) in tails and not _absolute(frame):
+        return True
+    return any("/".join(parts[i:]) in indexed for i in range(len(parts)))
+
+
+def _names_by_short_path(frame: str, indexed: set[str], tails: set[str]) -> bool:
+    """A relative *frame* path that is a shorter tail of an indexed path."""
+    rel = "/".join(p for p in frame.split("/") if p and p != ".")
+    return not _absolute(frame) and rel in tails and rel not in indexed
 
 
 def _absolute(path: str) -> bool:

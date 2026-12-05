@@ -370,6 +370,8 @@ async def _store(
         )
     else:
         notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
+    if not payload["stored"] and payload.get("remedy"):
+        notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")
     return payload
 
 
