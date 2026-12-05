@@ -432,7 +432,7 @@ async def _store(
         )
         if payload.get("unranked"):
             notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
-        if payload["kind"] == "test_timing":
+        if payload["kind"] == "test_timing" and not payload["restamped"]:
             notices.print("Where the suite's time goes: [cyan]repowise evidence tests[/cyan]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:

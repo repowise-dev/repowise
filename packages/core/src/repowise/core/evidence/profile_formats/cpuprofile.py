@@ -112,10 +112,11 @@ def _frame_index(
     # 0-based in the file, -1 for a runtime frame; ProfileFrame is 1-based.
     line = line + 1 if _whole(line) and line >= 0 else 0
     col = col + 1 if _whole(col) and col >= 0 else None
-    if name == _BUN_MODULE and url:
-        # Bun puts it at the file's first statement; V8 leaves it unnamed at
-        # 1:1, which is how the resolver knows a module body.
-        name, line, col = "", 1, 1
+    if name == _BUN_MODULE and url and col == 1:
+        # Bun puts it at column 0 of the file's first statement; V8 leaves it
+        # unnamed at 1:1, which is how the resolver knows a module body. A
+        # function V8 names "(module)" (an object key) starts at its parameters.
+        name, line = "", 1
     key = (name, url, line, col or 0)
     if key not in frame_of:
         frame_of[key] = len(frames)

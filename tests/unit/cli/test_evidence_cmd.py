@@ -1047,7 +1047,7 @@ def test_a_junit_report_is_unit_test_unless_a_class_is_named(indexed) -> None:
     named = _add(str(report), "--workload", "load", "--class", "load_test", "--commit", head,
                  "--format", "json")
     assert _json(named)["class"] == "load_test"
-    text = _add(str(report), "--workload", "tests", "--commit", head)
+    text = _add(str(report), "--workload", "more tests", "--commit", head)
     assert "repowise evidence tests" in text.stdout + text.stderr
 
 

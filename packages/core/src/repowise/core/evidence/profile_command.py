@@ -735,6 +735,28 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
     )
 
 
+#: ``bun`` options whose value is the next word (``--preload setup.ts``).
+_BUN_VALUES = frozenset({
+    "-r", "--preload", "--require", "--import", "--cwd", "-c", "--config", "--env-file",
+    "--tsconfig-override", "-d", "--define", "-l", "--loader", "--conditions", "--main-fields",
+    "--extension-order", "--port", "--console-depth", "--title", "--dns-result-order",
+})
+
+
+def _bun_words(args: Sequence[str]) -> list[str]:
+    """The words of ``bun ARGS`` that are not options or an option's value."""
+    words: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg.startswith("-"):
+            skip = arg in _BUN_VALUES
+        else:
+            words.append(arg)
+    return words
+
+
 #: Files ``bun`` runs itself, TypeScript included.
 _BUN_SCRIPTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
@@ -751,7 +773,7 @@ def _bun_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRe
     args = rest[1:]
     if any(a.startswith("--cpu-prof") for a in args):
         return ProfileRefusal("usage", "leave out --cpu-prof: perf profile adds it", language="bun")
-    words = [a for a in args if not a.startswith("-")]
+    words = _bun_words(args)
     script = words[1] if words[:1] == ["run"] and len(words) > 1 else next(iter(words), None)
     if script is None or not script.lower().endswith(_BUN_SCRIPTS):
         return ProfileRefusal(

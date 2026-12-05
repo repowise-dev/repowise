@@ -208,7 +208,9 @@ def join_entries(
     seen: set[Any] = set()
     index = route_index(routes) if evidence_kinds[doc.kind].join == "route" else {}
     for entry in doc.entries:
-        row, reason, path = _join(doc.kind, entry, by_file, origins, changed, sites, index)
+        row, reason, path = _join(
+            doc.kind, entry, by_file, origins, changed, sites, index, junit=doc.tool_name == "junit"
+        )
         if row is not None and reason is not None:
             # Kept without its function: a benchmark or test is a series anyway.
             joined.unlinked[reason] += 1
@@ -239,6 +241,8 @@ def _join(
     changed: frozenset[str],
     sites: Sequence[StatementSite] = (),
     routes: RouteIndex | None = None,
+    *,
+    junit: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """(row, reason, path) for one entry.
 
@@ -250,7 +254,9 @@ def _join(
     with no call site takes the one function the join finds, else it is
     skipped. A route entry's row is kept and names the handler of the one
     stored route it matches (:func:`.route_join.match_route`), else none,
-    with *reason* saying why.
+    with *reason* saying why. A JUnit case of a JavaScript or TypeScript file
+    (*junit*) links to its test file (:func:`_test_file_case`); a v1 entry
+    names its function itself.
     """
     spec = evidence_kinds[kind]
     optional = spec.keeps_unlinked
@@ -273,7 +279,7 @@ def _join(
         symbol_id = None
     elif path in changed:
         reason, symbol_id = "dirty_file", None
-    elif kind == "test_timing" and _cases_are_callbacks(path):
+    elif kind == "test_timing" and junit and _cases_are_callbacks(path):
         symbol_id, reason = _test_file_case(path, by_file)
     elif kind == "profile" and location["function"] == MODULE_FUNCTION:
         # A module body's row: the reserved id, no symbol to look up.

@@ -445,3 +445,15 @@ def test_only_javascript_and_typescript_cases_join_their_file() -> None:
     assert [r["symbol_id"] for r in joined.rows] == [
         "src/calc_test.cc::parse", "web/Cart.Test.TS::__module__",
     ]
+
+
+def test_a_v1_test_that_names_its_function_keeps_it() -> None:
+    doc = parse_evidence(json.dumps({
+        "format": "repowise-evidence-v1", "kind": "test_timing", "tool": {"name": "custom"},
+        "tests": [{"id": "test/cart.test.js::addsItem", "path": "test/cart.test.js",
+                   "function": "addsItem", "duration_s": 0.1, "outcome": "passed"}],
+    }))
+
+    joined = join_entries(doc, _lookup("test/cart.test.js", "addsItem"), {}, frozenset())
+
+    assert joined.rows[0]["symbol_id"] == "test/cart.test.js::addsItem"

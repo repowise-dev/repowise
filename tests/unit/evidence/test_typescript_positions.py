@@ -70,13 +70,14 @@ def test_a_typescript_run_bun_ran_itself_joins_its_functions(tmp_path: Path) -> 
     # signature line, joins it as a function folded into its span.
     assert set(rows) == {"lib.Kls.method", "lib.heavy", "lib.mapper", "lib.arrow", "lib.generic"}
     assert rows["lib.Kls.method"]["self"] > rows["lib.heavy"]["self"] > 0
-    assert conv.document["skipped"] == {"outside_repo": 3}  # Bun's own frames
+    # Bun's own frames; main.ts runs no named function, so nothing vouches for its positions.
+    assert conv.document["skipped"] == {"outside_repo": 3, "unsupported_language": 1}
 
 
 def test_a_typescript_run_a_compiler_ran_is_refused_with_a_recipe(tmp_path: Path) -> None:
     run = _checkout(tmp_path, "vitest_bun.cpuprofile")
 
-    with pytest.raises(EvidenceFormatError, match="do not start on the lines") as refused:
+    with pytest.raises(EvidenceFormatError, match="too few of its functions") as refused:
         _convert(run, tmp_path)
     assert "bun <script>.ts" in refused.value.hint
 
@@ -116,3 +117,61 @@ def test_a_format_without_columns_is_never_accepted() -> None:
     lineless = replace(run, frames=tuple(replace(f, column=None) for f in run.frames))
 
     assert accept_source_positions(lineless, "/w", _symbols()).frames == lineless.frames
+
+
+def _frames(*frames: tuple[str, str, int, int]) -> bytes:
+    """A profile of (name, file under /w, 0-based line, 0-based column), one sample each."""
+    nodes = [(1, "(root)", "", -1, -1, [2])]
+    for i, (name, path, line, col) in enumerate(frames, start=2):
+        kids = [i + 1] if i - 1 < len(frames) else []
+        nodes.append((i, name, f"file:///w/{path}", line, col, kids))
+    return _profile(nodes, list(range(2, len(frames) + 2)))
+
+
+def _languages(run) -> dict[str, str]:
+    return {f.path.rsplit("/w/", 1)[-1]: f.language for f in run.frames if f.path}
+
+
+def test_only_files_whose_own_functions_agree_are_read_as_source() -> None:
+    symbols = {**_symbols(), "src/other.ts": [_sym("src/other.ts", "other.unrelated", 3, 9, "function")]}
+    # lib.ts agrees twice; other.ts names no function the index holds there, so
+    # nothing vouches for its line, which lands on another function's start.
+    run = read(_frames(("heavy", "src/lib.ts", 7, 21), ("mapper", "src/lib.ts", 29, 22),
+                       ("compiledName", "src/other.ts", 2, 0)))
+
+    out = accept_source_positions(run, "/w", symbols)
+
+    assert _languages(out) == {"src/lib.ts": "javascript", "src/other.ts": "typescript"}
+
+
+def test_a_file_with_a_function_elsewhere_stays_unread() -> None:
+    symbols = {**_symbols(), "src/store.ts": [_sym("src/store.ts", "store.setState", 10, 10, "method")]}
+    # `setState` here is a nested function the index does not hold, on another
+    # line than the indexed member of that name: the file is not vouched for.
+    run = read(_frames(("heavy", "src/lib.ts", 7, 21), ("mapper", "src/lib.ts", 29, 22),
+                       ("setState", "src/store.ts", 65, 49)))
+
+    out = accept_source_positions(run, "/w", symbols)
+
+    assert _languages(out) == {"src/lib.ts": "javascript", "src/store.ts": "typescript"}
+
+
+def test_one_function_seen_twice_is_not_two() -> None:
+    run = read(_frames(("heavy", "src/lib.ts", 7, 21), ("heavy", "src/lib.ts", 7, 30)))
+
+    assert accept_source_positions(run, "/w", _symbols()).frames == run.frames
+
+
+def test_a_path_in_another_case_still_checks_against_the_index() -> None:
+    run = read(_frames(("heavy", "SRC/Lib.ts", 7, 21), ("mapper", "SRC/Lib.ts", 29, 22)))
+
+    out = accept_source_positions(run, "/w", _symbols())
+
+    assert set(_languages(out).values()) == {"javascript"}
+
+
+def test_a_function_node_names_module_keeps_its_name() -> None:
+    # `{ "(module)": function () {} }`: V8 names it by its key, at its parameters.
+    run = read(_frames(("(module)", "app.js", 4, 14)))
+
+    assert [(f.function, f.line) for f in run.frames if f.path] == [("(module)", 5)]
