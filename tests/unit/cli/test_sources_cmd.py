@@ -14,7 +14,7 @@ from repowise.cli.commands import sources_cmd
 from repowise.cli.main import cli
 from repowise.core.analysis.actions.rules import setup as setup_rules
 from repowise.core.analysis.actions.setup import SetupFacts
-from repowise.core.source_sync import LEDGER_KEY, plan_sources, unsynced_sources
+from repowise.core.source_sync import LEDGER_KEY, ledger_entry, plan_sources, unsynced_sources
 from tests.unit.cli.test_evidence_cmd import _indexed_copy, _stored
 from tests.unit.settings import plugin_double
 from tests.unit.settings.plugin_double import DB, SECRET, TOKEN
@@ -47,6 +47,12 @@ def _sync(root: Path, *args: str) -> tuple[int, dict]:
     return out.exit_code, json.loads(out.output)
 
 
+def _entry(root: Path, name: str = "synctest") -> dict:
+    """The source's ledger entry, as the sync runner reads it."""
+    (planned,) = [p for p in plan_sources({}) if p.name == name]
+    return ledger_entry(root, planned)
+
+
 def _state(root: Path) -> dict:
     path = root / ".repowise" / "state.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -63,7 +69,7 @@ def test_a_source_missing_a_setting_says_the_command_that_sets_it(installed, roo
         "export REPOWISE_PLUGIN_SYNCTEST_TOKEN=<value>",
     ]
     assert installed.requests == []
-    assert LEDGER_KEY not in _state(root)
+    assert _entry(root) == {}
     # Named, it did not store: non-zero.
     assert _sync(root, "--source", "synctest")[0] == 1
 
@@ -89,10 +95,12 @@ def test_a_configured_source_stores_its_batches_and_resumes_from_its_cursor(
     assert SECRET not in repr(request)
     runs, _costs = _stored(root)
     assert len(runs) == 2
-    entry = _state(root)[LEDGER_KEY]["evidence-source:synctest"]
+    entry = _entry(root)
     assert (entry["cursor"], entry["last_state"]) == ("2", "stored")
     assert (entry["last_batches"], entry["last_message"]) == (2, None)
-    assert SECRET not in (root / ".repowise" / "state.json").read_text(encoding="utf-8")
+    for path in (root / ".repowise").rglob("*.json"):
+        assert SECRET not in path.read_text(encoding="utf-8")
+    assert LEDGER_KEY not in _state(root)  # its own file, not state.json
 
     # ``repowise plugins`` reads the same entry back as the source's last sync.
     monkeypatch.chdir(root)
@@ -131,7 +139,7 @@ def test_a_failing_source_says_why_and_what_to_run(
     assert (r["state"], r["batches"], r["next_command"]) == (fail, 0, next_command)
     assert r["message"]
     assert _sync(root, "--source", "synctest")[0] == 1
-    assert _state(root)[LEDGER_KEY]["evidence-source:synctest"]["cursor"] is None
+    assert _entry(root)["cursor"] is None
     # It never stored, so it is still a setup step.
     assert unsynced_sources(root) == ("synctest",)
 
@@ -316,7 +324,7 @@ def test_the_cursor_moves_only_once_the_batches_are_committed(installed, root, m
     monkeypatch.setattr(persistence, "get_session", commit_fails_for_the_fetch)
     _code, out = _sync(root)
     assert out["sources"][0]["state"] == "failed"
-    assert _state(root)[LEDGER_KEY]["evidence-source:synctest"]["cursor"] is None
+    assert _entry(root)["cursor"] is None
 
 
 def test_a_changed_setting_starts_from_no_cursor(installed, root, monkeypatch) -> None:
@@ -423,7 +431,7 @@ def test_a_source_with_nothing_due_keeps_its_cursor_and_says_when_quietly(
     (r,) = out["sources"]
     assert (r["state"], r["batches"], r["next_command"]) == ("not_due", 0, None)
     assert r["message"].startswith("next window due in 7 h, after ")
-    entry = _state(root)[LEDGER_KEY]["evidence-source:synctest"]
+    entry = _entry(root)
     assert (entry["cursor"], entry["last_state"]) == ("2", "not_due")
     assert entry["last_stored_at"]  # the last stored sync is still known
     capsys.readouterr()
@@ -488,7 +496,7 @@ def test_a_second_sync_while_one_runs_skips_and_never_stores_the_window_twice(
     assert "another sync of this source is running" in skipped["message"]
     assert len(installed.requests) == 1  # the skipped sync never fetched
     assert first[0][0]["state"] == "stored"
-    entry = _state(root)[LEDGER_KEY]["evidence-source:synctest"]
+    entry = _entry(root)
     assert (entry["cursor"], entry["last_state"]) == ("2", "stored")  # the skip wrote nothing
     assert len(_stored(root)[0]) == 2
     assert "busy" not in sources_cmd._line(skipped)
@@ -513,3 +521,52 @@ def test_a_second_sync_that_waits_reads_the_cursor_the_first_one_kept(
     assert [r.cursor for r in installed.requests] == [None, "2"]
     assert (second[0][0]["state"], second[0][0]["batches"]) == ("stored", 0)
     assert len(_stored(root)[0]) == 2  # one window, stored once
+
+
+def test_an_update_saving_an_older_state_never_rolls_the_cursor_back(
+    installed, root, monkeypatch
+) -> None:
+    """``repowise update`` loads state.json at its start and saves it at its end."""
+    from repowise.cli.helpers import load_state, save_state
+
+    _configure(root, monkeypatch)
+    stale = load_state(root)  # update starts
+    _sync(root)  # a cron sync stores the window and keeps cursor 2
+    save_state(root, stale)  # update saves what it loaded
+    assert _entry(root)["cursor"] == "2"
+    _sync(root)
+    assert installed.requests[-1].cursor == "2"  # the window is not stored again
+    assert len(_stored(root)[0]) == 2
+
+
+def test_a_cursor_0_63_kept_in_state_json_is_read_until_the_next_sync(
+    installed, root, monkeypatch
+) -> None:
+    from repowise.cli.helpers import load_state, save_state
+
+    _configure(root, monkeypatch)
+    (planned,) = [p for p in plan_sources({"plugins": {"synctest": {"db": "app"}}})]
+    state = load_state(root)
+    state[LEDGER_KEY] = {
+        planned.ledger_id: {
+            "cursor": "1",
+            "settings_fp": planned.settings_fp,
+            "last_state": "stored",
+        }
+    }
+    save_state(root, state)
+    assert _entry(root)["cursor"] == "1"
+    _sync(root)
+    assert installed.requests[-1].cursor == "1"
+    assert _entry(root)["cursor"] == "2"
+
+
+def test_sources_whose_names_read_alike_keep_apart_files(installed, root) -> None:
+    from repowise.core.source_sync import _source_path
+
+    (planned,) = plan_sources({})
+    other = type(planned)(planned.seam, "SyncTest", planned.source, {}, None)
+    third = type(planned)(planned.seam, "sync:test", planned.source, {}, None)
+    fourth = type(planned)(planned.seam, "sync_test", planned.source, {}, None)
+    names = {_source_path(root, p, ".lock").name.lower() for p in (planned, other, third, fourth)}
+    assert len(names) == 4

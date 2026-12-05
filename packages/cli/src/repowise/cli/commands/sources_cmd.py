@@ -65,22 +65,25 @@ async def _sync(
             if not (p.configured or (named and p.settings_ready)):
                 results.append(not_configured(p))
                 continue
-            with source_lock(repo_path, p) as held:
-                # Skipped, it writes nothing: the sync holding the lock keeps the cursor.
-                results.append(await _sync_one(repo_path, p, factory) if held else busy(p))
+            try:
+                with source_lock(repo_path, p) as held:
+                    # Skipped, it writes nothing: the sync holding the lock keeps the cursor.
+                    results.append(await _sync_one(repo_path, p, factory) if held else busy(p))
+            except OSError as exc:  # its lock or ledger file: this source only
+                _log.warning("source %s not synced: %s", p.ledger_id, type(exc).__name__)
+                results.append(_failed(p, exc))
         return results
     finally:
         await engine.dispose()
 
 
 async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
-    """Sync *p* from the cursor ``state.json`` keeps and keep the new one; the caller holds its lock."""
-    from repowise.cli.helpers import load_state, save_state
+    """Sync *p* from the cursor its ledger keeps and keep the new one; the caller holds its lock."""
     from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.source_sync import ledger_cursor, record_result, sync_source
+    from repowise.core.source_sync import ledger_cursor, ledger_entry, record_result, sync_source
 
-    cursor = ledger_cursor(load_state(repo_path), p)
+    cursor = ledger_cursor(ledger_entry(repo_path, p), p)
     try:
         async with get_session(factory) as session:
             repo = await get_repository_by_path(session, str(repo_path))
@@ -95,22 +98,23 @@ async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
         cursor = fetched
     except Exception as exc:  # one source must not cost the others
         _log.warning("source %s failed: %s", p.ledger_id, type(exc).__name__)
-        result = {
-            "source": p.name,
-            "seam": p.seam.name,
-            "state": "failed",
-            "batches": 0,
-            "counts": {},
-            "message": type(exc).__name__,
-            "next_command": "repowise plugins",
-            "missing": [],
-        }
-    # Read again just before the write: a fetch can take a while, and
-    # this keeps whatever else wrote state.json meanwhile.
-    state = load_state(repo_path)
-    record_result(state, p, result, cursor)
-    save_state(repo_path, state)
+        result = _failed(p, exc)
+    record_result(repo_path, p, result, cursor)
     return result
+
+
+def _failed(p: Any, exc: BaseException) -> dict[str, Any]:
+    """A source whose sync raised: only the exception's type, never its text."""
+    return {
+        "source": p.name,
+        "seam": p.seam.name,
+        "state": "failed",
+        "batches": 0,
+        "counts": {},
+        "message": type(exc).__name__,
+        "next_command": "repowise plugins",
+        "missing": [],
+    }
 
 
 def _plural(n: int, noun: str) -> str:

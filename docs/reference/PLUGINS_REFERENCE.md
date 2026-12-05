@@ -503,7 +503,7 @@ a value. Plain values arrive in `request.settings` and secrets in
 the source declares no secret.
 
 Batches are stored with `ingest_batch`, and each source's cursor is kept in
-`.repowise/state.json`. Each source prints one line saying what it stored,
+its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
 for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
 `--format json` the same numbers are in `counts`. Secrets are read from the environment on every run and
@@ -513,7 +513,7 @@ as `***`.
 `repowise update` runs the same sync after its own work. A failing source
 prints one line and the update still succeeds.
 
-Each source syncs under its own lock (`.repowise/locks/`), held from reading
+Each source syncs under its own lock (`.repowise/sources/`), held from reading
 its cursor to saving the new one. A second sync of the same source at once (a
 cron job and `repowise update`) waits up to 15 seconds and then reads the
 cursor the first one saved, or skips the source as `busy` and writes nothing,

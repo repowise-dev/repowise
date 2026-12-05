@@ -9,18 +9,20 @@ one that needs none). A source is *configured* once each of those with no
 default resolves. A source with no ``settings`` attribute is run only by a host
 that calls ``run_fetch`` with credentials of its own, never by repowise. ``repowise sources sync`` and ``repowise update``
 run each configured source through its seam's ``run_fetch``, storing with the
-seam's own store, and keep where each one stopped in ``state.json``.
+seam's own store, and keep where each one stopped (:func:`ledger_entry`).
 
 The host builds :class:`~repowise.core.evidence.sources.SourceRequest` from the
 registry: plain values in ``settings`` and secrets in ``credentials``, both
 keyed by setting key (``credentials`` is ``None`` for a source with no secret).
 Credentials are read from the environment when the source runs and are never
-written to ``state.json``, a log or a result.
+written to a ledger file, a log or a result.
 
-A sync of one source holds that source's lock (:func:`source_lock`) from
-reading its cursor to writing the new one, so two syncs at once (a cron job
-and ``repowise update``) never fetch from the same cursor and store one window
-twice.
+Each source keeps its cursor and last sync in a file of its own under
+``.repowise/sources/`` (:func:`ledger_entry`), and a sync holds that source's
+lock (:func:`source_lock`) from reading its cursor to writing the new one, so
+two syncs at once (a cron job and ``repowise update``) never fetch from the
+same cursor and store one window twice, and no other writer of ``state.json``
+can roll a cursor back.
 
 A new fetching seam is one more entry in :func:`fetching_seams`.
 """
@@ -45,6 +47,7 @@ __all__ = [
     "busy",
     "fetching_seams",
     "ledger_cursor",
+    "ledger_entry",
     "not_configured",
     "plan_sources",
     "record_result",
@@ -54,9 +57,15 @@ __all__ = [
     "unsynced_sources",
 ]
 
-#: ``state.json`` key holding ``{"<seam>:<name>": {cursor, settings_fp, last_state,
-#: last_run_at, last_stored_at, last_batches, last_message}}``. ``last_message`` is
-#: the result's message, which has every secret masked.
+#: Where each source's ledger entry lives: ``.repowise/sources/<id>.json``, holding
+#: ``{cursor, settings_fp, last_state, last_run_at, last_stored_at, last_batches,
+#: last_message}``. ``last_message`` is the result's message, with every secret
+#: masked. One file per source, written only under that source's lock, so no
+#: other writer (an update saving ``state.json``, another source) can roll it back.
+SOURCES_DIR = "sources"
+
+#: The ``state.json`` key 0.63 kept every entry under; read when a source has no
+#: file of its own yet, so an upgrade keeps its cursor.
 LEDGER_KEY = "source_sync"
 
 
@@ -365,11 +374,11 @@ def _not_due_text(outcome: Any, now: datetime | None = None) -> str:
     due = getattr(outcome, "due_at", None)
     if not isinstance(due, datetime) or due.tzinfo is None:
         return outcome.error or "nothing is due yet"
-    seconds = (due - (now or datetime.now(UTC))).total_seconds()
-    if seconds >= 3600:
-        wait = f"in {round(seconds / 3600)} h"
-    elif seconds >= 60:
-        wait = f"in {round(seconds / 60)} min"
+    minutes = round((due - (now or datetime.now(UTC))).total_seconds() / 60)
+    if minutes >= 60:
+        wait = f"in {round(minutes / 60)} h"
+    elif minutes >= 1:
+        wait = f"in {minutes} min"
     else:
         wait = "in under a minute"
     at = due.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -381,9 +390,12 @@ LOCK_WAIT_SECONDS = 15.0
 _LOCK_POLL_SECONDS = 0.1
 
 
-def _lock_path(repo_path: Path, planned: PlannedSource) -> Path:
-    name = re.sub(r"[^A-Za-z0-9_.-]", "_", planned.ledger_id)
-    return repo_path / ".repowise" / "locks" / f"source-{name}.lock"
+def _source_path(repo_path: Path, planned: PlannedSource, suffix: str) -> Path:
+    """``.repowise/sources/<readable id>-<hash><suffix>``: the hash keeps ids that
+    read the same once made safe for a file name (``a:b``, ``a_b``, case) apart."""
+    readable = re.sub(r"[^A-Za-z0-9_.-]", "_", planned.ledger_id)
+    digest = hashlib.sha256(planned.ledger_id.encode("utf-8")).hexdigest()[:8]
+    return repo_path / ".repowise" / SOURCES_DIR / f"{readable}-{digest}{suffix}"
 
 
 @contextlib.contextmanager
@@ -396,13 +408,13 @@ def source_lock(
     the same source waits and then reads the cursor the first one kept. The
     operating system's file lock, so a crashed sync never leaves it held.
 
-    Ceiling: a crash after the commit and before ``state.json`` is written
+    Ceiling: a crash after the commit and before the ledger entry is written
     still fetches again from the old cursor; the cursor kept in the index,
     committed with the batch, would close that too.
     """
     from repowise.core.procutils import try_lock_file, unlock_file
 
-    path = _lock_path(repo_path, planned)
+    path = _source_path(repo_path, planned, ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as fh:
         deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait is None else wait)
@@ -441,33 +453,43 @@ def _masked(message: str | None, credentials: Mapping[str, Any] | None) -> str |
     return message
 
 
-def _ledger(state: Mapping[str, Any] | None) -> dict[str, Any]:
-    raw = (state or {}).get(LEDGER_KEY)
-    return raw if isinstance(raw, dict) else {}
+def ledger_entry(repo_path: Path, planned: PlannedSource) -> dict[str, Any]:
+    """*planned*'s ledger entry, ``{}`` before its first sync.
+
+    Its own file, else the entry 0.63 kept in ``state.json``.
+    """
+    path = _source_path(repo_path, planned, ".json")
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        from repowise.core.workspace.state import read_repo_state
+
+        legacy = read_repo_state(repo_path).get(LEDGER_KEY)
+        entry = legacy.get(planned.ledger_id) if isinstance(legacy, dict) else None
+    except (OSError, ValueError):
+        entry = None
+    return entry if isinstance(entry, dict) else {}
 
 
-def ledger_cursor(state: Mapping[str, Any] | None, planned: PlannedSource) -> str | None:
-    """The cursor *planned*'s last sync kept, ``None`` before its first.
+def ledger_cursor(entry: Mapping[str, Any], planned: PlannedSource) -> str | None:
+    """The cursor *planned*'s last sync kept in *entry*, ``None`` before its first.
 
     Also ``None`` once its plain settings changed (another database, another
     team): the cursor is the source's own position, which means nothing there.
     """
-    entry = _ledger(state).get(planned.ledger_id)
-    if not isinstance(entry, dict) or entry.get("settings_fp") != planned.settings_fp:
+    if entry.get("settings_fp") != planned.settings_fp:
         return None
     cursor = entry.get("cursor")
     return cursor if isinstance(cursor, str) else None
 
 
 def record_result(
-    state: dict[str, Any], planned: PlannedSource, result: Mapping[str, Any], cursor: str | None
+    repo_path: Path, planned: PlannedSource, result: Mapping[str, Any], cursor: str | None
 ) -> None:
-    """Keep *cursor* and how the sync ended for *planned* in *state* (``state.json``)."""
-    ledger = state.get(LEDGER_KEY)
-    if not isinstance(ledger, dict):
-        ledger = state[LEDGER_KEY] = {}
-    entry = ledger.get(planned.ledger_id)
-    entry = entry if isinstance(entry, dict) else {}
+    """Keep *cursor* and how the sync ended in *planned*'s ledger file; hold its lock."""
+    from repowise.core.fsutils import replace_with_retry
+
+    entry = ledger_entry(repo_path, planned)
     at = datetime.now(UTC).isoformat(timespec="seconds")
     entry.update(
         cursor=cursor,
@@ -479,21 +501,19 @@ def record_result(
     )
     if result["state"] == "stored":
         entry["last_stored_at"] = at
-    ledger[planned.ledger_id] = entry
+    path = _source_path(repo_path, planned, ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # One fixed temp name is safe: only the holder of this source's lock writes it.
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+    # Retried: a reader (``repowise plugins``) holding the file open on Windows
+    # must not leave a committed batch behind its cursor.
+    replace_with_retry(tmp, path)
 
 
 def unsynced_sources(root: Path) -> tuple[str, ...]:
     """Configured sources that have never stored a sync into the index at *root*, by name."""
     from repowise.core.repo_config import load_repo_config
-    from repowise.core.workspace.state import read_repo_state
 
     planned = [p for p in plan_sources(load_repo_config(root), root=root) if p.configured]
-    if not planned:
-        return ()
-    ledger = _ledger(read_repo_state(root))
-
-    def stored_once(p: PlannedSource) -> bool:
-        entry = ledger.get(p.ledger_id)
-        return isinstance(entry, dict) and bool(entry.get("last_stored_at"))
-
-    return tuple(p.name for p in planned if not stored_once(p))
+    return tuple(p.name for p in planned if not ledger_entry(root, p).get("last_stored_at"))

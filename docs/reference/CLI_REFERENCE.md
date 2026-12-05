@@ -1597,10 +1597,11 @@ repowise sources sync --source postgres-statements --format json
   `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
   `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.
 - `busy`: another sync of the same source (a cron job, `repowise update`) held it for 15 seconds, so this one
-  skipped it and wrote nothing. Each source syncs under a lock in `.repowise/locks/` from reading its cursor to
+  skipped it and wrote nothing. Each source syncs under a lock in `.repowise/sources/` from reading its cursor to
   saving the new one, so two syncs at once never store the same window twice. A sync that waits reads the cursor
   the first one saved.
-- Each source's cursor is saved under `source_sync` in `.repowise/state.json`. Credentials are never saved.
+- Each source's cursor and last sync are saved in its own file under `.repowise/sources/` (a cursor 0.63 kept in
+  `.repowise/state.json` is read until the next sync). Credentials are never saved.
 - The built-in `forge` issue source (GitHub and GitLab issues) is always listed and runs once
   `REPOWISE_PLUGIN_FORGE_TOKEN` is set. See [the plugin reference](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
 - Exits non-zero only when `--source` names an unknown source or one that did not store. `not_due` and `busy`
