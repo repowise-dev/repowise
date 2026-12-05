@@ -554,7 +554,8 @@ def _render_json(
                 # Findings, causes, plans and Fix first items, as every
                 # surface counts them; ``shown`` is 0, nothing is listed.
                 "queue_counts": _load_queue_counts(repo_path),
-                # Only with ranked runtime evidence (``crud.measured_costs``).
+                # Only with runtime evidence: ranked rows (``crud.measured_costs``),
+                # or why it ranks nothing (``crud.unranked_status``).
                 **({"measured_costs": measured} if measured else {}),
                 "metrics": [_json_metric(m, short_history) for m in metrics_sorted],
                 "findings": finding_rows,
@@ -626,7 +627,7 @@ def _render_table(
     listed, left_out = _ranked_rows(metrics_sorted, narrowed)
     _render_files_table(listed, _load_short_history(repo_path), left_out)
     _render_findings_table(findings)
-    # Last, so it is the line a reader leaves with. A ranked view means runs
+    # Last, so it is the line a reader leaves with. A view (ranked, or why not) means runs
     # are stored; only without one is the store asked.
     if not narrowed and measured is None:
         _render_connect_line(_load_evidence_freshness(repo_path))

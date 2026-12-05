@@ -1,4 +1,4 @@
-"""``repowise health`` shows measured costs only with ranked evidence, always with their basis."""
+"""``repowise health`` shows measured costs with their basis, or why stored evidence ranks none."""
 
 from __future__ import annotations
 
@@ -246,3 +246,38 @@ def test_production_routes_say_their_window_requests_and_what_is_on_no_handler()
         "requests to 3 routes, 40% on no single function)"
     ) in out
     assert "GET /x · 60% of the window's request time · 40 requests · 15 ms mean · 30 ms p95" in out
+
+
+UNRANKED = {
+    "status": "not_ranked",
+    "note": "python run.py: most time is outside repo code (repo code itself 0%, waits 0%, "
+            "libraries 100%), so no function ranks",
+}
+
+
+def test_evidence_that_ranks_nothing_says_why_in_text_and_json(monkeypatch) -> None:
+    out = _rendered(UNRANKED)
+    assert "Measured (ranks no function, status not_ranked)" in out
+    assert UNRANKED["note"] in " ".join(out.split())
+    assert "next:" not in out
+    stale = _rendered({"status": "stale", "command": "repowise evidence setup"})
+    assert "status stale" in stale and "next: repowise evidence setup" in stale
+
+    monkeypatch.setattr(health_module, "_load_measured_costs", lambda _path: UNRANKED)
+    stdout, _ = _run(monkeypatch, "--format", "json")
+    assert json.loads(stdout[stdout.index("{") :])["measured_costs"] == UNRANKED
+
+
+def test_the_store_gives_the_reason_only_when_evidence_is_stored(tmp_path, tmp_path_factory) -> None:
+    from repowise.cli.commands.health_cmd.persist import _load_measured_costs
+    from tests.unit.cli.test_evidence_cmd import _indexed_copy
+    from tests.unit.evidence.test_add import _LIBRARY, _ingest, _sampled
+
+    head = _indexed_copy(tmp_path, tmp_path_factory)
+    assert _load_measured_costs(tmp_path) is None
+
+    _ingest(tmp_path, _sampled(tmp_path, [[_LIBRARY]] * 40, [0.1] * 40),
+            workload="client", workload_class="entry_point", commit=head)
+    view = _load_measured_costs(tmp_path)
+    assert list(view) == ["status", "note"] and view["status"] == "not_ranked"
+    assert view["note"].startswith("client: most time is outside repo code")

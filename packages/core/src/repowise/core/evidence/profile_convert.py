@@ -110,7 +110,12 @@ from .format_v1 import (
 )
 
 if TYPE_CHECKING:
-    from repowise.core.frame_resolver import FrameResolution, ProfileFrame, WorkingTreeFile
+    from repowise.core.frame_resolver import (
+        FrameResolution,
+        ProfileFrame,
+        SkipReason,
+        WorkingTreeFile,
+    )
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     from .profile_formats import ProfileRun, Stack
@@ -275,10 +280,18 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
         _CHILD_PROCESS_PREFIXES
     ):
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):
         return False
     return any(part in path for part in CHILD_PROCESS_PATHS)
+
+
+def _rooted(raw: str) -> str:
+    """*raw* with ``/`` separators and a leading ``/``, so the standard library's
+    short paths (py-spy without ``--full-filenames``: ``multiprocessing/pool.py``)
+    match the suffixes their full paths match."""
+    path = raw.replace("\\", "/")
+    return path if path.startswith("/") else "/" + path
 
 
 def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
@@ -333,7 +346,7 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
     """Whether *frame* blocks (:data:`WAIT_FRAMES`, :data:`WAIT_FUNCTIONS`)."""
     if frame.function in WAIT_FUNCTIONS:
         return True
-    path = frame.path.replace("\\", "/")
+    path = _rooted(frame.path)
     name = frame.function.rsplit(".", 1)[-1]
     return any(
         name in names and (path.endswith("/" + suffix))
@@ -435,6 +448,7 @@ def convert_profile(
     value_kind: str | None = None,
     map_sources: bool = True,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
+    changed_reason: SkipReason | None = None,
 ) -> ProfileConversion:
     """*run*'s frames joined to the symbols at *root*, as a v1 profile document.
 
@@ -462,6 +476,7 @@ def convert_profile(
         origins=origins,
         read_lines=read_lines,
         working_tree=working_tree,
+        changed_reason=changed_reason,
     )
     tally = _Tally(run.frames, resolution, origins or {})
     for stack in run.stacks:

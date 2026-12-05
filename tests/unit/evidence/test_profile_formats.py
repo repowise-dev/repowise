@@ -573,6 +573,22 @@ def test_a_wait_is_a_runtime_or_standard_library_frame_only() -> None:
     assert not is_wait_frame(frame("/usr/lib/python3.12/json/decoder.py", "decode"))
 
 
+def test_a_short_standard_library_path_is_a_wait_and_a_child_process_frame_too() -> None:
+    # py-spy without --full-filenames: paths relative to sys.path, backslashes on Windows.
+    from repowise.core.evidence.profile_convert import is_child_process_frame, is_wait_frame
+
+    def frame(path: str, name: str) -> ProfileFrame:
+        return ProfileFrame(path=path, line=1, language="python", function=name)
+
+    pool = frame(r"multiprocessing\pool.py", "ApplyResult.get")
+    assert is_wait_frame(pool) and is_child_process_frame(pool)
+    assert is_wait_frame(frame("threading.py", "Event.wait"))
+    assert is_child_process_frame(frame("subprocess.py", "Popen.__init__"))
+    assert not is_wait_frame(frame("mythreading.py", "Event.wait"))
+    assert not is_child_process_frame(frame("mysubprocess.py", "run"))
+    assert not is_child_process_frame(frame(r"multiprocessing\dummy\__init__.py", "Pool"))
+
+
 @pytest.mark.parametrize(("given", "read"), [(3, 3), (0, 0), (-1, None), ("3", None), (True, None)])
 def test_a_speedscope_file_carries_the_failed_test_count_of_its_run(given, read) -> None:
     run = profile_formats.get("speedscope").read(_bytes({**PYINSTRUMENT, "testsFailed": given}))

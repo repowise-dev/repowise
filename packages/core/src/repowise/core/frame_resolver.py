@@ -51,6 +51,7 @@ SkipReason = Literal[
     "bad_line",  # no 1-based line
     "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
     "edited",  # the function's body differs from the indexed one (an uncommitted edit)
+    "changed_since_profile",  # the code profiled differs from the indexed commit's (another commit)
     "generated",
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
@@ -141,11 +142,12 @@ class _Nested:
 
 @dataclass(frozen=True)
 class WorkingTreeFile:
-    """A file that differs from the indexed commit, parsed as it is on disk.
+    """A file that differs from the indexed commit, parsed as the profiled code had it.
 
-    A profile of uncommitted code carries the lines on disk, so its frames are
-    checked against *symbols* (the on-disk parse) and join only to a function
-    whose source reads as it does at the commit measured: *unchanged* maps
+    A profile of uncommitted code carries the lines on disk, and one of an
+    older or newer commit that commit's lines, so its frames are checked
+    against *symbols* (that parse) and join only to a function whose source
+    reads as it does at the indexed commit: *unchanged* maps
     such a function's id to its indexed symbol. An edited function, one the
     index lacks, and the file's module body never join; nor does a JavaScript
     frame, which joins by position alone, so a function moved onto the
@@ -165,6 +167,7 @@ def resolve_frames(
     origins: Mapping[str, str] | None = None,
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
+    changed_reason: SkipReason | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -179,7 +182,9 @@ def resolve_frames(
     frames are skipped. A dirty file in *working_tree* (keyed as the index
     spells it) is resolved against its on-disk parse instead and joins only
     its unchanged functions (:class:`WorkingTreeFile`); any other dirty file
-    is skipped whole.
+    is skipped whole. *changed_reason*, when given, counts those skips (a
+    ``dirty`` file, an ``edited`` function) under itself: a profile of
+    another commit than the indexed one (``changed_since_profile``).
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
@@ -241,6 +246,8 @@ def resolve_frames(
     nested: dict[int, ResolvedFrame] = {}
     for i, frame in enumerate(frames):
         outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
+        if changed_reason is not None and outcome in ("dirty", "edited"):
+            outcome = changed_reason
         if not isinstance(outcome, tuple):
             reasons.append(outcome)
             continue
@@ -263,6 +270,56 @@ def frame_paths(frames: Iterable[ProfileFrame], *, root: str) -> set[str]:
     """
     paths = _PathMap(root, {}, ())
     return {rel for frame in frames if (rel := paths.relative(frame.path)) is not None}
+
+
+def relative_frame_paths(frames: Iterable[ProfileFrame]) -> set[str]:
+    """The relative paths *frames* name, ``/``-separated and normalised.
+
+    py-spy without ``--full-filenames`` writes each file relative to the
+    ``sys.path`` entry it was imported from (``app\\work.py`` on Windows), so
+    the checkout's own files and the standard library's read alike. A caller
+    looks these up in the index and anchors only the indexed ones
+    (:func:`anchor_relative_frames`). A path that climbs out (``..``) is none.
+    Python frames only: a Rust or C++ frame's relative path is the crate's or
+    build directory's, which another crate's file of the same name would match.
+    """
+    return {rel for frame in frames if (rel := _relative_path(frame)) is not None}
+
+
+def anchor_relative_frames(
+    frames: Iterable[ProfileFrame], *, root: str, indexed: Collection[str]
+) -> list[ProfileFrame]:
+    """*frames* with each relative Python path that is an *indexed* file put under *root*.
+
+    The path is read from the checkout root and spelled as the index spells
+    it (without case on a Windows root, like :func:`resolve_frames`). Any
+    other relative path (a library's, or a repo file named from a
+    subdirectory, such as ``work.py`` for ``app/work.py``) is left as it is
+    and stays outside every root.
+
+    Ceiling: the profile does not record its working directory, so a frame is
+    read as relative to the checkout root; a flat-layout package profiled
+    from an installed copy reads as this checkout's code. Recording with
+    ``--full-filenames`` avoids the guess.
+    """
+    paths = _PathMap(root, dict.fromkeys(indexed, ()), ())
+    base = posixpath.normpath(root.replace("\\", "/"))
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        rel = _relative_path(frame)
+        hit = paths.indexed(rel) if rel is not None else None
+        out.append(frame if hit is None else replace(frame, path=posixpath.join(base, hit)))
+    return out
+
+
+def _relative_path(frame: ProfileFrame) -> str | None:
+    if frame.language != "python":
+        return None
+    path = frame.path.replace("\\", "/")
+    if not path or path.startswith("/") or re.match(r"[A-Za-z]:|file://", path, re.IGNORECASE):
+        return None
+    path = posixpath.normpath(path)
+    return None if path in (".", "..") or path.startswith("../") else path
 
 
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
@@ -298,10 +355,17 @@ async def load_frame_symbols(
     origins: dict[str, str] = {}
     await _load_spans(session, repository_id, sorted(set(paths)), symbols, origins, fold=False)
     if fold_case:
-        found = {p.casefold() for p in symbols}
-        missed = sorted({p.lower() for p in paths if p.casefold() not in found})
         # A lower() lookup cannot use the path index, so only the misses take it.
-        await _load_spans(session, repository_id, missed, symbols, origins, fold=True)
+        # A miss that folds onto a found file still looks: a second file may
+        # differ from it only in case, and the resolver then reads both as ambiguous.
+        missed = sorted({p.lower() for p in paths if p not in symbols})
+        folded: dict[str, list[IndexedSymbol]] = {}
+        folded_origins: dict[str, str] = {}
+        await _load_spans(session, repository_id, missed, folded, folded_origins, fold=True)
+        for path, rows in folded.items():
+            symbols.setdefault(path, rows)
+        for path, origin in folded_origins.items():
+            origins.setdefault(path, origin)
     return symbols, origins
 
 
@@ -2111,6 +2175,7 @@ __all__ = [
     "ResolvedFrame",
     "SkipReason",
     "WorkingTreeFile",
+    "anchor_relative_frames",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",
@@ -2123,5 +2188,6 @@ __all__ = [
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "relative_frame_paths",
     "resolve_frames",
 ]
