@@ -161,8 +161,12 @@ def test_go_test_gets_its_profile_flags_and_a_timed_line_that_runs_again() -> No
         (("go", "test", "-cpuprofile", "x", "."), "usage", "leave out"),
         (("go", "run", "./cmd/app"), "unsupported", "no profiler flag"),
         (("npm", "run", "build"), "unsupported", "node command it runs"),
-        (("java", "-jar", "app.jar"), "unsupported", "evidence setup"),
-        (("cargo", "run"), "unsupported", "cannot tell"),
+        (("mvn", "exec:java"), "unsupported", "java command your program runs"),
+        (("dotnet", "run"), "unsupported", "dotnet-trace"),
+        (("java", "-XX:StartFlightRecording=filename=x.jfr", "-jar", "a.jar"), "usage", "leave out"),
+        (("java", "-cp", "lib.jar"), "usage", "main class"),
+        (("cargo", "build", "--release"), "usage", "runs none of your code"),
+        (("./tool", "x"), "unsupported", "cannot tell"),
         (("node", "--cpu-prof", "x.js"), "usage", "leave out"),
     ],
 )
@@ -270,3 +274,190 @@ def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
 def test_one_quoted_command_keeps_windows_paths() -> None:
     line = r'.venv\Scripts\python.exe app.py "a b"'
     assert command_tokens([line], platform="win32") == (r".venv\Scripts\python.exe", "app.py", "a b")
+
+
+# -- JVM -----------------------------------------------------------------------
+
+
+def _asprof_home(tmp_path: Path) -> str:
+    """An async-profiler install: ``bin/asprof`` beside ``lib/libasyncProfiler.so``."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "bin" / "asprof").write_text("")
+    (tmp_path / "lib" / "libasyncProfiler.so").write_text("")
+    return str(tmp_path / "bin" / "asprof")
+
+
+def test_java_runs_under_async_profiler_when_asprof_is_on_path(tmp_path: Path) -> None:
+    asprof = _asprof_home(tmp_path)
+    plan = plan_profile(
+        ("java", "-Xmx2g", "-jar", "build/libs/app.jar", "build", "--fast"),
+        repo_root=ROOT,
+        which=lambda name: asprof if name == "asprof" else f"/usr/bin/{name}",
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format, plan.value_kind) == (
+        "jvm",
+        "async-profiler",
+        "collapsed",
+        "cpu",
+    )
+    # The jar's name and the program's subcommand name the workload; JVM options do not.
+    assert plan.workload == "java app.jar build" and plan.workload_class == "entry_point"
+    assert plan.profile == ".repowise/java-app-jar-build.collapsed"
+    lib = (tmp_path / "lib" / "libasyncProfiler.so").resolve()
+    assert plan.run[1] == (
+        f"-agentpath:{lib}=start,event=cpu,collapsed,sig,"
+        f"file={(ROOT / plan.profile).as_posix()}"
+    )
+    assert plan.run[0] == "java" and plan.run[2:] == plan.timed[1:]
+    assert plan.timed == ("java", "-Xmx2g", "-jar", "build/libs/app.jar", "build", "--fast")
+    assert plan.convert == () and plan.scratch == ()
+
+
+def test_java_falls_back_to_flight_recorder_printed_as_jfr_text() -> None:
+    plan = _plan("java", "-cp", "target/classes:lib/*", "com.acme.Main", "serve", on_path=("java", "jfr"))
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.profiler, plan.input_format, plan.value_kind) == ("jdk flight recorder", "jfr", None)
+    assert plan.workload == "java com.acme.Main serve"
+    recording = ".repowise/java-com-acme-Main-serve.jfr"
+    assert plan.scratch == (recording,) and plan.profile == recording + ".txt"
+    assert plan.run == (
+        "java",
+        f"-XX:StartFlightRecording=filename={(ROOT / recording).as_posix()},"
+        "settings=profile,dumponexit=true",
+        "-cp",
+        "target/classes:lib/*",
+        "com.acme.Main",
+        "serve",
+    )
+    # The same conversion `evidence setup`'s JVM recipe prints.
+    assert plan.convert == (
+        "/usr/bin/jfr",
+        "print",
+        "--events",
+        "jdk.ExecutionSample",
+        "--stack-depth",
+        "64",
+        str(ROOT / recording),
+    )
+
+
+def test_jfr_is_found_beside_the_java_that_runs_the_command(tmp_path: Path) -> None:
+    jdk = tmp_path / "jdk" / "bin"
+    jdk.mkdir(parents=True)
+    (jdk / "java").write_text("")
+    (jdk / "jfr").write_text("")
+    plan = plan_profile(
+        ("java", "Main"),
+        repo_root=ROOT,
+        which=lambda name: str(jdk / "java") if name == "java" else None,
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+    assert isinstance(plan, ProfilePlan) and plan.convert[0] == str((jdk / "jfr").resolve())
+
+
+def test_java_with_no_recorder_names_the_install_line(tmp_path: Path) -> None:
+    # A JRE: java in a bin directory that holds no jfr, and no asprof on PATH.
+    java = tmp_path / "jre" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.write_text("")
+    refused = plan_profile(
+        ("java", "-jar", "app.jar"),
+        repo_root=ROOT,
+        which=lambda name: str(java) if name == "java" else None,
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+    assert isinstance(refused, ProfileRefusal)
+    assert refused.status == "profiler_missing" and refused.language == "jvm"
+    assert any("jdk" in line for line in refused.install)
+
+
+# -- Rust ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tokens", "workload", "cls"),
+    [
+        (("cargo", "run", "--release", "--bin", "xsv", "--", "stats", "data.csv"), "cargo run xsv stats", "entry_point"),
+        (("cargo", "run", "-p", "core", "--", "--fast"), "cargo run", "entry_point"),
+        (("cargo", "test", "--release", "parse", "--", "--nocapture"), "cargo test parse", "unit_test"),
+        (("cargo", "bench", "--bench", "render"), "cargo bench", "benchmark"),
+    ],
+)
+def test_cargo_runs_under_perf_record_and_is_folded_from_perf_script(
+    tokens: tuple[str, ...], workload: str, cls: str
+) -> None:
+    plan = _plan(*tokens, on_path=("perf",))
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format, plan.value_kind) == (
+        "rust",
+        "perf record",
+        "collapsed",
+        "cpu",
+    )
+    assert (plan.workload, plan.workload_class) == (workload, cls)
+    data = str(ROOT / plan.scratch[0])
+    assert plan.scratch[0].endswith(".perf.data") and plan.profile.endswith(".collapsed")
+    assert plan.run[:2] == ("perf", "record") and plan.run[plan.run.index("--") + 1 :] == tokens
+    assert "dwarf" in plan.run and plan.run[plan.run.index("-o") + 1] == data
+    assert plan.convert[:4] == ("perf", "script", "-i", data) and "--full-source-path" in plan.convert
+    assert plan.fold_perf_script and plan.timed == tokens
+
+
+def test_a_binary_cargo_built_in_the_checkout_reads_as_rust(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='xsv'\n")
+    binary = tmp_path / "target" / "release" / "xsv"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    plan = plan_profile(
+        ("./target/release/xsv", "stats", "in.csv"),
+        repo_root=tmp_path,
+        which=lambda name: str(binary) if name.endswith("xsv") else f"/usr/bin/{name}",
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+    assert isinstance(plan, ProfilePlan) and plan.language == "rust"
+    assert plan.workload == "xsv stats" and plan.workload_class == "entry_point"
+    # A Python script under target/ stays Python: a shebang decides before the directory.
+    script = tmp_path / "target" / "tools" / "report"
+    script.parent.mkdir()
+    script.write_text("#!/usr/bin/env python3\n")
+    helper = plan_profile(
+        ("target/tools/report",),
+        repo_root=tmp_path,
+        which=lambda name: str(script) if name.endswith("report") else "/usr/bin/py-spy",
+        imports=lambda *_: True,
+        platform="linux",
+    )
+    assert isinstance(helper, ProfilePlan) and helper.language == "python"
+
+
+def test_rust_without_perf_names_the_install_line_and_off_linux_says_why() -> None:
+    missing = _plan("cargo", "run", on_path=())
+    elsewhere = _plan("cargo", "run", on_path=("perf",), platform="darwin")
+
+    assert isinstance(missing, ProfileRefusal) and missing.status == "profiler_missing"
+    assert any("linux-perf" in line for line in missing.install)
+    assert isinstance(elsewhere, ProfileRefusal) and elsewhere.status == "unsupported"
+    assert "Linux perf" in elsewhere.message
+
+
+def test_jvm_reading_past_argfiles_and_program_arguments() -> None:
+    plan = _plan("java", "@jvm.args", "-m", "app/com.acme.Main", "-agentpath:asyncProfiler", on_path=("jfr",))
+    toolchain = _plan("cargo", "+nightly", "run", "--", "build", on_path=("perf",))
+
+    # A program argument that reads like an agent is the program's, not a recorder of ours.
+    assert isinstance(plan, ProfilePlan) and plan.workload == "java app/com.acme.Main"
+    assert isinstance(toolchain, ProfilePlan) and toolchain.workload == "cargo run build"
+    assert toolchain.timed == ("cargo", "+nightly", "run", "--", "build")

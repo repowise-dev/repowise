@@ -19,10 +19,17 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
 - Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
   profiler flag.
 - JavaScript: ``node --cpu-prof``.
+- JVM: ``java`` under async-profiler (collapsed stacks with method signatures) when its
+  ``asprof`` is on ``PATH``, else under JDK Flight Recorder, converted with
+  ``jfr print`` (the text ``evidence add`` reads).
+- Rust: ``cargo run``, ``cargo test``, ``cargo bench`` or a binary the
+  checkout's ``target`` directory holds, under Linux ``perf record``; its
+  ``perf script`` is folded into collapsed stacks whose frames name their
+  file and line (:mod:`.perf_script_fold`).
 
-Anything else is refused with the reason: a JVM or .NET program has a recipe in
-``evidence setup`` that the agent finishes, and a launcher (``npm``, ``npx``)
-would profile itself too.
+Anything else is refused with the reason: a build tool's JVM (``mvn``,
+``gradle``) or a .NET program has a recipe in ``evidence setup`` that the
+agent finishes, and a launcher (``npm``, ``npx``) would profile itself too.
 """
 
 from __future__ import annotations
@@ -114,7 +121,11 @@ _LAUNCHER_VALUES = frozenset(
 #: Interpreter options whose value is the next word (``python -X importtime``).
 _PYTHON_VALUES = frozenset({"-X", "-W", "--check-hash-based-pycs"})
 _JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "bun", "deno", "tsx", "ts-node"})
-_JVM = frozenset({"java", "mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
+#: Programs that start a JVM (or .NET) of their own before the program's: refused.
+_JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
+ASPROF = "asprof"
+JFR = "jfr"
+PERF = "perf"
 
 
 @dataclass(frozen=True)
@@ -137,8 +148,15 @@ class ProfilePlan:
     #: Where the py-spy wrapper writes the program's exit code; None otherwise.
     exit_file: str | None = None
     notes: tuple[str, ...] = ()
-    #: Files the run writes besides the profile, removed before it (Go's test binary).
+    #: Files the run writes besides the profile, removed before it (Go's test binary,
+    #: a JFR recording, ``perf.data``).
     scratch: tuple[str, ...] = ()
+    #: An argv run after the profiled run whose standard output is the profile:
+    #: ``jfr print`` of the recording, ``perf script`` of ``perf.data``.
+    convert: tuple[str, ...] = ()
+    #: Whether *convert* writes ``perf script`` text, folded into collapsed stacks
+    #: (:func:`~.perf_script_fold.fold_perf_script`) before it is stored.
+    fold_perf_script: bool = False
 
 
 @dataclass(frozen=True)
@@ -247,11 +265,15 @@ def plan_profile(
     name = program_name(rest[0])
     if profiler is not None and profiler not in PYTHON_PROFILERS:
         return ProfileRefusal("usage", f"--profiler takes {' or '.join(PYTHON_PROFILERS)}")
-    language = _language(prefix, rest, name, console_scripts, which)
+    language = _language(prefix, rest, name, console_scripts, which, repo_root)
     if language == "go":
         plan = _go_plan(rest, repo_root)
     elif language == "node":
         plan = _node_plan(rest, repo_root)
+    elif language == "jvm":
+        plan = _jvm_plan(rest, repo_root, which, platform)
+    elif language == "rust":
+        plan = _rust_plan(rest, name, repo_root, which, platform)
     elif language == "python":
         plan = _python_plan(
             prefix,
@@ -280,21 +302,28 @@ def _language(
     name: str,
     console_scripts: Mapping[str, tuple[str, str | None]],
     which: Callable[[str], str | None],
+    repo_root: Path,
 ) -> str | None:
-    """``python``, ``go`` or ``node`` for the program *rest* starts, or None when unknown."""
+    """``python``, ``go``, ``node``, ``jvm`` or ``rust`` for the program *rest* starts,
+    or None when unknown."""
     if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
         return "python"
-    if name == "go":
-        return "go"
-    if name == "node":
-        return "node"
+    if name in ("go", "node"):
+        return name
+    if name == "java":
+        return "jvm"
+    if name == "cargo":
+        return "rust"
     if name.endswith(".py"):
         return "python"
-    return _resolved_language(rest[0], which)
+    return _resolved_language(rest[0], which, repo_root)
 
 
-def _resolved_language(program: str, which: Callable[[str], str | None]) -> str | None:
-    """``python`` for an installed Python tool: a venv launcher on Windows, a ``python`` shebang elsewhere."""
+def _resolved_language(
+    program: str, which: Callable[[str], str | None], repo_root: Path
+) -> str | None:
+    """``python`` for an installed Python tool: a venv launcher on Windows, a ``python``
+    shebang elsewhere; ``rust`` for a binary cargo built in the checkout's ``target``."""
     found = which(program)
     if not found:
         return None
@@ -307,7 +336,10 @@ def _resolved_language(program: str, which: Callable[[str], str | None]) -> str 
             first = f.readline(256)
     except OSError:
         return None
-    return "python" if first.startswith(b"#!") and b"python" in first else None
+    if first.startswith(b"#!"):
+        return "python" if b"python" in first else None
+    # A compiled binary (no shebang) under the checkout's cargo ``target`` directory.
+    return "rust" if _cargo_built(path, repo_root) else None
 
 
 def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
@@ -318,19 +350,28 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
             "too: profile the node command it runs (repowise perf profile -- node <script> ...)",
             language="node",
         )
-    if name in _JVM:
+    if name == "dotnet":
         return ProfileRefusal(
             "unsupported",
-            "a JVM or .NET program is not profiled by this command yet: `repowise evidence setup` "
-            "prints its recipe (JDK Flight Recorder, dotnet-trace), then `repowise evidence add` "
-            "stores the profile",
-            language="jvm" if name != "dotnet" else "dotnet",
+            "a .NET program is not profiled by this command yet: `repowise evidence setup` "
+            "prints its recipe (dotnet-trace), then `repowise evidence add` stores the profile",
+            language="dotnet",
+        )
+    if name in _JVM_LAUNCHERS:
+        return ProfileRefusal(
+            "unsupported",
+            f"{name} starts a JVM of its own before your program's, so its profile would hold the "
+            "build tool too: profile the java command your program runs (repowise perf profile -- "
+            "java -cp <classpath> <MainClass> ...), or run `repowise evidence setup` for the "
+            "JDK Flight Recorder recipe a build's own JVM takes",
+            language="jvm",
         )
     return ProfileRefusal(
         "unsupported",
-        f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test) and "
-        "node commands; for another program, record a profile with its own profiler and store it "
-        "with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
+        f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test), "
+        "node, java, and Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
+        "target directory) commands; for another program, record a profile with its own "
+        "profiler and store it with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
     )
 
 
@@ -692,6 +733,320 @@ def _node_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileR
 
 
 # ---------------------------------------------------------------------------
+# JVM
+# ---------------------------------------------------------------------------
+
+#: ``java`` options whose value is the next word (``-cp lib.jar``).
+_JAVA_VALUES = frozenset(
+    {
+        "-cp",
+        "-classpath",
+        "--class-path",
+        "-p",
+        "--module-path",
+        "--upgrade-module-path",
+        "--add-modules",
+        "--limit-modules",
+        "--add-reads",
+        "--add-exports",
+        "--add-opens",
+        "--patch-module",
+        "--source",
+    }
+)
+#: Options that start a recorder or agent of their own, which would clash with ours.
+_JAVA_PROFILING = re.compile(r"-XX:\+?StartFlightRecording|-agent(path|lib):.*async ?profiler", re.I)
+
+
+def _java_main(args: Sequence[str]) -> tuple[str | None, list[str]]:
+    """``(program, its arguments)`` of ``java ARGS``: the main class, the jar's
+    name (``-jar``), the module (``-m``) or the source file, past JVM options and
+    ``@argfiles`` (ceiling: a main class named only inside an argfile is not found)."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-jar", "-m", "--module"):
+            if i + 1 == len(args):
+                return None, []
+            program = args[i + 1]
+            return (PurePath(_posix(program)).name if arg == "-jar" else program), list(args[i + 2 :])
+        if arg.startswith("--module="):
+            return arg.split("=", 1)[1], list(args[i + 1 :])
+        if not arg.startswith(("-", "@")):
+            return _posix(arg), list(args[i + 1 :])
+        i += 2 if arg in _JAVA_VALUES else 1
+    return None, []
+
+
+def _async_profiler_lib(which: Callable[[str], str | None], platform: str) -> Path | None:
+    """async-profiler's agent library beside the ``asprof`` on ``PATH``
+    (``<home>/bin/asprof`` and ``<home>/lib/libasyncProfiler.so``), or None."""
+    found = which(ASPROF)
+    if not found:
+        return None
+    lib = Path(found).resolve().parent.parent / "lib"
+    name = "libasyncProfiler.dylib" if platform == "darwin" else "libasyncProfiler.so"
+    return lib / name if (lib / name).is_file() else None
+
+
+def _jfr_tool(java: str, which: Callable[[str], str | None]) -> str | None:
+    """The ``jfr`` tool: on ``PATH``, else in the bin directory of the JDK whose ``java``
+    runs the command. Ceiling: a ``JAVA_HOME`` that is neither is not read."""
+    found = which(JFR)
+    if found:
+        return found
+    resolved = which(java)
+    if not resolved:
+        return None
+    bin_dir = Path(resolved).resolve().parent
+    for candidate in (bin_dir / JFR, bin_dir / f"{JFR}.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _jvm_plan(
+    rest: tuple[str, ...],
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+) -> ProfilePlan | ProfileRefusal:
+    args = rest[1:]
+    program, after = _java_main(args)
+    if any(_JAVA_PROFILING.match(a) for a in args[: len(args) - len(after)]):
+        return ProfileRefusal(
+            "usage",
+            "leave out -XX:StartFlightRecording and the async-profiler agent: perf profile adds "
+            "the recorder",
+            language="jvm",
+        )
+    if program is None:
+        return ProfileRefusal(
+            "usage",
+            "name the program java runs: a main class, -jar app.jar or -m module/MainClass",
+            language="jvm",
+        )
+    head = " ".join(["java", program, *_name_words(after)])
+    if "," in str(repo_root):
+        # Both recorders take their options as one comma-separated list.
+        return ProfileRefusal(
+            "usage",
+            "the checkout's path holds a comma, which the JVM recorder's options cannot carry; "
+            "profile from a checkout whose path has none",
+            language="jvm",
+        )
+    base = ProfilePlan(
+        language="jvm",
+        profiler="",
+        run=(),
+        profile="",
+        input_format="",
+        value_kind=None,
+        workload=head,
+        workload_class="entry_point",
+        timed=rest,
+    )
+    lib = _async_profiler_lib(which, platform)
+    if lib is not None:
+        profile = f"{PROFILE_DIR}/{_slug(head)}.collapsed"
+        # CPU samples as collapsed stacks with each method's descriptor
+        # (``Cache.get(Ljava/lang/String;)V``), whose parameter types pick one
+        # overload; written when the JVM exits. async-profiler writes no line
+        # numbers in collapsed output, so a lambda's frame stays unjoined.
+        agent = f"-agentpath:{lib}=start,event=cpu,collapsed,sig,file={(repo_root / profile).as_posix()}"
+        return replace(
+            base,
+            profiler="async-profiler",
+            run=(rest[0], agent, *args),
+            profile=profile,
+            input_format="collapsed",
+            value_kind="cpu",
+        )
+    return _jfr_plan(base, rest, repo_root, which)
+
+
+def _jfr_plan(
+    base: ProfilePlan,
+    rest: tuple[str, ...],
+    repo_root: Path,
+    which: Callable[[str], str | None],
+) -> ProfilePlan | ProfileRefusal:
+    """*base* under JDK Flight Recorder, converted with ``jfr print``."""
+    head = base.workload
+    jfr = _jfr_tool(rest[0], which)
+    if jfr is None:
+        return ProfileRefusal(
+            "profiler_missing",
+            "neither async-profiler (asprof on PATH) nor the JDK's jfr tool was found: JDK Flight "
+            "Recorder needs a JDK 11 or later, whose bin directory holds jfr. Install one (or "
+            "async-profiler), then run this again",
+            install=(
+                "sudo apt-get install openjdk-21-jdk-headless  # Debian, Ubuntu",
+                "brew install openjdk@21  # macOS",
+            ),
+            language="jvm",
+        )
+    recording = f"{PROFILE_DIR}/{_slug(head)}.jfr"
+    options = (
+        f"-XX:StartFlightRecording=filename={(repo_root / recording).as_posix()},"
+        "settings=profile,dumponexit=true"
+    )
+    return replace(
+        base,
+        profiler="jdk flight recorder",
+        run=(rest[0], options, *rest[1:]),
+        # The text ``evidence setup``'s JVM recipe writes (``jfr print``).
+        profile=f"{recording}.txt",
+        input_format="jfr",
+        scratch=(recording,),
+        convert=(
+            jfr,
+            "print",
+            "--events",
+            "jdk.ExecutionSample",
+            "--stack-depth",
+            "64",
+            str(repo_root / recording),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Rust
+# ---------------------------------------------------------------------------
+
+#: ``cargo`` options whose value is the next word (``--bin app``, ``-p core``).
+_CARGO_VALUES = frozenset(
+    {
+        "--bin",
+        "--example",
+        "--test",
+        "--bench",
+        "-p",
+        "--package",
+        "-F",
+        "--features",
+        "--target",
+        "--target-dir",
+        "--profile",
+        "-j",
+        "--jobs",
+        "--manifest-path",
+        "--color",
+        "--config",
+        "-Z",
+        "--message-format",
+        "--exclude",
+    }
+)
+_CARGO_CLASSES = {"run": "entry_point", "test": "unit_test", "bench": "benchmark"}
+_PERF_INSTALL = (
+    "sudo apt-get install linux-perf  # Debian",
+    "sudo apt-get install linux-tools-common linux-tools-$(uname -r)  # Ubuntu",
+    "sudo dnf install perf  # Fedora",
+)
+
+
+def _cargo_built(path: Path, repo_root: Path) -> bool:
+    """Whether *path* is a binary under the checkout's ``target`` directory, beside a ``Cargo.toml``."""
+    try:
+        rel = path.resolve().relative_to(repo_root.resolve())
+    except (OSError, ValueError):
+        return False
+    return "target" in rel.parts[:-1] and (
+        repo_root / Path(*rel.parts[: rel.parts.index("target")]) / "Cargo.toml"
+    ).is_file()
+
+
+def _cargo_words(sub: str, args: Sequence[str]) -> list[str]:
+    """The workload name's words after ``cargo SUB``: the target a ``--bin`` or
+    ``--example`` names, then the program's subcommand (after ``--``) for ``run``,
+    or the test filter for ``test`` and ``bench``."""
+    words: list[str] = []
+    positional: list[str] = []
+    i = 0
+    while i < len(args) and args[i] != "--":
+        arg = args[i]
+        if arg in ("--bin", "--example") and i + 1 < len(args):
+            words.append(args[i + 1])
+        if arg.startswith("-"):
+            i += 2 if arg in _CARGO_VALUES else 1
+            continue
+        positional.append(arg)
+        i += 1
+    after = args[i + 1 :] if sub == "run" else positional
+    return words + _name_words(after)
+
+
+def _rust_plan(
+    rest: tuple[str, ...],
+    name: str,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+) -> ProfilePlan | ProfileRefusal:
+    if name == "cargo":
+        # ``cargo +nightly run``: the toolchain word stays on the command, off the name.
+        toolchain = 1 if rest[1:2] and rest[1].startswith("+") else 0
+        sub = rest[1 + toolchain] if len(rest) > 1 + toolchain else ""
+        if sub not in _CARGO_CLASSES:
+            return ProfileRefusal(
+                "usage",
+                f"`cargo {sub}` runs none of your code: profile cargo run, cargo test, cargo bench "
+                "or the binary cargo built",
+                language="rust",
+            )
+        head = ["cargo", sub, *_cargo_words(sub, rest[2 + toolchain :])]
+        cls = _CARGO_CLASSES[sub]
+    else:
+        head, cls = [name, *_name_words(rest[1:])], "entry_point"
+    if not platform.startswith("linux"):
+        return ProfileRefusal(
+            "unsupported",
+            "a Rust program is profiled with Linux perf, which this platform does not have: "
+            "profile it on Linux, or record a pprof profile in process with the pprof crate and "
+            "store it with `repowise evidence add`",
+            language="rust",
+        )
+    if not which(PERF):
+        return ProfileRefusal(
+            "profiler_missing",
+            "perf is not on PATH; install it, then run this again",
+            install=_PERF_INSTALL,
+            language="rust",
+        )
+    workload = " ".join(head)
+    recording = f"{PROFILE_DIR}/{_slug(workload)}.perf.data"
+    data = str(repo_root / recording)
+    return ProfilePlan(
+        language="rust",
+        profiler="perf record",
+        # cpu-clock is a software event, so it samples in a VM or container with
+        # no hardware counters; DWARF unwinding needs no frame pointers, which
+        # release builds leave out.
+        run=(PERF, "record", "-e", "cpu-clock", "-F", "250", "--call-graph", "dwarf", "-o", data, "--", *rest),
+        profile=f"{PROFILE_DIR}/{_slug(workload)}.collapsed",
+        input_format="collapsed",
+        value_kind="cpu",
+        workload=workload,
+        workload_class=cls,
+        timed=rest,
+        scratch=(recording,),
+        convert=(
+            PERF,
+            "script",
+            "-i",
+            data,
+            "-F",
+            "comm,pid,ip,sym,srcline",
+            "--full-source-path",
+            "--inline",
+        ),
+        fold_perf_script=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
@@ -723,7 +1078,10 @@ def is_root_user() -> bool:
 
 
 __all__ = [
+    "ASPROF",
     "EXIT_WRAPPER",
+    "JFR",
+    "PERF",
     "PYINSTRUMENT",
     "PYSPY",
     "PYTHON_PROFILERS",
