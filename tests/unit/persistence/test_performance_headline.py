@@ -109,3 +109,30 @@ async def test_the_summary_and_the_editor_files_print_the_same_headline(
     assert (block.performance_causes.now, block.performance_causes.all) == (1, 3)
     # Raw finding counts are gone from the summary, so no surface can lead with them.
     assert "performance_findings" not in summary
+
+
+async def test_a_measured_hotspot_with_no_step_is_counted_to_investigate_not_now(
+    async_session, tmp_path
+) -> None:
+    """Fix first labels it ``investigate`` (``crud.agent_hidden``), so the
+    headline does too; an agent surface leaves it out and reads as before."""
+    from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
+
+    repo = await _seed(async_session, tmp_path)
+    await async_session.execute(
+        update(PerformanceOpportunity)
+        .where(
+            PerformanceOpportunity.repository_id == repo.id,
+            PerformanceOpportunity.file_path == "src/queued.py",
+        )
+        .values(biomarker_type=MEASURED_HOTSPOT)
+    )
+    await async_session.flush()
+    causes = await performance_headline(async_session, repo.id, covered_nloc=30_000)
+    assert (causes.now, causes.investigate, causes.production, causes.all) == (0, 1, 2, 3)
+    assert causes.as_dict()["investigate"] == 1
+    agent = await performance_headline(
+        async_session, repo.id, covered_nloc=30_000, include_measured_hotspots=False
+    )
+    assert (agent.now, agent.investigate, agent.production, agent.all) == (0, 0, 1, 2)
+    assert "investigate" not in agent.as_dict()

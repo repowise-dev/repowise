@@ -880,6 +880,12 @@ export interface PerformanceCauses {
   all: number;
   /** Every open cause per 10K lines a performance detector ran on. */
   per_10k_loc: number | null;
+  /**
+   * Default-queue causes to read before acting: measured hotspots with no
+   * next step, which Fix first labels `investigate`. Not in `now`. Absent
+   * when there are none, and on an agent surface or an older server.
+   */
+  investigate?: number;
 }
 
 export interface HealthOverviewSummary {

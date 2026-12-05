@@ -217,8 +217,10 @@ with the largest self share leads, and the others follow it by self share: each
 goes ahead of every static item, and ahead of a measured item with no step only
 when its run measured it larger. None goes below a static item, or a measured
 item with no step, that it was ahead of. Without a next step (no rule names
-what the time is, an `investigate` verdict) the item keeps the generic "find the repeated work" step, is listed by
-value, and is never lifted: on the labelled corpus half of those rows had no fix
+what the time is, an `investigate` verdict) the item's one step is what its run
+says the time is, as the measured table prints it (`96% of its time is its own
+code, and no callee names the cost`), or "Profile it to find the repeated work"
+when the run says nothing more; the web list shows it as "Look first". It is listed by value and never lifted: on the labelled corpus half of those rows had no fix
 to make. `repowise health`, the web UI and the REST queue label it `investigate`
 instead of a `now` tier, at the place its value puts it; it is not counted as
 due and does not become a Do next action. The agent surfaces
@@ -283,7 +285,12 @@ tab: `now` (the default queue, worth fixing now), `production` (every open
 production cause) and `all`, plus `per_10k_loc` (every cause per 10K lines a
 detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 `repowise health`, `repowise status`, the Overview card and the Code Health page
-lead with `now`. The map's performance lens colours a file by its causes in the
+lead with `now`. A measured hotspot with no next step, which Fix first labels
+`investigate`, is not in `now`: `repowise health`, the Overview card and the
+Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
+and the summary's `investigate` field holds that count when it is not 0.
+`production` and `all` still count it. The agent surfaces leave it out, so their
+counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.
 
 ## Tuning
