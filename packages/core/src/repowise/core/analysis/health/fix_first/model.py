@@ -30,7 +30,7 @@ FIX_FIRST_MODEL_VERSION = 4
 #: never this label), is never due, and is the item ``get_health`` leaves out
 #: (``crud.agent_hidden``).
 INVESTIGATE_TIER = "investigate"
-FixTier = Literal[Tier, Literal["investigate"]]
+FixTier = Literal[Tier, "investigate"]
 FIX_TIERS: tuple[str, ...] = get_args(FixTier)
 
 FixKind = Literal["refactor", "perf_fix", "finding"]
