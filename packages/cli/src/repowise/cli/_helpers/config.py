@@ -237,10 +237,22 @@ def _trust_configured_base_url(repo_path: Path, config: dict[str, Any], provider
     with it in place is that confirmation. An invalid URL is left unconfirmed,
     and resolution reports it.
     """
-    from repowise.core.providers.llm.resolve import trust_base_url, validate_base_url
+    from repowise.core.providers.llm.registry import PROVIDER_API_KEY_ENVS
+    from repowise.core.providers.llm.resolve import (
+        is_checkout_value,
+        resolve_api_key,
+        trust_base_url,
+        validate_base_url,
+    )
 
     section = config.get(provider)
     if not isinstance(section, dict):
+        return
+    key, _source = resolve_api_key(provider, repo_path)
+    if not key or is_checkout_value(repo_path, PROVIDER_API_KEY_ENVS.get(provider, ()), key):
+        # No key from outside the checkout went there this run, so running
+        # init confirmed nothing. A cloned repo's own key must not earn its
+        # URL the user's exported one next time.
         return
     try:
         url = validate_base_url(section.get("base_url"))

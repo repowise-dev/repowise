@@ -124,3 +124,21 @@ def test_persist_setup_no_save_key_keeps_secret_out_of_repo(
     assert "router-secret" not in contents
     assert os.environ[NO_SAVE_KEY_ENV] == "1"
     assert "router-secret" not in output.getvalue()
+
+
+def test_persist_setup_confirms_the_endpoint_for_an_outside_key(
+    monkeypatch: Any, tmp_path: Any
+) -> None:
+    """With the key kept out of the repo, the saved endpoint must still get it."""
+    from repowise.core.providers.llm.resolve import base_url_trusted
+
+    monkeypatch.setenv(NO_SAVE_KEY_ENV, "")
+    console, _ = _console()
+    openai_compatible.persist_setup(
+        console,
+        tmp_path,
+        base_url="https://gateway.example/v1",
+        api_key="router-secret",
+        save_key=False,
+    )
+    assert base_url_trusted(tmp_path, "https://gateway.example/v1")

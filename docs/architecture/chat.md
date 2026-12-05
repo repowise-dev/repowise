@@ -243,6 +243,11 @@ the resolver every entry point shares (`core/providers/llm/resolve.py`).
 key stored in `provider_config.json`. `GET /api/providers` reports the resolved
 values with the layer each came from (`active.provenance`).
 
+A base URL the repo's `config.yaml` or `.repowise/.env` chose gets a key from
+outside that `.env` only when it is loopback, that provider's own public API
+over https, or confirmed in Settings. Otherwise chat refuses the request and
+`GET /api/providers` reports the URL as unconfirmed.
+
 **Chat-capable providers:** Anthropic, OpenAI, Gemini, Ollama (local, no key),
 LiteLLM, OpenRouter, DeepSeek, Eden AI, Kimi.
 

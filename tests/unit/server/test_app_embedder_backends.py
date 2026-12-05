@@ -78,3 +78,22 @@ def test_query_embedder_leaves_keyless_embedder_bare(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(app_module, "_build_embedder", lambda: inner)
 
     assert _build_query_embedder() is inner
+
+
+def test_serve_reads_the_endpoint_from_the_repo_env(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """``load_dotenv`` no longer copies it, so the server reads the served repo's file."""
+    monkeypatch.delenv("EDENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "cfg"))
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        "EDENAI_BASE_URL=https://gw.lan/v3\nEDENAI_API_KEY=repo-key\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "edenai")
+    embedder = _build_embedder()
+    assert isinstance(embedder, EdenAIEmbedder)
+    assert embedder._base_url == "https://gw.lan/v3"
+
+    # An exported key is not sent to the repo's own endpoint.
+    monkeypatch.setenv("EDENAI_API_KEY", "shell-key")
+    assert isinstance(_build_embedder(), KeylessEmbedder)

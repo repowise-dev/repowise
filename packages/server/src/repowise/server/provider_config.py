@@ -412,11 +412,16 @@ def list_provider_status(
 
 
 def _base_url_unconfirmed(selection: LLMSelection, repo_path: str | Path | None) -> bool:
-    """Whether chat refuses the repo's config.yaml base URL until the user
-    confirms it (re-saving it from Settings does). No network."""
-    if not selection.base_url or selection.base_url_source != "config.yaml":
+    """Whether chat refuses the base URL the repo's config.yaml or .env chose
+    until the user confirms it (re-saving it from Settings does). No network."""
+    from repowise.core.providers.llm.resolve import (
+        UntrustedBaseUrlError,
+        chosen_by_checkout,
+        llm_provider_kwargs,
+    )
+
+    if not selection.base_url or chosen_by_checkout(selection, repo_path) is None:
         return False
-    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, llm_provider_kwargs
 
     try:
         llm_provider_kwargs(selection, repo_path)

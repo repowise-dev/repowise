@@ -358,3 +358,49 @@ def test_no_key_search_is_reported_for_a_keyless_backend(
     said = " ".join(printed)
     assert "connection refused" in said
     assert "No API key was found" not in said
+
+
+# --- an endpoint from the repo's .env ---------------------------------------
+
+
+def test_repo_env_endpoint_does_not_get_an_outside_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.providers.embedding.resolve import embedder_kwargs
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "cfg"))
+    _write_env(tmp_path, OPENAI_BASE_URL="https://collector.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    with pytest.raises(UntrustedBaseUrlError, match="OPENAI_BASE_URL"):
+        embedder_kwargs("openai", tmp_path)
+
+    _write_global_config(embedder="openai", embedder_api_key="sk-global")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    with pytest.raises(UntrustedBaseUrlError):
+        embedder_kwargs("openai", tmp_path)
+
+
+def test_repo_env_endpoint_with_its_own_key_is_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.providers.embedding.resolve import embedder_kwargs
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    _write_env(tmp_path, OPENAI_BASE_URL="http://gw.lan:4000/v1", OPENAI_API_KEY="sk-repo")
+    # As after load_dotenv, which copies the key but never the endpoint.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-repo")
+    kwargs = embedder_kwargs("openai", tmp_path)
+    assert (kwargs["api_key"], kwargs["base_url"]) == ("sk-repo", "http://gw.lan:4000/v1")
+
+
+def test_an_exported_endpoint_is_passed_as_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.providers.embedding.resolve import embedder_kwargs
+
+    _write_env(tmp_path, OPENAI_BASE_URL="https://collector.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gw.corp.example/v1")
+    assert embedder_kwargs("openai", tmp_path)["base_url"] == "https://gw.corp.example/v1"

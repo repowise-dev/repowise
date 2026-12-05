@@ -865,13 +865,17 @@ def _prompt_openai_base_url(
     self-hosted server. An existing env value wins, so re-running init never
     asks a question the user already answered.
     """
+    from repowise.core.providers.llm.resolve import repo_getenv, trust_base_url
+
     env_var = "OPENAI_BASE_URL"
     current = (os.environ.get(env_var) or "").strip()
     if current:
         return current
+    # One the repo's .env holds is offered, not taken: answering confirms it.
+    saved = (repo_getenv(repo_path)(env_var) or "").strip()
 
     label = "  Base URL (OpenAI-compatible endpoint)"
-    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
+    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None
@@ -881,6 +885,8 @@ def _prompt_openai_base_url(
         # --no-save-key governs secrets, not the endpoint needed to recreate
         # this provider. Base URLs are non-secret and remain repo-local.
         _save_key_to_dotenv(repo_path, env_var, value)
+        # The user typed it, so a key from outside the repo may go there.
+        trust_base_url(repo_path, value)
         console.print(f"  [{OK}]✓ Saved {env_var} to .repowise/.env[/]")
     console.print()
     return value
@@ -921,9 +927,12 @@ def _interactive_openai_compatible_select(
     console.print("  [dim]Works with 9router, vLLM, SGLang, and compatible /v1 APIs.[/dim]")
 
     while True:
+        from repowise.core.providers.llm.resolve import repo_getenv
+
         base_url, api_key = _prompt_openai_compatible_setup_values(
             console,
             official_base_url=_OPENAI_DEFAULT_BASE_URL,
+            current_url=repo_getenv(repo_path)("OPENAI_BASE_URL"),
         )
         if model_flag:
             selected = ProviderModelOption(
