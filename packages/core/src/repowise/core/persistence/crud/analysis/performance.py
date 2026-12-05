@@ -1034,7 +1034,8 @@ async def performance_headline(
         production=scopes["production"],
         all=every,
         per_10k_loc=round(10000.0 * every / covered_nloc, 2) if covered_nloc > 0 else None,
-        investigate=scopes["now"] - leading["now"],
+        # Two reads: a write between them must not make the difference negative.
+        investigate=max(0, scopes["now"] - leading["now"]),
     )
 
 
