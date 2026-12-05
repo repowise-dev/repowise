@@ -1575,7 +1575,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   is in libraries: calling them less moves it" instead of best-guess files. A question
   that names a stored profile workload (its whole name or command, `hermes status`,
   never a plain word such as `python`, or failing that a test file or directory
-  its command runs, `tests/agent/test_error_classifier.py` or its file name) and
+  its command runs, by path or by file name) and
   writes no route is answered from that workload's runs alone, unit-test runs
   included: another workload's row never leads it. When the named workload ranks
   nothing, its own run's note leads, and without one no rows are given. Unit-test runs still never lead an unscoped question. A `scope` keeps
