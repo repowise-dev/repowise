@@ -219,7 +219,9 @@ when its run measured it larger. None goes below a static item, or a measured
 item with no step, that it was ahead of. Without a next step (no rule names
 what the time is, an `investigate` verdict) the item keeps the generic "find the repeated work" step, is listed by
 value, and is never lifted: on the labelled corpus half of those rows had no fix
-to make. The agent surfaces
+to make. `repowise health`, the web UI and the REST queue label it `investigate`
+instead of a `now` tier, at the place its value puts it; it is not counted as
+due and does not become a Do next action. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do
 next) carry only the measured hotspots that have a next step; the generated
 CLAUDE.md and AGENTS.md list none. With no such hotspot, a database loop cause
