@@ -1430,7 +1430,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   speed-work line pointing at `get_answer` while a stored run ranks a function,
   or the newest run of the program ranks none and says why (outside repo code,
   too few samples).
-  `repowise evidence add` refreshes the block after it stores a run.
+  `repowise evidence add` refreshes the block after it stores a run, in the
+  agent files setup already wrote. It never creates one, so a repository
+  whose setup wrote no agent file gets none from a run.
 - **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
   `measured` block, only when the change edits a function an entry-point,
   load-test or production run ranks, or a benchmark with stored results measures.
