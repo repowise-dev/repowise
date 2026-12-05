@@ -152,24 +152,36 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
         return stored["note"]
 
     for name, fn in (
-        ("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason),
+        ("stores_lead_run", lead),
+        ("newest_evidence_run", newest),
+        ("unranked_reason", reason),
         ("newest_unranked_note", note),
     ):
         monkeypatch.setattr(crud, name, fn)
     setup = "repowise evidence setup --format json"
-    assert await measured._no_lead_hint(None, "r") == {"status": "no_runtime_data", "command": setup}
+    assert await measured._no_lead_hint(None, "r") == {
+        "status": "no_runtime_data",
+        "command": setup,
+    }
     # Test or benchmark runs alone, ranking or not: a run of the program is what is missing.
     stored["runs"] = 2
     assert await measured._no_lead_hint(None, "r") == {"status": "no_program_run", "command": setup}
     # A run of the program is stored but leads nothing: the stored reason, as get_health gives it.
     stored["lead"] = True
-    for token, command in (("not_ranked", None), ("needs_update", "repowise update"), ("stale", setup)):
+    for token, command in (
+        ("not_ranked", None),
+        ("needs_update", "repowise update"),
+        ("stale", setup),
+    ):
         stored["reason"] = token
         expected = {"status": token, **({"command": command} if command else {})}
         assert await measured._no_lead_hint(None, "r") == expected
     # Nothing ranked and the newest run says why: the hint carries it.
     stored["reason"], stored["note"] = "not_ranked", "w: 38 samples, too few to rank any function"
-    assert await measured._no_lead_hint(None, "r") == {"status": "not_ranked", "note": stored["note"]}
+    assert await measured._no_lead_hint(None, "r") == {
+        "status": "not_ranked",
+        "note": stored["note"],
+    }
     stored["reason"] = "measured"
     assert await measured._no_lead_hint(None, "r") is None
 
@@ -222,9 +234,15 @@ async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
     from repowise.core.persistence.models import EvidenceSymbolCost
 
     run.repo_self_value, run.library_value = 470.0, 120.0
-    session.add(EvidenceSymbolCost(
-        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
-    ))
+    session.add(
+        EvidenceSymbolCost(
+            run_id="r2",
+            symbol_id=LOGIN,
+            repository_id=materialized,
+            self_value=29.0,
+            self_samples=29,
+        )
+    )
     await session.commit()
     short = await _ask(SPEED)
     assert short["answer"].startswith(
@@ -363,19 +381,28 @@ def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
 
     note = "most time is outside repo code (repo code itself 0%), so no function ranks"
     run = {
-        "run_id": "r1", "workload_class": "entry_point", "workload_name": "python run.py",
-        "age_days": 3, "newer_run": None,
+        "run_id": "r1",
+        "workload_class": "entry_point",
+        "workload_name": "python run.py",
+        "age_days": 3,
+        "newer_run": None,
     }
     row = {"symbol_id": LOGIN, "run_id": "r1", "share": 0.6}
     plain = measured_block({"measured": {"runs": [run], "rows": [row]}})
     assert "newer_run" not in plain["runs"][0]
     newer = {
-        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
-        "reason": "not_ranked", "note": note,
+        "run_id": "r2",
+        "commit": "d" * 40,
+        "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked",
+        "note": note,
     }
     named = measured_block({"measured": {"runs": [{**run, "newer_run": newer}], "rows": [row]}})
     assert named["runs"][0]["newer_run"] == {
-        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
+        "commit": "d" * 12,
+        "measured_on": "2026-11-16",
+        "reason": "not_ranked",
+        "note": note,
     }
     assert named["rows"] == plain["rows"]
 
@@ -533,12 +560,15 @@ def test_the_path_of_an_asked_route_names_no_function():
     def ids(question):
         return [r["symbol_id"] for r in measured_block(view, (), question)["rows"]]
 
-    assert ids("What is slow in GET /api/projects?") == [
-        "app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"
-    ][:3]
+    assert (
+        ids("What is slow in GET /api/projects?")
+        == ["app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"][:3]
+    )
     assert ids("What is slow in GET /api/x?")[0] == "app/render.py::render"
     # A ``get`` written on its own still names the method.
-    assert ids("What is slow in GET /api/x, and in the get method?")[0] == "app/api.py::Resource::get"
+    assert (
+        ids("What is slow in GET /api/x, and in the get method?")[0] == "app/api.py::Resource::get"
+    )
 
 
 def test_a_verb_also_written_on_its_own_stays_an_identifier():
@@ -575,12 +605,22 @@ async def test_the_handlers_own_profile_row_is_not_read_as_under_its_route(monke
 
     monkeypatch.setattr(crud, "rows_driven_by", fake, raising=False)
     view = {
-        "measured": {"rows": [
-            {"symbol_id": "app/api.py::api_projects", "run_id": "p", "share": 0.4},
-            {"symbol_id": "app/plugins.py::get_plugins", "run_id": "p", "share": 0.3},
-        ]},
-        "routes": {"rows": [{"symbol_id": "app/api.py::api_projects", "run_id": "w", "share": 0.6,
-                             "routes": {"routes": ["GET /api/projects"]}}]},
+        "measured": {
+            "rows": [
+                {"symbol_id": "app/api.py::api_projects", "run_id": "p", "share": 0.4},
+                {"symbol_id": "app/plugins.py::get_plugins", "run_id": "p", "share": 0.3},
+            ]
+        },
+        "routes": {
+            "rows": [
+                {
+                    "symbol_id": "app/api.py::api_projects",
+                    "run_id": "w",
+                    "share": 0.6,
+                    "routes": {"routes": ["GET /api/projects"]},
+                }
+            ]
+        },
     }
 
     assert await _driven_rows(None, view, "Why is GET /api/projects slow?") == set()
@@ -630,7 +670,6 @@ def test_a_relationships_row_leads_the_answer_by_the_relationships_name():
 async def test_a_question_naming_a_workload_is_answered_from_its_runs(
     setup_mcp, session, materialized
 ):
-    from repowise.server.mcp_server.tool_answer.measured import _asked_workloads
 
     rows = [_hot(LOGIN, self_share=0.6), _hot("src/app.py::f", rank=2)]
     rows += [_hot("src/app.py::g", run="r2", self_share=0.2)]
@@ -655,13 +694,35 @@ async def test_a_question_naming_a_workload_is_answered_from_its_runs(
     load = await _ask("Why is w-r2 slow?")
     assert [r["symbol_id"] for r in load["measured"]["rows"]] == ["src/app.py::g"]
 
-    # The command or a file it runs names a workload; a name inside a longer one does not.
-    names = ["pytest tests/agent/test_x.py", "cli", "cli --version", "cli status"]
-    assert _asked_workloads("Why is tests/agent/test_x.py slow?", names) == {names[0]}
-    assert _asked_workloads("why is test_x.py so slow", names) == {names[0]}
-    assert _asked_workloads("Why is cli --version slow?", names) == {"cli --version"}
-    assert _asked_workloads("Why is src/test_x.py slow?", names) == frozenset()
-    assert _asked_workloads("What is slow here?", names) == frozenset()
+
+def test_what_names_a_workload():
+    from repowise.server.mcp_server.tool_answer.measured import _asked_workloads
+
+    stored = {
+        "pytest": {"python -m pytest -q tests/agent/test_x.py"},
+        "cli": {"node cli.js"},
+        "cli --version": set(),
+        "python": {"python -c pass"},
+        "serve": {"python manage.py runserver"},
+        "w-r1": set(),
+    }
+
+    def asked(question):
+        return set(_asked_workloads(question, stored))
+
+    # A test file the command runs, by path or by name; a sentence's full stop may follow.
+    assert asked("Why is tests/agent/test_x.py slow?") == {"pytest"}
+    assert asked("why is test_x.py so slow.") == {"pytest"}
+    assert asked("Why is src/test_x.py slow?") == set()
+    # The whole name or command; a name inside a longer one, or before an extension, is not.
+    assert asked("Why is cli --version slow?") == {"cli --version"}
+    assert asked("Why is node cli.js slow?") == {"cli"}
+    assert asked("Why is cli.js slow?") == set()
+    assert asked("Why is w-r1 slow?") == {"w-r1"}
+    # A plain word, and a script that is not a test, name nothing.
+    assert asked("Why is this Python code slow?") == set()
+    assert asked("Why is manage.py slow?") == set()
+    assert asked("What is slow here?") == set()
 
 
 @pytest.mark.asyncio
@@ -684,5 +745,5 @@ async def test_a_named_workload_that_ranks_nothing_never_borrows_another_workloa
     assert reply["measured"]["note"].startswith("w-r2: most time is outside repo code")
     assert reply["answer"].startswith("Stored runtime evidence for w-r2: most time is outside")
     # A route the question writes names its own rows: no workload is read from it.
-    route = await _ask("Why is GET /w-r2 slow?")
+    route = await _ask("Why is GET /api slow in w-r2?")
     assert "note" not in route.get("measured", {})

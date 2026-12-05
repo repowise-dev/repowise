@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from repowise.core.evidence.payloads import LEAD_ROW_GROUPS
@@ -45,13 +45,19 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 #: ``grounding`` of replies that answer a different kind of question.
 _OWN_ANSWER = frozenset({"git_history", "data_shape"})
 
-#: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``,
-#: unless the question names the test workload.
+#: ``measured_in_tests`` never leads (unit-test runs), as on ``get_health``.
 _GROUPS = LEAD_ROW_GROUPS
-_TEST_GROUP = "measured_in_tests"
 
-#: A file a workload's command runs (``tests/x.py``, ``cli.js``), named on its own.
+#: The profile runs' groups a question naming a workload reads, unit-test runs
+#: included: workloads are named from profile runs, never from production windows.
+_PROFILE_GROUPS = ("measured", "measured_in_tests")
+
+#: A file name (``test_x.py``), as a question writes a test file on its own.
 _FILE = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w*")
+
+#: A plain word (``python``, ``status``, ``main``) also names a tool or a
+#: concept, so as a workload's whole name or command it names nothing.
+_PLAIN_WORD = re.compile(r"[A-Za-z]+")
 
 #: The step a reply writes when it rests on a file retrieval guessed
 #: (:func:`.verify.verify_line` below high confidence, no body served).
@@ -129,34 +135,55 @@ def _route_key(label: str) -> str:
     return f"{method.upper()} {route_template(path)}"
 
 
-def _asked_workloads(question: str, names: Collection[str]) -> frozenset[str]:
-    """The stored workloads *question* names: the whole name (``hermes status``),
-    or a file path its command runs (``tests/agent/test_x.py``) or that file's
-    name. A name inside a longer one the question writes whole (``hermes`` in
-    ``hermes --version``) is not named."""
-    named = {n for n in names if any(_mentions(question, k) for k in _workload_keys(n))}
-    whole = {n for n in named if _mentions(question, n)}
-    return frozenset(n for n in named if not any(n != m and n.lower() in m.lower() for m in whole))
+def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
+    """The stored workloads *question* names, from ``{name: commands}``.
+
+    By its whole name or command (``hermes status``, ``pytest -q tests/x.py``);
+    a plain word (``python``, ``main``) names nothing, and a name inside a
+    longer one the question names (``hermes`` in ``hermes --version``) is not
+    named. Failing that, by a test file or directory its name or command runs
+    (``tests/agent/test_x.py``, or ``test_x.py`` alone): a script that is not a
+    test (``manage.py``) runs under several commands, so its file alone names
+    none of them. Ceiling: a workload named only by a plain word is not
+    matched; it needs a ``--workload`` name that is not one.
+    """
+    whole = {
+        name
+        for name, commands in workloads.items()
+        if any(_mentions(question, k) for k in (name, *commands) if not _PLAIN_WORD.fullmatch(k))
+    }
+    if whole:
+        return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
+    return frozenset(
+        name
+        for name, commands in workloads.items()
+        if any(_mentions(question, k) for k in _test_paths((name, *commands)))
+    )
 
 
-def _workload_keys(name: str) -> set[str]:
-    """What names the workload *name*: itself, each path its command runs and that file's name."""
-    keys = {name}
-    for token in name.split():
-        if token.startswith("-"):
+def _test_paths(commands: Collection[str]) -> set[str]:
+    """Each test file or directory *commands* run (``code_origin``), as a path
+    and, for a file, its name alone."""
+    from repowise.core.code_origin import path_origin
+
+    keys: set[str] = set()
+    for token in (t for c in commands for t in c.split()):
+        token = token.removeprefix("./").rstrip("/")
+        if token.startswith("-") or not token or path_origin(token) != "test":
             continue
-        token = token.rstrip("/")
+        base = token.rsplit("/", 1)[-1]
         if "/" in token:
             keys.add(token)
-        base = token.rsplit("/", 1)[-1]
         if _FILE.fullmatch(base):
             keys.add(base)
     return keys
 
 
-def _mentions(question: str, key: str) -> bool:
-    """Whether *question* writes *key* as a whole name or path, any case."""
-    return bool(re.search(rf"(?<![\w./-]){re.escape(key)}(?![\w/-])", question, re.IGNORECASE))
+def _mentions(text: str, key: str) -> bool:
+    """Whether *text* writes *key* whole, any case: not inside a longer name,
+    path or file name (``cli`` in ``cli.js``); a sentence's full stop may follow."""
+    pattern = rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)"
+    return bool(re.search(pattern, text, re.IGNORECASE))
 
 
 def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
@@ -337,12 +364,12 @@ async def _asked_and_hint(
     when nothing in *view* answers it: why the named workloads rank nothing, or
     without a named workload why the repository has no row to lead with."""
     from repowise.core.evidence.payloads import view_leads
-    from repowise.core.persistence.crud import profile_workload_names
+    from repowise.core.persistence.crud import profile_workloads
 
     if _asked_routes(question):
         workloads: frozenset[str] = frozenset()
     else:
-        workloads = _asked_workloads(question, await profile_workload_names(session, repo_id))
+        workloads = _asked_workloads(question, await profile_workloads(session, repo_id))
     if not workloads:
         return workloads, None if view_leads(view) else await _no_lead_hint(session, repo_id)
     if _workload_rows(view, workloads):
@@ -354,7 +381,7 @@ def _workload_rows(view: dict[str, Any] | None, workloads: Collection[str]) -> b
     """Whether *view* holds a row of one of *workloads*' runs, ``unit_test`` runs included."""
     return any(
         run.get("workload_name") in workloads
-        for _, run in _rows_in_scope(view or {}, (), (*_GROUPS, _TEST_GROUP))
+        for _, run in _rows_in_scope(view or {}, (), _PROFILE_GROUPS)
     )
 
 
@@ -428,7 +455,7 @@ def measured_block(
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
     words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
     asked = _asked_routes(question)
-    groups = (*_GROUPS, _TEST_GROUP) if workloads else _GROUPS
+    groups = _PROFILE_GROUPS if workloads else _GROUPS
     candidates = list(
         enumerate(
             (row, run)

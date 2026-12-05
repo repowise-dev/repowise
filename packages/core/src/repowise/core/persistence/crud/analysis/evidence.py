@@ -202,17 +202,22 @@ async def stores_lead_run(session: AsyncSession, repository_id: str) -> bool:
     return (await session.execute(found.limit(1))).first() is not None
 
 
-async def profile_workload_names(session: AsyncSession, repository_id: str) -> set[str]:
-    """The workload name of every stored profile run that may rank (not a
-    benchmark), whether it ranks anything or not: what a question can name. One read."""
+async def profile_workloads(session: AsyncSession, repository_id: str) -> dict[str, set[str]]:
+    """The commands stored under each workload name of a profile run that may
+    rank (not a benchmark), whether it ranks anything or not: what a question
+    can name. One read."""
     from ....evidence.hotness import BENCHMARK_CLASS
 
-    names = select(EvidenceRun.workload_name).where(
+    rows = select(EvidenceRun.workload_name, EvidenceRun.workload_command).where(
         EvidenceRun.repository_id == repository_id,
         EvidenceRun.kind == "profile",
         EvidenceRun.workload_class != BENCHMARK_CLASS,
     )
-    return {n for n in (await session.execute(names.distinct())).scalars() if n}
+    out: dict[str, set[str]] = {}
+    for name, command in (await session.execute(rows.distinct())).all():
+        if name:
+            out.setdefault(name, set()).update([command] if command else [])
+    return out
 
 
 async def prune_evidence_runs(
@@ -1760,7 +1765,7 @@ __all__ = [
     "newer_unranked",
     "newest_unranked_note",
     "production_window_claims",
-    "profile_workload_names",
+    "profile_workloads",
     "prune_evidence_runs",
     "ranked_by_workload",
     "replace_symbol_hotness",
