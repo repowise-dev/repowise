@@ -163,3 +163,48 @@ def test_a_same_named_function_with_a_different_body_is_not_an_edited_move():
     head = {"tool.py": "", "knots.py": other}
 
     assert moves(base, head).moved_total == 0
+
+
+def _js_functions(count: int, separator: str, prefix: str = "f") -> str:
+    return separator.join(
+        f"function {prefix}{i}(a,b){{if(a>b){{return a-b+{i}}}return b*a-{i}}}" for i in range(count)
+    ) + "\n"
+
+
+def test_a_minified_file_has_no_symbol_bodies():
+    # Every symbol of a one-line bundle starts on line 1, so each would take the
+    # token rows of the whole file; the file is skipped instead.
+    minified = _js_functions(200, "")
+    assert len(minified) > 2_000 and minified.count("\n") == 1
+
+    assert bodies({"dist/bundle.min.js": minified}) == []
+
+
+def test_the_same_functions_on_their_own_lines_keep_their_bodies():
+    spread = _js_functions(200, "\n")
+
+    found = bodies({"src/lib.js": spread})
+
+    assert {body.name for body in found} == {f"f{i}" for i in range(200)}
+
+
+def test_a_long_line_in_a_normal_file_keeps_every_body():
+    # One long literal makes the file fail a whole-file minified check, but its
+    # functions start on their own lines, so each keeps its body.
+    table = 'DATA = "' + "x" * 3_000 + '";\n'
+    source = table + _js_functions(20, "\n")
+    assert max(len(line) for line in source.split("\n")) > 2_000
+
+    found = bodies({"src/data.js": source})
+
+    assert {body.name for body in found} >= {f"f{i}" for i in range(20)}
+
+
+def test_only_the_crowded_long_line_loses_its_bodies():
+    minified = _js_functions(50, "", "m").rstrip("\n")
+    spread = _js_functions(5, "\n", "n")
+    assert len(minified) > 2_000
+
+    found = bodies({"src/mixed.js": minified + "\n" + spread})
+
+    assert {body.name for body in found} == {f"n{i}" for i in range(5)}
