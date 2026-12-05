@@ -163,37 +163,49 @@ def test_a_lift_passes_a_stepless_measured_item_only_when_larger() -> None:
     ]
 
 
+def _lifts(u: _Unit) -> bool:
+    return (u.measured_share is not None and u.may_lead) or u.window_share is not None
+
+
+def _random_units(rng) -> list[_Unit]:
+    units = []
+    for i in range(rng.randint(1, 9)):
+        kind = rng.choice(("static", "step", "stepless", "window"))
+        share = rng.choice((0.03, 0.05, 0.1, 0.2))
+        units.append(_unit(
+            f"u{i}", rng.randint(1, 9),
+            measured=share if kind in ("step", "stepless") else None,
+            window=share if kind == "window" else None,
+            may_lead=kind != "stepless",
+        ))
+    return units
+
+
+def _held_places(units: list[_Unit], out: list[_Unit], u: _Unit) -> None:
+    """*u* is below no unlifted item it was ahead of, and above no stepless
+    measured item at least as large that was ahead of it."""
+    place = {w.id: i for i, w in enumerate(units)}
+    at = out.index(u)
+    after = units[place[u.id] + 1 :]
+    assert all(_lifts(w) or out.index(w) > at for w in after)
+    larger = [
+        w for w in units[: place[u.id]]
+        if w.measured_share is not None and not w.may_lead
+        and (u.measured_share is None or w.measured_share >= u.measured_share)
+    ]
+    assert all(out.index(w) < at for w in larger)
+
+
 def test_measured_lead_is_a_permutation() -> None:
     import random
 
     rng = random.Random(46)
     for _ in range(2000):
-        units = []
-        for i in range(rng.randint(1, 9)):
-            kind = rng.choice(("static", "step", "stepless", "window"))
-            share = rng.choice((0.03, 0.05, 0.1, 0.2))
-            units.append(_unit(
-                f"u{i}", rng.randint(1, 9),
-                measured=share if kind in ("step", "stepless") else None,
-                window=share if kind == "window" else None,
-                may_lead=kind != "stepless",
-            ))
+        units = _random_units(rng)
         out = measured_lead(units)
         assert sorted(u.id for u in out) == sorted(u.id for u in units)
         # Places after the stepless items' own reorder by share.
         units = _stepless_by_share(units)
-        place = {u.id: i for i, u in enumerate(units)}
-        for i, u in enumerate(out[1:], 1):
-            lifts = (u.measured_share is not None and u.may_lead) or u.window_share is not None
-            if not lifts:
-                continue
-            # Never below an unlifted item it was ahead of; never above a
-            # stepless measured item at least as large that was ahead of it.
-            for w in units[place[u.id] + 1 :]:
-                w_lifts = (w.measured_share is not None and w.may_lead) or w.window_share is not None
-                assert w_lifts or out.index(w) > i
-            for w in units[: place[u.id]]:
-                if w.measured_share is not None and not w.may_lead and (
-                    u.measured_share is None or w.measured_share >= u.measured_share
-                ):
-                    assert out.index(w) < i
+        for u in out[1:]:
+            if _lifts(u):
+                _held_places(units, out, u)
