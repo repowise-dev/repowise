@@ -854,11 +854,18 @@ is counted there as `unplaced`.
   `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
   `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
-  its file's end and whose method no name singles out).
+  its file's end and whose method no name singles out), `nested_def` (below).
 - **Nested code.** Lambdas, generator expressions and nested functions with no
   symbol of their own are charged to the enclosing function when the frame's
   qualified name shows it, and a Pascal nested routine when the enclosing
-  function's source declares it above the sampled line.
+  function's source declares it above the sampled line. A Python frame that
+  carries only its own name (pyinstrument's Speedscope output writes `_do`, not
+  `load.<locals>._do`) gets no row: it counts as `nested_def` when its line lies
+  in an indexed function's body and that body holds a `def` of that name at or
+  above the line (or below it, when the line is one of the def's decorators),
+  or when it is a bare `<lambda>` or comprehension there. Its time stays
+  unattributed, but a function it calls is driven by the function it is
+  written in, when that function is above it on the stack (`drivers`).
 - **Import time is a row.** Import-time code (Python `<module>`, Go package
   `init`, a Pascal program, `initialization` or `finalization` block) resolves
   to its file. A Python module body is ranked with the functions as the row `<path>::<module>` (no lines), shown as "import time":
@@ -916,9 +923,14 @@ is counted there as `unplaced`.
   end in, when that is not the callee itself (`existsSync` under a template
   render, `runtime.cgocall` under an ORM call). It also keeps up to three
   callers (`drivers`): the nearest repo frame above its outermost occurrence,
-  through any library in between, else the frame directly above. The
-  `functions` route returns both; a run stored before they were recorded has
-  none: add the profile again.
+  through any library in between, else the frame directly above. A
+  `nested_def` frame drives as the function it is written in when that
+  function's own frame is above it on the stack (a decorator's wrapper, or a
+  closure the function returned, runs after it returned and keeps its own
+  name). The `functions` route returns both;
+  a run stored before they were recorded has none: add the profile again. A
+  run stored before `nested_def` keeps the nested frame's name as the driver
+  until the profile is added again.
 - **Next step.** For an entry point, load test or production run, the
   `functions` route also gives each function a `next_step`: what its time is
   (`why`), what to do (`next`) and how to check a change for that workload
@@ -1252,9 +1264,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     older runs show it too. On 30 real profiles and 4 repowise runs, 7 functions
     were named and a blind review judged all 7 a better first move than their
     leaves; on Repowise's own `repowise health` it names the function that
-    rebuilt the Fix first queue on every run (77% of the run). Ceiling: a caller
-    reached only through a nested function the index does not hold (a `_do`
-    coroutine) is not walked to, so the row keeps its own verdict.
+    rebuilt the Fix first queue on every run (77% of the run), and the rows under
+    it read `covered`. The walk passes through a nested function the index does
+    not hold (a `_do` coroutine run by `run_async(_do())`) to the function it is
+    written in (see `nested_def`). Ceiling: a coroutine defined on its own and
+    started by a shared helper (`run_async(_read_view())`) is driven by that
+    helper, since a sampled stack does not record where a coroutine was created,
+    so its row is not covered through the helper's other callers.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).
