@@ -1366,6 +1366,7 @@ async def test_a_per_item_statement_row_confirms_its_loop_and_leads_fix_first(
     )
     assert lead.action.steps[0].text.startswith("N+1: send one update for all items")
     assert lead.action.steps[0].line == 10
+    assert sum("N+1" in s.text for s in lead.action.steps) == 1
     assert lead.verify.command == "compare this row in the next orders-db window"
     share = f"{row['share']:.0%} of the window's statement time"
     assert ("statement time", share) in [(f.label, f.value) for f in lead.facts]
@@ -1384,6 +1385,20 @@ async def test_a_statement_row_without_the_per_item_step_leaves_the_loop_as_it_w
     assert "measured_row" not in details and "measured_step" not in details
     assert details["facets"].get("confirmed") is None
     assert details["facets"].get("measured") is None
+    assert cause.cost_proof == "unproven"
+
+
+async def test_a_failed_statement_read_keeps_the_health_write_and_the_cause(
+    async_session, monkeypatch
+) -> None:
+    from repowise.core.persistence.crud.analysis import performance
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("no rows today")
+
+    monkeypatch.setattr(performance, "measured_costs", broken)
+    _, cause, details = await _statement_led_cause(async_session)
+    assert "measured_row" not in details and details["facets"].get("confirmed") is None
     assert cause.cost_proof == "unproven"
 
 

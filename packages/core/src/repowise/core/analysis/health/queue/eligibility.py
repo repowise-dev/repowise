@@ -499,12 +499,17 @@ def _role_reason(item: Any) -> Reason | None:
 
     A loop only startup, a CLI, tooling or tests run is paid once per process,
     unless a leading workload measured it: the role is a guess, the run is not.
-    A scheduled job's loop matters only once it is shown to grow with the data.
+    A scheduled job's loop matters only once it is shown to grow with the data,
+    or a production window counted its per-item statements.
     """
     role = execution_role(item)
     if role in COLD_ROLES:
         return None if measured(perf_facets(item)) else "cold_role"
-    if role == "scheduled_job" and perf_facets(item).get("loop_magnitude") != "grows_with_data":
+    if (
+        role == "scheduled_job"
+        and perf_facets(item).get("loop_magnitude") != "grows_with_data"
+        and not _window_confirmed(item)
+    ):
         return "background_unproven"
     return None
 

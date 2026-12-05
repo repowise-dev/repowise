@@ -218,7 +218,8 @@ def _verify_and_steps(
     """The item's verify block and steps; a measured hotspot's from its row:
     its one verify command and tests, and its next step as the first step.
     A statement row's step names its site (``line``): the plan's step on that
-    line moves first and says it, the rest keep their order."""
+    line moves first and says it, the rest keep their order; with no plan step
+    there (past the evidence cap), the step goes first on its own line."""
     verify = _verify(cause.plan.get("validation"))
     if row:
         verify = _row_verify(row, verify)
@@ -226,10 +227,14 @@ def _verify_and_steps(
     step = (row or {}).get("next_step")
     if step and steps:
         line = step.get("line")
-        at = next((i for i, s in enumerate(steps) if line is not None and s.line == line), 0)
+        said = step["next"][:1].upper() + step["next"][1:]
+        at = next((i for i, s in enumerate(steps) if line is not None and s.line == line), None)
+        if at is None and line is not None:
+            steps = (FixStep(0, said, cause.path, line), *steps)
+            return verify, tuple(replace(s, order=i) for i, s in enumerate(steps, 1))
+        at = at or 0
         # The row's next step as is: the target already names the function.
-        lead = replace(steps[at], text=step["next"][:1].upper() + step["next"][1:])
-        moved = (lead, *steps[:at], *steps[at + 1 :])
+        moved = (replace(steps[at], text=said), *steps[:at], *steps[at + 1 :])
         steps = tuple(replace(s, order=o.order) for s, o in zip(moved, steps, strict=True))
     return verify, steps
 

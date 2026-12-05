@@ -6,6 +6,9 @@ from repowise.core.analysis.health.fix_first._parts import _Unit
 from repowise.core.analysis.health.fix_first.build import measured_lead
 from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.analysis.health.perf.opportunities import build_performance_opportunities
+from repowise.core.analysis.health.refactoring.performance_fix import (
+    performance_fix_suggestions,
+)
 
 OWNER = "app/jobs/sync.py::run"
 HELPER = "app/jobs/notify.py::send"
@@ -47,10 +50,21 @@ def test_the_loop_on_the_statements_line_is_confirmed_and_may_lead() -> None:
     assert led.opportunity_id == plain.opportunity_id
 
 
+def test_the_plan_says_the_step_once_on_the_statements_line() -> None:
+    findings = [_loop(12), _loop(20)]
+    (led,) = build_performance_opportunities(findings, statement_rows={OWNER: _row()})
+    (plain,) = build_performance_opportunities(findings)
+    steps = performance_fix_suggestions([led])[0].plan["steps"]
+    before = performance_fix_suggestions([plain])[0].plan["steps"]
+    assert [s["action"] for s in steps if "N+1" in s["action"]] == ["N+1: batch"]
+    assert [s for s in steps if s.get("line") != 20] == [s for s in before if s.get("line") != 20]
+
+
 def test_a_loop_on_another_line_a_chunked_loop_or_no_line_leads_nothing() -> None:
     for findings, row in (
         ([_loop(30)], _row(20)),
         ([_loop(20, chunked_iteration=True)], _row(20)),
+        ([_loop(20, loop_not_batchable=True)], _row(20)),
         ([_loop(20)], _row(None)),
     ):
         (item,) = build_performance_opportunities(findings, statement_rows={OWNER: row})
@@ -93,3 +107,34 @@ def test_with_no_hotspot_the_largest_window_share_leads() -> None:
     # A stepless hotspot never leads, and leaves the window item free to.
     stepless = _unit("d", 8, measured=0.5, may_lead=False)
     assert measured_lead([static, stepless, small])[0].id == "a"
+
+
+def test_a_scheduled_job_loop_the_window_counted_is_queued() -> None:
+    from repowise.core.analysis.health.queue.eligibility import perf_queue_verdict
+
+    job = [_loop(20, execution_role="scheduled_job")]
+    (plain,) = build_performance_opportunities(job)
+    (led,) = build_performance_opportunities(job, statement_rows={OWNER: _row()})
+    assert perf_queue_verdict(plain).reason in {"background_unproven", "unmeasured_cost"}
+    assert perf_queue_verdict(led).eligible
+
+
+def test_with_no_plan_step_on_the_line_the_step_goes_first_on_its_own_line() -> None:
+    from repowise.core.analysis.health.fix_first.perf_units import _PerfCause, _verify_and_steps
+
+    stored = {
+        "rank_position": 0,
+        "opportunity_id": "p",
+        "file_path": "app/jobs/sync.py",
+        "intervention_symbol": OWNER,
+        "affected_call_sites_total": 1,
+        "details": {"plan": {"steps": [{"order": 1, "action": "Collect the keys", "line": 12}]}},
+    }
+    cause = _PerfCause.read([stored], None, {})
+    _, steps = _verify_and_steps(cause, _row(20)[1])
+    assert [(s.order, s.line, s.text) for s in steps] == [
+        (1, 20, "N+1: batch"),
+        (2, 12, "Collect the keys"),
+    ]
+    _, on_line = _verify_and_steps(cause, _row(12)[1])
+    assert [(s.order, s.line, s.text) for s in on_line] == [(1, 12, "N+1: batch")]

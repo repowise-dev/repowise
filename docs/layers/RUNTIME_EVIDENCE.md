@@ -707,7 +707,8 @@ A row with that step confirms the database loop cause it found: the open
 `io_in_loop` or `nested_loop_with_io` cause whose intervention is the function
 and whose loop holds the statement's line. The cause carries the row, reads as
 measured by the window's workload (so an unsized loop is no longer held as
-`unmeasured_cost`), and enters Fix first with the statement's batch as its
+`unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
+from the next `repowise update`, as a measured hotspot does, enters Fix first with the statement's batch as its
 first step, on that line. The item's why is the step's (statement, line,
 calls, mean), its fact and gain are the function's share of the window's
 statement time, and its verify is `compare this row in the next <workload>

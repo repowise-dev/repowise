@@ -574,16 +574,18 @@ def measured_hotspots(
 
 
 def _sends_at(member: Any, symbol_id: str, line: int | None) -> bool:
-    """Whether *member* is a live loop of *symbol_id* whose lines hold *line*."""
+    """Whether *member* is a live loop of *symbol_id* whose lines hold *line*:
+    the loop findings the statement rule reads (``crud.evidence._database_loops``)."""
     # Deferred: the evidence package imports this one.
     from ....evidence.statement_step import LOOP_KINDS
 
     return (
         line is not None
         and not _inert(member)
+        and not member.details.get("loop_not_batchable")
         and member.marker in LOOP_KINDS
         and member.details.get("role_owner") == symbol_id
-        and (member.line_start or 0) <= line <= (member.line_end or 0)
+        and (member.line_start or 0) <= line <= (member.line_end or member.line_start or 0)
     )
 
 

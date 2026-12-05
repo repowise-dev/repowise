@@ -430,6 +430,18 @@ async def _statement_led_rows(
     keeps the row with the larger share. Nothing more is read without a
     statement window; a read that fails leaves every cause as it was.
     """
+    try:
+        async with session.begin_nested():
+            return await _read_statement_led(session, repository_id)
+    except Exception as exc:  # best effort: the row is an addition to the cause
+        logger.warning("statement rows unavailable: %s", exc)
+        return {}
+
+
+async def _read_statement_led(
+    session: AsyncSession, repository_id: str
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """:func:`_statement_led_rows`'s reads, unguarded."""
     from ....evidence.statement_step import PER_ITEM
     from .evidence import _statement_facts, statement_costs
 
@@ -437,32 +449,20 @@ async def _statement_led_rows(
     issuers = {r.symbol_id for found in windows for r in found.rows}
     if not issuers:
         return {}
-    try:
-        async with session.begin_nested():
-            view = await measured_costs(
-                session, repository_id, limit=len(issuers), symbol_ids=issuers
-            )
-            block = (view or {}).get("statements") or {}
-            led = _larger_share(
-                [
-                    r
-                    for r in block.get("rows", ())
-                    if (r.get("next_step") or {}).get("rule") == PER_ITEM
-                ]
-            )
-            facts = await _statement_facts(session, {(r["run_id"], s) for s, r in led.items()})
-    except Exception as exc:  # best effort: the row is an addition to the cause
-        logger.warning("statement rows unavailable: %s", exc)
-        return {}
+    view = await measured_costs(session, repository_id, limit=len(issuers), symbol_ids=issuers)
+    block = (view or {}).get("statements") or {}
+    led = _larger_share(
+        r for r in block.get("rows", ()) if (r.get("next_step") or {}).get("rule") == PER_ITEM
+    )
+    facts = await _statement_facts(session, {(r["run_id"], s) for s, r in led.items()})
     names = {run["run_id"]: run["workload_name"] for run in block.get("runs", ())}
     out: dict[str, tuple[str, dict[str, Any]]] = {}
     for symbol_id, row in led.items():
         # The step names the costliest statement (it holds most of the time).
-        top = max(
-            facts.get((row["run_id"], symbol_id), ()), key=lambda f: f.total_ms or 0.0, default=None
-        )
+        held = facts.get((row["run_id"], symbol_id), ())
+        top = max(held, key=lambda f: f.total_ms or 0.0, default=None)
         step = {**row["next_step"], "line": top.site_line if top is not None else None}
-        out[symbol_id] = (names[row["run_id"]], {**row, "next_step": step})
+        out[symbol_id] = (names.get(row["run_id"]) or "", {**row, "next_step": step})
     return out
 
 
