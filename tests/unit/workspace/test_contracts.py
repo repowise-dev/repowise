@@ -78,6 +78,10 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("/posts/:slug([a-z-]+)/comments") == "/posts/{param}/comments"
         assert normalize_http_path("/files/:name((a|b)+)/raw") == "/files/{param}/raw"
 
+    def test_express_param_inline_regex_with_question_mark(self) -> None:
+        assert normalize_http_path(r"/api/items/:id(\d?)/edit") == "/api/items/{param}/edit"
+        assert normalize_http_path("/api/tags/:t((?:a|b))/list") == "/api/tags/{param}/list"
+
     def test_param_constraint_with_braces_is_stripped_whole(self) -> None:
         assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
         assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
