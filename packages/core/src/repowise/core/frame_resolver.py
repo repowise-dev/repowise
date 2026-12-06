@@ -479,10 +479,8 @@ def _resolve(
     working_tree: Mapping[str, WorkingTreeFile],
     jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
 ) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
-    rel = paths.relative(frame.path)
-    if rel is None or (not frame.function and SHARED_LIBRARY_RE.search(frame.path)):
-        # An unsymbolized address in a shared library (pprof names only its
-        # file) is no source of this checkout, even one the repo built there.
+    rel = _source_path(frame, paths)
+    if rel is None:
         return "outside_root"
     if frame.language not in (
         "go",
@@ -545,6 +543,15 @@ def _resolve(
     if isinstance(outcome, str):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
+    """The frame's repo-relative path, or None when it names no source of the
+    checkout: a file outside the root, or an unsymbolized address in a shared
+    library (pprof names only the library's file), even one the repo built."""
+    if not frame.function and SHARED_LIBRARY_RE.search(frame.path):
+        return None
+    return paths.relative(frame.path)
 
 
 def _on_disk(
@@ -2163,16 +2170,22 @@ def _cpp_implicit_owner(
     holding *line*, where DWARF places the members nobody wrote, when *line* is
     that class's own head: its first line, or (after a ``template <...>`` line)
     the line whose source declares ``class Cls``."""
-    member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
-    if line < 1 or len(names) < 2 or member is None:
-        return None
-    cls = names[-2]
-    if member["cls"] is not None and member["cls"] != cls:
+    cls = _cpp_member_class(names)
+    if line < 1 or cls is None:
         return None
     owner = symbol_at((s for s in symbols if s.kind in ("class", "struct") and s.name == cls), line)
     if owner is None or owner.start_line == line:
         return owner
     return owner if _cpp_declares_class(lines(), line, cls) else None
+
+
+def _cpp_member_class(names: list[str]) -> str | None:
+    """``Cls`` when *names* is a member a compiler writes for it (``Cls::Cls``,
+    ``Cls::~Cls``, ``Cls::operator=``), else None."""
+    member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
+    if len(names) < 2 or member is None:
+        return None
+    return names[-2] if member["cls"] in (None, names[-2]) else None
 
 
 def _cpp_declares_class(text: list[str] | None, line: int, cls: str) -> bool:
