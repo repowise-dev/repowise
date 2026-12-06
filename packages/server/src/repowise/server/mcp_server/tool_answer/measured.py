@@ -96,11 +96,14 @@ _WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
 _NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
 #: A person ``profile``/``profiling`` names: next, or after one modifier when
 #: it ends the clause (``the logged-in user``; ``the admin user page`` is code).
+#: Only the nouns that never name code take a modifier: ``the http client``
+#: and ``the billing account`` are code to profile.
 _PERSON = r"(?:user|customer|account|member|visitor|client|audience)s?\b"
-_NOT_PERSON = rf"(?!\s+{_PERSON}|\s+[\w-]+\s+{_PERSON}\s*(?:[.?!,;:]|$))"
+_NOT_PERSON = rf"(?!\s+{_PERSON}|\s+[\w-]+\s+(?:user|customer|visitor)s?\b\s*(?:[.?!,;:]|$))"
 #: A setting ``for profiling`` names (``the flag for profiling?``), not profiling code.
 _NOT_SETTING = "".join(
-    rf"(?<!{w}\s)" for w in ("flag", "flags", "option", "options", "setting", "settings", "switch")
+    rf"(?<!{w}\s)"
+    for w in ("flag", "flags", "option", "options", "setting", "settings", "switch", "switches")
 )
 #: Code that handles a profile's file (``wall-clock profile parser``), not a profile of code.
 _TOOLING = r"(?:parser|format|reader|writer|loader|schema|type)s?\b"
@@ -179,8 +182,10 @@ def _route_key(label: str) -> str:
     return f"{method.upper()} {route_template(path)}"
 
 
-def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
-    """The stored workloads *question* names, from ``{name: commands}``.
+def _asked_workloads(
+    question: str, workloads: Mapping[str, Collection[str]]
+) -> dict[str, Collection[str]]:
+    """The stored workloads *question* names, from ``{name: commands}``, with their commands.
 
     By its whole name or command (``hermes status``, ``pytest -q tests/x.py``),
     or as an installed program runs it (``openclaw config get`` for ``node
@@ -202,12 +207,14 @@ def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) ->
         )
     }
     if whole:
-        return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
-    return frozenset(
-        name
+        return {
+            n: workloads[n] for n in whole if not any(n != m and _mentions(m, n) for m in whole)
+        }
+    return {
+        name: commands
         for name, commands in workloads.items()
         if any(_mentions(question, k) for k in _test_paths((name, *commands)))
-    )
+    }
 
 
 def _as_program(commands: Collection[str]) -> set[str]:
@@ -244,8 +251,24 @@ def _test_paths(commands: Collection[str]) -> set[str]:
 def _mentions(text: str, key: str) -> bool:
     """Whether *text* writes *key* whole, any case: not inside a longer name,
     path or file name (``cli`` in ``cli.js``); a sentence's full stop may follow."""
-    pattern = rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)"
-    return bool(re.search(pattern, text, re.IGNORECASE))
+    return bool(_mention(key).search(text))
+
+
+def _mention(key: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)", re.IGNORECASE)
+
+
+def _without_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> str:
+    """*question* with each mention of a named workload cut out (its name or
+    command, as its program runs it, or a test path it runs): those words name
+    the workload, not a function or file of it (``openclaw`` of ``openclaw
+    config get`` is not ``openclaw.mjs``). A name written apart stays
+    (``get`` in "why is get slow in claw config get")."""
+    for name, commands in workloads.items():
+        keys = _as_program((name, *commands)) | _test_paths((name, *commands))
+        for key in sorted(keys, key=len, reverse=True):
+            question = _mention(key).sub(" ", question)
+    return question
 
 
 def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
@@ -404,7 +427,7 @@ async def _measured_view(
     dict[str, Any] | None,
     bool,
     set[tuple[str, str]],
-    frozenset[str],
+    dict[str, Collection[str]],
     str | None,
 ]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
@@ -479,7 +502,7 @@ async def _unjoined_routes(
 
 async def _asked_and_hint(
     session: Any, repo_id: str, view: dict[str, Any] | None, question: str
-) -> tuple[frozenset[str], dict[str, Any] | None]:
+) -> tuple[dict[str, Collection[str]], dict[str, Any] | None]:
     """The stored workloads *question* names (none beside a route) and the hint
     when nothing in *view* answers it: why the named workloads rank nothing, or
     without a named workload why the repository has no row to lead with."""
@@ -487,7 +510,7 @@ async def _asked_and_hint(
     from repowise.core.persistence.crud import profile_workloads
 
     if _asked_routes(question):
-        workloads: frozenset[str] = frozenset()
+        workloads: dict[str, Collection[str]] = {}
     else:
         workloads = _asked_workloads(question, await profile_workloads(session, repo_id))
     if not workloads:
@@ -606,14 +629,14 @@ def measured_block(
     prefixes: tuple[str, ...] = (),
     question: str = "",
     driven: Collection[tuple[str, str]] = (),
-    workloads: Collection[str] = (),
+    workloads: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
     to verify a fix. ``None`` when no row is in scope.
 
-    With *workloads* (the stored workloads the question names) only their
-    runs' rows count, ``unit_test`` runs included: the question is about that
+    With *workloads* (the stored workloads the question names, ``{name:
+    commands}``) only their runs' rows count, ``unit_test`` runs included: the question is about that
     workload, so another workload's row never leads it.
 
     A route the question writes leads, then the profile rows that route's
@@ -627,13 +650,10 @@ def measured_block(
     never sorted by share across them."""
     # A route the question writes names no function: read as names, the verb
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
-    words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
-    # Likewise a named workload's words name the workload: ``openclaw`` of
-    # ``openclaw config get`` is not the file ``openclaw.mjs``. Ceiling: by
-    # name only; a label stored apart from its command keeps the command's words.
-    words -= {
-        w.lower() for name in workloads for w in _NAME.findall(" ".join(_as_program((name,))))
-    }
+    # Nor does a named workload's mention (:func:`_without_workloads`).
+    workloads = workloads or {}
+    text = _without_workloads(_ROUTE_ASKED.sub(" ", question), workloads)
+    words = {w.lower() for w in _NAME.findall(text)}
     asked = _asked_routes(question)
     groups = _PROFILE_GROUPS if workloads else _GROUPS
     candidates = list(
