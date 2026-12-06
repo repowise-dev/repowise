@@ -95,6 +95,13 @@ _EVALUATING = frozenset(
      "max", "min", "enumerate", "zip", "dict", "reversed", "iter", "next", "map", "filter"}
 )  # fmt: skip
 _SHORTCUTS = {"get_object_or_404": "get", "get_list_or_404": "rows"}
+#: QuerySet methods no common collection or other ORM spells: one called on an
+#: ``x.<accessor>`` of unknown ``x`` shows it is a related manager.
+_DJANGO_ONLY = frozenset(
+    {"exclude", "select_related", "prefetch_related", "only", "defer", "values", "values_list",
+     "annotate", "alias", "extra", "complex_filter", "select_for_update", "in_bulk",
+     "get_or_create", "update_or_create", "aggregate", "earliest", "latest"}
+)  # fmt: skip
 #: Methods of a list or set that iterate the QuerySet passed to them.
 #: How many calls deep a QuerySet passed to a module's own function is followed.
 _MAX_PASS = 3
@@ -147,6 +154,9 @@ class _QS:
     computed: bool | None = False
     prefetch: tuple[str, ...] = ()
     none: bool = False
+    #: Read from ``x.<accessor>`` on a value not known to be a model instance:
+    #: only a method no other library spells proves it a related manager.
+    unsure: bool = False
 
 
 #: A value: a model class, an instance, or a QuerySet on one of several tables.
@@ -388,7 +398,10 @@ class _Reader:
         owner = self.models.models[rel.owner]
         target = self.models.models.get(rel.target) if rel.target else None
         if rel.kind in ("fk", "o2o"):
-            if target is not None and target.table is not None:
+            if target is not None and target.table is not None and rel.to_field:
+                # Loaded by another of the target's columns: any of its selects.
+                yield _lazy(target, target.table, at=(owner.path, rel.line))
+            elif target is not None and target.table is not None:
                 # The forward access: the target by its key, as its own refresh.
                 yield _lazy(
                     target, target.table, filters=Columns(frozenset({target.pk})),
@@ -706,9 +719,10 @@ class _ModuleReader:
         return None if name in self.mod.bound else self.models.model_named(name)
 
     def _from_module(self, dotted: str, name: str) -> DjangoModel | None:
-        path = self.r.repo.by_dotted.get(dotted)
-        if path is None:
-            return None  # a module outside the repo (django.contrib.auth.models)
+        module = self.r.repo.module_named(dotted, self.mod.path, name)
+        if module is None:
+            return None  # outside the repo (django.contrib.auth.models), or not one file
+        path = module.path
         found = self.models.models.get(f"{path}::{name}")
         if found is not None:
             return found
@@ -772,6 +786,15 @@ def _unread_method(owner: tuple[_QS, ...], method: str) -> tuple[_QS, ...]:
             for qs in owner
         )
     return tuple(_QS(qs.model, closed=False, columns=None, computed=None) for qs in owner)
+
+
+def _shortcut_call(node: ast.AST | None) -> bool:
+    """``get_object_or_404(...)`` / ``get_list_or_404(...)`` called by name."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in _SHORTCUTS
+    )
 
 
 def _iterated(node: ast.AST, parent: ast.AST | None) -> bool:
@@ -1139,7 +1162,14 @@ class _Scope:
             return (
                 _Inst(self.r.models.models[one[0]]) if len(one) == 1 and len(found) == 1 else None
             )
-        return self._related_managers(many)
+        managers = self._related_managers(many)
+        if isinstance(owner, _Inst) or not isinstance(managers, tuple):
+            return managers
+        if all(node.attr == f"{qs.model.name.lower()}_set" for qs in managers):
+            return managers  # Django's own reverse name (``check.ping_set``)
+        # Ceiling: ``x.checks`` on an untyped ``x`` may be any object's
+        # ``checks``; it stays open until a Django-only method proves it.
+        return tuple(replace(qs, unsure=True) for qs in managers)
 
     def _accessors_read(self, owner: _Value, node: ast.Attribute) -> list[_Accessor] | None:
         """The relations ``owner.<name>`` may read: the instance's, else every
@@ -1252,6 +1282,8 @@ class _Scope:
     # -- chain methods ---------------------------------------------------------
 
     def _apply(self, qs: _QS, method: str, call: ast.Call) -> _QS:
+        if qs.unsure and method in _DJANGO_ONLY:
+            qs = replace(qs, unsure=False)
         if method in ("filter", "exclude", "complex_filter"):
             return self._filtered(qs, call)
         if method in ("only", "defer", "values", "values_list"):
@@ -1413,6 +1445,9 @@ class _Scope:
             return self._method_context(parent)
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return "chain" if isinstance(parent.slice, ast.Slice) else "rows"
+        if isinstance(parent, ast.BoolOp) and parent.values[-1] is node:
+            # ``a or qs`` may be the QuerySet itself: used as the whole expression is.
+            return self._context(parent, self._parent(parent))
         if _iterated(node, parent) or self._bool_context(node, parent):
             return "rows"
         if isinstance(parent, ast.Compare):
@@ -1425,7 +1460,21 @@ class _Scope:
         if not (isinstance(call, ast.Call) and call.func is attribute):
             return "ignore"  # ``qs.query``, ``qs.model``: no statement
         method = attribute.attr
+        if method == "iterator":
+            return self._iterator_context(call)
         return method if method in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES else "chain"
+
+    def _iterator_context(self, call: ast.Call) -> str:
+        """``qs.iterator()`` sends when it is consumed: here (a loop, ``list``),
+        nothing when dropped, and wherever it goes when it leaves (open)."""
+        parent = self._parent(call)
+        if _iterated(call, parent):
+            return "iterator"
+        if isinstance(parent, ast.Call) and call in parent.args:
+            name = parent.func.id if isinstance(parent.func, ast.Name) else None
+            if self._consumes(parent, name):
+                return "iterator"
+        return "ignore" if isinstance(parent, ast.Expr) else "open"
 
     def _handed_context(self, node: ast.AST, parent: ast.AST | None) -> str:
         """A QuerySet handed to a call, a keyword or a name, or dropped."""
@@ -1471,7 +1520,7 @@ class _Scope:
         ):
             return False
         target = self._local_function(call.func.id)
-        if target is None:
+        if target is None or not isinstance(self.value(arg), tuple):
             return False
         params = [a.arg for a in [*target.args.posonlyargs, *target.args.args]]
         index = call.args.index(cast(ast.expr, arg))
@@ -1531,6 +1580,9 @@ class _Scope:
         qs = self._sent_filters(qs, kind, call, parent)
         if kind in ("update", "create", "bulk_create", "bulk_update"):
             return
+        if qs.unsure and kind not in _DJANGO_ONLY:
+            self._open(node, (qs,))
+            return
         line = _evaluation_line(node, parent)
         self.r.found.sites.append(_site(self.mr.mod.path, line, qs, kind, call))
         if kind not in _COUNT | _EXISTS | _AGGREGATE:
@@ -1545,7 +1597,8 @@ class _Scope:
             return self._filtered(qs, _lookup_call(call))
         if kind == "in_bulk" and isinstance(call, ast.Call) and call.args:
             return replace(qs, required=qs.required | {qs.model.pk})
-        if kind == "get" and isinstance(parent, ast.Call):
+        if kind in ("get", "rows") and _shortcut_call(parent):
+            assert isinstance(parent, ast.Call)
             return self._filtered(
                 qs, ast.Call(func=parent.func, args=parent.args[1:], keywords=parent.keywords)
             )

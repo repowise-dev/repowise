@@ -440,6 +440,8 @@ class DjangoField:
     model_field: bool = False
     #: ``limit_choices_to=``: a form or the admin lists only some target rows.
     limited: bool = False
+    #: ``to_field=``: the key points at that target column, not its primary key.
+    to_field: bool = False
 
 
 @dataclass
@@ -501,7 +503,7 @@ def _django_field(stmt: Node, declaring: str) -> DjangoField | None:
         attr, ctor, stmt.start_point[0] + 1, None if unread else column, target, related,
         through, flags["unique"] or ctor == "OneToOneField", flags["primary_key"], unread,
         qualified.startswith("models.") or ctor in _DJANGO_KEY_FIELDS,
-        "limit_choices_to" in kwargs,
+        "limit_choices_to" in kwargs, "to_field" in kwargs,
     )  # fmt: skip
 
 
@@ -590,6 +592,10 @@ def _django_class(node: Node, name: str, path: str, django_file: bool) -> Django
     return found
 
 
+#: A file that imports Django (a comment or a string naming it is not one).
+_IMPORTS_DJANGO_RE = re.compile(rb"^[ \t]*(?:from|import)[ \t]+django\b", re.MULTILINE)
+
+
 def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
     """Every class the file at repo-relative *path* declares, as the Django
     reader reads it; empty when the file does not parse."""
@@ -599,7 +605,7 @@ def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
     if parsed is None:
         return []
     root, _lmap = parsed
-    django_file = b"django" in source
+    django_file = _IMPORTS_DJANGO_RE.search(source) is not None
     out = [
         _django_class(node, name, path, django_file)
         for node in walk(root)
@@ -630,6 +636,8 @@ class DjangoRelation:
     through: tuple[str, str, str] | None = None
     #: ``limit_choices_to=`` (see :attr:`DjangoField.limited`).
     limited: bool = False
+    #: ``to_field=`` (see :attr:`DjangoField.to_field`).
+    to_field: bool = False
 
 
 @dataclass
@@ -877,6 +885,7 @@ class DjangoModels:
                 model.key, fld.attr, kind, fld.line, target.key if target else None, fld.target,
                 fld.column if kind != "m2m" else None, self._accessor(fld, kind, model),
                 self._through(fld, model, target) if kind == "m2m" else None, fld.limited,
+                fld.to_field,
             )  # fmt: skip
 
     @staticmethod

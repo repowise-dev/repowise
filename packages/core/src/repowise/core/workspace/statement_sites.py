@@ -82,6 +82,7 @@ _PREFILTER_RE = re.compile(
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
+_IMPORTS_DJANGO_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+django\b", re.MULTILINE)
 _CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
@@ -2150,6 +2151,7 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             return True
         if path.endswith(".py") and (
             _PREFILTER_RE.search(text)
+            or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
         ):
