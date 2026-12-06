@@ -280,56 +280,13 @@ def _read_model(
     relations: list[PrismaField] = []
     ids: set[str] = set(_names(block_id.group(1))) if block_id else set()
     for raw in body.splitlines():
-        m = _FIELD_RE.match(raw)
-        if m is None or raw.strip().startswith("@"):
+        read = _read_field(raw, types, models)
+        if read is None:
             continue
-        name, ftype, is_list, optional, rest = m.groups()
-        if (
-            _attribute(rest, "ignore") is not None
-            or ftype.startswith("Unsupported")
-            or ftype in types
-        ):
-            continue
-        if _attribute(rest, "id") is not None:
-            ids.add(name)
-        if ftype in models:
-            rel_args = _attribute(rest, "relation") or ""
-            named = re.search(r"""^\(\s*(?:name\s*:\s*)?"([^"]*)\"""", rel_args)
-            lists = dict(_LIST_ARG_RE.findall(rel_args))
-            relations.append(
-                PrismaField(
-                    name,
-                    ftype,
-                    name,
-                    bool(optional),
-                    bool(is_list),
-                    relation=PrismaRelation(
-                        ftype,
-                        named.group(1) if named else None,
-                        _names(lists.get("fields", "")),
-                        _names(lists.get("references", "")),
-                        bool(is_list),
-                    ),
-                )
-            )
-            continue
-        col = _STRING_ARG_RE.match(_attribute(rest, "map") or "")
-        default = _attribute(rest, "default")
-        updated = _attribute(rest, "updatedAt") is not None
-        filled = updated or (
-            default is not None and not any(d in default for d in _DATABASE_DEFAULTS)
-        )
-        scalars.append(
-            PrismaField(
-                name,
-                ftype,
-                col.group(1) if col else name,
-                bool(optional),
-                bool(is_list),
-                filled,
-                updated,
-            )
-        )
+        prisma_field, is_id = read
+        if is_id:
+            ids.add(prisma_field.name)
+        (relations if prisma_field.relation is not None else scalars).append(prisma_field)
     return PrismaModel(
         kind_name,
         mapped.group(1) if mapped else kind_name,
@@ -342,6 +299,60 @@ def _read_model(
     )
 
 
+def _read_field(
+    raw: str, types: frozenset[str], models: frozenset[str]
+) -> tuple[PrismaField, bool] | None:
+    """``(field, whether it is an @id)`` for one body line; None for a line
+    that declares no field a statement reads (an attribute, an ``@ignore``,
+    an ``Unsupported(...)`` or a composite type)."""
+    m = _FIELD_RE.match(raw)
+    if m is None or raw.strip().startswith("@"):
+        return None
+    name, ftype, is_list, optional, rest = m.groups()
+    if _attribute(rest, "ignore") is not None or ftype.startswith("Unsupported") or ftype in types:
+        return None
+    is_id = _attribute(rest, "id") is not None
+    if ftype in models:
+        return _relation_field(name, ftype, bool(is_list), bool(optional), rest), is_id
+    return _scalar_field(name, ftype, bool(is_list), bool(optional), rest), is_id
+
+
+def _relation_field(name: str, ftype: str, is_list: bool, optional: bool, rest: str) -> PrismaField:
+    rel_args = _attribute(rest, "relation") or ""
+    named = re.search(r"""^\(\s*(?:name\s*:\s*)?"([^"]*)\"""", rel_args)
+    lists = dict(_LIST_ARG_RE.findall(rel_args))
+    return PrismaField(
+        name,
+        ftype,
+        name,
+        optional,
+        is_list,
+        relation=PrismaRelation(
+            ftype,
+            named.group(1) if named else None,
+            _names(lists.get("fields", "")),
+            _names(lists.get("references", "")),
+            is_list,
+        ),
+    )
+
+
+def _scalar_field(name: str, ftype: str, is_list: bool, optional: bool, rest: str) -> PrismaField:
+    col = _STRING_ARG_RE.match(_attribute(rest, "map") or "")
+    default = _attribute(rest, "default")
+    updated = _attribute(rest, "updatedAt") is not None
+    filled = updated or (default is not None and not any(d in default for d in _DATABASE_DEFAULTS))
+    return PrismaField(
+        name,
+        ftype,
+        col.group(1) if col else name,
+        optional,
+        is_list,
+        filled,
+        updated,
+    )
+
+
 def read_prisma_schema(texts: Mapping[str, str]) -> PrismaSchema | None:
     """The models of every ``.prisma`` file in *texts* (``rel path -> source``);
     None when no file declares a model."""
@@ -349,6 +360,20 @@ def read_prisma_schema(texts: Mapping[str, str]) -> PrismaSchema | None:
     if not any("model" in t for t in files.values()):
         return None
     out = PrismaSchema(files=tuple(sorted(files)))
+    types, names = _read_settings(out, files)
+    for path, text in sorted(files.items()):
+        for kind, name, body, line in _blocks(text):
+            if kind not in ("model", "view"):
+                continue
+            model = _read_model(name, body, path, line, frozenset(types), frozenset(names))
+            if model is not None:
+                _add_model(out, name, model)
+    return out if out.models else None
+
+
+def _read_settings(out: PrismaSchema, files: Mapping[str, str]) -> tuple[set[str], set[str]]:
+    """The composite type and model names *files* declare; the datasource's
+    ``relationMode`` and the generator's ``relationJoins`` go on *out*."""
     types: set[str] = set()
     names: set[str] = set()
     for text in files.values():
@@ -364,18 +389,15 @@ def read_prisma_schema(texts: Mapping[str, str]) -> PrismaSchema | None:
                 out.relation_joins |= "relationJoins" in dict(_SETTING_RE.findall(body)).get(
                     "previewFeatures", ""
                 )
-    for path, text in sorted(files.items()):
-        for kind, name, body, line in _blocks(text):
-            if kind not in ("model", "view"):
-                continue
-            model = _read_model(name, body, path, line, frozenset(types), frozenset(names))
-            if model is None:
-                continue
-            if name in out.models and _same(out.models[name], model) is False:
-                out.models[name] = None
-            else:
-                out.models.setdefault(name, model)
-    return out if out.models else None
+    return types, names
+
+
+def _add_model(out: PrismaSchema, name: str, model: PrismaModel) -> None:
+    """Add *model* to *out*; a model two files declare differently is None."""
+    if name in out.models and _same(out.models[name], model) is False:
+        out.models[name] = None
+    else:
+        out.models.setdefault(name, model)
 
 
 def _same(a: PrismaModel | None, b: PrismaModel) -> bool:

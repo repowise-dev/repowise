@@ -282,6 +282,34 @@ def _pattern_names(fn: Any, file: _File) -> set[str]:
     return out
 
 
+def _never_runs(fn: Any, file: _File, name: str, found: list[tuple[_File, Any]]) -> bool:
+    """Whether *fn*, called by none of *found*, never runs in production."""
+    # Called nowhere and handed on nowhere: production code never runs
+    # it, unless a framework does (a route handler, a server action, a
+    # default export, a method).
+    dead = not found and fn.type != "method_definition" and not _entry(fn, file, name)
+    return dead and fn.parent is not None and fn.parent.type != "pair"
+
+
+def _arg_values(call: Any) -> list[Any] | None:
+    """*call*'s argument nodes in order; None when it has none to read or spreads one."""
+    args = call.child_by_field_name("arguments")
+    if args is None or any(a.type == "spread_element" for a in args.named_children):
+        return None
+    return [a for a in args.named_children if a.type != "comment"]
+
+
+def _env(
+    params: list[str | None], values: list[Any], outer: _Scope
+) -> dict[str, tuple[Any, _Scope] | None]:
+    """Each named parameter's argument, read in *outer* (None when not passed)."""
+    return {
+        p: ((values[i], outer) if i < len(values) else None)
+        for i, p in enumerate(params)
+        if p is not None
+    }
+
+
 # ---------------------------------------------------------------------------
 # The reader
 # ---------------------------------------------------------------------------
@@ -337,33 +365,13 @@ class _Reader:
             return None
         for stmt in file.root.named_children:
             if stmt.type == "import_statement":
-                source = stmt.child_by_field_name("source")
-                clause = next((c for c in stmt.named_children if c.type == "import_clause"), None)
-                if source is None or clause is None:
-                    continue
-                for node in _walk(clause):
-                    if node.type == "import_specifier":
-                        bound = node.child_by_field_name("alias") or node.child_by_field_name(
-                            "name"
-                        )
-                        if bound is not None and file.text(bound) == name:
-                            return file.text(source)[1:-1]
-                    elif node.type == "identifier" and node.parent.type in (
-                        "import_clause",
-                        "namespace_import",
-                    ):
-                        if file.text(node) == name:
-                            return file.text(source)[1:-1]
+                spec = _import_spec(file, stmt, name)
+                if spec is not None:
+                    return spec
             elif stmt.type == "lexical_declaration":
-                for decl in stmt.named_children:
-                    pattern = decl.child_by_field_name("name")
-                    value = _unwrap(decl.child_by_field_name("value"))
-                    if pattern is None or pattern.type != "object_pattern" or value is None:
-                        continue
-                    if value.type == "identifier" and any(
-                        file.text(c) == name for c in pattern.named_children
-                    ):
-                        return self._imported_from(file, file.text(value))
+                module = _destructured_from(file, stmt, name)
+                if module is not None:
+                    return self._imported_from(file, module)
         return None
 
     def _resolves(self, importer: str, spec: str, target: str, depth: int = 0) -> bool:
@@ -371,33 +379,37 @@ class _Reader:
         file re-exporting from it (``export * from './x'``, one barrel deep each)."""
         if depth > 3:
             return False
+        files = self._module_files(importer, spec)
+        if files is None:
+            return False  # a package
+        return any(path == target or self._reexports(path, target, depth) for path in files)
+
+    def _module_files(self, importer: str, spec: str) -> list[str] | None:
+        """The files module *spec* imported in *importer* may name; None for a package."""
         if spec.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
-            files = [p for p in self.texts if _stem(p) in (base, f"{base}/index")]
-        else:
-            # A path alias (``@/lib/prisma``, ``~/server/db``): the files it may name.
-            rest = re.sub(r"^[@~#][^/]*/", "", spec)
-            if rest == spec and not spec.startswith(("src/", "app/", "lib/")):
-                return False  # a package
-            files = [
-                p
-                for p in self.texts
-                if _stem(p).endswith((f"/{rest}", f"/{rest}/index")) or _stem(p) == rest
-            ]
-        for path in files:
-            if path == target:
+            return [p for p in self.texts if _stem(p) in (base, f"{base}/index")]
+        # A path alias (``@/lib/prisma``, ``~/server/db``): the files it may name.
+        rest = re.sub(r"^[@~#][^/]*/", "", spec)
+        if rest == spec and not spec.startswith(("src/", "app/", "lib/")):
+            return None
+        return [
+            p
+            for p in self.texts
+            if _stem(p).endswith((f"/{rest}", f"/{rest}/index")) or _stem(p) == rest
+        ]
+
+    def _reexports(self, path: str, target: str, depth: int) -> bool:
+        """Whether *path* re-exports from a module that is *target*'s file."""
+        file = self.file(path)
+        if file.root is None:
+            return False
+        for stmt in file.root.named_children:
+            source = stmt.child_by_field_name("source") if stmt.type == "export_statement" else None
+            if source is not None and self._resolves(
+                path, file.text(source)[1:-1], target, depth + 1
+            ):
                 return True
-            file = self.file(path)
-            if file.root is None:
-                continue
-            for stmt in file.root.named_children:
-                source = (
-                    stmt.child_by_field_name("source") if stmt.type == "export_statement" else None
-                )
-                if source is not None and self._resolves(
-                    path, file.text(source)[1:-1], target, depth + 1
-                ):
-                    return True
         return False
 
     def _calls_it(
@@ -452,58 +464,87 @@ class _Reader:
         its caller's own scopes); one unknown scope when a call cannot be read,
         the function has no readable callers, or the hops run out."""
         unknown = [_Scope(file, fn, None, hops)]
-        if fn is None or hops >= _MAX_HOPS:
+        named = self._named_callers(file, fn, hops)
+        if named is None:
             return unknown
+        name, defined, found = named
+        calls = self._placed_calls(file, fn, name, defined, found)
+        if calls is None or defined.count(file.path) > 1:
+            return unknown
+        if not calls:
+            return [] if _never_runs(fn, file, name, found) else unknown
+        return self._bound_scopes(file, fn, calls, hops) or unknown
+
+    def _named_callers(
+        self, file: _File, fn: Any, hops: int
+    ) -> tuple[str, list[str], list[tuple[_File, Any]]] | None:
+        """``(name, files defining it, calls of it)`` for *fn*; None when its
+        callers are not followed (no name, too common a name, out of hops,
+        handed on by reference)."""
+        if fn is None or hops >= _MAX_HOPS:
+            return None
         name = _function_name(fn, file)
         if not name or len(self.holding(name)) > _MAX_NAME_FILES:
-            return unknown
+            return None
         defined = self.defined(name)
         found = self.callers(name)
         if not defined or found is None:
-            return unknown
+            return None
+        return name, defined, found
+
+    def _placed_calls(
+        self,
+        file: _File,
+        fn: Any,
+        name: str,
+        defined: list[str],
+        found: list[tuple[_File, Any]],
+    ) -> list[tuple[_File, Any]] | None:
+        """The calls in *found* that call *fn*; None when one it cannot place
+        may be *fn*'s."""
+        method = fn.type == "method_definition" or (
+            fn.parent is not None and fn.parent.type in ("pair", "public_field_definition")
+        )
         calls = []
         for caller_file, call in found:
-            method = fn.type == "method_definition" or (
-                fn.parent is not None and fn.parent.type in ("pair", "public_field_definition")
-            )
             member = _unwrap(call.child_by_field_name("function")).type == "member_expression"
             # A unique name places a plain call; ``x.name(...)`` reaches a module
             # function only through an import (``db.name``), never a method of x.
             unsure = len(defined) > 1 or (member and not method)
             ours = self._calls_it(caller_file, call, name, file.path, method) if unsure else True
             if ours is None and defined.count(file.path) == 1:
-                return unknown  # a call it cannot place may be this function's
+                return None  # a call it cannot place may be this function's
             if ours:
                 calls.append((caller_file, call))
-        if defined.count(file.path) > 1:
-            return unknown
-        if not calls:
-            # Called nowhere and handed on nowhere: production code never runs
-            # it, unless a framework does (a route handler, a server action, a
-            # default export, a method).
-            dead = not found and fn.type != "method_definition" and not _entry(fn, file, name)
-            return [] if dead and fn.parent is not None and fn.parent.type != "pair" else unknown
+        return calls
+
+    def _bound_scopes(
+        self, file: _File, fn: Any, calls: list[tuple[_File, Any]], hops: int
+    ) -> list[_Scope] | None:
+        """One scope per way each of *calls* binds *fn*'s parameters; None when
+        a call's arguments cannot be read or the scopes run over the cap."""
         params = _params(fn, file)
         out: list[_Scope] = []
         for caller_file, call in calls:
-            args = call.child_by_field_name("arguments")
-            if args is None or any(a.type == "spread_element" for a in args.named_children):
-                return unknown
-            values = [a for a in args.named_children if a.type != "comment"]
-            caller = _named_function_of(call, caller_file)
-            outers = [_Scope(caller_file, caller, None, hops + 1)]
-            if any(_depends(self.value(v, outers[0])) for v in values):
-                outers = self.scopes(caller_file, caller, hops + 1)
-            for outer in outers:
-                env = {
-                    p: ((values[i], outer) if i < len(values) else None)
-                    for i, p in enumerate(params)
-                    if p is not None
-                }
-                out.append(_Scope(file, fn, env, hops))
+            values = _arg_values(call)
+            if values is None:
+                return None
+            for outer in self._outer_scopes(caller_file, call, values, hops):
+                out.append(_Scope(file, fn, _env(params, values, outer), hops))
                 if len(out) > _MAX_SCOPES:
-                    return unknown
-        return out or unknown
+                    return None
+        return out
+
+    def _outer_scopes(
+        self, caller_file: _File, call: Any, values: list[Any], hops: int
+    ) -> list[_Scope]:
+        """The scopes *call*'s arguments are read in: its caller's own, once
+        an argument depends on the caller's parameters."""
+        caller = _named_function_of(call, caller_file)
+        outers = [_Scope(caller_file, caller, None, hops + 1)]
+        if any(_depends(self.value(v, outers[0])) for v in values):
+            outers = self.scopes(caller_file, caller, hops + 1)
+        return outers
 
     # -- values -----------------------------------------------------------------
 
@@ -591,43 +632,47 @@ class _Reader:
             return Lit(None)
         fn = _function_of(node)
         while True:
-            if fn is not None and name in _pattern_names(fn, scope.file):
-                return UNKNOWN
-            params = dict(_param_list(fn, scope.file)) if fn is not None else {}
-            if fn is not None and name in params:
-                if fn != scope.fn or scope.env is None:
+            if fn is not None:
+                if name in _pattern_names(fn, scope.file):
                     return UNKNOWN
-                bound = scope.env.get(name)
-                if bound is None:
-                    # Not passed: its default, else undefined.
-                    default = params[name]
-                    return (
-                        self.value(default, scope, depth + 1) if default is not None else Lit(None)
-                    )
-                arg, outer = bound
-                return self.value(arg, outer, depth + 1)
+                params = dict(_param_list(fn, scope.file))
+                if name in params:
+                    return self._param(fn, name, params[name], scope, depth)
             declared = _declaration(
                 fn if fn is not None else scope.file.root, name, scope.file, node
             )
             if declared is _ASSIGNED:
                 return UNKNOWN
             if declared is not None:
-                value_node, added = declared
-                value = self.value(value_node, scope, depth + 1)
-                if added:
-                    if not isinstance(value, Obj):
-                        return UNKNOWN
-                    value = Obj(dict(value.props), set(value.maybe), value.open)
-                    for key, assigned in added:
-                        _spread(
-                            value,
-                            [Obj({key: self.value(assigned, scope, depth + 1)})],
-                            optional=True,
-                        )
-                return value
+                return self._declared(declared, scope, depth)
             if fn is None:
                 return UNKNOWN
             fn = _function_of(fn)
+
+    def _param(self, fn: Any, name: str, default: Any, scope: _Scope, depth: int) -> Any:
+        """Parameter *name*'s value: the caller's argument when *scope* binds
+        *fn*'s parameters, else UNKNOWN."""
+        if fn != scope.fn or scope.env is None:
+            return UNKNOWN
+        bound = scope.env.get(name)
+        if bound is None:
+            # Not passed: its default, else undefined.
+            return self.value(default, scope, depth + 1) if default is not None else Lit(None)
+        arg, outer = bound
+        return self.value(arg, outer, depth + 1)
+
+    def _declared(self, declared: Any, scope: _Scope, depth: int) -> Any:
+        """A declaration's value, with the keys later set on it as optional."""
+        value_node, added = declared
+        value = self.value(value_node, scope, depth + 1)
+        if not added:
+            return value
+        if not isinstance(value, Obj):
+            return UNKNOWN
+        value = Obj(dict(value.props), set(value.maybe), value.open)
+        for key, assigned in added:
+            _spread(value, [Obj({key: self.value(assigned, scope, depth + 1)})], optional=True)
+        return value
 
     # -- calls ------------------------------------------------------------------
 
@@ -685,30 +730,38 @@ class _Reader:
         first = (
             next((a for a in args.named_children if a.type != "comment"), None) if args else None
         )
+        out: list[StatementSite] = []
+        for scope in self._call_scopes(node, file, delegate, first):
+            out.extend(self._scope_sites(file, line, delegate, op, first, scope))
+        return out
+
+    def _call_scopes(self, node: Any, file: _File, delegate: Any, first: Any) -> list[_Scope]:
+        """The scopes a call is read in: its function's own, or one per caller
+        when its model or arguments depend on the function's parameters."""
         base = _Scope(file, _named_function_of(node, file), None)
         named = delegate.type == "property_identifier"
         probe_model = self.value(delegate, base) if not named else Lit(file.text(delegate))
         probe_args = self.value(first, base) if first is not None else Obj()
-        scopes = [base]
         if _depends(probe_model) or _depends(probe_args):
-            scopes = self.scopes(file, base.fn)
-        out: list[StatementSite] = []
-        for scope in scopes:
-            model_val = Lit(file.text(delegate)) if named else self.value(delegate, scope)
-            args_val = self.value(first, scope) if first is not None else Obj()
-            model = None
-            if isinstance(model_val, Lit) and isinstance(model_val.value, str):
-                known, model = self.schema.delegate(model_val.value)
-                if not known:
-                    continue  # not a model of this schema: not a Prisma call
-            if model is None:
-                out.append(
-                    _open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)
-                )
-                continue
-            call = _Call(self.schema, model, file.path, line, self.hooked)
-            out.extend(call.sites(_OPS[op], args_val))
-        return out
+            return self.scopes(file, base.fn)
+        return [base]
+
+    def _scope_sites(
+        self, file: _File, line: int, delegate: Any, op: str, first: Any, scope: _Scope
+    ) -> list[StatementSite]:
+        """A call's sites with its model and arguments read in *scope*."""
+        named = delegate.type == "property_identifier"
+        model_val = Lit(file.text(delegate)) if named else self.value(delegate, scope)
+        args_val = self.value(first, scope) if first is not None else Obj()
+        model = None
+        if isinstance(model_val, Lit) and isinstance(model_val.value, str):
+            known, model = self.schema.delegate(model_val.value)
+            if not known:
+                return []  # not a model of this schema: not a Prisma call
+        if model is None:
+            return [_open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)]
+        call = _Call(self.schema, model, file.path, line, self.hooked)
+        return call.sites(_OPS[op], args_val)
 
     def escapes(self, file: _File) -> list[StatementSite]:
         """``recv.<delegate>`` handed on, not called (``repo = prisma.user``),
@@ -717,52 +770,51 @@ class _Reader:
         out: list[StatementSite] = []
         for node in file.walk():
             if node.type == "variable_declarator":
-                pattern = node.child_by_field_name("name")
-                value = _unwrap(node.child_by_field_name("value"))
-                if (
-                    pattern is not None
-                    and pattern.type == "object_pattern"
-                    and value is not None
-                    and file.text(value) in self.receivers
-                ):
-                    line = node.start_point[0] + 1
-                    for key in _walk(pattern):
-                        if key.type in (
-                            "shorthand_property_identifier_pattern",
-                            "property_identifier",
-                        ):
-                            known, model = self.schema.delegate(file.text(key))
-                            if known:
-                                out += (
-                                    [_open(file.path, line, None, None)]
-                                    if model is None
-                                    else _opens(
-                                        self.schema, model, file.path, line, reads=True, writes=True
-                                    )
-                                )
-                continue
-            if node.type != "member_expression":
-                continue
-            prop = node.child_by_field_name("property")
-            recv = node.child_by_field_name("object")
-            if prop is None or recv is None or file.text(recv) not in self.receivers:
-                continue
-            known, model = self.schema.delegate(file.text(prop))
-            if not known:
-                continue
-            parent = node.parent
-            if parent is not None and parent.type == "member_expression":
-                outer = parent.child_by_field_name("property")
-                if outer is not None and file.text(outer) in _OPS:
-                    continue
-            if _in_type(node):
-                continue
-            line = node.start_point[0] + 1
-            if model is None:
-                out.append(_open(file.path, line, None, None))
-                continue
-            out.extend(_opens(self.schema, model, file.path, line, reads=True, writes=True))
+                out += self._destructured(file, node)
+            elif node.type == "member_expression":
+                out += self._handed_on(file, node)
         return out
+
+    def _destructured(self, file: _File, node: Any) -> list[StatementSite]:
+        """Open sites of the delegates ``const { user } = prisma`` takes out."""
+        pattern = node.child_by_field_name("name")
+        value = _unwrap(node.child_by_field_name("value"))
+        if (
+            pattern is None
+            or pattern.type != "object_pattern"
+            or value is None
+            or file.text(value) not in self.receivers
+        ):
+            return []
+        line = node.start_point[0] + 1
+        out: list[StatementSite] = []
+        for key in _walk(pattern):
+            if key.type not in ("shorthand_property_identifier_pattern", "property_identifier"):
+                continue
+            known, model = self.schema.delegate(file.text(key))
+            if known:
+                out += self._delegate_opens(file.path, line, model)
+        return out
+
+    def _handed_on(self, file: _File, node: Any) -> list[StatementSite]:
+        """Open sites of ``recv.<delegate>`` read but not called."""
+        prop = node.child_by_field_name("property")
+        recv = node.child_by_field_name("object")
+        if prop is None or recv is None or file.text(recv) not in self.receivers:
+            return []
+        known, model = self.schema.delegate(file.text(prop))
+        if not known or _calls_op(node, file) or _in_type(node):
+            return []
+        return self._delegate_opens(file.path, node.start_point[0] + 1, model)
+
+    def _delegate_opens(
+        self, path: str, line: int, model: PrismaModel | None
+    ) -> list[StatementSite]:
+        """Open sites of any query a delegate may send (any table for a model
+        two files declare differently)."""
+        if model is None:
+            return [_open(path, line, None, None)]
+        return _opens(self.schema, model, path, line, reads=True, writes=True)
 
     def _raw(self, node: Any, file: _File, whole_texts: set[int]) -> list[StatementSite]:
         callee = _unwrap(node.child_by_field_name("function"))
@@ -789,58 +841,60 @@ class _Reader:
     def constants(self) -> list[StatementSite]:
         """SQL held in a module-level constant (``const Q = `SELECT ...```):
         a site where a function of its module, or one importing it, reads it."""
+        out: list[StatementSite] = []
+        for name, places in sorted(self._sql_constants().items()):
+            out += self._constant_reads(name, places)
+        return out
+
+    def _sql_constants(self) -> dict[str, list[tuple[str, Any]]]:
+        """``name -> [(path, string node)]`` of the module-level string constants."""
         held: dict[str, list[tuple[str, Any]]] = {}
         for path, text in self.texts.items():
             if not _SQL_CONST_RE.search(text):
                 continue
             file = self.file(path)
             for stmt in file.root.named_children if file.root is not None else ():
-                decl = (
-                    stmt.child_by_field_name("declaration")
-                    if stmt.type == "export_statement"
-                    else stmt
-                )
-                if decl is None or decl.type != "lexical_declaration":
-                    continue
-                for d in decl.named_children:
-                    name, value = (
-                        d.child_by_field_name("name"),
-                        _unwrap(d.child_by_field_name("value")),
-                    )
-                    if (
-                        name is not None
-                        and value is not None
-                        and value.type in ("string", "template_string")
-                    ):
-                        held.setdefault(file.text(name), []).append((path, value))
+                for name, value in _string_constants(file, stmt):
+                    held.setdefault(name, []).append((path, value))
+        return held
+
+    def _constant_reads(self, name: str, places: list[tuple[str, Any]]) -> list[StatementSite]:
+        """A site per read of constant *name* inside a function, in each file
+        that holds it and sees exactly one of its *places*."""
         out: list[StatementSite] = []
-        for name, places in sorted(held.items()):
-            for path in self.holding(name):
-                file = self.file(path)
-                spec = self._imported_from(file, name)
-                own = [v for p, v in places if p == path]
-                theirs = [
-                    v for p, v in places if spec is not None and self._resolves(path, spec, p)
-                ]
-                values = theirs if spec is not None else own
-                if len(values) != 1:
+        for path in self.holding(name):
+            file = self.file(path)
+            held = self._held_value(file, name, places)
+            if held is None:
+                continue
+            source = self.file(held[0])
+            for node in file.walk():
+                if (
+                    node.type != "identifier"
+                    or file.text(node) != name
+                    or _function_of(node) is None
+                ):
                     continue
-                source = self.file(next(p for p, v in places if v is values[0]))
-                for node in file.walk():
-                    if (
-                        node.type != "identifier"
-                        or file.text(node) != name
-                        or _function_of(node) is None
-                    ):
-                        continue
-                    site = _text_site(source, values[0], whole=False, tables=self.tables)
-                    if site is not None:
-                        out.append(
-                            replace(
-                                site, file_path=path, line=node.start_point[0] + 1, via="constant"
-                            )
-                        )
+                site = _text_site(source, held[1], whole=False, tables=self.tables)
+                if site is not None:
+                    out.append(
+                        replace(site, file_path=path, line=node.start_point[0] + 1, via="constant")
+                    )
         return out
+
+    def _held_value(
+        self, file: _File, name: str, places: list[tuple[str, Any]]
+    ) -> tuple[str, Any] | None:
+        """``(path, string node)`` of the one constant *name* in *file* reads:
+        the one it imports, else its own; None when that is not exactly one."""
+        spec = self._imported_from(file, name)
+        if spec is None:
+            values = [v for p, v in places if p == file.path]
+        else:
+            values = [v for p, v in places if self._resolves(file.path, spec, p)]
+        if len(values) != 1:
+            return None
+        return next((p, v) for p, v in places if v is values[0])
 
     def _sql_texts(self, file: _File, whole_texts: set[int]) -> list[StatementSite]:
         """SQL in a string or template literal inside a function: what it sends at least."""
@@ -868,6 +922,15 @@ def _in_type(node: Any) -> bool:
     return False
 
 
+def _calls_op(node: Any, file: _File) -> bool:
+    """Whether ``recv.<delegate>`` *node* is followed by a delegate method (``.findMany``)."""
+    parent = node.parent
+    if parent is None or parent.type != "member_expression":
+        return False
+    outer = parent.child_by_field_name("property")
+    return outer is not None and file.text(outer) in _OPS
+
+
 def _called_name(call: Any, file: _File) -> str | None:
     callee = _unwrap(call.child_by_field_name("function"))
     if callee is None:
@@ -890,6 +953,57 @@ def _aliases(file: _File, name: str) -> set[str]:
             if orig is not None and alias is not None and file.text(orig) == name:
                 out.add(file.text(alias))
     return out
+
+
+def _string_constants(file: _File, stmt: Any) -> list[tuple[str, Any]]:
+    """``(name, string node)`` per string constant module statement *stmt*
+    declares (exported or not)."""
+    decl = stmt.child_by_field_name("declaration") if stmt.type == "export_statement" else stmt
+    if decl is None or decl.type != "lexical_declaration":
+        return []
+    out = []
+    for d in decl.named_children:
+        name, value = d.child_by_field_name("name"), _unwrap(d.child_by_field_name("value"))
+        if name is not None and value is not None and value.type in ("string", "template_string"):
+            out.append((file.text(name), value))
+    return out
+
+
+def _import_spec(file: _File, stmt: Any, name: str) -> str | None:
+    """The module spec import statement *stmt* binds *name* from (named,
+    default or namespace); None when it does not bind it."""
+    source = stmt.child_by_field_name("source")
+    clause = next((c for c in stmt.named_children if c.type == "import_clause"), None)
+    if source is None or clause is None:
+        return None
+    for node in _walk(clause):
+        if _binds(node, file, name):
+            return file.text(source)[1:-1]
+    return None
+
+
+def _binds(node: Any, file: _File, name: str) -> bool:
+    """Whether import clause part *node* binds *name*."""
+    if node.type == "import_specifier":
+        bound = node.child_by_field_name("alias") or node.child_by_field_name("name")
+        return bound is not None and file.text(bound) == name
+    return (
+        node.type == "identifier"
+        and node.parent.type in ("import_clause", "namespace_import")
+        and file.text(node) == name
+    )
+
+
+def _destructured_from(file: _File, stmt: Any, name: str) -> str | None:
+    """The identifier a ``const { name } = mod`` in *stmt* destructures *name* from."""
+    for decl in stmt.named_children:
+        pattern = decl.child_by_field_name("name")
+        value = _unwrap(decl.child_by_field_name("value"))
+        if pattern is None or pattern.type != "object_pattern" or value is None:
+            continue
+        if value.type == "identifier" and any(file.text(c) == name for c in pattern.named_children):
+            return file.text(value)
+    return None
 
 
 #: Where a name is declared, imported, exported or destructured, not handed on.
@@ -921,30 +1035,42 @@ def _references(node: Any, file: _File, names: set[str]) -> bool:
     parent = node.parent
     if parent is None or parent.type in _BINDING_PARENTS or _in_type(node):
         return False
+    if _declared_name(node, parent):
+        return False
+    return _passed_on(node, parent)
+
+
+def _declared_name(node: Any, parent: Any) -> bool:
+    """Whether *node* is the name a declarator declares or a pair's key."""
     if parent.type == "variable_declarator" and parent.child_by_field_name("name") == node:
-        return False
-    if parent.type == "pair" and parent.child_by_field_name("key") == node:
-        return False
-    if parent.type == "member_expression":
+        return True
+    return parent.type == "pair" and parent.child_by_field_name("key") == node
+
+
+def _passed_on(node: Any, parent: Any) -> bool:
+    """Whether *node*, under *parent*, is a value handed on rather than called
+    or a key of an object the module exports."""
+    if parent.type == "member_expression" and parent.child_by_field_name("property") == node:
         call = parent.parent
-        if (
-            parent.child_by_field_name("property") == node
-            and call is not None
-            and (call.type == "call_expression" and call.child_by_field_name("function") == parent)
-        ):
-            return False
-        if parent.child_by_field_name("property") == node:
-            return True  # ``x.name`` read, not called
+        # ``x.name`` read, not called
+        return not (
+            call is not None
+            and call.type == "call_expression"
+            and call.child_by_field_name("function") == parent
+        )
     if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
         return False
     if node.type == "shorthand_property_identifier":
-        obj = parent
-        holder = obj.parent if obj is not None else None
-        while holder is not None and holder.type in _WRAPPERS:
-            holder = holder.parent
-        if holder is not None and holder.type == "export_statement":
-            return False
+        return not _exported_object(parent)
     return True
+
+
+def _exported_object(obj: Any) -> bool:
+    """Whether object *obj* is what an ``export`` statement exports."""
+    holder = obj.parent if obj is not None else None
+    while holder is not None and holder.type in _WRAPPERS:
+        holder = holder.parent
+    return holder is not None and holder.type == "export_statement"
 
 
 #: Names frameworks call by convention (Next.js, Remix, SvelteKit, handlers).
@@ -1146,88 +1272,138 @@ def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
     for node in _walk(within):
         if node == within:
             continue
-        kind = node.type
-        if kind == "variable_declarator":
-            target = node.child_by_field_name("name")
-            if (
-                target is None
-                or node.start_byte > use.start_byte
-                or _function_of(node) != _own(within)
-            ):
-                continue
-            if target.type != "identifier":
-                if name in {
-                    file.text(n)
-                    for n in _walk(target)
-                    if n.type in ("identifier", "shorthand_property_identifier_pattern")
-                } and _in_block(node, use):
-                    return _ASSIGNED  # destructured: its value is part of another's
-                continue
-            if file.text(target) != name or not _in_block(node, use):
-                continue
-            if found is None or node.start_byte > found[0].start_byte:
-                found = (node, node.child_by_field_name("value"))
-        elif kind in ("for_in_statement", "catch_clause"):
-            left = node.child_by_field_name("left") or node.child_by_field_name("parameter")
-            if left is not None and name in {
-                file.text(n) for n in _walk(left) if n.type == "identifier"
-            }:
+        if node.type == "variable_declarator":
+            declares = _declares(node, within, name, file, use)
+            if declares is _ASSIGNED:
                 return _ASSIGNED
-        elif kind in ("assignment_expression", "augmented_assignment_expression"):
-            left = _unwrap(node.child_by_field_name("left"))
-            obj = (
-                _unwrap(left.child_by_field_name("object"))
-                if left is not None and left.type == "member_expression"
-                else None
-            )
-            if (
-                kind == "assignment_expression"
-                and obj is not None
-                and obj.type == "identifier"
-                and file.text(obj) == name
-            ):
-                prop = left.child_by_field_name("property")
-                if prop is not None and prop.type == "property_identifier":
-                    added.append((file.text(prop), node.child_by_field_name("right")))
-                    continue
-            while left is not None and left.type in ("member_expression", "subscript_expression"):
-                left = _unwrap(left.child_by_field_name("object"))
-            if left is not None and left.type == "identifier" and file.text(left) == name:
-                return _ASSIGNED
-        elif (
-            kind == "update_expression"
-            and _root_name(node.named_children[0] if node.named_children else None, file) == name
-        ) or (
-            kind == "unary_expression"
-            and file.text(node).startswith("delete")
-            and _root_name(node.child_by_field_name("argument"), file) == name
-        ):
+            if declares:
+                found = _later(found, node)
+            continue
+        change = _change(node, name, file, use)
+        if change is _ASSIGNED:
             return _ASSIGNED
-        elif kind == "call_expression":
-            callee = _unwrap(node.child_by_field_name("function"))
-            if callee is not None and callee.type == "member_expression":
-                prop = callee.child_by_field_name("property")
-                if (
-                    prop is not None
-                    and file.text(prop) in _MUTATORS
-                    and _root_name(callee.child_by_field_name("object"), file) == name
-                ):
-                    return _ASSIGNED
-            args = node.child_by_field_name("arguments")
-            if args is None or (args.start_byte <= use.start_byte < args.end_byte):
-                continue  # the call that reads it
-            if callee is not None and _PURE_CALLS.match(file.text(callee)):
-                continue
-            if any(
-                _unwrap(a) is not None
-                and _unwrap(a).type == "identifier"
-                and file.text(_unwrap(a)) == name
-                for a in args.named_children
-            ):
-                return _ASSIGNED  # handed to code that may change it
+        if change is not None:
+            added.append(change)
+    return _declared_value(found, added)
+
+
+def _later(found: Any, node: Any) -> Any:
+    """``(declarator, value node)``: *node*'s when it comes after *found*'s."""
+    if found is None or node.start_byte > found[0].start_byte:
+        return (node, node.child_by_field_name("value"))
+    return found
+
+
+def _declared_value(found: Any, added: list[tuple[str, Any]]) -> Any:
     if found is None:
         return None
     return (found[1], added) if found[1] is not None else _ASSIGNED
+
+
+def _declares(node: Any, within: Any, name: str, file: _File, use: Any) -> Any:
+    """Whether declarator *node* declares *name* for *use* in *within*'s own
+    body before it; :data:`_ASSIGNED` when it destructures *name* there."""
+    target = node.child_by_field_name("name")
+    if target is None or node.start_byte > use.start_byte or _function_of(node) != _own(within):
+        return False
+    if target.type != "identifier":
+        bound = {
+            file.text(n)
+            for n in _walk(target)
+            if n.type in ("identifier", "shorthand_property_identifier_pattern")
+        }
+        if name in bound and _in_block(node, use):
+            return _ASSIGNED  # destructured: its value is part of another's
+        return False
+    return file.text(target) == name and _in_block(node, use)
+
+
+def _change(node: Any, name: str, file: _File, use: Any) -> Any:
+    """What *node* does to *name*: ``(key, value node)`` for a key set on it,
+    :data:`_ASSIGNED` when it may make it hold something else, else None."""
+    kind = node.type
+    if kind in ("for_in_statement", "catch_clause"):
+        return _ASSIGNED if _loop_binds(node, name, file) else None
+    if kind in ("assignment_expression", "augmented_assignment_expression"):
+        return _assignment(node, name, file)
+    if kind in ("update_expression", "unary_expression"):
+        return _ASSIGNED if _updates(node, name, file) else None
+    if kind == "call_expression":
+        return _ASSIGNED if _may_change(node, name, file, use) else None
+    return None
+
+
+def _loop_binds(node: Any, name: str, file: _File) -> bool:
+    """Whether loop or ``catch`` *node* binds *name*."""
+    left = node.child_by_field_name("left") or node.child_by_field_name("parameter")
+    return left is not None and name in {
+        file.text(n) for n in _walk(left) if n.type == "identifier"
+    }
+
+
+def _assignment(node: Any, name: str, file: _File) -> Any:
+    """``(key, value node)`` for ``name.key = value``, :data:`_ASSIGNED` for an
+    assignment to *name* or into it, else None."""
+    left = _unwrap(node.child_by_field_name("left"))
+    if node.type == "assignment_expression":
+        key = _set_key(node, left, name, file)
+        if key is not None:
+            return key
+    return _ASSIGNED if _root_name(left, file) == name else None
+
+
+def _set_key(node: Any, left: Any, name: str, file: _File) -> tuple[str, Any] | None:
+    """``(key, value node)`` when assignment *node* (target *left*) is ``name.key = value``."""
+    if left is None or left.type != "member_expression":
+        return None
+    obj = _unwrap(left.child_by_field_name("object"))
+    if obj is None or obj.type != "identifier" or file.text(obj) != name:
+        return None
+    prop = left.child_by_field_name("property")
+    if prop is None or prop.type != "property_identifier":
+        return None
+    return file.text(prop), node.child_by_field_name("right")
+
+
+def _updates(node: Any, name: str, file: _File) -> bool:
+    """Whether ``name++`` or ``delete name.key`` *node* changes *name*."""
+    if node.type == "update_expression":
+        return _root_name(node.named_children[0] if node.named_children else None, file) == name
+    return (
+        file.text(node).startswith("delete")
+        and _root_name(node.child_by_field_name("argument"), file) == name
+    )
+
+
+def _may_change(call: Any, name: str, file: _File, use: Any) -> bool:
+    """Whether *call* may change *name* in place: a mutator called on it
+    (``where.push``), or handed it as an argument (unless the call reads it at
+    *use*, or is known not to change it)."""
+    callee = _unwrap(call.child_by_field_name("function"))
+    if _mutates(callee, name, file):
+        return True
+    args = call.child_by_field_name("arguments")
+    if args is None or (args.start_byte <= use.start_byte < args.end_byte):
+        return False  # the call that reads it
+    if callee is not None and _PURE_CALLS.match(file.text(callee)):
+        return False
+    # Handed to code that may change it.
+    return any(
+        _unwrap(a) is not None and _unwrap(a).type == "identifier" and file.text(_unwrap(a)) == name
+        for a in args.named_children
+    )
+
+
+def _mutates(callee: Any, name: str, file: _File) -> bool:
+    """Whether *callee* is a mutator method on *name* (``name.push``)."""
+    if callee is None or callee.type != "member_expression":
+        return False
+    prop = callee.child_by_field_name("property")
+    return (
+        prop is not None
+        and file.text(prop) in _MUTATORS
+        and _root_name(callee.child_by_field_name("object"), file) == name
+    )
 
 
 def _own(within: Any) -> Any:
@@ -1665,28 +1841,43 @@ def _where_columns(model: PrismaModel, where: Any, depth: int = 0) -> frozenset[
         return None
     out: set[str] = set()
     for key, value in where.props.items():
-        if key in ("AND", "OR", "NOT"):
-            parts = value.items if isinstance(value, Arr) else [value]
-            if parts is None:
-                return None
-            for part in parts:
-                got = _where_columns(model, part, depth + 1)
-                if got is None:
-                    return None
-                out |= got
-            continue
-        column = model.column(key)
-        if column is not None:
-            out.add(column)
-            continue
-        if model.relation(key) is not None:
-            return None  # a relation filter reads another table
-        # A compound unique (``orgId_name: { orgId, name }``).
-        if isinstance(value, Obj) and not value.open and all(model.column(k) for k in value.props):
-            out |= {model.column(k) for k in value.props}  # type: ignore[misc]
-            continue
-        return None
+        if not _add_key_columns(out, model, key, value, depth):
+            return None
     return frozenset(out)
+
+
+def _add_key_columns(out: set[str], model: PrismaModel, key: str, value: Any, depth: int) -> bool:
+    """Add the columns one ``where`` key may test to *out*; False when it may
+    test what the code does not show."""
+    if key in ("AND", "OR", "NOT"):
+        return _add_combined_columns(out, model, value, depth)
+    column = model.column(key)
+    if column is not None:
+        out.add(column)
+        return True
+    if model.relation(key) is not None:
+        return False  # a relation filter reads another table
+    # A compound unique (``orgId_name: { orgId, name }``).
+    if not isinstance(value, Obj) or value.open:
+        return False
+    cols = [model.column(k) for k in value.props]
+    if not all(cols):
+        return False
+    out |= {c for c in cols if c is not None}
+    return True
+
+
+def _add_combined_columns(out: set[str], model: PrismaModel, value: Any, depth: int) -> bool:
+    """Add the columns an ``AND`` / ``OR`` / ``NOT`` of filters may test to *out*."""
+    parts = value.items if isinstance(value, Arr) else [value]
+    if parts is None:
+        return False
+    for part in parts:
+        got = _where_columns(model, part, depth + 1)
+        if got is None:
+            return False
+        out |= got
+    return True
 
 
 @dataclass
@@ -1701,91 +1892,148 @@ class _Selection:
     def read(cls, call: _Call, model: PrismaModel, args: Any) -> _Selection | None:
         """None when what it selects or loads may be anything (then the call's
         reach stays open)."""
-        if args is None or (isinstance(args, Lit) and args.value in (None, True)):
-            args = Obj()
-        if not isinstance(args, Obj) or args.open:
+        args = _read_args(args)
+        if args is None:
             return None
         select, include, omit = (_shape_arg(args.get(k)) for k in ("select", "include", "omit"))
         if UNKNOWN in (select, include, omit):
             return None
-        all_cols = model.columns
-        loads: list[StatementSite] = []
-        computed = False
-        if isinstance(select, Obj):
-            chosen: set[str] = set()
-            maybe: set[str] = set()
-            relations = False
-            for key, value in select.props.items():
-                if key == "_count":
-                    computed = True
-                    continue
-                column = model.column(key)
-                if column is not None:
-                    if isinstance(value, Lit) and value.value in (False, None):
-                        continue  # false or undefined: not selected
-                    sure = (
-                        isinstance(value, Lit) and value.value is True and key not in select.maybe
-                    )
-                    (chosen if sure else maybe).add(column)
-                    continue
-                rel = model.relation(key)
-                if rel is None:
-                    return None
-                if isinstance(value, Lit) and value.value is False:
-                    continue
-                relations = True
-                got = _load(call, model, rel, value)
-                if got is None:
-                    return None
-                loads += got
-            # Prisma selects the id with any select (``select: { slug: true }``
-            # reads ``share_id, slug``); one set to false may or may not be.
-            ids = {c for c in (model.column(i) for i in model.ids) if c}
-            if any(select.props.get(i) != Lit(False) for i in model.ids):
-                chosen |= ids
-            else:
-                maybe |= ids
-            # A distinct Prisma applies itself reads its fields too.
-            maybe |= _distinct_columns(model, args.get("distinct"))
-            if relations:
-                columns = Columns(frozenset(chosen), all_cols - chosen, True)
-            else:
-                columns = Columns(frozenset(chosen), frozenset(maybe - chosen), True)
-        else:
-            dropped: set[str] = set()
-            unsure: set[str] = set()
-            if isinstance(omit, Obj):
-                for key, value in omit.props.items():
-                    column = model.column(key)
-                    if column is None:
-                        continue
-                    if isinstance(value, Lit) and value.value is True and key not in omit.maybe:
-                        dropped.add(column)
-                    elif not (isinstance(value, Lit) and value.value is False):
-                        unsure.add(column)
-            columns = Columns(frozenset(all_cols - dropped - unsure), frozenset(unsure), True)
-            if isinstance(include, Obj):
-                for key, value in include.props.items():
-                    if key == "_count":
-                        computed = True
-                        continue
-                    rel = model.relation(key)
-                    if rel is None:
-                        return None
-                    if isinstance(value, Lit) and value.value is False:
-                        continue
-                    got = _load(call, model, rel, value)
-                    if got is None:
-                        return None
-                    loads += got
-        joined = loads and (
-            call.schema.relation_joins or args.get("relationLoadStrategy") is not None
+        picked = (
+            _selected(call, model, args, select)
+            if isinstance(select, Obj)
+            else _kept(call, model, omit, include)
         )
-        if computed or joined:
-            return cls(None, Clauses(derived=False, computed=True if computed else None), loads)
-        exact = columns.closed and not columns.optional
-        width = len(columns.required) if exact else None
-        return cls(columns, Clauses(derived=False, computed=False, width=width, star=False), loads)
+        if picked is None:
+            return None
+        columns, loads, computed = picked
+        return cls(*_shaped(call, args, columns, loads, computed))
+
+
+def _read_args(args: Any) -> Obj | None:
+    """A read's arguments as an object (none, or ``true`` for a relation, is
+    ``{}``); None when the code does not show them whole."""
+    if args is None or (isinstance(args, Lit) and args.value in (None, True)):
+        args = Obj()
+    if not isinstance(args, Obj) or args.open:
+        return None
+    return args
+
+
+def _shaped(
+    call: _Call, args: Obj, columns: Columns, loads: list[StatementSite], computed: bool
+) -> tuple[Columns | None, Clauses, list[StatementSite]]:
+    """``(columns, clauses, loads)`` of a read: a call (``_count``) or a
+    relation joined into the statement selects what the reader cannot list."""
+    joined = loads and (call.schema.relation_joins or args.get("relationLoadStrategy") is not None)
+    if computed or joined:
+        return None, Clauses(derived=False, computed=True if computed else None), loads
+    return columns, _plain_clauses(columns), loads
+
+
+def _plain_clauses(columns: Columns) -> Clauses:
+    """A plain select's clauses: its width when it selects a known column list."""
+    exact = columns.closed and not columns.optional
+    width = len(columns.required) if exact else None
+    return Clauses(derived=False, computed=False, width=width, star=False)
+
+
+def _selected(
+    call: _Call, model: PrismaModel, args: Obj, select: Obj
+) -> tuple[Columns, list[StatementSite], bool] | None:
+    """``(columns, relation loads, counts relations)`` of a ``select``; None
+    when a key is no field or a load cannot be read."""
+    got = _relation_loads(call, model, select, skip_columns=True)
+    if got is None:
+        return None
+    loads, computed, relations = got
+    chosen, maybe = _picked_columns(model, select)
+    # Prisma selects the id with any select (``select: { slug: true }``
+    # reads ``share_id, slug``); one set to false may or may not be.
+    ids = {c for c in (model.column(i) for i in model.ids) if c}
+    if any(select.props.get(i) != Lit(False) for i in model.ids):
+        chosen |= ids
+    else:
+        maybe |= ids
+    # A distinct Prisma applies itself reads its fields too.
+    maybe |= _distinct_columns(model, args.get("distinct"))
+    if relations:
+        return Columns(frozenset(chosen), model.columns - chosen, True), loads, computed
+    return Columns(frozenset(chosen), frozenset(maybe - chosen), True), loads, computed
+
+
+def _picked_columns(model: PrismaModel, select: Obj) -> tuple[set[str], set[str]]:
+    """The columns a ``select`` surely picks, and the ones it may."""
+    chosen: set[str] = set()
+    maybe: set[str] = set()
+    for key, value in select.props.items():
+        column = model.column(key)
+        if key == "_count" or column is None:
+            continue
+        if isinstance(value, Lit) and value.value in (False, None):
+            continue  # false or undefined: not selected
+        sure = isinstance(value, Lit) and value.value is True and key not in select.maybe
+        (chosen if sure else maybe).add(column)
+    return chosen, maybe
+
+
+def _kept(
+    call: _Call, model: PrismaModel, omit: Any, include: Any
+) -> tuple[Columns, list[StatementSite], bool] | None:
+    """``(columns, relation loads, counts relations)`` of a read with no
+    ``select``: every column but those ``omit`` drops, and what ``include`` loads."""
+    dropped, unsure = _omitted(model, omit)
+    columns = Columns(frozenset(model.columns - dropped - unsure), frozenset(unsure), True)
+    if not isinstance(include, Obj):
+        return columns, [], False
+    got = _relation_loads(call, model, include, skip_columns=False)
+    if got is None:
+        return None
+    loads, computed, _loaded = got
+    return columns, loads, computed
+
+
+def _omitted(model: PrismaModel, omit: Any) -> tuple[set[str], set[str]]:
+    """The columns an ``omit`` surely drops, and the ones it may."""
+    dropped: set[str] = set()
+    unsure: set[str] = set()
+    if not isinstance(omit, Obj):
+        return dropped, unsure
+    for key, value in omit.props.items():
+        column = model.column(key)
+        if column is None:
+            continue
+        if isinstance(value, Lit) and value.value is True and key not in omit.maybe:
+            dropped.add(column)
+        elif not (isinstance(value, Lit) and value.value is False):
+            unsure.add(column)
+    return dropped, unsure
+
+
+def _relation_loads(
+    call: _Call, model: PrismaModel, shape: Obj, *, skip_columns: bool
+) -> tuple[list[StatementSite], bool, bool] | None:
+    """``(sites, counts relations, loads any)`` of the relations a ``select``
+    (*skip_columns*: its scalar keys are columns) or ``include`` loads; None
+    when a key is no relation or a load cannot be read."""
+    loads: list[StatementSite] = []
+    computed = loaded = False
+    for key, value in shape.props.items():
+        if key == "_count":
+            computed = True
+            continue
+        if skip_columns and model.column(key) is not None:
+            continue
+        rel = model.relation(key)
+        if rel is None:
+            return None
+        if isinstance(value, Lit) and value.value is False:
+            continue
+        loaded = True
+        got = _load(call, model, rel, value)
+        if got is None:
+            return None
+        loads += got
+    return loads, computed, loaded
 
 
 def _distinct_columns(model: PrismaModel, distinct: Any) -> set[str]:
@@ -1813,24 +2061,13 @@ def _load(call: _Call, owner: PrismaModel, rel: Any, value: Any) -> list[Stateme
     keys = call.schema.key_columns(owner, rel)
     if target is None or keys is None:
         return None
-    if isinstance(value, Lit) and value.value is True:
-        nested = Obj()
-    elif isinstance(value, Obj) and not value.open:
-        nested = value
-    else:
+    nested = _nested_args(value)
+    if nested is None:
         return None
     sel = _Selection.read(call, target, nested)
     if sel is None:
         return None
-    if sel.columns is not None and (sel.columns.optional or "select" in nested.props):
-        # A nested select also reads the keys the load joins on.
-        ids = frozenset(c for c in (target.column(i) for i in target.ids) if c)
-        extra = (ids | keys) - sel.columns.required
-        sel = replace(
-            sel,
-            columns=Columns(sel.columns.required, sel.columns.optional | extra, True),
-            clauses=replace(sel.clauses, width=None) if sel.clauses else None,
-        )
+    sel = _with_keys(sel, target, keys, nested)
     where = _where_columns(target, nested.get("where"))
     join = call.schema.join_table(owner, rel)
     out = list(sel.loads)
@@ -1838,25 +2075,60 @@ def _load(call: _Call, owner: PrismaModel, rel: Any, value: Any) -> list[Stateme
         filters = _closed(keys | where) if where is not None else None
         out.append(call.site(target, "select", sel.columns, filters, sel.clauses))
         return out
+    return out + _join_loads(call, owner, target, sel, keys, where, join)
+
+
+def _nested_args(value: Any) -> Obj | None:
+    """A relation load's own arguments (``true`` loads it plain); None when
+    the code does not show them whole."""
+    if isinstance(value, Lit) and value.value is True:
+        return Obj()
+    if isinstance(value, Obj) and not value.open:
+        return value
+    return None
+
+
+def _with_keys(
+    sel: _Selection, target: PrismaModel, keys: frozenset[str], nested: Obj
+) -> _Selection:
+    """*sel* with the keys its load joins on, which a nested select also reads."""
+    if sel.columns is None or not (sel.columns.optional or "select" in nested.props):
+        return sel
+    ids = frozenset(c for c in (target.column(i) for i in target.ids) if c)
+    extra = (ids | keys) - sel.columns.required
+    return replace(
+        sel,
+        columns=Columns(sel.columns.required, sel.columns.optional | extra, True),
+        clauses=replace(sel.clauses, width=None) if sel.clauses else None,
+    )
+
+
+def _join_loads(
+    call: _Call,
+    owner: PrismaModel,
+    target: PrismaModel,
+    sel: _Selection,
+    keys: frozenset[str],
+    where: frozenset[str] | None,
+    join: Any,
+) -> list[StatementSite]:
+    """An implicit many-to-many load's sites: the join table's, then the target's."""
     pair = frozenset({join.a, join.b})
     # Prisma 5 and 6 read the join table, then the targets; 7 joins it in.
-    out.append(
-        call.site(
-            owner,
-            "select",
-            Columns(pair),
-            _closed(pair),
-            Clauses(derived=False, computed=False, width=2),
-            table=join.table,
-        )
+    through = call.site(
+        owner,
+        "select",
+        Columns(pair),
+        _closed(pair),
+        Clauses(derived=False, computed=False, width=2),
+        table=join.table,
     )
     columns = sel.columns
     if columns is not None:
         columns = Columns(columns.required, columns.optional | pair, True)
     clauses = replace(sel.clauses, width=None) if sel.clauses is not None else None
     filters = _closed(keys | pair | where) if where is not None else None
-    out.append(call.site(target, "select", columns, filters, clauses))
-    return out
+    return [through, call.site(target, "select", columns, filters, clauses)]
 
 
 @dataclass
@@ -1872,8 +2144,7 @@ class _Written:
     def read(cls, call: _Call, model: PrismaModel, data: Any, *, insert: bool) -> _Written:
         always = model.filled if insert else model.updated
         if not isinstance(data, Obj) or data.open:
-            reach = [s for rel in model.relations for s in _rel_reach(call, rel)]
-            return cls(None, reach, True)
+            return cls(None, _all_reach(call, model), True)
         cols: set[str] = set(always)
         related: list[StatementSite] = []
         nested = False
@@ -1884,36 +2155,56 @@ class _Written:
                 continue
             rel = model.relation(key)
             if rel is None:
-                return cls(None, [s for r in model.relations for s in _rel_reach(call, r)], True)
-            connect_only = (
-                isinstance(value, Obj)
-                and not value.open
-                and set(value.props) <= {"connect"}
-                and rel.relation is not None
-                and rel.relation.fields
-            )
-            if connect_only:
-                cols |= {c for c in (model.column(f) for f in rel.relation.fields) if c}
-                target = call.schema.model(rel.relation.target)
-                if target is not None:
-                    # The check reads the referenced key (an id or another unique column).
-                    keys = {c for c in (target.column(r) for r in rel.relation.references) if c}
-                    ids = {c for c in (target.column(i) for i in target.ids) if c}
-                    related.append(
-                        call.site(
-                            target,
-                            "select",
-                            Columns(frozenset(), frozenset(keys | ids), True),
-                            None,
-                            Clauses(derived=False, computed=False),
-                        )
-                    )
+                return cls(None, _all_reach(call, model), True)
+            if _connect_only(rel, value):
+                cols |= _key_fields(model, rel)
+                related += _connect_check(call, rel)
                 continue
             nested = True
             related += _rel_reach(call, rel)
             if rel.relation is not None and rel.relation.fields:
-                cols |= {c for c in (model.column(f) for f in rel.relation.fields) if c}
+                cols |= _key_fields(model, rel)
         return cls(Columns(frozenset(), frozenset(cols), True), related, nested)
+
+
+def _all_reach(call: _Call, model: PrismaModel) -> list[StatementSite]:
+    """What a nested write through any of *model*'s relations may send."""
+    return [s for rel in model.relations for s in _rel_reach(call, rel)]
+
+
+def _connect_only(rel: Any, value: Any) -> bool:
+    """Whether *value* only connects existing rows through a relation whose key sits on this side."""
+    return bool(
+        isinstance(value, Obj)
+        and not value.open
+        and set(value.props) <= {"connect"}
+        and rel.relation is not None
+        and rel.relation.fields
+    )
+
+
+def _key_fields(model: PrismaModel, rel: Any) -> set[str]:
+    """The columns of *rel*'s key fields on *model*'s side."""
+    return {c for c in (model.column(f) for f in rel.relation.fields) if c}
+
+
+def _connect_check(call: _Call, rel: Any) -> list[StatementSite]:
+    """The read a ``connect`` sends to check the row it connects exists."""
+    target = call.schema.model(rel.relation.target)
+    if target is None:
+        return []
+    # The check reads the referenced key (an id or another unique column).
+    keys = {c for c in (target.column(r) for r in rel.relation.references) if c}
+    ids = {c for c in (target.column(i) for i in target.ids) if c}
+    return [
+        call.site(
+            target,
+            "select",
+            Columns(frozenset(), frozenset(keys | ids), True),
+            None,
+            Clauses(derived=False, computed=False),
+        )
+    ]
 
 
 def _rel_reach(call: _Call, rel: Any) -> list[StatementSite]:
