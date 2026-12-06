@@ -44,7 +44,7 @@ SUFFIX = ".go"
 #: A Go file worth parsing: it holds SQL text.
 PREFILTER_RE = re.compile(
     r"(?i)\bSELECT\s[\s\S]{0,4000}?\bFROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+\S+\s+SET\b|\bDELETE\s+FROM\b"
-    r"|[\"`]\s*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE)\b"
+    r"|[\"`]\s*(?:/\*.*?\*/\s*|--[^\n]*\n\s*)*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE)\b"
 )
 #: Module paths (go.mod ``require``) of Go libraries that write SQL from code.
 _BUILDERS = (
@@ -81,7 +81,12 @@ _LOOKED_AT = frozenset(
     {"if_statement", "expression_switch_statement", "expression_case", "block",
      "statement_list", "expression_statement"}
 )  # fmt: skip
-FUNC_NAME_RE = re.compile(r"(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")
+FUNC_NAME_RE = re.compile(
+    r"(?m)^func\s+(?:/\*.*?\*/\s*)*(?:\([^)]*\)\s*)?(?:/\*.*?\*/\s*)*([A-Za-z_]\w*)"
+)
+#: A module that prepares statements may run ``stmt.Exec(...)`` on one, whose
+#: arguments are bind values, not a statement's text.
+_PREPARES_RE = re.compile(r"\.(?:Prepare|Preparex|PrepareNamed|MustPrepare)(?:Context)?\s*\(")
 _MODULE_RE = re.compile(r"(?m)^module\s+(\S+)")
 _PACKAGE_RE = re.compile(r"(?m)^package\s+([A-Za-z_]\w*)")
 _VERB_RE = re.compile(r"%(?:\[\d+\])?[-+# 0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[a-zA-Z%]")
@@ -178,6 +183,10 @@ class _Reader:
         self.files = [_File(p, t, repo) for p, t in sorted(texts.items()) if PREFILTER_RE.search(t)]
         #: Package-level SQL constants: (package dir, name) -> [(file, value node)].
         self.constants: dict[tuple[str, str], list[tuple[_File, Any]]] = {}
+        #: The values of those that are ``var``: code may set them to another text.
+        self.variables: set[int] = set()
+        #: Whether the module prepares statements (see :data:`_PREPARES_RE`).
+        self.prepares = any(_PREPARES_RE.search(t) for t in texts.values())
         for file in self.files:
             for node in file.walk():
                 if node.type in ("const_spec", "var_spec") and _function_of(node) is None:
@@ -209,6 +218,8 @@ class _Reader:
                 # different targets): either may be the one read.
                 key = (file.package_dir, file.text(name))
                 self.constants.setdefault(key, []).append((file, val))
+                if spec.type == "var_spec":
+                    self.variables.add(val.id)
 
     def text_of(self, file: _File, node: Any, depth: int = 0) -> str | None:
         """The statement text *node* holds, with what is only known at run time
@@ -309,7 +320,11 @@ class _Reader:
         if fn is None:
             self._note_constants(file, node, self.read_elsewhere)
             return [replace(site, via="open")]
-        self._note_constants(file, node, self.read_in_function)
+        read: set[int] = set()
+        self._note_constants(file, node, read)
+        self.read_in_function |= read
+        if self.prepares or read & self.variables:
+            return [replace(site, via="open")]
         return [self._placed(file, node, fn, text, site)]
 
     def _placed(self, file: _File, node: Any, fn: Any, text: str, site: StatementSite) -> StatementSite:
@@ -405,14 +420,13 @@ def _function_of(node: Any) -> Any:
 
 def _runs_here(node: Any, within: Any = None) -> bool:
     """Whether *node* runs while the named function holding it (or *within*)
-    runs: every closure between them is called where it is written, handed to
-    a call, or run by ``go`` / ``defer``, never returned or stored."""
+    runs: every closure between them is called where it is written (``go`` and
+    ``defer`` included). One handed to a call, returned or stored may run later
+    from wherever it is kept."""
     fn = _function_of(node)
     while fn is not None and fn.type == "func_literal" and fn is not within:
         parent = fn.parent
-        called = parent is not None and parent.type == "call_expression"
-        handed = parent is not None and parent.type == "argument_list"
-        if not (called or handed):
+        if parent is None or parent.type != "call_expression":
             return False
         fn = _function_of(fn)
     return True
@@ -476,7 +490,7 @@ def _use(reader: _Reader, file: _File, node: Any, flow: _Flow) -> tuple[str, str
             call = parent.parent
             name = _callee(file, call) if call is not None else ""
             position = next(i for i, a in enumerate(parent.named_children) if a.id == child.id)
-            if name in _KEEPS and position == 0:
+            if name in _KEEPS and position == 0 and name not in reader.repo.defined:
                 pass
             elif name == "Sprintf" and position == 0:
                 flow.formatted = True
@@ -500,7 +514,7 @@ def _grow(reader: _Reader, file: _File, added: Any, flow: _Flow) -> None:
     what is added surely starts with a space."""
     flow.grown = True
     text = reader.text_of(file, added)
-    if text is None or not text[:1].isspace():
+    if text is None or not text[:1].isspace() or text.lstrip()[:1] in (".", "("):
         flow.glued = True
 
 
@@ -542,9 +556,26 @@ def _one_local(reader: _Reader, file: _File, fn: Any, name: str, flow: _Flow) ->
             if _declares(node):
                 return False  # a parameter, a range or a case variable
             continue
-        declared = declared or stmt.type in ("short_var_declaration", "var_spec", "const_spec")
+        if stmt.type in ("short_var_declaration", "var_spec", "const_spec"):
+            if declared or not _scopes_every_read(file, fn, name, stmt):
+                return False
+            declared = True
         sets += _sets(reader, file, stmt, name, flow)
     return declared and sets == 1
+
+
+def _scopes_every_read(file: _File, fn: Any, name: str, declaration: Any) -> bool:
+    """Whether every read of *name* in *fn* sits in the block that declares
+    it: a read outside it (after a ``{ q := ... }`` block) is another ``q``."""
+    block = declaration.parent
+    while block is not None and block.type != "block" and block is not fn:
+        block = block.parent
+    if block is None:
+        return False
+    return all(
+        block.start_byte <= n.start_byte and n.end_byte <= block.end_byte
+        for n in _reads(file, fn, name)
+    )
 
 
 def _sets(reader: _Reader, file: _File, stmt: Any, name: str, flow: _Flow) -> int:
@@ -600,6 +631,9 @@ def _declares(node: Any) -> bool:
         if owner.type in ("range_clause", "receive_statement"):
             left = owner.child_by_field_name("left")
             return left is not None and left.id == parent.id
+        if owner.type == "type_switch_statement":
+            alias = owner.child_by_field_name("alias")
+            return alias is not None and alias.id == parent.id
     if parent.type == "type_switch_statement":
         alias = parent.child_by_field_name("alias")
         return alias is not None and any(n.id == node.id for n in alias.named_children)

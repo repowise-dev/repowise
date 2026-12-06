@@ -355,16 +355,22 @@ func Build() func(*sql.DB) {
 
 
 def test_a_closure_run_where_it_is_written_keeps_its_function() -> None:
-    code = """package store
+    called = """package store
 
-func (s *Storage) Entry(id int64) error {
-	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Query(`SELECT id, title FROM entries WHERE id = $1`, id)
-		return err
-	})
+func (s *Storage) Entry(id int64) {
+	go func() {
+		s.db.Query(`SELECT id, title FROM entries WHERE id = $1`, id)
+	}()
 }
 """
-    assert _issuer(code, ONE) == ("function", "store/q.go::Storage::Entry")
+    handed = """package store
+
+func Register(id int64) {
+	save(func() { db.Query(`SELECT id, title FROM entries WHERE id = $1`, id) })
+}
+"""
+    assert _issuer(called, ONE) == ("function", "store/q.go::Storage::Entry")
+    assert not _named(handed)
 
 
 def test_a_text_never_sent_or_overwritten_names_nothing() -> None:
@@ -518,3 +524,93 @@ func (d *DB) Size(ctx context.Context) error {
 """
     statement = "SELECT pg_database_size(current_database())"
     assert _issuer(code, statement) == ("function", "store/q.go::DB::Size")
+
+
+CALL = "SELECT refresh_totals()"
+
+
+def test_a_module_that_prepares_statements_names_nothing() -> None:
+    code = """package store
+
+func New(db *sql.DB) { stmt, _ = db.Prepare(`SELECT a FROM t WHERE id = $1`) }
+
+func F(s *sql.Stmt) { s.Exec("SELECT refresh_totals()") }
+"""
+    assert not _named(code, CALL)
+
+
+def test_a_package_variable_set_elsewhere_names_nothing() -> None:
+    code = """package store
+
+var q = "SELECT refresh_totals()"
+
+func init() { q = "SELECT other_totals()" }
+
+func F(db *sql.DB) { db.Exec(q) }
+"""
+    assert not _named(code, CALL)
+
+
+def test_a_local_of_an_inner_block_is_not_the_name_read_after_it() -> None:
+    code = """package store
+
+func F(db *sql.DB) {
+	{
+		q := "SELECT refresh_totals()"
+		if q == "" {
+			return
+		}
+	}
+	db.Exec(q)
+}
+"""
+    assert not _named(code, CALL)
+
+
+def test_a_type_switch_variable_is_not_an_imported_package() -> None:
+    texts = {
+        "queries/q.go": """package queries
+
+const Entry = `SELECT id, title FROM entries WHERE id = $1`
+""",
+        "store/s.go": """package store
+
+import "example.com/app/queries"
+
+func F(db *sql.DB, v any) {
+	switch queries := v.(type) {
+	case struct{ Entry string }:
+		db.Exec(queries.Entry)
+	}
+}
+""",
+    }
+    assert not _named(texts)
+
+
+def test_a_repo_function_named_like_a_keeping_call_names_nothing() -> None:
+    code = """package store
+
+func Rebind(string) string { return "SELECT other_totals()" }
+
+func F(db *sql.DB) { db.Exec(Rebind("SELECT refresh_totals()")) }
+"""
+    assert not _named(code, CALL)
+
+
+def test_a_comment_before_the_verb_still_reads_the_file() -> None:
+    texts = {
+        "a.go": 'package app\n\nfunc A(db *sql.DB) { db.Exec("SELECT refresh_totals()") }\n',
+        "b.go": 'package app\n\nfunc B(db *sql.DB) { db.Exec("/* cache */ SELECT refresh_totals()") }\n',
+    }
+    assert _issuer(texts, CALL)[0] == "ambiguous"
+
+
+def test_a_commented_send_wrapper_is_still_a_repo_function() -> None:
+    code = """package store
+
+func /* forward */ (w Wrap) Query(q string) { w.db.Query(q) }
+
+func F(w Wrap) { w.Query("SELECT refresh_totals()") }
+"""
+    assert not _named(code, CALL)
