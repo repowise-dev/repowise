@@ -1640,7 +1640,12 @@ class _Walker:
 
     def build(self, node: ast.AST, kind: str, variant: _Variant, acc: _Acc | None = None) -> _Value:
         value = _Value(kind, frozenset({variant}), frozenset({node}))
-        self.r.built[node] = (self.mod, value)
+        earlier = self.r.built.get(node)
+        if earlier is not None and any(k.startswith("self.") for k in self.env):
+            # A read per held model: the builder may hold any of them.
+            self.r.built[node] = (self.mod, _merge(earlier[1], value) or value)
+        else:
+            self.r.built[node] = (self.mod, value)
         return value.absorb(acc) if acc is not None else value
 
     # --- calls -------------------------------------------------------------
@@ -2445,6 +2450,8 @@ class _Walker:
         through = _named_class(self.r.repo, self.mod, func.value, func)
         if through is None:
             return None
+        if self.r.instances.stores(name) != 0:
+            return []  # ``Model.m = ...`` somewhere: the method may be replaced
         return [f for f in through[0].functions if f.qualname == f"{through[1]}.{name}"]
 
     def candidates(self, func: ast.expr, name: str) -> list[_Function]:

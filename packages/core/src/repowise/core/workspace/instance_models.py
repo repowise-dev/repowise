@@ -15,7 +15,6 @@ upgrade path: refuse when such a store may reach an instance of the family.
 from __future__ import annotations
 
 import ast
-import itertools
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -77,16 +76,12 @@ class InstanceModels:
         if cls is None or fn.name == "__init__" or not _reads_self(fn):
             return None
         held = self.held(cls)
-        attrs = sorted(held)
-        combos = 1
-        for attr in attrs:
-            combos *= len(held[attr])
-        if not attrs or combos > _MAX_MODELS:
+        # One attribute only: two read independently would pair models no
+        # construction passes together. Ceiling: upgrade path, read the pairs.
+        if len(held) != 1:
             return None
-        return [
-            {f"self.{attr}": key for attr, key in zip(attrs, keys, strict=True) if key != _NONE}
-            for keys in itertools.product(*(held[attr] for attr in attrs))
-        ]
+        ((attr, keys),) = held.items()
+        return [{f"self.{attr}": key} if key != _NONE else {} for key in keys]
 
     def held(self, cls: _Class) -> dict[str, tuple[str, ...]]:
         key = (cls[0].path, cls[1])
@@ -192,9 +187,10 @@ class InstanceModels:
     def _children(self, parent: _Class) -> list[_Class] | None:
         """The repo classes that name *parent* as a base; None when one may and
         this cannot tell, or one is nested in another body."""
+        self.repo.consulted.add(parent[1])
         mods = self.repo.naming(parent[1])
-        if mods is None:
-            return None
+        if mods is None or any(_renames(m, parent[1]) for m in mods):
+            return None  # ``import Repo as R``: a subclass may name it otherwise
         out: list[_Class] = []
         for mod in mods:
             for node in ast.walk(mod.tree):
@@ -224,7 +220,7 @@ class InstanceModels:
                 return False  # a local or a module variable of that name
             source = _import_of(mod, at, expr.id)
             if source is None:
-                return None if _star_import(mod) else False
+                return None if _has_star(mod) else False
             return None if source[0].split(".")[0] in self.repo.top_packages else False
         return None  # ``pkg.mod.Name``, ``obj.Name``: not read
 
@@ -235,10 +231,14 @@ class InstanceModels:
         ``self.<attr> = param`` of the class's ``__init__``, or sets it by name."""
         return self._stores(attr) != 1
 
-    def _stores(self, attr: str) -> int | None:
+    def stores(self, attr: str) -> int | None:
         """How many times the repo stores or deletes ``<x>.<attr>``; None when it
         sets it by name or a file that may cannot be parsed."""
+        return self._stores(attr)
+
+    def _stores(self, attr: str) -> int | None:
         if attr not in self._store_counts:
+            self.repo.consulted.add(attr)
             self._store_counts[attr] = self._count_stores(attr)
         return self._store_counts[attr]
 
@@ -351,7 +351,9 @@ class InstanceModels:
         if mro is None or any(_defines(c, _HOOKS) for c in mro):
             return None
         owner = next((c for c in mro if _defines(c, (name,))), None)
-        return (owner[0].path, owner[1]) if owner is not None else None
+        if owner is None or not _one_def(owner, name):
+            return None  # bound twice in its class (``_base = other``): which one is unread
+        return owner[0].path, owner[1]
 
     # --- constructions ------------------------------------------------------
 
@@ -411,8 +413,8 @@ class InstanceModels:
         if isinstance(expr, ast.Constant) and expr.value is None:
             return _NONE
         if isinstance(expr, ast.Name):
-            if _bound_locally(mod, expr, expr.id) or expr.id in mod.rebound:
-                return None
+            if _bound_locally(mod, expr, expr.id) or expr.id in mod.bound:
+                return None  # ``Shop = Offer``: assigned, not the class itself
             model = self.models.named(mod, expr.id, at=expr)
             if model is None:
                 return self._through_stars(mod, expr)
@@ -702,6 +704,28 @@ def _attribute_from_name(node: ast.AST) -> tuple[str, str] | None:
     return (attr, value.id) if attr is not None and isinstance(value, ast.Name) else None
 
 
+def _one_def(cls: _Class, name: str) -> bool:
+    """Whether the class body binds *name* exactly once, with a ``def``."""
+    node = _class_node(cls)
+    if node is None:
+        return False
+    defs = [
+        s
+        for s in node.body
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == name
+    ]
+    return len(defs) == 1 and not _defines_by_assignment(node, name)
+
+
+def _defines_by_assignment(node: ast.ClassDef, name: str) -> bool:
+    for stmt in node.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                return True
+    return False
+
+
 def _defines(cls: _Class, names: tuple[str, ...]) -> bool:
     """Whether the class body binds one of *names* (a method, a property, a
     class attribute); a class this cannot read may."""
@@ -837,13 +861,6 @@ def _exports(mod: _Module, name: str) -> bool:
     if len(listed) != 1 or not isinstance(listed[0], (ast.List, ast.Tuple)):
         return False
     return any(isinstance(e, ast.Constant) and e.value == name for e in listed[0].elts)
-
-
-def _star_import(mod: _Module) -> bool:
-    return any(
-        isinstance(stmt, ast.ImportFrom) and any(a.name == "*" for a in stmt.names)
-        for stmt in mod.tree.body
-    )
 
 
 def _reference(node: ast.AST, name: str) -> bool:

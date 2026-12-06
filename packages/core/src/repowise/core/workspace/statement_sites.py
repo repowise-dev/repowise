@@ -70,7 +70,7 @@ from .sqlalchemy_models import DECLARES_RE, declared_tables
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 8
+STATEMENT_SITES_VERSION = 9
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -333,12 +333,22 @@ def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
     ):
         return None
     func = value.func
+    if isinstance(func, ast.Name) and (func.id in mod.bound or _defines_top_name(mod, func.id)):
+        return None  # ``partial`` bound again in the module: not functools'
     named = (isinstance(func, ast.Name) and mod.imports.get(func.id) in _PARTIALS) or (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Name)
         and (mod.module_aliases.get(func.value.id), func.attr) in _PARTIALS
     )
     return value if named and isinstance(value.args[0], ast.Name) else None
+
+
+def _defines_top_name(mod: _Module, name: str) -> bool:
+    """A ``def`` or ``class`` of *name* at the module's top level."""
+    return any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
+        for n in mod.tree.body
+    )
 
 
 def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
@@ -502,6 +512,11 @@ class _Repo:
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
         #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
         self._references: dict[str, frozenset[str] | None] = {}
+        self._assigned_names: dict[str, bool] = {}
+        #: Names a read consulted beyond its helpers and models (classes whose
+        #: constructions it read, attributes and methods it looked up): a new
+        #: file that names one may change the read (:func:`_record_inputs`).
+        self.consulted: set[str] = set()
 
     def origin(self, path: str) -> str:
         """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
@@ -549,6 +564,16 @@ class _Repo:
             for path, (words, calls) in self._counts().items()
             if path not in self.modules
         )
+
+    def assigns(self, name: str) -> bool:
+        """Whether a Python file assigns *name* (``name = ...``, ``name: T = ...``):
+        then ``mod.name`` may be another callable than the function of that name."""
+        if name not in self._assigned_names:
+            pattern = re.compile(rf"(?m)^\s*{re.escape(name)}\s*(?::[^=\n]*)?=(?!=)")
+            self._assigned_names[name] = any(
+                pattern.search(text) for path, text in self.texts.items() if path.endswith(".py")
+            )
+        return self._assigned_names[name]
 
     def naming(self, name: str) -> list[_Module] | None:
         """Every module whose code names *name*, parsed; None when one that may
@@ -1773,7 +1798,7 @@ class _Calls:
         with any arguments. A reference this can show names another function
         (``to_thread(_one)`` on a nested ``_one``) does not count, nor what a
         ``partial`` alias wraps, whose calls :meth:`of` reads."""
-        return repo.named_uncalled(target.name) or any(
+        return any(repo.named_uncalled(n) for n in [target.name, *aliases]) or any(
             node not in heads
             and (name == target.name or _binds(repo, m, node, target))
             and (_refers_to(repo, m, node, target) or _may_name(repo, m, node, target))
@@ -1968,6 +1993,8 @@ def _named_class(
         return None
     if cls in other.bound or cls in other.imports:
         return None  # ``Repo = Other``: the name holds something else too
+    if isinstance(expr, ast.Name) and other is not mod and expr.id in mod.bound:
+        return None  # imported, then bound again here
     # A local of that name (checked last: it reads the enclosing functions).
     if isinstance(expr, ast.Name) and _bound_locally(mod, at, expr.id):
         return None
@@ -2003,10 +2030,13 @@ def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: 
         return False
     source = _import_of(mod, at, name)
     if mod is target.module:
-        return source is None
-    if source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
-        return source[1] == target.name
-    return repo.graph_calls(mod, at, target)
+        placed = source is None
+    elif source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
+        placed = source[1] == target.name
+    else:
+        placed = repo.graph_calls(mod, at, target)
+    # A parameter or local of that name is another value (read last: it walks the functions).
+    return placed and not _bound_locally(mod, at, name)
 
 
 def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
@@ -2025,6 +2055,7 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         isinstance(call, ast.Call)
         and call.func is func
         and _last_name(func) == name  # an alias may add arguments (a ``partial``)
+        and not repo.assigns(name)  # ``listing = partial(raw, ...)`` somewhere
         and _cannot_bind(call, target)
     ):
         return False
@@ -2405,7 +2436,7 @@ def _record_inputs(
     read = {path for rel in rels for path, _ in rel.reads or ()}
     inputs["files"] = sorted({*repo.modules, *read})
     attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
-    inputs["names"] = sorted({*names, *attrs})
+    inputs["names"] = sorted({*names, *attrs, *repo.consulted})
     inputs["helpers"] = sorted(calls.searched)
 
 

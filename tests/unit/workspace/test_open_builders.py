@@ -391,3 +391,66 @@ def test_a_subclass_mixin_with_an_attribute_hook_leaves_the_model_unread() -> No
     )
     texts = {"app/repos.py": REPOS + mixin}
     assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
+
+
+def test_a_parameter_named_like_an_alias_is_not_the_helper() -> None:
+    texts = {
+        "app/queries.py": QUERIES,
+        "app/views.py": (
+            "from app.queries import base as pg\n\n\n"
+            "def prices(db, pg):\n    return db.execute(pg()).all()\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE) != ("function", "app/views.py::prices")
+
+
+def test_a_name_assigned_somewhere_keeps_calls_that_cannot_bind_it() -> None:
+    texts = {
+        "app/queries.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def listing(shop_id):\n    return select(Offer.id, Offer.price)\n"
+        ),
+        "app/views.py": (
+            "from app.queries import listing\n\n\n"
+            "def prices(db, shop_id):\n    return db.execute(listing(shop_id)).all()\n"
+        ),
+        "app/presets.py": (
+            "from functools import partial\nfrom app.queries import listing as raw\n\n"
+            "listing = partial(raw, shop_id=1)\n"
+        ),
+        "app/jobs.py": (
+            "import app.presets as presets\nfrom sqlalchemy import select\n\n\n"
+            "def keep(holder):\n    holder.q = presets.listing()\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE)[0] == "ambiguous"
+
+
+def test_a_classmethod_replaced_on_its_class_is_not_followed() -> None:
+    texts = {
+        "app/queries.py": CLASS_QUERIES,
+        "app/views.py": (
+            "from app.queries import Queries\n\n\n"
+            "def prices(db):\n    return db.execute(Queries.base()).all()\n"
+        ),
+        "app/patch.py": "from app.queries import Queries\n\nQueries.base = classmethod(lambda cls: None)\n",
+    }
+    assert _issuer(texts, OFFER_ID_PRICE) != ("function", "app/views.py::prices")
+
+
+def test_a_method_bound_twice_in_its_class_is_not_followed() -> None:
+    twice = REPOS.replace(
+        "    def _base(self):\n        return select(self.model)\n",
+        "    def _base(self):\n        return select(self.model)\n\n    _base = _base\n",
+    )
+    texts = {"app/repos.py": twice}
+    assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
+
+
+def test_a_model_name_assigned_in_the_constructing_module_is_not_read() -> None:
+    texts = {
+        "app/repos.py": REPOS.replace(
+            "def repos(session):", "Shop = Offer\n\n\ndef repos(session):"
+        )
+    }
+    assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
