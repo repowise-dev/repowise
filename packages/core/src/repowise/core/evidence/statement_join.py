@@ -1059,8 +1059,9 @@ def _agrees(site: StatementSite, shape: StatementShape) -> bool:
     if site.verb is not None and site.verb != shape.verb:
         return False
     if site.name is None:
-        # A table only known at run time can't be the platform's own relation.
-        if shape.schema in _PLATFORM_SCHEMAS:
+        # A table only known at run time can't be the platform's own relation,
+        # unless the site names that platform schema itself.
+        if shape.schema in _PLATFORM_SCHEMAS and site.schema != shape.schema:
             return False
     elif not _same_relation(site, shape):
         return False

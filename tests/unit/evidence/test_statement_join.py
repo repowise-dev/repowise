@@ -611,3 +611,16 @@ def test_filters_read_what_sqlalchemy_emits(text: str, filters: set[str] | None)
     shape = statement_shape(text)
     assert shape is not None
     assert shape.filters == (frozenset(filters) if filters is not None else None)
+
+
+def test_an_unnamed_site_naming_the_platform_schema_still_meets_its_statements() -> None:
+    shape = statement_shape(_PLATFORM_STATEMENTS[0][0])
+    storage = replace(
+        _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql"),
+        schema="storage",
+    )
+    match = match_statement(shape, [storage])
+    assert match.issuer == "ambiguous"
+    assert match.sites == (storage,)
+    # A site naming a different platform schema still does not.
+    assert match_statement(shape, [replace(storage, schema="auth")]).issuer is None
