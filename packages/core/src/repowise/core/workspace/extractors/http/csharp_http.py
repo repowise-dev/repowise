@@ -327,6 +327,21 @@ def _fill(template: str, url: str) -> str:
     return template.replace(ARG, url)
 
 
+# A C# named argument (`path: x`); `global::` and a ternary's `a ? b : c` are not one.
+_NAMED_ARG_RE = re.compile(r"\s*@?[A-Za-z_]\w*\s*:(?!:)")
+
+
+def _positional(args: list[str], index: int) -> str | None:
+    """The argument bound to parameter *index* by position, else ``None``.
+
+    A call that leaves an optional parameter out has no argument there, and a
+    named argument at or before *index* may bind any parameter.
+    """
+    if index >= len(args) or any(_NAMED_ARG_RE.match(a) for a in args[: index + 1]):
+        return None
+    return args[index]
+
+
 @lru_cache(maxsize=32)
 def _wrapper_call_re(methods: frozenset[str]) -> re.Pattern[str]:
     # Led by the method names, so a file pays one literal-prefixed scan.
@@ -352,9 +367,12 @@ def wrapper_calls(
         args = call_arguments(content, m.end() - 1)
         if not args or not int(least) <= len(args) <= int(most):
             continue  # another overload
+        url = _positional(args, int(index))
+        if url is None:
+            continue  # the URL is a default the call leaves out, or passed by name
         yield ClientCallMatch(
             client=m.group("name"),
-            url=names.url(args[int(index)], offset),
+            url=names.url(url, offset),
             offset=offset,
             method=verb,
             origin=ContractOrigin.DATAFLOW,

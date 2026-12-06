@@ -316,3 +316,50 @@ def test_a_factory_binding_does_not_reach_another_methods_client() -> None:
     })
     assert found[("Reader.cs", 7)][1] == "catalog-api"
     assert found[("Reader.cs", 12)][1] == "orders-api"
+
+
+def test_a_wrapper_call_without_its_url_argument_is_skipped() -> None:
+    # bitwarden/server: `GetAntiforgeryTokenAsync(HttpClient client, string path = "/")`
+    # called as `GetAntiforgeryTokenAsync(client)` stopped the whole HTTP pass.
+    found = _consumers({
+        "Factory.cs": """
+            public class Factory
+            {
+                public async Task<string> Token(HttpClient client, string path = "/")
+                {
+                    var page = await client.GetAsync(path);
+                    return "t";
+                }
+            }
+        """,
+        "Use.cs": """
+            public class Use
+            {
+                public async Task Run(Factory factory, HttpClient client)
+                {
+                    await factory.Token(client);
+                    await factory.Token(path: "/named", client: client);
+                    await factory.Token(client, "/admin");
+                }
+            }
+        """,
+    })
+    use = {line: row[0] for (path, line), row in found.items() if path == "Use.cs"}
+    # A default the call leaves out, and a URL passed by name, are not guessed.
+    assert use == {8: "http::GET::/admin"}
+
+
+def test_a_dialect_that_fails_on_one_file_leaves_the_others() -> None:
+    from repowise.core.workspace.extractors.base import ScanContext
+    from repowise.core.workspace.extractors.dialect import run_dialect
+
+    class Broken:
+        name = "broken"
+        extensions = frozenset({".cs"})
+        requires = ("",)
+
+        def extract(self, ctx: ScanContext) -> list:
+            raise IndexError("list index out of range")
+
+    ctx = ScanContext(repo_alias="web", rel_path="A.cs", suffix=".cs", content="class A {}")
+    assert run_dialect(Broken(), ctx) == []
