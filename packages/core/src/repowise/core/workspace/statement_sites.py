@@ -17,6 +17,9 @@ sites yet, so their statements stay unjoined, never wrong):
   (:mod:`.orm_queries`); ``insert(M)``, ``update(M)``, ``delete(M)``,
   ``session.add(M(...))`` and a select written some other way (``db.select``)
   by their model (``__tablename__``) or ``Table("x", ...)``;
+* Django QuerySets, placed where they are evaluated, with their table, columns
+  and filter columns, and the loads and writes Django sends with no code line
+  (:mod:`.django_queries`);
 * literal SQL strings inside functions;
 * a table or function name held in a constant (in the file, or imported by
   name from another module of the repo), passed through a helper (the
@@ -60,6 +63,7 @@ from repowise.core.evidence.statement_join import (
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
+from .django_queries import read_django_sites
 from .orm_queries import _string, read_orm_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 
@@ -78,6 +82,9 @@ _PREFILTER_RE = re.compile(
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
+_IMPORTS_DJANGO_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 _CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
@@ -1910,8 +1917,10 @@ def read_python_sites(
         templates.extend(helpers)
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
+    django, django_names = read_django_sites(repo)
+    sites.extend(django)
     if inputs is not None:
-        _record_inputs(inputs, repo, names, calls, sites)
+        _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
     return sorted(set(sites), key=_site_order)
 
 
@@ -2139,11 +2148,14 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
         try:
             text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
+            if path.rsplit("/", 1)[-1] == "apps.py":
+                return True  # a Django app's label went: its tables' names move
             continue  # gone, and the read never used it
         if "cron.schedule" in text.lower():
             return True
         if path.endswith(".py") and (
             _PREFILTER_RE.search(text)
+            or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
         ):

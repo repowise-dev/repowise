@@ -84,7 +84,8 @@ _SELECT = (
         (
             "SELECT users.id, users.name FROM users WHERE users.id = $1",
             StatementShape(
-                "sql", "select", "users", None, frozenset({"id", "name"}), frozenset({"id"})
+                "sql", "select", "users", None, frozenset({"id", "name"}), frozenset({"id"}),
+                column_key="id",
             ),
         ),
         (
