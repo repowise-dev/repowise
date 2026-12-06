@@ -772,7 +772,7 @@ def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
         parts.append(f"why: {step['why']}")
     closure = _closure_words(row)
     if closure:
-        parts.append(f"{closure} ({row['label']})")
+        parts.append(f"{closure} - {row.get('label')}" if row.get("label") else closure)
     driven = _driven_by(row, str)
     if driven:
         parts.append(driven)

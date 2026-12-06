@@ -335,7 +335,7 @@ def test_a_row_whose_time_ran_in_its_closure_is_named_as_that_closure() -> None:
     text = row_text(row)
     assert text[2].startswith("closure: 55% of its time runs in the closure after the function")
     assert row_compact(row)["label"] == row["label"]
-    assert any(p.startswith("closure: 55%") and p.endswith(f"({row['label']})") for p in row_why_drivers(row))
+    assert any(p.startswith("closure: 55%") and p.endswith(f" - {row['label']}") for p in row_why_drivers(row))
 
 
 def test_a_row_mostly_its_own_function_keeps_its_name() -> None:
@@ -344,3 +344,14 @@ def test_a_row_mostly_its_own_function_keeps_its_name() -> None:
     assert "closure" not in row
     assert "label" not in row
     assert not any(line.startswith("closure:") for line in row_text(row))
+
+
+def test_a_closure_with_no_line_or_name_is_named_by_its_method() -> None:
+    inside = json.dumps([{"name": "a", "kind": "own", "share": 0.9, "closure": {"share": 0.7}},
+                         {"name": "b", "kind": "own", "share": 0.4, "closure": {"share": 0.4}}])
+    row = action_row(
+        _measured(symbol_id="src/jobs.py::Runner::deco"), inside_json=inside
+    ).as_dict()
+
+    assert row["closure"] == {"share": 1.0}
+    assert row["label"] == "a closure defined in Runner.deco"

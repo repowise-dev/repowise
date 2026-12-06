@@ -1281,6 +1281,12 @@ class _Tally:
         not that function's work. *line* is the closure's start where the format
         records it (a V8 frame's line, Go's ``s=``), *name* its own name when it
         has one (``setState``, ``wrapper``; not ``func1`` or ``<lambda>``).
+
+        Ceiling: a profiler that cuts a deep stack's root side (a depth cap)
+        can drop the function's own frame from a stack where it was running,
+        and such a stack reads as a closure. V8 and Bun keep whole stacks;
+        Go's pprof keeps up to its depth limit. Upgrade path: a format flag
+        for truncated stacks, which then never count.
         """
         hit = self._resolved.get(frames[at])
         symbol = self._symbols[sid][1]
@@ -1768,6 +1774,22 @@ def _accepted_files(
     """The files one of whose frames agrees and none disagrees, or None when they
     name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all and none
     is bound under a type annotation (:func:`_bound_at`)."""
+    agreeing, disagreeing = _file_verdicts(typescript, index_path, symbols_by_file, read_lines)
+    accepted = {rel for rel in agreeing if rel not in disagreeing}
+    typed = any(isinstance(v, _Bound) and v.typed for rel in accepted for v in agreeing[rel])
+    if not typed and sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
+        return None
+    return accepted
+
+
+def _file_verdicts(
+    typescript: Sequence[ProfileFrame],
+    index_path: Callable[[ProfileFrame], str | None],
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> tuple[dict[str, set[str | _Bound]], set[str]]:
+    """Per indexed file, what its frames agree on (:func:`_ts_position_verdict`),
+    and the files one of whose frames disagrees."""
     agreeing: dict[str, set[str | _Bound]] = defaultdict(set)
     disagreeing: set[str] = set()
     texts: dict[str, Sequence[str] | None] = {}
@@ -1782,11 +1804,7 @@ def _accepted_files(
             disagreeing.add(rel)
         elif verdict is not None:
             agreeing[rel].add(verdict)
-    accepted = {rel for rel in agreeing if rel not in disagreeing}
-    typed = any(isinstance(v, _Bound) and v.typed for rel in accepted for v in agreeing[rel])
-    if not typed and sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
-        return None
-    return accepted
+    return agreeing, disagreeing
 
 
 @dataclass(frozen=True)

@@ -604,3 +604,19 @@ def test_a_closure_running_inside_its_function_is_that_functions_time() -> None:
     got = _with_lambda([[0, 8, 5]], [1])
 
     assert got["pkg.jobs.load_report"]["inside"] == [{"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0}]
+
+
+def test_a_goroutine_closure_names_its_start_line_and_no_compiler_name() -> None:
+    functions = {
+        1: ("example.com/svc/store.Find.func1", GO_FILE, 9),
+        2: ("strings.Index", f"{GOROOT}\\strings\\strings.go", 90),
+    }
+    locations = {1: [(1, 10)], 2: [(2, 95)]}
+    # The goroutine Find started runs on its own stack: Find is not on it.
+    run = profile_formats.get("pprof").read(_pprof([([2, 1], [4, 40])], locations, functions))
+    got = _entries(convert_profile(run, root=GO_ROOT, symbols_by_file=GO_SYMBOLS))
+
+    assert got["store.Find"]["inside"] == [
+        {"name": "strings.Index", "kind": "library", "share": 1.0,
+         "closure": {"line": 9, "share": 1.0}}
+    ]
