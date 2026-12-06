@@ -833,6 +833,31 @@ def test_cpp_member_the_compiler_wrote_at_its_class_line_folds_into_the_class(na
     assert resolution.resolved[0].folded
 
 
+CPP_SMALL_VECTOR = _sym("lib/smallvector.h", "lib.smallvector.SmallVector", 56, 70, "class")
+CPP_TEMPLATE_SOURCE = {
+    "lib/smallvector.h": [""] * 55
+    + ["template<typename T, std::size_t N = 3>", "class SmallVector : public std::vector<T>", "{"]
+    + [""] * 20
+}
+
+
+def test_cpp_member_the_compiler_wrote_for_a_template_folds_into_the_class_by_its_head_line() -> None:
+    # The index starts a template class at its ``template <...>`` line; DWARF names the class line.
+    symbols = {"lib/smallvector.h": [CPP_SMALL_VECTOR]}
+    hit = _resolve(
+        _cpp(57, "SmallVector::~SmallVector", "lib/smallvector.h"),
+        symbols_by_file=symbols,
+        read_lines=CPP_TEMPLATE_SOURCE.get,
+    )
+    assert _one(hit) is CPP_SMALL_VECTOR
+    inside = _resolve(
+        _cpp(58, "SmallVector::SmallVector", "lib/smallvector.h"),
+        symbols_by_file=symbols,
+        read_lines=CPP_TEMPLATE_SOURCE.get,
+    )
+    assert inside.skipped == {"no_span": 1}
+
+
 @pytest.mark.parametrize(
     ("name", "line"),
     [

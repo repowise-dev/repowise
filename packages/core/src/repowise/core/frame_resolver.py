@@ -2120,7 +2120,7 @@ def _cpp(
     line = frame.line if frame.line >= 1 else frame.start_line or 0
     symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
     if symbol is None:
-        owner = _cpp_implicit_owner(groups[-1], frame.line, symbols)
+        owner = _cpp_implicit_owner(groups[-1], frame.line, symbols, lines)
         return (owner, True) if owner is not None else "no_span"
     if _cpp_agrees(symbol, groups[-1]):
         return (symbol, _cpp_clone_base(frame.function)[1])
@@ -2132,21 +2132,29 @@ def _cpp(
 
 
 def _cpp_implicit_owner(
-    names: list[str], line: int, symbols: Sequence[IndexedSymbol]
+    names: list[str],
+    line: int,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
 ) -> IndexedSymbol | None:
     """The class a compiler-written member *names* (``Cls::Cls``, ``Cls::~Cls``,
-    ``Cls::operator=``) belongs to: the one class or struct named ``Cls`` that
-    starts on *line*, where DWARF places the members nobody wrote."""
+    ``Cls::operator=``) belongs to: the innermost class or struct named ``Cls``
+    holding *line*, where DWARF places the members nobody wrote, when *line* is
+    that class's own head: its first line, or (after a ``template <...>`` line)
+    the line whose source declares ``class Cls``."""
     member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
     if line < 1 or len(names) < 2 or member is None:
         return None
-    if member["cls"] is not None and member["cls"] != names[-2]:
+    cls = names[-2]
+    if member["cls"] is not None and member["cls"] != cls:
         return None
-    owners = [
-        s for s in symbols
-        if s.kind in ("class", "struct") and s.start_line == line and s.name == names[-2]
-    ]
-    return owners[0] if len(owners) == 1 else None
+    owner = symbol_at((s for s in symbols if s.kind in ("class", "struct") and s.name == cls), line)
+    if owner is None or owner.start_line == line:
+        return owner
+    text = lines()
+    head = text[line - 1] if text is not None and line <= len(text) else ""
+    declares = re.search(rf"\b(?:class|struct)\b[^;{{}}()]*\b{re.escape(cls)}\b", head)
+    return owner if declares else None
 
 
 def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> bool:
