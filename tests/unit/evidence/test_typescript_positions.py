@@ -196,19 +196,22 @@ def test_a_function_node_names_module_keeps_its_name() -> None:
     (0.5, False, (0, 1, 2)),
     (1.0, True, (0, 1, 2)),
     (40.0, True, (0, 1, 2)),
-    # Counted on every stack it is on, not as a leaf: an ancestor of JavaScript time counts.
-    (1.0, True, (1, 2, 0)),
+    # A dependency's time is charged to its caller, the compiled config.
+    (1.0, True, (1, 2, 3)),
+    # Checkout JavaScript the config imports is charged to itself.
+    (40.0, False, (1, 2, 0)),
 ])
-def test_compiled_typescript_refuses_only_when_it_holds_time(ts_weight, refused, stack) -> None:
+def test_compiled_typescript_refuses_only_when_it_is_charged_time(ts_weight, refused, stack) -> None:
     # A JavaScript run whose CLI loaded one TypeScript config through a compiler
-    # (prisma.config.ts: 2 frames, ~0 ms) joins; the config frames are skipped.
+    # (prisma.config.ts) joins; the config frames are skipped.
     from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
     from repowise.core.frame_resolver import ProfileFrame
 
     run = ProfileRun(
         (ProfileFrame("/w/main.js", 1, "javascript", "main", 1),
          ProfileFrame("/w/prisma.config.ts", 3, "typescript", "", 1),
-         ProfileFrame("/w/prisma.config.ts", 5, "typescript", "defineConfig", 20)),
+         ProfileFrame("/w/prisma.config.ts", 5, "typescript", "defineConfig", 20),
+         ProfileFrame("/w/node_modules/dep/index.js", 1, "javascript", "dep", 1)),
         (Stack((0,), 100.0 - ts_weight, 1), Stack(stack, ts_weight, 1)),
         "samples", "cpu",
     )
@@ -224,4 +227,4 @@ def test_compiled_typescript_refuses_only_when_it_holds_time(ts_weight, refused,
         return
     conv = convert()
     assert [e["function"] for e in conv.document["symbols"]] == ["main"]
-    assert conv.document["skipped"] == {"unsupported_language": 2}
+    assert conv.document["skipped"]["unsupported_language"] == 2
