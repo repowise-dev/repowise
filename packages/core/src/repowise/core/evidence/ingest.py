@@ -506,7 +506,7 @@ def cap_rows(
 #: How entries join the index. Bump it with any change that makes the same file,
 #: joined against the same index, store other rows (a join fix), so re-adding a
 #: run rebuilds its rows instead of restamping the old ones (``save_evidence_run``).
-JOIN_VERSION = 2
+JOIN_VERSION = 1
 
 
 def run_key(
