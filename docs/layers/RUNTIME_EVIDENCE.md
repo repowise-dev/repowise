@@ -972,6 +972,37 @@ column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
 
+In a repo with a Prisma schema (a `.prisma` file that declares a model), the
+TypeScript and JavaScript files issue sites too. The schema gives each model's
+table (`@@map`, `@@schema`), its columns (`@map`; an `Unsupported(...)` or
+`@ignore` field is never selected), the columns Prisma fills on insert (a
+client-side `@default`, `@updatedAt`), its relations and implicit many-to-many
+tables (`_AToB`), and `relationMode`. A Prisma Client call
+(`prisma.user.findMany({...})`, on any receiver: `this.prisma`, a
+transaction's `tx`, `ctx.db`) is a site in the function holding it, with what
+the statement Prisma 5, 6 and 7 write for it will say: a find selects every
+scalar column (`select`, which always reads the id too, and `omit` narrow it), `count` and `aggregate` select
+through a subquery and `groupBy` selects calls. Its filter columns are the
+ones `where` may test, a closed set (a value that is `undefined` at run time
+drops its condition), and a relation filter leaves them unread. Each
+`include` (or a relation in `select`) loads its target in a statement of its
+own, `WHERE target.key IN (...)`, through the join table for a many-to-many,
+and so adds a site on that table in the same function. A write carries the
+columns its `data` names plus the ones Prisma fills, and with
+`relationMode = "prisma"` the reads and writes Prisma sends on the rows that
+reference it. Arguments held in a parameter (`findWebsite(criteria)`) and a
+model held in one (`client[model].findMany`) are read at each caller of the
+function, through its imports, up to three calls up. What the index cannot
+read whole leaves open sites on every table the call may reach (any select
+for an `include` it cannot see; any write and the key reads a nested write
+sends for `data` it cannot see), and a delegate handed on (`paginate(prisma.user)`)
+leaves both, so those statements stay ambiguous. A helper nothing in the
+code names sends nothing. A `$queryRaw` tagged template or the text of
+`$queryRawUnsafe(...)` is a whole literal SQL statement, and any other SQL
+string or template literal in a function is read as Python's literal SQL is;
+a table glued to an interpolation that no model's table starts with
+(`level${n}`, a CTE) is none of the schema's.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
@@ -1003,8 +1034,9 @@ know rules nothing out. The row's `issuer` says what it found:
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |
 
-Ceiling: only Python code issues sites so far; a statement another language
-sends stays unjoined, never joined wrong.
+Ceiling: Python code, and TypeScript and JavaScript through Prisma, issue
+sites so far; a statement another language or ORM sends stays unjoined, never
+joined wrong.
 
 Each statement workload's newest run is read back as the `statements` group of
 the measured view (REST `measured` route, `repowise health`, MCP

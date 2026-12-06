@@ -6,8 +6,9 @@ arguments and the filter columns it sends, and the function holding it. A
 production statement (``statement_stats``) joins to these rows through
 :func:`repowise.core.evidence.statement_join.match_statement`.
 
-What is read (Python, the first language; ceiling: other languages issue no
-sites yet, so their statements stay unjoined, never wrong):
+What is read (Python; TypeScript and JavaScript in a repo with a Prisma
+schema, :mod:`.prisma_queries`; ceiling: other languages issue no sites yet,
+so their statements stay unjoined, never wrong):
 
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
@@ -26,7 +27,9 @@ sites yet, so their statements stay unjoined, never wrong):
   helper's caller passing it as a literal holds the site, up to three hops),
   or read from a constant table a loop walks (the helper holds the site);
 * database schedules: ``cron.schedule(...)`` in SQL or Python files, each
-  statement of the job as a site with no function.
+  statement of the job as a site with no function;
+* Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
+  TypeScript and JavaScript, against the repo's ``schema.prisma``.
 
 A name the index cannot read (only known at run time) is kept as a site with
 no name, so it can make a join ambiguous but never wrong. Test, docs-example,
@@ -65,6 +68,9 @@ from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
 from .orm_queries import _string, read_orm_sites
+from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
+from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
+from .prisma_queries import read_prisma_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
@@ -1323,8 +1329,17 @@ def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSi
         v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else _HOLE
         for v in node.values
     )
-    whole = _whole_statement(repo, mod, node) and not _hole_after_table(text)
-    site = _sql_site(mod, text, node.lineno, partial=True, whole=whole)
+    return holed_sql_site(mod.path, text, node.lineno, whole=_whole_statement(repo, mod, node))
+
+
+def holed_sql_site(path: str, text: str, line: int, *, whole: bool) -> StatementSite | None:
+    """A statement text whose interpolations read :data:`_HOLE`: what its
+    literal parts say (an f-string, a JavaScript template literal). *whole*: the
+    text is all the call sends (:func:`_whole_statement`), which a hole after
+    its table undoes; a table in a hole is only known at run time, so the site
+    keeps no name."""
+    whole = whole and not _hole_after_table(text)
+    site = _sql_site(path, text, line, partial=True, whole=whole)
     if site is None:
         return None
 
@@ -1405,7 +1420,7 @@ def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | Non
 
 
 def _sql_site(
-    mod: _Module, text: str, line: int, *, partial: bool, whole: bool = False
+    path: str, text: str, line: int, *, partial: bool, whole: bool = False
 ) -> StatementSite | None:
     """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
     shape = statement_shape(text)
@@ -1417,7 +1432,7 @@ def _sql_site(
     del partial
     closed = whole
     return StatementSite(
-        file_path=mod.path,
+        file_path=path,
         line=line,
         channel="sql",
         target="rpc" if shape.verb == "call" else "table",
@@ -1490,13 +1505,13 @@ def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None
         if isinstance(mod.parents.get(node), ast.JoinedStr) or _is_docstring(mod, node):
             return None
         return _sql_site(
-            mod, node.value, node.lineno, partial=_partial(mod, node),
+            mod.path, node.value, node.lineno, partial=_partial(mod, node),
             whole=_whole_statement(repo, mod, node),
         )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.
         text = repo.constant(mod, node.id)
-        site = _sql_site(mod, text, node.lineno, partial=False) if text is not None else None
+        site = _sql_site(mod.path, text, node.lineno, partial=False) if text is not None else None
         return replace(site, via="constant") if site is not None else None
     if isinstance(node, ast.Attribute) and node.attr == "query":
         return _query_property_site(repo, mod, node)
@@ -2119,9 +2134,11 @@ def read_sites(
     *inputs*, *graph*, *origins*: see :func:`read_python_sites`; schedule files join ``files``.
     """
     sites = read_python_sites(texts, inputs, graph, origins)
+    sites.extend(read_prisma_sites(texts, inputs))
     scheduled = []
     for path, text in texts.items():
-        if "cron.schedule" in text.lower():
+        # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             sites.extend(read_schedule_sites(path, text))
             scheduled.append(path)
     if inputs is not None:
@@ -2141,7 +2158,7 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
-        if not path.lower().endswith(_SUFFIXES):
+        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
             continue
         if path in files:
             return True
@@ -2160,6 +2177,11 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
+        if path.lower().endswith(".prisma") or (
+            path.lower().endswith(_PRISMA_SUFFIXES)
+            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+        ):
+            return True
     return False
 
 
@@ -2173,18 +2195,22 @@ def sites_fingerprint(repo_path: Path) -> str:
 
 def sites_relevant(paths: Iterable[str]) -> bool:
     """Whether any of *paths* can change the stored sites (a false yes costs one read)."""
-    return any(p.lower().endswith(_SUFFIXES) for p in paths)
+    return any(p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)) for p in paths)
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
+    """The files sites are read from: Python and SQL, and with a Prisma schema
+    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too."""
     from .extractors.base import iter_source_files, make_exclude_predicate
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
-    return {
-        path: content
-        for path, _suffix, content in iter_source_files(repo_path, set(_SUFFIXES), exclude)
-    }
+    suffixes = {*_SUFFIXES, ".prisma"}
+    texts = {p: c for p, _suffix, c in iter_source_files(repo_path, suffixes, exclude)}
+    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
+        more = iter_source_files(repo_path, set(_PRISMA_SUFFIXES), exclude)
+        texts.update({p: c for p, _suffix, c in more})
+    return texts
 
 
 async def read_statement_sites(
