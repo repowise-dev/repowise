@@ -193,7 +193,7 @@ def test_the_text_form_leads_with_the_step_and_ends_with_verify() -> None:
     assert lines[1].startswith("why: ") and "directory walk" in lines[1]
     assert lines[2] == "driven by: status_cmd.py::_workspace_rows 100%"
     assert lines[3] == (
-        "self 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
+        "self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · "
         "test that ran it tests/unit/cli/test_status_storage.py::test_sums"
     )

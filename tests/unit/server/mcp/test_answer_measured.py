@@ -583,7 +583,11 @@ def test_the_route_a_speed_question_names_leads_the_measured_rows():
         }
     }
     asked = measured_block(view, (), "Why is GET /products/ slow in production?")
-    assert asked["rows"][0]["symbol_id"] == "app/products.py::get"
+    # The route's row alone: another route's row is not where its time goes.
+    assert [r["symbol_id"] for r in asked["rows"]] == ["app/products.py::get"]
+    # Naming another route's handler (or its file) never admits that route's row.
+    named = measured_block(view, (), "Why is GET /products slow, and is get in users.py?")
+    assert [r["symbol_id"] for r in named["rows"]] == ["app/products.py::get"]
     # A parameter reads alike whatever its spelling.
     by_param = measured_block(view, (), "What is slow for GET /orders/<int:order_id>?")
     assert by_param["rows"][0]["symbol_id"] == "app/orders.py::get"
@@ -640,11 +644,14 @@ def test_the_rows_an_asked_route_drives_follow_its_row():
         "app/models.py::search",
         "app/models.py::sorted_versions",
     ]
-    # Without them the verb no longer names every ``get`` method: reader order.
+    # Nothing under it: its row alone, never the run's other rows, and the
+    # verb names no ``get`` method.
     plain = measured_block(view, (), question)
-    assert [r["symbol_id"] for r in plain["rows"]] == [
+    assert [r["symbol_id"] for r in plain["rows"]] == ["app/api.py::api_projects"]
+    # A function the question names stays beside the route's rows.
+    named = measured_block(view, (), f"{question} And search?")
+    assert [r["symbol_id"] for r in named["rows"]] == [
         "app/api.py::api_projects",
-        "app/plugins.py::get_plugins",
         "app/models.py::search",
     ]
 
@@ -665,7 +672,10 @@ def test_the_path_of_an_asked_route_names_no_function():
     }
 
     def ids(question):
-        return [r["symbol_id"] for r in measured_block(view, (), question)["rows"]]
+        return [r["symbol_id"] for r in measured_block(view, ("app",), question)["rows"]]
+
+    # Unscoped, no row is the route's: the run's rows never stand in for it.
+    assert measured_block(view, (), "What is slow in GET /api/projects?") is None
 
     assert ids("What is slow in GET /api/projects?") == [
         "app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"
@@ -1031,11 +1041,15 @@ async def test_a_route_that_joined_no_handler_says_so_before_the_runs_rows(monke
         },
     }  # fmt: skip
     clause = await _unjoined_routes(None, "r", view, "What is slow on GET /api/recipes?")
-    assert clause == (
-        "`GET /api/recipes` joined no handler (no route the index read matches it), "
-        "so the rows are the whole run's"
-    )
+    assert clause == "`GET /api/recipes` joined no handler (no route the index read matches it)"
     assert asked == [{"GET /api/recipes"}]
+    # A route its window put on a handler whose row the reader did not rank.
+    ranked = await _unjoined_routes(None, "r", view, "What is slow on GET /api/recipes and GET /x?")
+    assert ranked == (
+        "`GET /api/recipes` joined no handler (no route the index read matches it); "
+        "`GET /x` joined a handler whose row is not among the rows read"
+    )
+    del asked[1:]
     # A route a row is for, or no route at all: nothing to say, nothing read.
     assert await _unjoined_routes(None, "r", view, "What is slow on GET /api/about?") is None
     assert await _unjoined_routes(None, "r", view, "What is slow in production?") is None
@@ -1052,3 +1066,53 @@ async def test_a_route_that_joined_no_handler_says_so_before_the_runs_rows(monke
     assert payload["answer"].startswith(f"{clause}. Measured by stored runtime evidence:")
     assert list(payload["measured"]) == ["asked_route", "rows", "runs", "more"]
 
+
+
+async def test_a_route_with_no_row_of_its_own_gets_no_other_rows(monkeypatch):
+    """The run's rows are not an unjoined route's: the clause answers alone."""
+    import repowise.server.mcp_server.tool_answer.measured as measured
+
+    view = {
+        "measured": {
+            "rows": [{"symbol_id": "app/repo.py::get_one", "run_id": "p", "share": 0.14}],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        }
+    }
+    why = "`GET /api/recipes` joined no handler (no route the index read matches it)"
+
+    async def fake_view(repo, scope, question):
+        return view, (), None, True, set(), frozenset(), why
+
+    monkeypatch.setattr(measured, "_measured_view", fake_view)
+    payload = {"answer": "x", "confidence": "low"}
+    await measured.attach_measured(payload, None, "Why is GET /api/recipes slow?", None)
+
+    clause = f"{why}, so no measured row is known to be under it"
+    assert payload["answer"] == f"{clause}. x"
+    assert payload["measured"] == {"asked_route": clause, "more": measured._MORE}
+    assert list(payload) == ["answer", "measured", "confidence"]
+
+    # A scope's rows still answer, and say whose they are.
+    async def scoped_view(repo, scope, question):
+        return view, ("app",), None, True, set(), frozenset(), why
+
+    monkeypatch.setattr(measured, "_measured_view", scoped_view)
+    scoped = {"answer": "x"}
+    await measured.attach_measured(scoped, None, "Why is GET /api/recipes slow?", "app")
+    assert scoped["measured"]["asked_route"] == f"{why}, so the rows are the scope's"
+    assert [r["symbol_id"] for r in scoped["measured"]["rows"]] == ["app/repo.py::get_one"]
+
+
+async def test_a_route_question_with_nothing_leading_keeps_the_hint(monkeypatch):
+    """Only unit-test rows: the setup hint answers, not the route clause."""
+    import repowise.server.mcp_server.tool_answer.measured as measured
+
+    hint = {"status": "no_program_run", "command": "repowise evidence setup --format json"}
+
+    async def fake_view(repo, scope, question):
+        return {}, (), hint, True, set(), frozenset(), "`GET /x` is in no stored route window"
+
+    monkeypatch.setattr(measured, "_measured_view", fake_view)
+    payload = {"answer": "x"}
+    await measured.attach_measured(payload, None, "Why is GET /x slow?", None)
+    assert payload == {"answer": "x", "measured": hint}

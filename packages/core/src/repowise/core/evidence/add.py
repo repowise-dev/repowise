@@ -1327,9 +1327,9 @@ async def _conversion_warnings(
     (:func:`_unprofiled_children`). An installed copy explains a run with no
     repo frame, so the server-master reading of it would be a second, wrong remedy."""
     copy = await _installed_copy(session, repo_id, prepared.run, summary["conversion"])
-    children = _unprofiled_children(
-        summary, prepared.profiles, stored_outside=outside and copy is None
-    )
+    # A file of several processes (py-spy --subprocesses) holds its workers, as several files do.
+    processes = max(prepared.profiles, prepared.run.processes or 1)
+    children = _unprofiled_children(summary, processes, stored_outside=outside and copy is None)
     return [w for w in (children, copy) if w is not None]
 
 

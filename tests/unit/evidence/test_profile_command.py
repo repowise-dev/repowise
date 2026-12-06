@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    sampled_finely,
     stored_command,
 )
 
@@ -330,6 +331,15 @@ def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
     )
     assert stored_command(("node", "x.js", "*.json")) == "node x.js '*.json'"
     assert stored_command(("app", r"C:\work\in.csv", "--n=3")) == r"app C:\work\in.csv --n=3"
+
+
+def test_a_quoted_shell_character_keeps_the_command_stored() -> None:
+    from repowise.core.evidence.add import check_options
+
+    # ansible (F-HO-AN-4): an inventory pattern holds ``&``; quoted, it is one argument.
+    line = stored_command(("ansible-playbook", "-i", "inv", "--limit", "region_0:&prod", "play.yml"))
+    assert line == "ansible-playbook -i inv --limit 'region_0:&prod' play.yml"
+    check_options("ansible-playbook local", "entry_point", "local", None, command=line)
 
 
 def test_one_quoted_command_keeps_windows_paths() -> None:
@@ -753,6 +763,21 @@ def test_pyinstrument_carries_a_py_spy_plan_of_every_thread_for_handed_off_work(
     )
     # A plain py-spy plan samples busy threads only: on-CPU time.
     assert "--idle" not in _plan("pytest", "-q").run
+
+
+def test_a_short_runs_thread_plan_samples_every_millisecond() -> None:
+    threads = _plan("python", "-m", "app.tool", "sync").threads
+    assert isinstance(threads, ProfilePlan)
+    fine = sampled_finely(threads)
+
+    rate = threads.run.index("--rate")
+    assert (threads.run[rate + 1], fine.run[rate + 1]) == ("100", "1000")
+    # Unpaused: paused every 1 ms the program runs several times slower.
+    assert "--nonblocking" not in threads.run and fine.run[rate + 2] == "--nonblocking"
+    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 3 :] == threads.run[rate + 2 :]
+    # A plan with no rate to set is left as it is.
+    bare = ProfilePlan("python", "py-spy", ("x",), "p", "speedscope", None, "w", "entry_point", ())
+    assert sampled_finely(bare) is bare
 
 
 def test_no_thread_plan_when_the_profiler_was_named_and_a_refusal_without_py_spy() -> None:

@@ -36,8 +36,9 @@ The run's time is split four ways, each stack into exactly one:
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies no function's import
-  owns, unresolved frames, and stacks with no repo frame that run only the
-  runtime.
+  owns (the libraries they import included: that time loads them, it does
+  not call them), unresolved frames, and stacks with no repo frame that run
+  only the runtime.
 
 A Python stack with no repo frame whose innermost frame parks a thread waiting for
 work (:func:`is_idle_leaf`: a wait frame, or a frame a sampler shows above
@@ -223,18 +224,28 @@ THREAD_STARTS: dict[str, frozenset[str]] = {
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
 #: ``poll`` built-in) while a coroutine awaits a query. Never idle.
 _LOOP_WAITS = frozenset({"select", "run_forever", "_run_once", "poll", "control"})
-#: Waits for a result another thread or process is computing (a future's
-#: result, a thread or process join, a pool's ``get``): a caller awaiting work
-#: in flight, never a thread parked for work, wherever they sit on the stack.
-_RESULT_WAITS: dict[str, frozenset[str]] = {
+#: Waits for a result another thread is computing (a future's result, a
+#: thread's join): a caller awaiting work in flight, never a thread parked for
+#: work, wherever they sit on the stack. ``Thread.start`` waits until the new
+#: thread runs, which under the GIL lasts until that thread lets go of it: an
+#: executor that starts a thread per task (a pool per call) holds its caller
+#: there while the task runs.
+_THREAD_RESULT_WAITS: dict[str, frozenset[str]] = {
     "concurrent/futures/_base.py": frozenset({"result", "exception", "wait", "as_completed"}),
-    "threading.py": frozenset({"join", "_wait_for_tstate_lock"}),
+    "threading.py": frozenset({"join", "_wait_for_tstate_lock", "start"}),
+}
+#: The same, and a process pool's ``get``, ``wait`` and ``join``.
+_RESULT_WAITS: dict[str, frozenset[str]] = {
+    **_THREAD_RESULT_WAITS,
     "multiprocessing/pool.py": frozenset({"get", "wait", "join"}),
 }
 #: Libraries that run work in other processes and wait on them by path
 #: fragment: pytest-xdist's controller and its execnet channels wait on test
 #: workers, never for work of their own.
 _PROCESS_WAIT_PATHS = ("/xdist/", "/execnet/")
+#: Frames that start or wait on Python worker processes, which py-spy
+#: ``--subprocesses`` samples (a ``subprocess`` may run any program, which it does not).
+_PYTHON_WORKER_PATHS = ("/multiprocessing/", "/concurrent/futures/process.py", *_PROCESS_WAIT_PATHS)
 
 #: .NET frames that block, by type (``Namespace.Type+Nested``, as
 #: :attr:`~repowise.core.frame_resolver.ClrFrameName.type_name` spells it) and
@@ -520,6 +531,7 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         tests_failed=sum(failed) if failed else None,
         # A command only when every profile names the same one.
         command=runs[0].command if len({run.command for run in runs}) == 1 else None,
+        processes=sum(run.processes or 1 for run in runs),
     )
 
 
@@ -620,27 +632,34 @@ def _sleeping_frames(
 
 
 #: Least share of a main-thread profile handed off (:func:`handed_off_share`)
-#: for ``perf profile`` to sample every thread: most of the run.
-HANDED_OFF = 0.5
+#: for ``perf profile`` to sample every thread and process: a tenth of the run,
+#: work the size of a row worth reading that the main thread never ran. A
+#: process's share bounds nothing (its children run alongside it), so the floor
+#: is low. Ceiling: a fixed floor, set on two runs (a pool per call held 25% to
+#: 28% in ``Thread.start``, forked workers 19%); a run that only shells out to
+#: ``git`` past it costs one more run, and keeps its first profile.
+HANDED_OFF = 0.10
 
 
 def handed_off_share(run: ProfileRun) -> float:
-    """Share of *run*'s weight blocked in an event loop's select or turn, or on a
-    result in flight on another thread or process (:func:`awaits_result`).
+    """Share of *run*'s weight blocked in an event loop's select or turn, on a
+    result in flight on another thread or process (:func:`awaits_result`), or
+    starting or waiting on another process (:func:`is_child_process_frame`).
 
     A profiler that samples one thread (pyinstrument) shows such a run as the
-    loop or the wait; the work it waits on (``asyncio.to_thread``, an executor,
-    a worker) ran on threads it never sampled. Read off frame names alone, as
-    the conversion reads them, so it needs no index.
+    loop, the wait or the fork; the work it waits on (``asyncio.to_thread``, an
+    executor, a worker process) ran on threads and in processes it never
+    sampled. Read off frame names alone, as the conversion reads them, so it
+    needs no index.
     """
     loop = [
         is_wait_frame(f) and f.function.rsplit(".", 1)[-1] in _LOOP_WAITS for f in run.frames
     ]
-    awaits = [awaits_result(f) for f in run.frames]
+    elsewhere = [awaits_result(f) or is_child_process_frame(f) for f in run.frames]
     total = held = 0.0
     for stack in run.stacks:
         total += stack.weight
-        if stack.frames and (loop[stack.frames[-1]] or any(awaits[i] for i in stack.frames)):
+        if stack.frames and (loop[stack.frames[-1]] or any(elsewhere[i] for i in stack.frames)):
             held += stack.weight
     return held / total if total > 0 else 0.0
 
@@ -790,7 +809,13 @@ def convert_profile(
         jinja_setup=jinja_setup,
     )
     tally = _Tally(
-        run.frames, resolution, origins or {}, _sleeping_frames(run, resolution, read_lines)
+        run.frames,
+        resolution,
+        origins or {},
+        _sleeping_frames(run, resolution, read_lines),
+        # py-spy samples every thread of each process it reads.
+        threads_sampled=run.tool_name == "py-spy",
+        processes_sampled=(run.processes or 1) > 1,
     )
     for stack in run.stacks:
         tally.add(stack)
@@ -849,8 +874,16 @@ class _Tally:
         resolution: FrameResolution,
         origins: Mapping[str, str],
         sleeps: frozenset[int] = frozenset(),
+        *,
+        threads_sampled: bool = False,
+        processes_sampled: bool = False,
     ) -> None:
         self._reasons = resolution.reasons
+        #: Whether the run sampled every thread of its process (py-spy does), and
+        #: every process it started: a wait on their work is then not this run's
+        #: time spent waiting (:meth:`_handed_off`).
+        self._threads_sampled = threads_sampled
+        self._processes_sampled = processes_sampled
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
         self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
@@ -874,6 +907,10 @@ class _Tally:
         self._clr_own = [
             clr_module(f) is not None and not lib
             for f, lib in zip(frames, self._library, strict=True)
+        ]
+        self._awaits_thread = [_named_in(f, _THREAD_RESULT_WAITS) for f in frames]
+        self._python_worker = [
+            any(part in _rooted(f.path) for part in _PYTHON_WORKER_PATHS) for f in frames
         ]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
@@ -1394,7 +1431,8 @@ class _Tally:
         if at is not None and any(self._child[i] for i in tail):
             self.child_processes += weight
         if any(self._wait[i] for i in tail) or (frames and frames[-1] in self._sleeps):
-            self.buckets["waits"] += weight
+            if not self._handed_off(tail):
+                self.buckets["waits"] += weight
             return
         owner = None if at is None or rows[at] is None else self._import_owner(frames, at)
         bucket = self._bucket(frames, at, owner)
@@ -1417,6 +1455,25 @@ class _Tally:
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
 
+    def _handed_off(self, tail: Sequence[int]) -> bool:
+        """Whether a waiting stack waits on work the run sampled elsewhere: a result
+        another thread computes (:data:`_THREAD_RESULT_WAITS`) in a run of every
+        thread, or a Python worker process (:data:`_PYTHON_WORKER_PATHS`, a pool's
+        or pytest-xdist's wait on its workers) in a run of several processes. A
+        wait on a ``subprocess`` stays a wait: py-spy samples Python processes
+        only, so a ``git`` or a compiler it waits on is in no profile. That work
+        is on the other thread's or process's own stacks, so the wait counts in
+        no bucket: as a wait it would count the same time twice, and read as I/O.
+        A multiprocessing queue or pipe joins processes only, so in a run of
+        several processes its wait is on another process too. A wait on
+        anything else (I/O, a lock, a sleep, a thread's ``queue.Queue``) stays
+        a wait.
+        Ceiling: a future of a process pool reads as a thread's result, so a
+        py-spy run without ``--subprocesses`` leaves its wait out too."""
+        if self._threads_sampled and any(self._awaits_thread[i] for i in tail):
+            return True
+        return self._processes_sampled and any(self._python_worker[i] for i in tail)
+
     def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
         """The split bucket of a stack that waits on nothing, given its innermost
         maintained repo frame's position *at* and its import's *owner*
@@ -1426,10 +1483,15 @@ class _Tally:
         time on its row, so it is ``repo_self`` whatever it loads: through repo
         module bodies (*owner*), or straight from the function into the import
         machinery (a library it imports). Moving the import is a change to repo
-        code, not calling a library less.
+        code, not calling a library less. A library a module body no function
+        owns imports is that module's import time, counted with the module
+        bodies in the rest: the time loads the library, and calling it less
+        moves none of it.
         """
         if owner is not None or (at is not None and self._imports_from(frames, at)):
             return "repo_self"
+        if self._module_imports(frames, at):
+            return None
         tail = frames if at is None else frames[at + 1 :]
         if any(self._library[i] for i in tail):
             return "libraries"
@@ -1450,12 +1512,19 @@ class _Tally:
         past any built-ins (cProfile's ``builtins.__import__``), straight into the
         interpreter's import machinery (:meth:`_interpreter_import`): an import its
         call started."""
+        return self._imports_below(frames, at) and self._calls_imports(frames[at])
+
+    def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
+        """Whether the frame at *at* is a module body of this checkout whose stack
+        goes on straight into the import machinery: an import it runs itself."""
+        return at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at)
+
+    def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
+        """Whether the stack goes on from position *at*, past any built-ins
+        (cProfile's ``builtins.__import__``), straight into the interpreter's
+        import machinery (:meth:`_interpreter_import`)."""
         below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
-        return (
-            below is not None
-            and self._interpreter_import(below)
-            and self._calls_imports(frames[at])
-        )
+        return below is not None and self._interpreter_import(below)
 
     def _interpreter_import(self, index: int) -> bool:
         """Whether the frame at *index* is the interpreter's own import machinery:

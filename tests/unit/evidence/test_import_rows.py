@@ -112,10 +112,42 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
     ]
     # The run split counts what App.run's call imported as repo code, as its
     # row does: the repo module (3) and the standard library it imports
-    # itself (json, 2). The module-level imports stay libraries.
+    # itself (json, 2). The module-level imports (sqlalchemy 6, json 1) load
+    # libraries no function asked for: import time, in neither bucket.
     assert conv.self_unattributed == {}
     assert conv.repo_self == 10
-    assert conv.libraries == 7
+    assert conv.libraries == 0
+
+
+_RE_COMPILE = {"name": "compile", "file": r"C:\Python\Lib\re\__init__.py", "line": 1}
+_BUILTIN_IMPORT = {"name": "<built-in method builtins.__import__>", "file": "~", "line": 0}
+
+
+@pytest.mark.parametrize(
+    ("frames", "libraries", "why"),
+    [
+        ([FRAMES[0], FRAMES[2], FRAMES[3], FRAMES[2], FRAMES[4]], 0, "db.py imports sqlalchemy"),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _BUILTIN_IMPORT, FRAMES[2], FRAMES[4]],
+            0,
+            "cProfile shows the built-in __import__ above the machinery",
+        ),
+        ([FRAMES[0], FRAMES[2], FRAMES[3], _RE_COMPILE], 5, "db.py calls re.compile"),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _RE_COMPILE, FRAMES[2], FRAMES[4]],
+            5,
+            "a library db.py calls imports another: a call first, so library time",
+        ),
+    ],
+)
+def test_a_library_a_module_body_imports_is_import_time_not_library_time(
+    frames: list[dict], libraries: int, why: str
+) -> None:
+    conv = _convert(frames, [(list(range(len(frames))), 5)])
+    # The module row keeps the time either way; only the run split differs.
+    assert _entries(conv)[("pkg/db.py", "<module>")]["self"] == 5, why
+    assert conv.libraries == libraries, why
+    assert conv.repo_self == 0, why
 
 
 def test_import_rows_rank_with_functions_by_self_time() -> None:
