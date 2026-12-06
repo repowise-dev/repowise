@@ -315,6 +315,9 @@ class MeasuredRow(_Strict):
     #: more of it, and 90% or more of its own time is here), the callers
     #: driving it in turn. Absent otherwise.
     driven_through: dict[str, MeasuredDrivenThrough] | None = None
+    #: The listed callers that reach a Python ``__init__`` by constructing its
+    #: class (``Foo(...)``), not by calling it. Absent otherwise.
+    constructed_by: list[str] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None
@@ -350,7 +353,8 @@ class MeasuredRow(_Strict):
     #: Where each field that holds a value came from: ``workload_hotness``
     #: (``statement_stats`` on a production statement row, ``route_latency``
     #: on a production route row),
-    #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
+    #: ``symbols``, ``call_graph`` (``callers`` and ``constructed_by``),
+    #: ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
     #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``.

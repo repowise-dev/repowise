@@ -543,6 +543,59 @@ def test_the_measured_row_schema_holds_the_action_row_json_form() -> None:
     assert MeasuredRow.model_validate(module.as_dict()).label == "import time"
 
 
+def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
+    """With every ``ActionRow`` field holding a value, each key ``as_dict``
+    writes is declared by ``MeasuredRow`` or by the statement/route row that
+    owns it. A new ``ActionRow`` field fails here until it gets a value below,
+    so a key the closed schema lacks cannot reach the wire unnoticed (F-CL-1)."""
+    from dataclasses import fields
+
+    from repowise.core.evidence.action_row import ActionRow
+    from repowise.core.evidence.next_step import NextStep
+    from repowise.core.evidence.verdict import Verdict
+    from repowise.server.schemas.runtime_evidence import MeasuredRow, RouteRow, StatementRow
+
+    fn = "src/app.py::scan"
+    held = {
+        "symbol_id": fn,
+        "run_id": "r1",
+        "rank": 1,
+        "share": 0.2,
+        "share_low": 0.1,
+        "share_high": 0.3,
+        "inclusive": 0.4,
+        "samples": 50,
+        "freshness": "current",
+        "lines": [1, 9],
+        "callers_total": 1,
+        "callers": ["src/cli.py::main"],
+        "caller_shares": {"src/cli.py::main": 1.0},
+        "driven_through": {"src/cli.py::main": {"drivers": {"src/cli.py::run": 1.0}}},
+        "constructed_by": ["src/cli.py::main"],
+        "owner": {"name": "Ada", "line_pct": 1.0},
+        "last_change": {"sha": "c" * 40, "date": None, "subject": None, "pr": None},
+        "tests": ["tests/test_app.py::test_scan"],
+        "tests_basis": "per_test_map",
+        "step": NextStep("filesystem", "why", "next", None, "is_file", 0.8),
+        "verify": "python -m app",
+        "verify_basis": "workload",
+        "on_static_findings": ["perf3_x"],
+        "slower": {"workload": "w", "base_commit": "a" * 40, "changed_in": []},
+        "label": "import time",
+        "statements": {"calls": 1, "total_ms": 1.0, "mean_ms": 1.0, "statements": 1},
+        "routes": {"requests": 1},
+        "verdict": Verdict("act"),
+        "relationship": {"name": "User.posts", "defined": None, "read_from": None},
+    }
+    assert set(held) == {f.name for f in fields(ActionRow)}, "give the new field a value"
+
+    written = ActionRow(**held).as_dict().keys()
+    base = set(MeasuredRow.model_fields)
+    owned = (set(StatementRow.model_fields) | set(RouteRow.model_fields)) - base
+    assert written - base - owned == set()
+    assert {"next_step", "constructed_by", "sources"} <= written
+
+
 @pytest.mark.asyncio
 async def test_production_statements_are_measured_rows_on_the_measured_route(
     ev_client: AsyncClient, session_factory
@@ -775,3 +828,54 @@ def test_a_callee_sends_called_only_when_the_run_never_ran_it() -> None:
     plain = MeasuredCallee(name="click", kind="library", share=0.3)
     assert never.model_dump(mode="json")["called"] is False
     assert "called" not in plain.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_a_constructor_row_serves_the_callers_that_construct_its_class(
+    ev_client: AsyncClient, session_factory
+) -> None:
+    """A Python ``__init__`` reached by ``Session(...)`` lists that caller as
+    constructing it, through the closed ``MeasuredRow`` (F-CL-1)."""
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    cls, init, maker = (
+        "src/auth/session.py::Session",
+        "src/auth/session.py::Session::__init__",
+        LOGIN,
+    )
+    repo_id = await _repo(ev_client, session_factory)
+    await _seed(session_factory, repo_id)
+    async with session_factory() as session:
+        session.add_all(
+            [
+                GraphNode(
+                    repository_id=repo_id,
+                    node_id=node_id,
+                    node_type="symbol",
+                    kind=kind,
+                    name=node_id.rsplit("::", 1)[-1],
+                    file_path=node_id.split("::")[0],
+                    language="python",
+                    created_at=MEASURED_AT,
+                )
+                for node_id, kind in ((cls, "class"), (init, "method"), (maker, "function"))
+            ]
+            + [
+                GraphEdge(
+                    repository_id=repo_id,
+                    source_node_id=maker,
+                    target_node_id=cls,
+                    edge_type="calls",
+                    confidence=0.95,
+                    created_at=MEASURED_AT,
+                )
+            ]
+        )
+        await replace_workload_hotness(session, repo_id, [_ranked(init, "r1", 1)])
+        await session.commit()
+
+    response = await ev_client.get(f"/api/repos/{repo_id}/evidence/measured")
+    assert response.status_code == 200, response.text
+    row = response.json()["measured"]["rows"][0]
+    assert (row["symbol_id"], row["callers"], row["constructed_by"]) == (init, [maker], [maker])
+    assert row["sources"]["constructed_by"] == "call_graph"
