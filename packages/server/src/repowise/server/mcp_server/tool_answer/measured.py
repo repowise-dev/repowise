@@ -871,13 +871,15 @@ def _target_run(
     when there is not exactly one, or a listed row is a statement window's."""
     if not all(_profile_row(row) and not row.get("relationship") for row in listed):
         return None
-    profile_runs = {
-        run["run_id"]
-        for run in ((view or {}).get("measured") or {}).get("runs") or ()
-        if run.get("run_id") and {run.get("workload_name")} == workloads
-    }
+    profile_runs = _profile_runs(view, workloads)
     runs = {row["run_id"] for row in listed} or profile_runs
     return next(iter(runs)) if len(runs) == 1 and runs <= profile_runs else None
+
+
+def _profile_runs(view: dict[str, Any] | None, workloads: set[Any]) -> set[str]:
+    """The profile runs *view* lists of *workloads* (``measured``, the profile group)."""
+    runs = ((view or {}).get("measured") or {}).get("runs") or ()
+    return {r["run_id"] for r in runs if r.get("run_id") and {r.get("workload_name")} == workloads}
 
 
 async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str, Any] | None:
