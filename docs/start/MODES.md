@@ -49,8 +49,7 @@ pip install "repowise[local-embed]"
 repowise reindex --embedder fastembed
 ```
 
-The extra covers Python 3.11 and 3.12; on 3.13 and newer, run
-`pip install fastembed` instead. Details: [Offline](OFFLINE.md#local-semantic-search-without-a-service).
+Details: [Offline](OFFLINE.md#local-semantic-search-without-a-service).
 
 ## Providers and embedders
 
