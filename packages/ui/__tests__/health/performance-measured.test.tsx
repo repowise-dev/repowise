@@ -349,6 +349,7 @@ describe("PerformanceView runtime evidence", () => {
           ? {
               ...row,
               symbol_id: "src/io/streams.py::OutputStreamFactory::__init__",
+              callers: ["src/cli.py::build", "src/cli.py::Cli::serve", "src/io/reset.py::reset"],
               constructed_by: ["src/cli.py::build", "src/cli.py::Cli::serve"],
             }
           : row,

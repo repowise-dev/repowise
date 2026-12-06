@@ -33,7 +33,7 @@ const PARTS = {
 };
 
 const CONSTRAINTS = [
-  "Take the functions in rank order; the rank is by measured self time.",
+  "Take the functions in rank order; the rank is by measured self time, with the libraries each one calls.",
   "Read each function before changing it. A function can cost a lot because its callers run it often, and changing the call pattern can beat tuning the body.",
   "One function per change, each independently revertible.",
   "Preserve results exactly.",

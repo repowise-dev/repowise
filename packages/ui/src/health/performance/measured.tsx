@@ -236,7 +236,7 @@ function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   return (
     <p className="mt-1.5 flex flex-wrap gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
       {parts.map((part, i) => (
-        <span key={i} className="inline-flex gap-x-1.5">
+        <span key={i} className="inline-flex min-w-0 gap-x-1.5 [overflow-wrap:anywhere]">
           {i > 0 ? <span aria-hidden="true">·</span> : null}
           {part}
         </span>
@@ -253,7 +253,10 @@ function timeText(row: MeasuredRow, seconds: number | null): string | null {
       ? `total ${seconds != null ? secondsText(row.inclusive * seconds) : shareText(row.inclusive)}`
       : null;
   const self = seconds != null ? `self with libraries ${secondsText(row.share * seconds)}` : null;
-  return [self, total].filter(Boolean).join(" · ") || null;
+  // No-break spaces inside each part: the narrow figures column wraps between
+  // "self with libraries 1.8 s" and "total 1.8 s", never inside one.
+  const parts = [self, total].filter((part): part is string => part != null);
+  return parts.map((part) => part.replace(/ /g, " ")).join(" · ") || null;
 }
 
 function MeasuredRowItem({
