@@ -339,15 +339,50 @@ def _resolved_language(
     # A Windows venv's console scripts are .exe launchers beside python.exe.
     if path.suffix.lower() == ".exe" and (path.parent / "python.exe").is_file():
         return "python"
-    try:
-        with path.open("rb") as f:
-            first = f.readline(256)
-    except OSError:
+    first = _first_line(path)
+    if first is None:
         return None
     if first.startswith(b"#!"):
         return "python" if b"python" in first else None
     # A compiled binary (no shebang) under the checkout's cargo ``target`` directory.
     return "rust" if _cargo_built(path, repo_root) else None
+
+
+def _first_line(path: Path) -> bytes | None:
+    try:
+        with path.open("rb") as f:
+            return f.readline(256)
+    except OSError:
+        return None
+
+
+def _python_shebang(program: str, which: Callable[[str], str | None]) -> tuple[str, str] | None:
+    """``(script, interpreter)`` for a program on ``PATH`` that a ``python`` shebang runs.
+
+    An installed tool's entry script (aws-cli's ``bin/aws``) or a launcher pip
+    wrote: running it with that interpreter in process is ``python script``.
+    ``#!/usr/bin/env python3`` names ``python3``, resolved on ``PATH`` as the
+    shell would.
+    """
+    found = which(program)
+    first = _first_line(Path(found)) if found and _safe_literal(found) else None
+    interpreter = _shebang_python(first) if found and first else None
+    return (_posix(found), interpreter) if found and interpreter else None
+
+
+def _shebang_python(first: bytes) -> str | None:
+    """The Python interpreter a ``#!`` line names, else None.
+
+    Only a bare interpreter, or one ``env`` finds: a line with interpreter
+    options (``-E``, ``-O``) runs a program the in-process recipe would not, so
+    it is left to py-spy, which runs the script as its shebang says.
+    """
+    if not first.startswith(b"#!"):
+        return None
+    words = first[2:].decode("utf-8", "replace").split()
+    if len(words) == 2 and PurePath(words[0]).name == "env":
+        words = words[1:]
+    return words[0] if len(words) == 1 and _PYTHON.fullmatch(PurePath(words[0]).name) else None
 
 
 def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
@@ -414,7 +449,7 @@ def _interpreter_shape(args: list[str]) -> tuple[str | None, list[str], str | No
     class is read past interpreter options, so ``python -I -m pytest`` is a test run."""
     options = _interpreter_options(args)
     if options:
-        run, head, cls = _interpreter_shape(args[options:])
+        _run, head, cls = _interpreter_shape(args[options:])
         return None, head, cls
     if args[:1] == ["-m"] and len(args) > 1 and _MODULE.fullmatch(args[1]):
         module, after = args[1], args[2:]
@@ -427,12 +462,20 @@ def _interpreter_shape(args: list[str]) -> tuple[str | None, list[str], str | No
         return None, ["python", *_name_words(args)], None
     script, after = _posix(args[0]), args[1:]
     tests = PurePath(script).name == "manage.py" and after[:1] == ["test"]
-    run = (
+    return (
+        _script_run(script),
+        ["python", script, *_name_words(after)],
+        "unit_test" if tests else None,
+    )
+
+
+def _script_run(script: str) -> str:
+    """What runs ``python script`` in process, its arguments read from ``sys.argv[1:]``."""
+    return (
         f"sys.argv=['{script}']+sys.argv[1:];"
         f"sys.path[0]=os.path.dirname(os.path.abspath('{script}'));"
         f"import runpy;runpy.run_path('{script}',run_name='__main__')"
     )
-    return run, ["python", script, *_name_words(after)], "unit_test" if tests else None
 
 
 def _interpreter_options(args: Sequence[str]) -> int:
@@ -468,6 +511,16 @@ def _python_plan(
     is_root: bool,
 ) -> ProfilePlan | ProfileRefusal:
     run_code, head, cls = _python_shape(rest, name, console_scripts)
+    interpreter = None
+    if (
+        run_code is None
+        and not prefix
+        and not _PYTHON.fullmatch(name)
+        and name not in _TEST_RUNNERS
+    ):
+        shebang = _python_shebang(rest[0], which)
+        if shebang is not None:
+            run_code, interpreter = _script_run(shebang[0]), shebang[1]
     chosen = profiler or (PYINSTRUMENT if run_code else PYSPY)
     base = ProfilePlan(
         language="python",
@@ -481,7 +534,9 @@ def _python_plan(
         timed=(*prefix, *rest),
     )
     if chosen == PYINSTRUMENT:
-        return _pyinstrument_plan(base, prefix, rest, name, run_code, repo_root, imports, which)
+        return _pyinstrument_plan(
+            base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
+        )
     return _pyspy_plan(base, repo_root, which, platform, is_root)
 
 
@@ -494,6 +549,7 @@ def _pyinstrument_plan(
     repo_root: Path,
     imports: Callable[[Sequence[str], str], bool],
     which: Callable[[str], str | None],
+    interpreter: str | None = None,
 ) -> ProfilePlan | ProfileRefusal:
     if run_code is None:
         return ProfileRefusal(
@@ -502,9 +558,10 @@ def _pyinstrument_plan(
             "repository's console scripts in process; profile this command with py-spy",
             language="python",
         )
-    # The interpreter that runs the program: the one typed, else the launcher's
-    # (or PATH's) python, the one `evidence setup` installs pyinstrument into.
-    launcher = (*prefix, rest[0] if _PYTHON.fullmatch(name) else "python")
+    # The interpreter that runs the program: the one typed, else its shebang's,
+    # else the launcher's (or PATH's) python, the one `evidence setup` installs
+    # pyinstrument into.
+    launcher = (*prefix, rest[0] if _PYTHON.fullmatch(name) else interpreter or "python")
     if not imports(launcher, PYINSTRUMENT):
         python = " ".join(launcher)
         install = [f"{python} -m pip install {PYINSTRUMENT}"]

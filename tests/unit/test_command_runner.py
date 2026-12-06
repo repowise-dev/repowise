@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -72,6 +73,23 @@ def test_a_timeout_kills_the_children_the_command_started(tmp_path: Path) -> Non
     while pid_alive(child) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert pid_alive(child) is not True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows waits on the process handle")
+def test_a_timed_run_blocks_until_exit_instead_of_polling(monkeypatch) -> None:
+    # Popen.wait(timeout=...) sleep-polls in steps up to 50 ms on POSIX, which
+    # snapped perf measure walls to that step. The timeout is a watchdog's job.
+    timeouts: list[float | None] = []
+    real_wait = subprocess.Popen.wait
+
+    def spy(self, timeout=None):
+        timeouts.append(timeout)
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", spy)
+    run = run_command(_python("pass"), timeout=30)
+    assert run.ok and not run.timed_out
+    assert timeouts == [None]
 
 
 def test_a_missing_working_directory_raises_os_error(tmp_path: Path) -> None:

@@ -141,8 +141,9 @@ Connect runtime evidence to Repowise for this repository. From the repository ro
 
 To profile one command you already run, without the plan, hand it to
 `perf profile`. It picks the profiler (pyinstrument for `python script.py`,
-`python -m` and the repository's console scripts, py-spy for other Python
-commands, `go test -cpuprofile`, `node --cpu-prof`, async-profiler or JDK Flight
+`python -m`, the repository's console scripts (`pyproject.toml` or
+`setup.cfg`) and an installed program whose shebang runs Python, py-spy for
+other Python commands, `go test -cpuprofile`, `node --cpu-prof`, async-profiler or JDK Flight
 Recorder for `java`, Linux `perf` for `cargo run`, `cargo test`, `cargo bench`
 and a binary under `target/`), runs the command once,
 stores the profile, prints the run's measured rows and saves a `perf measure`

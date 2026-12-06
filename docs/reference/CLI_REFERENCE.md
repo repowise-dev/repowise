@@ -1635,8 +1635,8 @@ repowise perf measure --against before -- mytool build
 
 | Command | Profiler | Clock |
 |---|---|---|
-| `python script.py ...`, `python -m module ...`, a console script the repository's `pyproject.toml` declares (also behind `uv run`, `poetry run`, `pdm run`, `hatch run`, `pipenv run`) | pyinstrument in process, the recipe `evidence setup` prints, in the interpreter that runs the program | `wall` |
-| Any other Python command (`pytest`, an installed tool, `python -c`) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
+| `python script.py ...`, `python -m module ...`, a console script the repository declares (`[project.scripts]` in `pyproject.toml`, else `console_scripts` in `setup.cfg`; also behind `uv run`, `poetry run`, `pdm run`, `hatch run`, `pipenv run`), or a program on `PATH` whose shebang runs Python (aws-cli's `aws`, run by that interpreter) | pyinstrument in process, the recipe `evidence setup` prints, in the interpreter that runs the program | `wall` |
+| Any other Python command (`pytest`, `python -c`, a Windows `.exe` launcher) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
 | `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
 | `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
 | `bun [run] <script>` (`.ts`, `.js` and their kin) | `bun --cpu-prof` into one directory. Bun runs TypeScript itself; `evidence add` joins its positions after the run's functions agree with the index. `bun test` (it writes no profile) and package scripts are refused | `wall` |
@@ -1795,6 +1795,11 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
   says they run in parallel, where CPU time can drop while wall time holds. The verdict is on wall
   time. POSIX counts children once they are waited for; Windows counts the whole process tree
   through a Job Object.
+- Wall time runs from spawn until the process is reaped, on a monotonic clock. On POSIX the run
+  blocks in `wait()` and a watchdog thread enforces `--timeout`, so the end of a run is seen when
+  it happens rather than at the next poll (`Popen.wait(timeout=)` polls in steps of up to 50 ms).
+  A baseline saved before this (format version 1) is refused with "save it again": its POSIX
+  run times ended at a poll and would read as a speedup next to today's.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
 - Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when
