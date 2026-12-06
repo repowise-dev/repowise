@@ -276,7 +276,7 @@ async def attach_measured(
     elif unjoined and in_scope:
         # No row is the asked route's: the run's other rows are not its, so
         # none stands in for it and the clause is the measured answer.
-        clause = f"{unjoined}, so no measured row is under it"
+        clause = f"{unjoined}, so no measured row is known to be under it"
         _lead_answer(payload, f"{clause}.")
         _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
 

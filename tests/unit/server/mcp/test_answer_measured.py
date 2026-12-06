@@ -1021,7 +1021,7 @@ async def test_a_route_with_no_row_of_its_own_gets_no_other_rows(monkeypatch):
     payload = {"answer": "x", "confidence": "low"}
     await measured.attach_measured(payload, None, "Why is GET /api/recipes slow?", None)
 
-    clause = f"{why}, so no measured row is under it"
+    clause = f"{why}, so no measured row is known to be under it"
     assert payload["answer"] == f"{clause}. x"
     assert payload["measured"] == {"asked_route": clause, "more": measured._MORE}
     assert list(payload) == ["answer", "measured", "confidence"]

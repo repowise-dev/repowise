@@ -2049,7 +2049,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   the question writes (`GET /api/v1/products`, read as the join reads routes)
   first (when no row is for it, `measured` is `{asked_route, more}` alone and
   `answer` opens with that clause: `` `GET /api/recipes` joined no handler (no
-  route the index read matches it), so no measured row is under it``, or that
+  route the index read matches it), so no measured row is known to be under it``, or that
   several handlers serve it, its handler is inline, it joined none when its
   window was stored, no stored route window holds it, or it joined a handler
   whose row is not among the rows read; two routes at most, the rest counted.
