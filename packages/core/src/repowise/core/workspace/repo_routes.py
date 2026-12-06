@@ -113,10 +113,8 @@ def routes_from_contracts(
             continue
         framework = str(meta.get("framework") or "")
         expr = meta.get("handler")
-        if expr is None and framework in _JS_ROUTERS and read_file is not None:
-            expr = _js_handler_expression(read_file(c.file_path), c.line, str(path), str(method))
-        elif expr is None and framework == "next-app" and read_file is not None:
-            expr = _next_listed_handler(read_file(c.file_path), c.line, str(method))
+        if expr is None and read_file is not None:
+            expr = _read_handler_expression(c, framework, str(path), str(method), read_file)
         symbol_id = _handler_symbol(c, framework, expr, index, go_walk)
         route = Route(
             method=str(method),
@@ -130,6 +128,19 @@ def routes_from_contracts(
         )
         rows.setdefault(route.key, route)
     return sorted(rows.values(), key=lambda r: (r.file_path, r.line, r.method, r.path))
+
+
+def _read_handler_expression(
+    c: Contract, framework: str, path: str, method: str, read_file: Any
+) -> str | None:
+    """The handler a JavaScript route's own text names, for the frameworks
+    whose dialect names none: a router call's last argument, or the local a
+    Next.js export list or alias exports as the verb."""
+    if framework in _JS_ROUTERS:
+        return _js_handler_expression(read_file(c.file_path), c.line, path, method)
+    if framework == "next-app":
+        return _next_listed_handler(read_file(c.file_path), c.line, method)
+    return None
 
 
 def _handler_symbol(
@@ -156,6 +167,12 @@ def _handler_symbol(
             return bound.symbol_id
         found = _resolve_named(index, c.file_path, expr, framework, go_walk)
         return found.symbol_id if found is not None else None
+    return _line_bound_handler(c, framework, bound)
+
+
+def _line_bound_handler(c: Contract, framework: str, bound: IndexedSymbol | None) -> str | None:
+    """The symbol the contract bound by line, when the framework declares a
+    route on its handler; None when that symbol is the registering one."""
     if bound is None:
         return None
     if framework in _PYTHON_DECORATORS:
