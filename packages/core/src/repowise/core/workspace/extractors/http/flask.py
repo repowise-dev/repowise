@@ -179,8 +179,9 @@ def _mounter(
     def mount(receiver: str) -> str | None:
         """Where *receiver*'s routes are served; None when it is not an app or
         blueprint here, or is mounted at a prefix this cannot read."""
-        if receiver not in known:
-            # An app or blueprint another module binds and this one imports.
+        # An app or blueprint another module binds and this one imports, even
+        # under a conventional name (`from app.admin import admin as bp`).
+        if receiver not in known or (receiver not in prefixes and bindings.bound(receiver)):
             served = bindings.name(receiver)
             return served.prefix if served and served.kind in ("app", "bp") else None
         # A registration prefix replaces the blueprint's own, as Flask does.

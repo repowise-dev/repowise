@@ -236,7 +236,9 @@ def _loop_values(tree: ast.Module) -> dict[int, _Loop]:
     for node in ast.walk(tree):
         if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
             strings = _loop_strings(node, top if id(node) in module_level else {})
-            calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)] if strings else []
+            # The loop's own body: its `else` runs once, with the last value.
+            body = [n for stmt in node.body for n in ast.walk(stmt)] if strings else []
+            calls = [n for n in body if isinstance(n, ast.Call)]
             out.update((id(call), (node.target.id, strings or ())) for call in calls)
     return out
 
@@ -683,6 +685,11 @@ class ClassViews:
         repo = [n for n in mro if n[0] == "repo"]
         if any(self.binding(n, m) for n in repo for m in _API_PLACING):
             return None
+        # A constructor that fixes its own prefix serves where the call site
+        # does not say.
+        inits = [self.method_def(n, m) for n in repo for m in ("__init__", "init_app")]
+        if any(fn is not None and _sets_prefix(fn) for fn in inits):
+            return None
         return repo
 
     def forwards(self, classes: list[_Node], method: str) -> tuple[str, ...] | None:
@@ -832,7 +839,7 @@ class ClassViews:
         """Whether the class's own *name* calls ``super().<name>(...)``
         (or ``super(Cls, self).<name>(...)``)."""
         fn = self.method_def(node, name)
-        return fn is not None and any(_super_call(n, name) for n in ast.walk(fn))
+        return fn is not None and _only_hands_on(fn, name)
 
     def methods_attr(self, node: _Node) -> tuple[str, ...] | None:
         """A class-level ``methods = [...]``: the verbs, ``()`` unreadable, None absent."""
@@ -868,6 +875,35 @@ def _super_call(node: ast.AST, name: str) -> bool:
         and isinstance(func.value, ast.Call)
         and _is_name(func.value.func, "super")
     )
+
+
+def _sets_prefix(fn: _Function) -> bool:
+    """Whether *fn* passes a ``prefix=`` other than its own ``prefix`` parameter,
+    or assigns ``self.prefix``."""
+    for node in ast.walk(fn):
+        keyword = node if isinstance(node, ast.keyword) and node.arg == "prefix" else None
+        if keyword is not None and not _is_name(keyword.value, "prefix"):
+            return True
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        if any(isinstance(t, ast.Attribute) and t.attr == "prefix" for t in targets):
+            return True
+    return False
+
+
+def _only_hands_on(fn: _Function, name: str) -> bool:
+    """Whether every way *fn* answers, outside an ``except`` handler, is
+    ``return super().<name>(...)``: it adjusts arguments or translates errors,
+    and the base serves the request. A nested function is not *fn*'s answer."""
+    returns: list[ast.Return] = []
+    pending: list[ast.AST] = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _Function | ast.Lambda | ast.ClassDef | ast.ExceptHandler):
+            continue
+        if isinstance(node, ast.Return):
+            returns.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return bool(returns) and all(_super_call(r.value, name) for r in returns)
 
 
 def _forwarder(fn: _Function) -> str | None:
@@ -959,25 +995,32 @@ def _prefixes(fn: _Function) -> tuple[str, ...] | None:
 
 
 def _branches(body: list[ast.stmt], arg: str, found: list[str]) -> bool:
-    """Read *body*'s returns into *found*; True when every path returns one."""
+    """Read *body*'s returns into *found*; True when every path returns one.
+
+    Only ``if`` and ``return`` are read: any other statement (an assignment
+    that rewrites the argument before a later return) refuses the function.
+    """
+    return _ends(body, arg, found) is True
+
+
+def _ends(body: list[ast.stmt], arg: str, found: list[str]) -> bool | None:
+    """True: *body* always returns; False: it can fall through; None: unreadable."""
     for stmt in body:
         if isinstance(stmt, ast.Return):
             prefix = _prefixed(stmt.value, arg)
             if prefix is None:
-                return False
+                return None
             found.append(prefix)
             return True
         if not isinstance(stmt, ast.If):
-            return False
+            return None
         # The test is configuration this does not evaluate: both branches count.
-        ends = _branches(stmt.body, arg, found)
-        if stmt.orelse:
-            if not _branches(stmt.orelse, arg, found):
-                return False
-            if ends:
-                return True
-        elif not ends:
-            return False
+        ends = _ends(stmt.body, arg, found)
+        other = _ends(stmt.orelse, arg, found) if stmt.orelse else False
+        if ends is None or other is None:
+            return None
+        if ends and other:
+            return True
     return False
 
 
@@ -1121,8 +1164,10 @@ class ClassViewRoutes:
                 self._tree, imports, mount, self._is_local_api, self._assigned
             )
             self._ctors = api_ctors(self._assigned)
+        # By node, not name: a method or nested function sharing a module
+        # function's name is not the helper its callers hand an Api to.
         self._module_functions = {
-            n.name
+            id(n)
             for n in (self._tree.body if self._tree is not None else ())
             if isinstance(n, _Function)
         }
@@ -1142,7 +1187,7 @@ class ClassViewRoutes:
 
     def _handed_base(self, name: str, fn: _Function) -> str | None:
         """A helper's parameter *name*: where every call handing it an Api says."""
-        if self._bindings is None or fn.name not in self._module_functions:
+        if self._bindings is None or id(fn) not in self._module_functions:
             return None
         positional = [p.arg for p in (*fn.args.posonlyargs, *fn.args.args)]
         slot = str(positional.index(name)) if name in positional else name

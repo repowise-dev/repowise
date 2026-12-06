@@ -64,6 +64,7 @@ _ROUTER_CTOR_RE = re.compile(
     r"""^[ \t]*(\w+)\s*(?::[^=\n]+)?=\s*([A-Za-z_][\w.]*Router)\s*\(""", re.MULTILINE
 )
 _ROUTER_CTORS = frozenset({"APIRouter", "FastAPI", "InferringRouter"})
+_KEYWORD_FIRST_RE = re.compile(r"\s*\w+\s*=(?!=)")
 _ROUTER_BASES = frozenset(
     {
         "fastapi.APIRouter",
@@ -170,8 +171,21 @@ def _mount_prefix(args: str, strings: FileStrings | None) -> str:
     if pm:
         return pm.group(1)
     nm = _PREFIX_NAME_RE.search(args)
-    text = strings.text(nm.group(1)) if nm and strings is not None else None
+    if nm is None or strings is None or not _module_constant(strings.content, nm.group(1)):
+        return ""
+    text = strings.text(nm.group(1))
     return text if text and "${" not in text else ""
+
+
+def _module_constant(content: str, name: str) -> bool:
+    """Whether *name* is bound at module level and nowhere indented, so a
+    ``prefix=name`` anywhere in the file means that binding.
+
+    Ceiling: a function parameter of the same name is not seen."""
+    binding = rf"{re.escape(name)}\s*(?::[^=\n]+)?=(?!=)"
+    top = re.search(rf"^{binding}", content, re.MULTILINE)
+    nested = re.search(rf"^[ \t]+{binding}", content, re.MULTILINE)
+    return top is not None and nested is None
 
 
 def router_bindings(
@@ -193,9 +207,13 @@ def router_bindings(
             continue
         if imports is None:
             imports = _python_imports(ctx.content)
+        args = balanced_args(ctx.content, m.end() - 1)
+        # A positional argument may be the prefix itself: not read.
+        if args.strip() and not _KEYWORD_FIRST_RE.match(args):
+            continue
         if not _router_subclass(ctx, ctor, imports):
             continue
-        pm = _PREFIX_KW_RE.search(balanced_args(ctx.content, m.end() - 1))
+        pm = _PREFIX_KW_RE.search(args)
         out[var] = pm.group(1) if pm else ""
     return out
 
@@ -252,8 +270,9 @@ def _module_class(content: str | None, name: str) -> ast.ClassDef | None:
 
 def _passes_prefix(init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Whether *init* takes ``prefix`` and hands it to ``super().__init__`` unchanged."""
-    names = {a.arg for a in (*init.args.posonlyargs, *init.args.args, *init.args.kwonlyargs)}
-    if "prefix" not in names:
+    if _prefix_default(init.args) != "":
+        # No `prefix` parameter, or `prefix="/v1"`: a call naming none is
+        # served somewhere other than "".
         return False
     call = next((n for n in ast.walk(init) if _super_init(n)), None)
     keywords = call.keywords if isinstance(call, ast.Call) else []
@@ -261,6 +280,22 @@ def _passes_prefix(init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "prefix"
         for k in keywords
     )
+
+
+def _prefix_default(a: ast.arguments) -> str | None:
+    """The ``prefix`` parameter's default: ``""`` absent or empty, None when
+    there is no such parameter, ``"?"`` for anything else."""
+    positional = [*a.posonlyargs, *a.args]
+    defaults: dict[str, ast.expr | None] = {p.arg: None for p in positional}
+    with_default = [p.arg for p in positional[len(positional) - len(a.defaults) :]]
+    defaults.update(zip(with_default, a.defaults, strict=True))
+    defaults.update((p.arg, d) for p, d in zip(a.kwonlyargs, a.kw_defaults, strict=True))
+    if "prefix" not in defaults:
+        return None
+    node = defaults["prefix"]
+    if node is None:
+        return ""
+    return "" if isinstance(node, ast.Constant) and node.value == "" else "?"
 
 
 def _super_init(node: ast.AST) -> bool:

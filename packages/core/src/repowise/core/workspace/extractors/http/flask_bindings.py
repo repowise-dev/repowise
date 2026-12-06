@@ -233,9 +233,11 @@ def _mount_call(out: dict[str, str], call: ast.Call, imports: _Imports, apis: se
         first = _dotted(call.args[0]) if call.args else None
         ident = imports.identity(first) if first else None
         if ident is not None and func.attr == "register_blueprint":
+            # Every resolvable registration is recorded, "" for one naming no
+            # prefix: a blueprint mounted two ways is then refused, not read
+            # through another module's same-named blueprint.
             node = _keyword(call, "url_prefix")
-            if node is not None:
-                add_mounts(out, declare_mount(_key("reg", ident), _string(node)))
+            add_mounts(out, declare_mount(_key("reg", ident), _literal(node, "")))
         elif ident is not None:
             _namespace_mount(out, call, func, ident, imports)
     elif apis:
@@ -360,6 +362,8 @@ class Bindings:
             if found is False:
                 return None
             prefix = own if found is None else found
+        elif prefix == "":
+            prefix = own  # registered without a url_prefix: the blueprint's own
         return None if prefix is None else Served("bp", prefix)
 
     def _api(self, ident: str, own: str, depth: int) -> Served | None:
@@ -390,7 +394,7 @@ class Bindings:
         if api is None or api.kind != "api":
             return None
         # restx: `self._ns_paths.get(ns) or ns.path`, then `path + url`.
-        return Served("ns", api.prefix.rstrip("/") + (at.rstrip("/") or own))
+        return Served("ns", api.prefix.rstrip("/") + (at.rstrip("/") if at else own))
 
 
 def join(prefix: str, path: str) -> str:

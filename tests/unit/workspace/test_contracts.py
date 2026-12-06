@@ -321,13 +321,20 @@ class UserAPIRouter(APIRouter):
 class FixedRouter(APIRouter):
     def __init__(self, **kwargs):
         super().__init__(prefix="/fixed", **kwargs)
+
+
+class V1Router(APIRouter):
+    def __init__(self, prefix: str = "/v1", **kwargs):
+        super().__init__(prefix=prefix, **kwargs)
 """)
         self._write_file(tmp_path, "app/recipes.py", """
-from app.routers import FixedRouter, UserAPIRouter
+from app.routers import FixedRouter, UserAPIRouter, V1Router
 from fastapi_utils.inferring_router import InferringRouter
 
 router = UserAPIRouter(route_class=Crud, prefix="/recipes")
 fixed = FixedRouter(prefix="/ignored")
+v1 = V1Router()
+positional = UserAPIRouter("/pos")
 inferring = InferringRouter(prefix="/inferred")
 
 
@@ -338,6 +345,12 @@ class RecipeController:
 
     @fixed.get("/x")
     def fixed_x(self): ...
+
+    @v1.get("/v")
+    def v1_v(self): ...
+
+    @positional.get("/p")
+    def pos_p(self): ...
 
     @inferring.get("/y")
     def inferred_y(self): ...
@@ -353,8 +366,9 @@ app.include_router(recipes.router, prefix=prefix)
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
         assert "http::GET::/api/recipes/{param}" in ids
         assert "http::GET::/inferred/y" in ids
-        # A subclass that sets its own prefix is not read as passing ours on.
-        assert not any(i.endswith("/x") for i in ids)
+        # A subclass that sets its own prefix, one whose prefix defaults to
+        # another, and a positional argument are not read as ours passed on.
+        assert not any(i.endswith(("/x", "/v", "/p")) for i in ids)
 
     def test_fastapi_router_mounted_at_two_prefixes_keeps_its_path(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "main.py", """

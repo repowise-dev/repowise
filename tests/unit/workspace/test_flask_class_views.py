@@ -639,3 +639,108 @@ def test_add_url_rule_in_a_loop_over_literal_strings_registers_each(tmp_path: Pa
     for name in ("rated", "hot"):
         assert rows[("GET", f"/{name}/{{param}}")] == "web.py::books_list"
         assert rows[("GET", f"/{name}/{{param}}/{{param}}")] == "web.py::books_list"
+
+
+REFUSAL_FILES = {
+    "svc/__init__.py": "",
+    "svc/rules.py": """\
+def rewritten(rule):
+    if MULTI:
+        rule = "/org" + rule
+    else:
+        return "/x" + rule
+    return rule
+""",
+    "svc/api.py": """\
+from flask import Blueprint
+from flask_restful import Api, Resource
+
+from svc.rules import rewritten
+
+
+class Fixed(Api):
+    def __init__(self, app=None, **kw):
+        super().__init__(app, prefix="/api/v1", **kw)
+
+
+class Rewriting(Api):
+    def add_rewritten(self, resource, *urls, **kwargs):
+        urls = [rewritten(url) for url in urls]
+        return self.add_resource(resource, *urls, **kwargs)
+
+
+class Cached(Resource):
+    def dispatch_request(self, *args, **kwargs):
+        if HIT:
+            return CACHE
+        return super().dispatch_request(*args, **kwargs)
+
+    def get(self):
+        return {}
+
+
+class Item(Resource):
+    def get(self):
+        return {}
+
+
+fixed = Fixed(Blueprint("f", __name__))
+fixed.add_resource(Item, "/fixed")
+rewriting = Rewriting()
+rewriting.add_rewritten(Item, "/rewritten")
+plain = Api()
+plain.add_resource(Cached, "/cached")
+""",
+    "svc/loop.py": """\
+from flask import Blueprint
+
+web = Blueprint("web", __name__)
+
+
+def view():
+    return ""
+
+
+for label in ["old", "last"]:
+    pass
+else:
+    web.add_url_rule(f"/{label}", view_func=view)
+""",
+}
+
+
+def test_what_the_new_readers_cannot_settle_stores_no_guess(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, REFUSAL_FILES))
+    paths = {p for _, p in rows}
+    # An Api subclass fixing its own prefix serves where the call does not say.
+    assert not any("fixed" in p for p in paths)
+    # A rule that rewrites its argument before returning it is not read.
+    assert not any("rewritten" in p for p in paths)
+    # An override that answers some requests itself still names itself.
+    assert rows[("GET", "/cached")] == "svc/api.py::Cached::dispatch_request"
+    # A loop's `else` runs once: no route per value.
+    assert "/old" not in paths
+
+
+ROOT_NS_FILES = {
+    "app.py": """\
+from flask import Flask
+from flask_restx import Api, Namespace, Resource
+
+app = Flask(__name__)
+api = Api(app, prefix="/v2")
+ns = Namespace("things")
+api.add_namespace(ns, "/")
+
+
+@ns.route("/items")
+class Items(Resource):
+    def get(self):
+        return []
+""",
+}
+
+
+def test_a_namespace_added_at_the_root_path_serves_under_the_api_prefix(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, ROOT_NS_FILES))
+    assert rows == {("GET", "/v2/items"): "app.py::Items::get"}
