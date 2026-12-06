@@ -213,36 +213,36 @@ def _router_subclass(
     if ident is None or ctx.repo_root is None:
         return False
     rel, name = ident.rsplit(":", 1)
-    if rel == ctx.rel_path:
-        content: str | None = ctx.content
-    else:
-        try:
-            content = (ctx.repo_root / rel).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            content = None
-    try:
-        tree = parse_python(content) if content is not None else None
-    except (SyntaxError, ValueError):
-        tree = None
-    cls = next(
-        (n for n in (tree.body if tree else ()) if isinstance(n, ast.ClassDef) and n.name == name),
-        None,
-    )
+    content = ctx.content if rel == ctx.rel_path else _read(ctx.repo_root / rel)
+    cls = _module_class(content, name)
     if cls is None or len(cls.bases) != 1 or cls.keywords:
         return False
-    base = ast.unparse(cls.bases[0])
-    head, _, rest = base.partition(".")
+    head, _, rest = ast.unparse(cls.bases[0]).partition(".")
     module, imported = _python_imports(content or "").get(head, ("", None))
-    dotted = ".".join(p for p in (module, imported, rest) if p)
-    if dotted not in _ROUTER_BASES:
+    if ".".join(p for p in (module, imported, rest) if p) not in _ROUTER_BASES:
         return False
     methods = {
         n.name: n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    if _ROUTE_PLACING & methods.keys():
-        return False
     init = methods.get("__init__")
-    return init is None or _passes_prefix(init)
+    return not _ROUTE_PLACING & methods.keys() and (init is None or _passes_prefix(init))
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _module_class(content: str | None, name: str) -> ast.ClassDef | None:
+    """The module-level class *name* in *content*, or None."""
+    try:
+        tree = parse_python(content) if content is not None else None
+    except (SyntaxError, ValueError):
+        return None
+    body = tree.body if tree is not None else []
+    return next((n for n in body if isinstance(n, ast.ClassDef) and n.name == name), None)
 
 
 def _passes_prefix(init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -250,20 +250,24 @@ def _passes_prefix(init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     names = {a.arg for a in (*init.args.posonlyargs, *init.args.args, *init.args.kwonlyargs)}
     if "prefix" not in names:
         return False
-    for node in ast.walk(init):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "__init__"
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        ):
-            return any(
-                k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "prefix"
-                for k in node.keywords
-            )
-    return False
+    call = next((n for n in ast.walk(init) if _super_init(n)), None)
+    keywords = call.keywords if isinstance(call, ast.Call) else []
+    return any(
+        k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "prefix"
+        for k in keywords
+    )
+
+
+def _super_init(node: ast.AST) -> bool:
+    """Whether *node* is ``super().__init__(...)``."""
+    func = node.func if isinstance(node, ast.Call) else None
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "__init__"
+        and isinstance(func.value, ast.Call)
+        and isinstance(func.value.func, ast.Name)
+        and func.value.func.id == "super"
+    )
 
 
 def mount_prefix(ctx: ScanContext, var: str) -> str:

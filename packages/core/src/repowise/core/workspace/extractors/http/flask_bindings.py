@@ -128,17 +128,23 @@ def _ctor(call: ast.Call, imports: _Imports) -> tuple[str, str | None] | None:
     head, _, rest = expr.partition(".")
     target = imports.target(head)
     dotted = (f"{target}.{rest}" if rest else target) if target else expr
-    last = dotted.rsplit(".", 1)[-1]
-    module = dotted.split(".")[0]
-    if last in ("Blueprint", "Flask") and module in ("flask", "flask_smorest"):
-        return ("bp" if last == "Blueprint" else "app"), None
-    if module in _REST_MODULES and last in ("Api", "Namespace"):
-        return ("api" if last == "Api" else "ns"), None
+    kind = _FRAMEWORK_CTORS.get((dotted.split(".")[0], dotted.rsplit(".", 1)[-1]))
+    if kind is not None:
+        return kind, None
     # A repo class deriving from Api, checked against the index on use.
     # Ceiling: only a class whose name says so is recorded.
-    if "Api" in last or "API" in last:
-        return "api", expr
-    return None
+    last = dotted.rsplit(".", 1)[-1]
+    return ("api", expr) if "Api" in last or "API" in last else None
+
+
+#: ``(top-level module, class)`` -> the kind of object it builds.
+_FRAMEWORK_CTORS = {
+    ("flask", "Flask"): "app",
+    ("flask", "Blueprint"): "bp",
+    ("flask_smorest", "Blueprint"): "bp",
+    **{(m, "Api"): "api" for m in _REST_MODULES},
+    **{(m, "Namespace"): "ns" for m in _REST_MODULES},
+}
 
 
 def collect(ctx: ScanContext) -> dict[str, str]:
@@ -152,17 +158,24 @@ def collect(ctx: ScanContext) -> dict[str, str]:
     imports = _Imports(ctx)
     out: dict[str, str] = {}
     apis: set[str] = set()
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    kind = _bind(out, ctx.rel_path, target.id, stmt.value, imports)
-                    if kind == "api":
-                        apis.add(target.id)
+    for var, call in _module_calls(tree):
+        if _bind(out, ctx.rel_path, var, call, imports) == "api":
+            apis.add(var)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             _mount_call(out, node, imports, apis)
     return out
+
+
+def _module_calls(tree: ast.Module) -> list[tuple[str, ast.Call]]:
+    """``(name, call)`` for each module-level ``name = Call(...)``."""
+    return [
+        (target.id, stmt.value)
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    ]
 
 
 def _bind(out: dict[str, str], rel: str, var: str, call: ast.Call, imports: _Imports) -> str | None:
@@ -177,19 +190,21 @@ def _bind(out: dict[str, str], rel: str, var: str, call: ast.Call, imports: _Imp
     elif kind == "app":
         entries = declare_mount(_key("app", ident), "")
     elif kind == "ns":
-        name = _string(call.args[0]) if call.args else _string(_keyword(call, "name"))
-        path_node = _keyword(call, "path")
-        own = (
-            _string(path_node) if path_node is not None else (None if name is None else "/" + name)
-        )
-        # restx: `(path or "/" + name).rstrip("/")`
-        if own is not None and not own and name is not None:
-            own = "/" + name
-        entries = declare_mount(_key("ns", ident), None if own is None else own.rstrip("/"))
+        entries = declare_mount(_key("ns", ident), _namespace_path(call))
     else:
         entries = _api_entries(call, ident, verify, imports)
     add_mounts(out, entries)
     return kind
+
+
+def _namespace_path(call: ast.Call) -> str | None:
+    """restx's ``(path or "/" + name).rstrip("/")``; None when unreadable."""
+    name = _string(call.args[0]) if call.args else _string(_keyword(call, "name"))
+    path_node = _keyword(call, "path")
+    own = _string(path_node) if path_node is not None else ""
+    if own is None or (not own and name is None):
+        return None
+    return (own or "/" + str(name)).rstrip("/")
 
 
 def _api_entries(
@@ -217,21 +232,31 @@ def _mount_call(out: dict[str, str], call: ast.Call, imports: _Imports, apis: se
     if isinstance(func, ast.Attribute) and func.attr in ("add_namespace", "register_blueprint"):
         first = _dotted(call.args[0]) if call.args else None
         ident = imports.identity(first) if first else None
-        if ident is None:
-            return
-        if func.attr == "register_blueprint":
+        if ident is not None and func.attr == "register_blueprint":
             node = _keyword(call, "url_prefix")
             if node is not None:
                 add_mounts(out, declare_mount(_key("reg", ident), _string(node)))
-            return
-        owner = _dotted(func.value)
-        api = imports.identity(owner) if owner else None
-        path = _literal(call.args[1] if len(call.args) > 1 else _keyword(call, "path"), "")
-        add_mounts(out, declare_mount(_key("ns-in", ident), api))
-        add_mounts(out, declare_mount(_key("ns-at", ident), path))
-        return
-    callee = _dotted(func)
-    if callee is None or not apis:
+        elif ident is not None:
+            _namespace_mount(out, call, func, ident, imports)
+    elif apis:
+        _handed_apis(out, call, imports, apis)
+
+
+def _namespace_mount(
+    out: dict[str, str], call: ast.Call, func: ast.Attribute, ns: str, imports: _Imports
+) -> None:
+    """``api.add_namespace(ns, path)``: which Api mounts *ns*, and at what path."""
+    owner = _dotted(func.value)
+    api = imports.identity(owner) if owner else None
+    path = _literal(call.args[1] if len(call.args) > 1 else _keyword(call, "path"), "")
+    add_mounts(out, declare_mount(_key("ns-in", ns), api))
+    add_mounts(out, declare_mount(_key("ns-at", ns), path))
+
+
+def _handed_apis(out: dict[str, str], call: ast.Call, imports: _Imports, apis: set[str]) -> None:
+    """``helper(api)`` with an Api this file binds: the Api, by the helper's slot."""
+    callee = _dotted(call.func)
+    if callee is None:
         return
     passed = [(str(i), a) for i, a in enumerate(call.args)]
     passed += [(k.arg, k.value) for k in call.keywords if k.arg]

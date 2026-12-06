@@ -238,26 +238,31 @@ def _loop_values(tree: ast.Module) -> dict[int, _Loop]:
                 top.setdefault(name, []).append(stmt.value)
     out: dict[int, _Loop] = {}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
-            continue
-        source: ast.AST | None = node.iter
-        if isinstance(source, ast.Name):
-            values = top.get(source.id, []) if id(node) in module_level else []
-            source = values[0] if len(values) == 1 else None
-        strings = _strings(source)
-        if strings is None:
-            continue
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Call):
-                out[id(inner)] = (node.target.id, strings)
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            strings = _loop_strings(node, top if id(node) in module_level else {})
+            calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)] if strings else []
+            out.update((id(call), (node.target.id, strings or ())) for call in calls)
     return out
+
+
+def _loop_strings(loop: ast.For, top: dict[str, list[ast.AST]]) -> tuple[str, ...] | None:
+    """The strings *loop* walks: its literal, or the one value *top* binds its name to."""
+    source: ast.AST | None = loop.iter
+    if isinstance(source, ast.Name):
+        values = top.get(source.id, [])
+        source = values[0] if len(values) == 1 else None
+    return _strings(source)
 
 
 def _strings(node: ast.AST | None) -> tuple[str, ...] | None:
     if not isinstance(node, ast.List | ast.Tuple):
         return None
-    out = tuple(_string(e) for e in node.elts)
-    return None if not out or any(s is None for s in out) else out  # type: ignore[return-value]
+    out = [s for s in map(_string, node.elts) if s is not None]
+    return tuple(out) if out and len(out) == len(node.elts) else None
+
+
+def _is_name(node: ast.AST | None, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
 
 
 def _rule_paths(node: ast.AST | None, loop: _Loop | None) -> tuple[str, ...]:
@@ -275,34 +280,25 @@ def _rule_paths(node: ast.AST | None, loop: _Loop | None) -> tuple[str, ...]:
 
 def _loop_template(node: ast.AST | None, var: str) -> str | None:
     """*node* as text with ``\\0`` where the loop variable goes, or None."""
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "format"
-        and len(node.args) == 1
-        and not node.keywords
-        and isinstance(node.args[0], ast.Name)
-        and node.args[0].id == var
-    ):
-        fmt = _string(node.func.value)
-        if fmt is not None and fmt.count("{") == 1 and fmt.count("}") == 1 and "{}" in fmt:
-            return fmt.replace("{}", "\0")
     if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
-        for value in node.values:
-            if _string(value) is not None:
-                parts.append(value.value)  # type: ignore[attr-defined]
-            elif (
-                isinstance(value, ast.FormattedValue)
-                and isinstance(value.value, ast.Name)
-                and value.value.id == var
-                and value.conversion == -1
-                and value.format_spec is None
-            ):
-                parts.append("\0")
-            else:
-                return None
-        return "".join(parts)
+        parts = [_fstring_part(value, var) for value in node.values]
+        return None if any(p is None for p in parts) else "".join(p or "" for p in parts)
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return None
+    one_arg = len(node.args) == 1 and not node.keywords and _is_name(node.args[0], var)
+    fmt = _string(node.func.value) if node.func.attr == "format" and one_arg else None
+    if fmt is None or fmt.count("{") != 1 or fmt.count("}") != 1 or "{}" not in fmt:
+        return None
+    return fmt.replace("{}", "\0")
+
+
+def _fstring_part(value: ast.AST, var: str) -> str | None:
+    """One f-string piece: its text, ``\\0`` for a bare ``{var}``, else None."""
+    text = _string(value)
+    if text is not None:
+        return text
+    if isinstance(value, ast.FormattedValue) and _is_name(value.value, var):
+        return "\0" if value.conversion == -1 and value.format_spec is None else None
     return None
 
 
@@ -440,26 +436,35 @@ def add_resources(
     """
     base = (lambda name, _fn: apis.get(name)) if isinstance(apis, dict) else apis
     for call, receiver, method, fn in _scoped_calls(tree):
-        rewrites = ("",) if method == "add_resource" else None
-        if rewrites is None and forwards is not None:
-            rewrites = forwards(receiver, method)
+        if method == "add_resource":
+            rewrites: tuple[str, ...] | None = ("",)
+        else:
+            rewrites = forwards(receiver, method) if forwards is not None else None
         prefix = base(receiver, fn) if rewrites is not None else None
-        view = _dotted(call.args[0]) if call.args else None
-        if prefix is None or view is None:
-            continue
-        # Extra keywords reach Flask's add_url_rule, `methods=` among them.
-        methods_node = _keyword(call, "methods")
-        methods = None if methods_node is None else read_methods(methods_node)
-        for path in filter(None, map(_string, call.args[1:])):
-            for rewrite in rewrites or ():
-                yield Registration(
-                    receiver=receiver,
-                    path=rewrite + path,
-                    line=call.lineno,
-                    view=view,
-                    methods=methods,
-                    api_prefix=prefix,
-                )
+        if prefix is not None:
+            yield from _resource_registrations(call, receiver, prefix, rewrites or ())
+
+
+def _resource_registrations(
+    call: ast.Call, receiver: str, prefix: str, rewrites: tuple[str, ...]
+) -> Iterator[Registration]:
+    """One registration per URL of an ``add_resource``-shaped call, per rewrite."""
+    view = _dotted(call.args[0]) if call.args else None
+    if view is None:
+        return
+    # Extra keywords reach Flask's add_url_rule, `methods=` among them.
+    methods_node = _keyword(call, "methods")
+    methods = None if methods_node is None else read_methods(methods_node)
+    for path in filter(None, map(_string, call.args[1:])):
+        for rewrite in rewrites:
+            yield Registration(
+                receiver=receiver,
+                path=rewrite + path,
+                line=call.lineno,
+                view=view,
+                methods=methods,
+                api_prefix=prefix,
+            )
 
 
 def _scoped_calls(
@@ -682,25 +687,23 @@ class ClassViews:
         prefixes by configuration (``if MULTI_ORG: return "/<org>" + rule``)
         serves either path, and both are published.
         """
-        found = next(
-            ((n, self.binding(n, method)) for n in classes if self.binding(n, method)), None
-        )
-        if found is None or found[1] != "def":
+        node = next((n for n in classes if self.binding(n, method)), None)
+        fn = self.method_def(node, method) if node is not None else None
+        shape = _forwarder(fn) if fn is not None else None
+        if node is None or shape is None:
             return None
-        node = found[0]
+        return ("",) if shape == "" else self._rule_prefixes(node[1], shape)
+
+    def method_def(self, node: _Node, name: str) -> _Function | None:
+        """The class's own ``def name``, when its body binds *name* last that way."""
+        if self.binding(node, name) != "def":
+            return None
         module = self.module(node[1])
         cls = module.classes.get(node[2]) if module is not None else None
-        fn = (
-            next((s for s in cls.body if isinstance(s, _Function) and s.name == method), None)
-            if cls is not None
-            else None
+        body = cls.body if cls is not None else []
+        return next(
+            (s for s in reversed(body) if isinstance(s, _Function) and s.name == name), None
         )
-        shape = _forwarder(fn) if fn is not None else None
-        if shape is None:
-            return None
-        if shape == "":
-            return ("",)
-        return self._rule_prefixes(node[1], shape)
 
     def _rule_prefixes(self, file_path: str, rule: str) -> tuple[str, ...] | None:
         module = self.module(file_path)
@@ -708,10 +711,13 @@ class ClassViews:
             return None
         fn: _Function | None = module.functions.get(rule)
         if fn is None and rule in module.imports:
-            sym = self.function(file_path, rule)
-            other = self.module(sym.file_path) if sym is not None else None
-            fn = other.functions.get(sym.name) if other is not None and sym is not None else None
+            fn = self._imported_def(file_path, rule)
         return _prefixes(fn) if fn is not None else None
+
+    def _imported_def(self, file_path: str, name: str) -> _Function | None:
+        sym = self.function(file_path, name)
+        other = self.module(sym.file_path) if sym is not None else None
+        return other.functions.get(sym.name) if other is not None and sym is not None else None
 
     def _repo_class(self, dotted: str) -> _Node | None:
         name = dotted.rsplit(".", 1)[-1]
@@ -815,25 +821,8 @@ class ClassViews:
     def delegates(self, node: _Node, name: str) -> bool:
         """Whether the class's own *name* calls ``super().<name>(...)``
         (or ``super(Cls, self).<name>(...)``)."""
-        module = self.module(node[1])
-        cls = module.classes.get(node[2]) if module is not None else None
-        fn = next(
-            (
-                s
-                for s in (cls.body if cls is not None else ())
-                if isinstance(s, _Function) and s.name == name
-            ),
-            None,
-        )
-        return fn is not None and any(
-            isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == name
-            and isinstance(n.func.value, ast.Call)
-            and isinstance(n.func.value.func, ast.Name)
-            and n.func.value.func.id == "super"
-            for n in ast.walk(fn)
-        )
+        fn = self.method_def(node, name)
+        return fn is not None and any(_super_call(n, name) for n in ast.walk(fn))
 
     def methods_attr(self, node: _Node) -> tuple[str, ...] | None:
         """A class-level ``methods = [...]``: the verbs, ``()`` unreadable, None absent."""
@@ -860,13 +849,24 @@ def _body(fn: _Function) -> list[ast.stmt]:
     return body
 
 
+def _super_call(node: ast.AST, name: str) -> bool:
+    """Whether *node* is ``super().<name>(...)`` or ``super(Cls, self).<name>(...)``."""
+    func = node.func if isinstance(node, ast.Call) else None
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == name
+        and isinstance(func.value, ast.Call)
+        and _is_name(func.value.func, "super")
+    )
+
+
 def _forwarder(fn: _Function) -> str | None:
     """How a method hands its URLs to ``add_resource``: ``""`` unchanged, the
     name of the function each passes through, or None when it is not that shape."""
     a = fn.args
     if len(a.args) != 2 or a.vararg is None or a.kwarg is None or a.kwonlyargs or a.posonlyargs:
         return None
-    resource, urls, kwargs = a.args[1].arg, a.vararg.arg, a.kwarg.arg
+    urls = a.vararg.arg
     body = _body(fn)
     rule = ""
     if len(body) == 2:
@@ -875,53 +875,57 @@ def _forwarder(fn: _Function) -> str | None:
             return None
         rule, urls = mapped
         body = body[1:]
-    if len(body) != 1 or not isinstance(body[0], ast.Return | ast.Expr):
-        return None
-    call = body[0].value
+    names = (a.args[0].arg, a.args[1].arg, urls, a.kwarg.arg)
     ok = (
-        isinstance(call, ast.Call)
-        and _dotted(call.func) == f"{a.args[0].arg}.add_resource"
-        and len(call.args) == 2
-        and isinstance(call.args[0], ast.Name)
-        and call.args[0].id == resource
-        and isinstance(call.args[1], ast.Starred)
-        and isinstance(call.args[1].value, ast.Name)
-        and call.args[1].value.id == urls
-        and len(call.keywords) == 1
-        and call.keywords[0].arg is None
-        and isinstance(call.keywords[0].value, ast.Name)
-        and call.keywords[0].value.id == kwargs
+        len(body) == 1
+        and isinstance(body[0], ast.Return | ast.Expr)
+        and _hands_on(body[0].value, *names)
     )
     return rule if ok else None
 
 
+def _hands_on(call: ast.AST | None, self_: str, resource: str, urls: str, kwargs: str) -> bool:
+    """Whether *call* is ``self.add_resource(resource, *urls, **kwargs)``."""
+    if not isinstance(call, ast.Call) or _dotted(call.func) != f"{self_}.add_resource":
+        return False
+    args, kws = call.args, call.keywords
+    return (
+        len(args) == 2
+        and _is_name(args[0], resource)
+        and isinstance(args[1], ast.Starred)
+        and _is_name(args[1].value, urls)
+        and len(kws) == 1
+        and kws[0].arg is None
+        and _is_name(kws[0].value, kwargs)
+    )
+
+
 def _mapped_urls(stmt: ast.stmt, urls: str) -> tuple[str, str] | None:
     """``(rule, name)`` for ``name = [rule(u) for u in urls]``, else None."""
-    if not (
-        isinstance(stmt, ast.Assign)
-        and len(stmt.targets) == 1
-        and isinstance(stmt.targets[0], ast.Name)
-        and isinstance(stmt.value, ast.ListComp | ast.GeneratorExp)
-        and len(stmt.value.generators) == 1
-    ):
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
         return None
-    gen = stmt.value.generators[0]
-    elt = stmt.value.elt
+    target, comp = stmt.targets[0], stmt.value
+    if not isinstance(target, ast.Name) or not isinstance(comp, ast.ListComp | ast.GeneratorExp):
+        return None
+    rule = _mapped_rule(comp, urls)
+    return (rule, target.id) if rule is not None else None
+
+
+def _mapped_rule(comp: ast.ListComp | ast.GeneratorExp, urls: str) -> str | None:
+    """``rule`` for ``[rule(u) for u in urls]`` (one plain generator), else None."""
+    if len(comp.generators) != 1:
+        return None
+    gen, elt = comp.generators[0], comp.elt
     if (
         gen.ifs
         or gen.is_async
         or not isinstance(gen.target, ast.Name)
-        or not isinstance(gen.iter, ast.Name)
-        or gen.iter.id != urls
-        or not isinstance(elt, ast.Call)
-        or not isinstance(elt.func, ast.Name)
-        or elt.keywords
-        or len(elt.args) != 1
-        or not isinstance(elt.args[0], ast.Name)
-        or elt.args[0].id != gen.target.id
+        or not _is_name(gen.iter, urls)
     ):
         return None
-    return elt.func.id, stmt.targets[0].id
+    if not isinstance(elt, ast.Call) or not isinstance(elt.func, ast.Name) or elt.keywords:
+        return None
+    return elt.func.id if len(elt.args) == 1 and _is_name(elt.args[0], gen.target.id) else None
 
 
 def _prefixes(fn: _Function) -> tuple[str, ...] | None:
@@ -963,17 +967,14 @@ def _branches(body: list[ast.stmt], arg: str, found: list[str]) -> bool:
 def _prefixed(node: ast.AST | None, arg: str) -> str | None:
     """The constant before *arg* in *node* (``arg``, ``"c" + arg``,
     ``"c{}".format(arg)``, ``f"c{arg}"``), or None."""
-    if isinstance(node, ast.Name) and node.id == arg:
+    if _is_name(node, arg):
         return ""
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        head = _string(node.left)
-        if head is not None and isinstance(node.right, ast.Name) and node.right.id == arg:
-            return head
-        return None
+    if isinstance(node, ast.BinOp):
+        added = isinstance(node.op, ast.Add) and _is_name(node.right, arg)
+        return _string(node.left) if added else None
     template = _loop_template(node, arg)
-    if template is not None and template.endswith("\0") and template.count("\0") == 1:
-        return template[:-1]
-    return None
+    one_tail = template is not None and template.endswith("\0") and template.count("\0") == 1
+    return template[:-1] if one_tail and template is not None else None
 
 
 def _assigned(stmt: ast.stmt) -> list[str]:
@@ -1116,17 +1117,20 @@ class ClassViewRoutes:
     def _api_base(self, name: str, fn: _Function | None = None) -> str | None:
         """Where the ``Api`` or restx namespace *name* serves, as seen from *fn*."""
         if fn is not None and name in params(fn):
-            # A helper handed its Api: where every call that hands one says.
-            if self._bindings is None or fn.name not in self._module_functions:
-                return None
-            positional = [p.arg for p in (*fn.args.posonlyargs, *fn.args.args)]
-            slot = str(positional.index(name)) if name in positional else name
-            served = self._bindings.handed(fn.name, slot, name)
-            return served.prefix if served is not None else None
+            return self._handed_base(name, fn)
         if name in self._apis:
             return self._apis[name]
         served = self._bindings.name(name) if self._bindings is not None else None
         return served.prefix if served is not None and served.kind in ("api", "ns") else None
+
+    def _handed_base(self, name: str, fn: _Function) -> str | None:
+        """A helper's parameter *name*: where every call handing it an Api says."""
+        if self._bindings is None or fn.name not in self._module_functions:
+            return None
+        positional = [p.arg for p in (*fn.args.posonlyargs, *fn.args.args)]
+        slot = str(positional.index(name)) if name in positional else name
+        served = self._bindings.handed(fn.name, slot, name)
+        return served.prefix if served is not None else None
 
     def _forwards(self, receiver: str, method: str) -> tuple[str, ...] | None:
         ctor = self._ctors.get(receiver) if receiver in self._apis else None
