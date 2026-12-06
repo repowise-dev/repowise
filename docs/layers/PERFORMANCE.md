@@ -78,6 +78,14 @@ The loop and the I/O call do not have to be in the same function. Repowise
 follows the resolved call graph up to three hops and attaches the
 caller-to-sink path. Per-function linters cannot see that case.
 
+In Python a comprehension is such a loop too, for `io_in_loop` only: a list, set
+or dict comprehension, or a generator expression that a call such as `tuple`,
+`list`, `sum`, `any` or `"".join` iterates where it is written, runs its element
+once per item (`tuple(self._record(c) for c in page.items)`). A generator handed
+on or read once (`next(...)`), and an iterable that is constant or already
+chunked (`batched(ids, 500)`, a stepped `range`), are not loops. A comprehension
+inside a `for` loop changes nothing: that loop's findings stand.
+
 An I/O call is recognised by the library its receiver was imported from. In
 TypeScript and JavaScript only the module name counts, so a local variable named
 like a package (`ws`) or a module path that contains a library name
@@ -240,7 +248,10 @@ largest share of its window's statement time first; with one, those causes
 follow the hotspots that have a step, ahead of static items (see rule 3 and
 [Runtime evidence](RUNTIME_EVIDENCE.md)). `repowise evidence add` rebuilds the
 causes as soon as it stores a profile, a query count or a statement window, so
-a new run reaches Fix first without waiting for an update.
+a new run reaches Fix first without waiting for an update. A measured hotspot
+whose function issues statements a production window joined to it adds their
+share of that window's statement time as a `database time` fact (a CPU profile
+does not see the wait); its place and gain stay its profile's.
 
 **3. Evidence confirms a static cause.** A cause carries `confirmed` when
 runtime evidence backs it: `query_count` when its query counts grow with the

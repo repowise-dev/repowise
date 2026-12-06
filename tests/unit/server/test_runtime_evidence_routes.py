@@ -207,6 +207,8 @@ async def test_measured_groups_by_class_and_filters_one_run(
     assert row["on_static_findings"] == []
     # Only a constructor row sends ``constructed_by``; other rows keep their bytes.
     assert "constructed_by" not in row
+    # Only a row whose function a statement window names sends ``database``.
+    assert "database" not in row
     assert [r["symbol_id"] for r in body["measured_in_tests"]["rows"]] == ["src/app.py::t"]
 
     one = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured?run_id=r2")).json()
@@ -599,6 +601,10 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "verdict": Verdict(kind="covered", reason="why", symbol="src/cli.py::main"),
         "relationship": {"name": "User.posts", "defined": None, "read_from": None},
         "closure": {"share": 0.9, "line": 66, "name": "setState"},
+        "database": {
+            "run_id": "s1", "workload_name": "db", "share": 0.5, "calls": 2,
+            "total_ms": 4.0, "mean_ms": 2.0, "statements": 1,
+        },
     }
     assert set(held) == {f.name for f in fields(ActionRow)}, "give the new field a value"
 
@@ -611,7 +617,7 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
     }
     assert all(key in model.model_fields for key, model in owned.items())
     assert written - base - set(owned) == set()
-    assert {"next_step", "constructed_by", "closure", "sources"} <= written
+    assert {"next_step", "constructed_by", "database", "closure", "sources"} <= written
     # The same row without the window keys validates as a plain row, nested
     # forms included (``next_step``, ``verdict``, ``slower``, ``driven_through``).
     plain = ActionRow(**{**held, **dict.fromkeys(owned)}).as_dict()
@@ -932,4 +938,4 @@ def test_a_row_without_a_closure_sends_no_closure_key() -> None:
         share_low=None, share_high=None, total_share=0.2, samples=9, freshness="current",
     )
     dumped = MeasuredRow.model_validate(action_row(measured).as_dict()).model_dump(mode="json")
-    assert "closure" not in dumped and "constructed_by" not in dumped
+    assert not {"closure", "constructed_by", "database"} & dumped.keys()

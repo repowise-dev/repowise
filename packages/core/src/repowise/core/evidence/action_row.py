@@ -22,7 +22,8 @@ repeatable and prints numbers per operation, where a workload rerun measures
 everything else that ran too. Without one, the workload's own rerun
 (:func:`.next_step.verify_command`): ``perf measure`` for an entry point, the
 load again for a load test, the next window for production. A unit-test run
-has neither, so its rows have no verify command.
+has neither, so its rows have no verify command, except in a reply a
+question naming its tests leads (:func:`run_verify`).
 
 Silence holds as everywhere (PLAN section 2): no ``next_step`` without a
 dominant callee, no owner or last change without the function's own blame row
@@ -46,6 +47,7 @@ from repowise.core.ingestion.symbol_identity import (
 from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
 from .next_step import DOMINANT, NextStep, Silence, explain, verify_command
+from .next_step import workload_command as rerun_command
 from .payloads import file_language, json_list, weighted_callers
 from .verdict import ACT, Verdict
 
@@ -251,6 +253,11 @@ class ActionRow:
     #: (:func:`row_closure`): ``share`` and the closure's ``line`` and ``name``
     #: when known. ``None`` on every other row.
     closure: dict[str, Any] | None = None
+    #: A profile row's database time (:func:`.measured_fold.database_time`):
+    #: what the statements the join put on this function did in the newest
+    #: production statement window that names it. Beside ``share``, never in
+    #: it: a CPU profile does not see the wait. ``None`` on every other row.
+    database: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -302,6 +309,8 @@ class ActionRow:
             out["constructed_by"] = self.constructed_by
         if self.closure is not None:
             out["closure"] = self.closure
+        if self.database is not None:
+            out["database"] = self.database
         out["sources"] = self._sources()
         return out
 
@@ -326,6 +335,7 @@ class ActionRow:
             "verdict": ("run_inside", self.verdict is not None),
             "relationship": ("statement_sites", self.relationship is not None),
             "closure": ("run_inside", self.closure is not None),
+            "database": ("statement_stats", self.database is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -358,6 +368,7 @@ def action_row(
     driven_through: Mapping[str, Mapping[str, Any]] | None = None,
     constructors: Collection[str] = (),
     inside_json: str | None = None,
+    database: Mapping[str, Any] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -385,8 +396,9 @@ def action_row(
     (:func:`relationship_facts`) makes a statement row a relationship's.
     *driven_through* is :func:`.covering.pass_through_drivers` over its run,
     kept for the listed callers only. *constructors* are the *callers* that
-    reach a Python ``__init__`` only by constructing its class. *inside_json*
-    is what its run measured inside it, read for :func:`row_closure`.
+    reach a Python ``__init__`` only by constructing its class. *database*
+    (:func:`.measured_fold.database_time`) is a profile row's database time.
+    *inside_json* is what its run measured inside it, read for :func:`row_closure`.
     """
     symbol_id = measured.symbol_id
     if not callers and template_row_line(symbol_id) is not None:
@@ -434,6 +446,7 @@ def action_row(
         verdict=verdict,
         relationship=dict(relationship) if relationship is not None else None,
         closure=closure,
+        database=dict(database) if database is not None else None,
     )
 
 
@@ -676,6 +689,22 @@ def _statement_words(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def database_words(database: Mapping[str, Any]) -> str:
+    """``its statements took 67% of the "db" window's statement time (4
+    statements, 1,302 calls, 142 ms mean)``: a profile row's database time."""
+    calls, n = database["calls"], database["statements"]
+    counts = [
+        f"{n} statement{'s' if n != 1 else ''}",
+        f"{calls:,} call{'s' if calls != 1 else ''}",
+    ]
+    if database.get("mean_ms") is not None:
+        counts.append(f"{database['mean_ms']:.3g} ms mean")
+    return (
+        f'its statements took {_pct(database.get("share"))} of the "{database["workload_name"]}" '
+        f"window's statement time ({', '.join(counts)})"
+    )
+
+
 def _relationship_words(rel: Mapping[str, Any]) -> list[str]:
     """``relationship Project.versions_obj (models.py:839)``, ``read from: f, g``:
     whose own load sent a relationship row's statements, and the code reading it."""
@@ -727,6 +756,8 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
         lines.append(driven)
     if row.get("slower"):
         lines.append(f"slower: {_slower_words(row['slower'])}")
+    if row.get("database"):
+        lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
         lines.append(f"verify: {row['verify']}")
@@ -876,11 +907,22 @@ def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def run_verify(run: Mapping[str, Any]) -> str | None:
-    """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(
-        run.get("workload_name"), run.get("workload_class"), command=run.get("workload_command")
-    )
+def run_verify(run: Mapping[str, Any], *, tests_lead: bool = False) -> str | None:
+    """The workload rerun a run's rows verify with when no benchmark measures them.
+
+    A unit-test run has none, except with *tests_lead* (a reply whose rows are
+    that run's because the question names its tests): they then rerun under
+    ``perf measure`` as an entry point's command does, and a failing test fails
+    the measure. Only when the command is known (stored, or the name reads as
+    one): a placeholder is no command to rerun.
+    """
+    name, command = run.get("workload_name"), run.get("workload_command")
+    workload_class = run.get("workload_class")
+    if tests_lead and workload_class == "unit_test" and name:
+        if not command and rerun_command(name) != name:
+            return None
+        workload_class = "entry_point"
+    return verify_command(name, workload_class, command=command)
 
 
 __all__ = [
@@ -890,6 +932,7 @@ __all__ = [
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "database_words",
     "relationship_facts",
     "route_facts",
     "row_check",

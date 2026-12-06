@@ -97,6 +97,19 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 _WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
 #: What else ``expensive`` prices: work on the code, not its run.
 _NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
+#: A person ``profile``/``profiling`` names: next, or after one modifier when
+#: it ends the clause (``the logged-in user``; ``the admin user page`` is code).
+#: Only the nouns that never name code take a modifier: ``the http client``
+#: and ``the billing account`` are code to profile.
+_PERSON = r"(?:user|customer|account|member|visitor|client|audience)s?\b"
+_NOT_PERSON = rf"(?!\s+{_PERSON}|\s+[\w-]+\s+(?:user|customer|visitor)s?\b\s*(?:[.?!,;:]|$))"
+#: A setting ``for profiling`` names (``the flag for profiling?``), not profiling code.
+_NOT_SETTING = "".join(
+    rf"(?<!{w}\s)"
+    for w in ("flag", "flags", "option", "options", "setting", "settings", "switch", "switches")
+)
+#: Code that handles a profile's file (``wall-clock profile parser``), not a profile of code.
+_TOOLING = r"(?:parser|format|reader|writer|loader|schema|type)s?\b"
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -107,28 +120,30 @@ _SPEED_INTENT = re.compile(
       | (?:latenc(?:y|ies)|throughput)(?!\s+(?:metric|histogram|percentile|counter|gauge|
           config|setting|field|header|log|budget|slo|sla|test|chart|graph|dashboard)s?\b)
       | where\s+(?:does|did|do)\s+(?:the|its|their|all\s+the)\s+time\s+go
-      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)
+      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)(?!\s+profiles?\s+_TOOLING)
       | tak(?:es?|ing)\s+(?:so\s+|too\s+|very\s+)?long
       | time\s+(?:is\s+)?spent | spends?\s+(?:\w+\s+){0,4}?time
       | (?:reduce|cut|lower|dominat\w*)\s+(?:the\s+)?(?:runtime|run\s+time)
       | (?:improve|boost|better|poor|bad)\s+(?:the\s+)?performance
       | performance\s+(?:problem|issue|bottleneck|regression|hit|cost)s?
       | optimi[sz](?:e|es|ing)
-      | (?:when|while|after|before|for)\s+profiling(?=\s*(?:[.?!,;:]|$))
-      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+      | (?:when|while|after|before|_NOT_SETTING\bfor)\s+profiling(?=\s*(?:[.?!,;:]|$))
+      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b_NOT_PERSON
       | (?:the|a|this|that|my|our|its)\s+profiled\s+(?:run|workload|command|build|request|job)s?
-      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?
-          (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
+      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?(?!\s+_TOOLING)
       | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+          _NOT_PERSON
       | (?<!least\s)(?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
       | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?
           (?:expensive|costly)_NOT_RUN_COST
       | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|spends?|eats?|uses?|used)
           \s+(?:the\s+)?most\s+(?:time|cpu|wall)
       | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took)\s+(?:the\s+)?longest
-    )\b""".replace("_WORK", _WORK).replace("_NOT_RUN_COST", _NOT_RUN_COST),
+    )\b""".replace("_WORK", _WORK)
+    .replace("_NOT_RUN_COST", _NOT_RUN_COST)
+    .replace("_NOT_PERSON", _NOT_PERSON)
+    .replace("_NOT_SETTING", _NOT_SETTING)
+    .replace("_TOOLING", _TOOLING),
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -170,8 +185,10 @@ def _route_key(label: str) -> str:
     return f"{method.upper()} {route_template(path)}"
 
 
-def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
-    """The stored workloads *question* names, from ``{name: commands}``.
+def _asked_workloads(
+    question: str, workloads: Mapping[str, Collection[str]]
+) -> dict[str, Collection[str]]:
+    """The stored workloads *question* names, from ``{name: commands}``, with their commands.
 
     By its whole name or command (``hermes status``, ``pytest -q tests/x.py``),
     or as an installed program runs it (``openclaw config get`` for ``node
@@ -193,12 +210,14 @@ def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) ->
         )
     }
     if whole:
-        return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
-    return frozenset(
-        name
+        return {
+            n: workloads[n] for n in whole if not any(n != m and _mentions(m, n) for m in whole)
+        }
+    return {
+        name: commands
         for name, commands in workloads.items()
         if any(_mentions(question, k) for k in _test_paths((name, *commands)))
-    )
+    }
 
 
 def _as_program(commands: Collection[str]) -> set[str]:
@@ -235,8 +254,24 @@ def _test_paths(commands: Collection[str]) -> set[str]:
 def _mentions(text: str, key: str) -> bool:
     """Whether *text* writes *key* whole, any case: not inside a longer name,
     path or file name (``cli`` in ``cli.js``); a sentence's full stop may follow."""
-    pattern = rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)"
-    return bool(re.search(pattern, text, re.IGNORECASE))
+    return bool(_mention(key).search(text))
+
+
+def _mention(key: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)", re.IGNORECASE)
+
+
+def _without_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> str:
+    """*question* with each mention of a named workload cut out (its name or
+    command, as its program runs it, or a test path it runs): those words name
+    the workload, not a function or file of it (``openclaw`` of ``openclaw
+    config get`` is not ``openclaw.mjs``). A name written apart stays
+    (``get`` in "why is get slow in claw config get")."""
+    for name, commands in workloads.items():
+        keys = _as_program((name, *commands)) | _test_paths((name, *commands))
+        for key in sorted(keys, key=len, reverse=True):
+            question = _mention(key).sub(" ", question)
+    return question
 
 
 def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
@@ -402,7 +437,7 @@ async def _measured_view(
     dict[str, Any] | None,
     bool,
     set[tuple[str, str]],
-    frozenset[str],
+    dict[str, Collection[str]],
     str | None,
 ]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
@@ -480,7 +515,7 @@ async def _unjoined_routes(
 
 async def _asked_and_hint(
     session: Any, repo_id: str, view: dict[str, Any] | None, question: str
-) -> tuple[frozenset[str], dict[str, Any] | None]:
+) -> tuple[dict[str, Collection[str]], dict[str, Any] | None]:
     """The stored workloads *question* names (none beside a route) and the hint
     when nothing in *view* answers it: why the named workloads rank nothing, or
     without a named workload why the repository has no row to lead with."""
@@ -488,7 +523,7 @@ async def _asked_and_hint(
     from repowise.core.persistence.crud import profile_workloads
 
     if _asked_routes(question):
-        workloads: frozenset[str] = frozenset()
+        workloads: dict[str, Collection[str]] = {}
     else:
         workloads = _asked_workloads(question, await profile_workloads(session, repo_id))
     if not workloads:
@@ -607,14 +642,14 @@ def measured_block(
     prefixes: tuple[str, ...] = (),
     question: str = "",
     driven: Collection[tuple[str, str]] = (),
-    workloads: Collection[str] = (),
+    workloads: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
     to verify a fix. ``None`` when no row is in scope.
 
-    With *workloads* (the stored workloads the question names) only their
-    runs' rows count, ``unit_test`` runs included: the question is about that
+    With *workloads* (the stored workloads the question names, ``{name:
+    commands}``) only their runs' rows count, ``unit_test`` runs included: the question is about that
     workload, so another workload's row never leads it.
 
     A route the question writes leads, then the profile rows that route's
@@ -631,7 +666,10 @@ def measured_block(
     never sorted by share across them."""
     # A route the question writes names no function: read as names, the verb
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
-    words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
+    # Nor does a named workload's mention (:func:`_without_workloads`).
+    workloads = workloads or {}
+    text = _without_workloads(_ROUTE_ASKED.sub(" ", question), workloads)
+    words = {w.lower() for w in _NAME.findall(text)}
     asked = _asked_routes(question)
     groups = _PROFILE_GROUPS if workloads else _GROUPS
     candidates = list(
@@ -672,7 +710,7 @@ def measured_block(
         )
     )
     picked = [pair for _, pair in kept]
-    runs = {run["run_id"]: _run(run) for _, run in picked if run}
+    runs = {run["run_id"]: _run(run, tests_lead=bool(workloads)) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
     if several:
@@ -787,17 +825,18 @@ def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
     return out
 
 
-def _run(run: dict[str, Any]) -> dict[str, Any]:
+def _run(run: dict[str, Any], *, tests_lead: bool = False) -> dict[str, Any]:
     """The run a row came from: its workload, age, how to check a fix and,
     when repo code barely explains its time, the run's note saying so. A run
     listed in place of its workload's newer run, which ranks nothing, names
     that run (``newer_run``: when, why and its note), so the rows read as an
-    older run's."""
+    older run's. With *tests_lead* (the question names the workload) a
+    unit-test run's tests are how to check it (``run_verify``)."""
     from repowise.core.evidence.action_row import run_verify
     from repowise.core.evidence.payloads import newer_run_brief
 
     out = {"workload": run.get("workload_name"), "age_days": run.get("age_days")}
-    verify = run_verify(run)
+    verify = run_verify(run, tests_lead=tests_lead)
     if verify:
         out["verify"] = verify
     for key in ("note", "changed_since"):

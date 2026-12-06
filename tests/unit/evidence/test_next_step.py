@@ -476,6 +476,36 @@ def test_lexicon_entries(
     assert step is not None and step.rule == rule
 
 
+def test_a_library_call_spent_deep_copying_names_the_copy() -> None:
+    from repowise.core.evidence.next_step import Silence
+
+    # Prisma's contract validation (F-PH-4): arktype's attach clones the whole input
+    # (deepClone) because one schema default queues a morph.
+    attach = _c("BaseNode.attach", "library", 0.96, ("deepClone", "library", 0.53))
+    row = _row("validators.ts::validateSqlContractStructure", [attach], klass="entry_point")
+    step = next_step(row, "typescript")
+    assert step is not None and (step.rule, step.leaf) == ("library_copy", "deepClone")
+    assert step.why == "53% of it is deepClone deep-copying data inside BaseNode.attach"
+    assert step.next.startswith("BaseNode.attach spends most of its time deep-copying its input (deepClone)")
+    # Two callees that each copy a little pool into one family, but neither copy holds
+    # a quarter of the function: no step about the first.
+    pooled = [
+        _c("prepareA", "library", 0.31, ("deepClone", "library", 0.16)),
+        _c("prepareB", "library", 0.30, ("deepClone", "library", 0.15)),
+    ]
+    assert next_step(_row("v.ts::validate", pooled, klass="entry_point"), "typescript") is None
+    # Silent when the copy holds under half the callee's time, or the leaf is a
+    # helper outside the closed list (a bare or private clone may copy one level).
+    for leaf in (("deepClone", "library", 0.4), ("_clone", "library", 0.53), ("clone", "library", 0.9)):
+        quiet = _c("BaseNode.attach", "library", 0.96, leaf)
+        found = explain(_row("v.ts::validate", [quiet], klass="entry_point"), "typescript")
+        assert isinstance(found, Silence) and found.reason == "unnamed"
+    # Python's copy.deepcopy under a library call reads the same.
+    py = _c("BaseModel.model_copy", "library", 0.9, ("deepcopy", "library", 0.8))
+    step = next_step(_row("svc.py::snapshot", [py], klass="entry_point"), "python")
+    assert step is not None and step.rule == "library_copy"
+
+
 def test_a_deep_copy_step_skips_the_copy_of_a_value_nothing_else_holds() -> None:
     # The copy protects a value something else keeps; one nothing else reads needs none (F-HO-AN-3).
     row = _row("conf.py::snapshot", [_c("deepcopy", "library", 0.8)], klass="entry_point")

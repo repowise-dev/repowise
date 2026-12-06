@@ -160,6 +160,31 @@ def test_import_rows_rank_with_functions_by_self_time() -> None:
     ]
 
 
+_PNPM = "/w/node_modules/.pnpm"
+
+
+@pytest.mark.parametrize(
+    ("path", "function", "language", "package"),
+    [
+        (f"{_PNPM}/prettier@3.1.0/node_modules/prettier/index.mjs", "format", "javascript", "prettier"),
+        (f"{_PNPM}/@ark+util@0.56.9/node_modules/@ark/util/out/clone.js", "_clone", "javascript", "@ark/util"),
+        ("C:\\app\\node_modules\\express\\node_modules\\qs\\lib\\parse.js", "parse", "javascript", "qs"),
+        (f"{_SITE}\\sqlalchemy\\orm\\mapper.py", "Mapper.configure", "python", "sqlalchemy"),
+        ("Gson.java", "com/google/gson/Gson.fromJson", "java", "com.google.gson"),
+        ("", "java/util/HashMap.get", "java", None),
+        ("", "kotlin.collections.CollectionsKt.sorted", "kotlin", None),
+        ("C:\\Python\\Lib\\json\\decoder.py", "decode", "python", None),
+        ("node:internal/process/task_queues", "processTicksAndRejections", "javascript", None),
+    ],
+)
+def test_a_library_frame_names_its_installed_package(path, function, language, package) -> None:
+    from repowise.core.evidence.profile_convert import library_package
+    from repowise.core.frame_resolver import ProfileFrame
+
+    frame = ProfileFrame(path=path, line=1, language=language, function=function)
+    assert library_package(frame) == package
+
+
 def test_the_rest_of_an_import_is_the_machinery_and_own_code() -> None:
     conv = _convert(samples=[([0, 1], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
     inside = _entries(conv)[("pkg/app.py", "<module>")]["inside"]
@@ -593,3 +618,23 @@ def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
         for i in e.get("inside", ())
     ]
     assert "pkg/db.py" not in named, why
+
+
+def test_a_pathless_jvm_frame_names_no_package() -> None:
+    from tests.unit.evidence.test_profile_formats import _convert as convert_run
+
+    # A pathless class may be this checkout's own, unplaced: the split never calls it
+    # library code, so no package is named for it.
+    data = b"java/lang/Thread.run;com/google/gson/Gson.fromJson 10\njava/lang/Thread.run 1\n"
+    conv = convert_run(profile_formats.get("collapsed").read(data))
+    assert "unowned_libraries" not in conv.summary()
+
+
+def test_unowned_libraries_cut_on_the_exact_share_and_cap_at_three() -> None:
+    from repowise.core.evidence.profile_convert import ProfileConversion
+
+    shares = {"a": 4000.0, "b": 2000.0, "c": 1500.0, "d": 1200.0, "e": 999.6}
+    conv = ProfileConversion({"symbols": []}, "us", 10_000.0, 0.0, unowned_libraries=shares)
+    assert conv.summary()["unowned_libraries"] == {"a": 0.4, "b": 0.2, "c": 0.15}
+    near = ProfileConversion({"symbols": []}, "us", 10_000.0, 0.0, unowned_libraries={"e": 999.6})
+    assert "unowned_libraries" not in near.summary()

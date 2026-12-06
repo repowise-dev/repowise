@@ -1236,7 +1236,23 @@ measured item goes first, and these causes follow the hotspots that have a step,
 ahead of every static item); of several, the largest share leads. A function
 with no such cause, or a loop reached only through a shared helper, keeps its
 row listed. A statement row with no step never leads and mints no measured
-hotspot and no Fix first item. A store with statement
+hotspot and no Fix first item.
+
+A CPU profile never sees a wait, so a function whose queries hold most of the
+database's time can rank with a small self share. A profile row whose function
+the join named in a statement window carries `database`: the newest such
+window's `workload_name` and `run_id`, the function's `share` of its statement
+time, `calls`, `total_ms`, `mean_ms` per call and `statements`. `repowise
+health` prints it as one line under the row (`database: its statements took
+87% of the "production database" window's statement time (13 statements,
+5,005 calls, 41.8 ms mean)`), and the function's Fix first item adds it as a
+`database time` fact and to its why. It sits beside the self share, never in
+it: the row's rank, share and verdict, the item's gain and its place in Fix
+first stay the profile's. Only a statement whose `issuer` is `function`
+attaches; a relationship's row names no function. The MCP `performance_measured`
+rows leave it out (the `statements` group already lists the function's row).
+
+A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
 its `unattributed` split shows on the Performance tab, the REST route and MCP.
@@ -1648,7 +1664,11 @@ is counted there as `unplaced`.
   built-in, the Go runtime, assembly) or `library` (the standard library or a
   dependency). A callee also names its heaviest `leaf`, the frame its stacks
   end in, when that is not the callee itself (`existsSync` under a template
-  render, `runtime.cgocall` under an ORM call). It also keeps up to three
+  render, `runtime.cgocall` under an ORM call). A stack that runs a deep copy
+  below the callee (`deepClone`, `cloneDeep`, `cloneDeepWith`,
+  `structuredClone`, Python's `copy.deepcopy`) ends, for its leaf, in the
+  outermost copy, since its last frame is only the copy's own recursion
+  (arktype's `_clone`). It also keeps up to three
   callers (`drivers`): the nearest repo frame above its outermost occurrence,
   through any library in between, else the frame directly above. A
   `nested_def` frame drives as the function it is written in when that
@@ -1709,7 +1729,14 @@ is counted there as `unplaced`.
   least two callers each driving at least 10% of it (its why says "two or
   more callers each drive 10% or more of it", with no count: `driven by` lists only
   the callers the call graph also holds); with one caller it stays silent,
-  since that caller may read it once per request already. A template
+  since that caller may read it once per request already. A library
+  call whose leaf is one of those deep copies, holding at least half of the
+  call's time and a quarter of the function's, gets "it spends most of its time
+  deep-copying its input: find the option or default that makes it copy"
+  (`library_copy`); a copy that calls back into other code (a customizer,
+  `__deepcopy__`) keeps that code as the leaf. On Prisma 8's
+  contract load, arktype's `deepClone` held 53% of `validateSqlContractStructure`
+  because one schema default queued a transform. A template
   line's step is described under template lines above.
 - **Where the time went.** Each stack counts once: `waits` (blocked as above),
   `libraries` (a library frame runs below the innermost repo frame, or on a
@@ -1735,7 +1762,19 @@ is counted there as `unplaced`.
   imports. A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame
-  time that did not join, broken down by reason. `explained` (a production
+  time that did not join, broken down by reason. Library time on stacks with
+  no repo frame at all (work a library resumes after an `await`, its own
+  callbacks) is on no row, so `add` names the package holding at least 10% of
+  the run that way (a stack that loads code, import machinery or a module body,
+  is import time and names none), up to three, by the outermost frame that names an installed
+  package (`node_modules`, pnpm's store included, `site-packages`, the Java
+  package of a JVM frame that names its source file, outside the JDK; a pathless
+  JVM frame may be this checkout's own unplaced class, so it names none): `prettier 46% of the run, with no
+  repo function on its stacks` (`unowned_libraries` in the JSON payload's
+  `conversion`, only when one does). Vendored and generated files under the
+  checkout (a `node_modules` beside the code) are no repo frames: the skip rate
+  is read over the rest, and they are named apart as left out and charged to
+  their callers. `explained` (a production
   frame anywhere on the stack) is still written but says nothing about cost.
 
 A profile or query-count run where more than half the entries did not map is
@@ -2151,7 +2190,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     When the row's tests run under one command (pytest today), an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
     no speed verdict; a row without such tests reads as before.
-    A unit-test run has neither.
+    A unit-test run has neither, except in a `get_answer` reply to a question
+    that names it: its run then verifies with `perf measure` over its own
+    command (stored, or its name when that reads as one), where a failing test
+    fails the measure.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).
   - **Verdict**: whether to act on the row, read over its whole run (so the
@@ -2211,7 +2253,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   `node openclaw.mjs config get`), never a plain word such as `python`, or failing that a test file or directory
   its command runs, by path or by file name) and
   writes no route is answered from that workload's runs alone, unit-test runs
-  included: another workload's row never leads it. When the named workload ranks
+  included: another workload's row never leads it. The words naming the workload
+  name no function or file (`openclaw` keeps no `openclaw.mjs` row in), and its
+  unit-test run says how to verify (`perf measure` over its command). When the named workload ranks
   nothing, its own run's note leads, and without one no rows are given. Unit-test runs still never lead an unscoped question. A `scope` keeps
   the rows under it. Words that also name other things stay out: `hotspot`
   (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
