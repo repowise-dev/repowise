@@ -1870,13 +1870,7 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
         return False
     owner = func.value.id
     if owner in ("self", "cls"):
-        caller = mod.enclosing(func)
-        return (
-            target.in_class
-            and mod is target.module
-            and caller is not None
-            and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
-        )
+        return _same_class_call(mod, func, target)
     alias = mod.module_aliases.get(owner) or (
         ".".join(mod.imports[owner]) if owner in mod.imports else None
     )
@@ -1884,6 +1878,17 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
         return False
     return repo.module_named(alias, mod.path, target.name) is target.module or repo.graph_calls(
         mod, func, target
+    )
+
+
+def _same_class_call(mod: _Module, func: ast.Attribute, target: _Function) -> bool:
+    """``self.name`` / ``cls.name`` in a method of *target*'s own class."""
+    caller = mod.enclosing(func)
+    return (
+        target.in_class
+        and mod is target.module
+        and caller is not None
+        and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
     )
 
 
@@ -2113,6 +2118,16 @@ def _partial_of(mod: _Module, name: str, at: ast.AST) -> ast.expr | None:
     return wrapped.args[0] if wrapped is not None else None
 
 
+def _maybe_passed(mod: _Module, call: ast.Call, param: str) -> bool:
+    """Whether *call* may pass *param* where it does not name it: spread from
+    ``*args`` / ``**kwargs``, or a ``partial``'s own keyword."""
+    return (
+        any(isinstance(a, ast.Starred) for a in call.args)
+        or any(kw.arg is None for kw in call.keywords)
+        or _partial_sets(mod, call, param)
+    )
+
+
 def _partial_sets(mod: _Module, call: ast.Call, param: str) -> bool:
     """Whether *call*, through a ``partial`` alias, gets *param* from the
     partial's keywords (then it is not the parameter's default)."""
@@ -2252,14 +2267,9 @@ def _resolve_call(
         else None
     )
     if arg is None:
-        # Spread from ``*args`` or ``**kwargs`` is unknown, and so is a
-        # ``partial``'s own keyword; left out, the default holds.
-        spread = (
-            any(isinstance(a, ast.Starred) for a in call.args)
-            or any(kw.arg is None for kw in call.keywords)
-            or _partial_sets(mod, call, param)  # type: ignore[arg-type]
-        )
-        default = None if spread else _default(target, param)  # type: ignore[arg-type]
+        # Left out, the default holds; not when the call may pass it after all.
+        unknown = _maybe_passed(mod, call, param)  # type: ignore[arg-type]
+        default = None if unknown else _default(target, param)  # type: ignore[arg-type]
         return [replace(open_site, name=default.lower(), via="constant") if default else open_site]
     value = _name_value(repo, mod, caller, arg)
     if value is None:
