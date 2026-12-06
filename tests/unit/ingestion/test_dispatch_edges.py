@@ -444,6 +444,111 @@ def test_cls_that_is_not_the_first_parameter_is_another_class(tmp_path: Path) ->
     assert not _calls_by_origin(graph, "self_scope")
 
 
+def test_cls_in_a_metaclass_method_is_the_class_it_made(tmp_path: Path) -> None:
+    """``Meta.__call__``'s ``cls`` is ``Model``, not ``Meta``; ``Meta.__new__``'s is ``Meta``."""
+    graph = _build(
+        tmp_path,
+        {
+            "a.py": (
+                "class Meta(type):\n"
+                "    def create(cls):\n"
+                "        return 1\n"
+                "    def __call__(cls, *a):\n"
+                "        return cls.create()\n"
+                "    def __new__(cls, name, bases, ns):\n"
+                "        return cls.create()\n"
+            ),
+        },
+        "python",
+    )
+    assert _calls_by_origin(graph, "self_scope") == {("a.py::Meta::__new__", "a.py::Meta::create")}
+
+
+def test_a_decorated_type_checking_stub_is_passed_over(tmp_path: Path) -> None:
+    graph = _build(
+        tmp_path,
+        {
+            "base.py": "class Base:\n    def size(self):\n        return 1\n",
+            "mix.py": (
+                "from typing import TYPE_CHECKING\n\n\n"
+                "class Mixin:\n"
+                "    if TYPE_CHECKING:\n"
+                "        # provided by the host class\n\n"
+                "        @property\n"
+                "        def size(self): ...\n"
+            ),
+            "impl.py": (
+                "from mix import Mixin\n"
+                "from base import Base\n\n\n"
+                "class Thing(Mixin, Base):\n"
+                "    def run(self):\n"
+                "        return self.size()\n"
+            ),
+        },
+        "python",
+    )
+    assert ("impl.py::Thing::run", "base.py::Base::size") in _calls_by_origin(
+        graph, "self_inherited"
+    )
+
+
+def test_cls_rebound_in_the_body_is_left_alone(tmp_path: Path) -> None:
+    """``cls = B`` makes ``cls.own()`` call ``B.own``, so the receiver is not the class."""
+    graph = _build(
+        tmp_path,
+        {
+            "a.py": (
+                "class B:\n"
+                "    @classmethod\n"
+                "    def own(cls):\n"
+                "        return 2\n"
+                "class A:\n"
+                "    @classmethod\n"
+                "    def own(cls):\n"
+                "        return 1\n"
+                "    @classmethod\n"
+                "    def run(cls):\n"
+                "        cls = B\n"
+                "        return cls.own()\n"
+            ),
+        },
+        "python",
+    )
+    assert not _calls_by_origin(graph, "self_scope")
+
+
+def test_a_lone_type_checking_stub_is_no_target(tmp_path: Path) -> None:
+    """The only declaration in reach does not exist at runtime: no edge."""
+    graph = _build(
+        tmp_path,
+        {
+            "a.py": (
+                "from typing import TYPE_CHECKING\n\n\n"
+                "class Stub:\n"
+                "    if TYPE_CHECKING:\n"
+                "        if True:\n"
+                "            def m(self): ...\n"
+                "class Leaf(Stub):\n"
+                "    def run(self):\n"
+                "        return self.m()\n"
+            ),
+        },
+        "python",
+    )
+    assert not _calls_by_origin(graph, "self_inherited")
+
+
+def test_the_mro_beats_a_near_branch_past_four_hops(tmp_path: Path) -> None:
+    source = "class Far:\n    def m(self):\n        return 1\n"
+    source += "class A1(Far):\n    pass\n" + "".join(
+        f"class A{i}(A{i - 1}):\n    pass\n" for i in range(2, 6)
+    )
+    source += "class Near:\n    def m(self):\n        return 2\n"
+    source += "class Leaf(A5, Near):\n    def run(self):\n        return self.m()\n"
+    graph = _build(tmp_path, {"a.py": source}, "python")
+    assert _calls_by_origin(graph, "self_inherited") == {("a.py::Leaf::run", "a.py::Far::m")}
+
+
 def test_a_bare_call_reaches_an_inherited_method_in_an_implicit_receiver_language(
     tmp_path: Path,
 ) -> None:

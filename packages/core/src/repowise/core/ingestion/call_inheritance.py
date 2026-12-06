@@ -22,6 +22,10 @@ _MAX_ANCESTOR_EXPAND_DEPTH = 3
 _TYPE_CHECKING_IF = re.compile(r"\s*(?:el)?if\s+(?:\w+\.)*TYPE_CHECKING\s*:")
 
 
+# A ``class`` or ``def`` header: where a walk out of nested blocks stops.
+_SCOPE_HEADER = re.compile(r"\s*(?:async\s+)?(?:def|class)\s")
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
@@ -188,8 +192,8 @@ class InheritanceMixin:
         Ambiguity is terminal: when two ancestors on different branches declare
         the name there is no way to tell which one the call means, and picking
         either mints an edge to a class the call may never reach. Refusing
-        costs an edge; guessing costs correctness. Python's MRO does tell, and
-        ``_python_mro_method`` asks it when this declines.
+        costs an edge; guessing costs correctness. Python's MRO does tell, so
+        Python asks it first (``_python_inherited_method``).
         """
         if not self._heritage_parents:
             return None
@@ -202,16 +206,34 @@ class InheritanceMixin:
             return None
         return self._ancestor_method(class_id, method_name, caller_id)
 
+    def _python_inherited_method(self, caller_id: str, method_name: str) -> str | None:
+        """A Python ``self.m()``'s inherited target: the MRO's answer first.
+
+        Where the walk stops unanswered at a base outside the repository, the
+        unique-ancestor tier answers as for other languages, unless its one
+        declaration sits under ``if TYPE_CHECKING:`` and so never runs.
+        """
+        found = self._python_mro_method(caller_id, method_name)
+        if found is None:
+            found = self._inherited_method(caller_id, method_name)
+            if found is not None and self._type_checking_only(found):
+                return None
+        return found
+
     def _python_mro_method(self, caller_id: str, method_name: str) -> str | None:
         """The method a Python ``self.m()`` reaches through the caller's class's MRO.
 
-        Asked when ``_inherited_method`` declines, which it does for an
-        override up one chain (``Env.get_paths`` and ``SystemEnv.get_paths``
-        both reach ``NullEnv``) and past four hops. The MRO orders those, so
-        the first class after the caller's own that declares the name is the
-        one that runs. A base outside the repository ends the walk unanswered,
-        since it may declare the name itself. A def under ``if TYPE_CHECKING:``
-        does not exist at runtime, so the walk passes over it.
+        ``_inherited_method`` declines an override up one chain
+        (``Env.get_paths`` and ``SystemEnv.get_paths`` both reach ``NullEnv``)
+        and anything past four hops, and can pick a near branch over a far one
+        the MRO puts first. The MRO orders all of those, so the first class
+        after the caller's own that declares the name is the one that runs.
+        A base outside the repository ends the walk unanswered, since it may
+        declare the name itself. Ceiling: such a base is an opaque leaf, so its
+        own ancestry cannot reorder the classes before it; that takes a library
+        class inheriting from a repository one. A def under
+        ``if TYPE_CHECKING:`` does not exist at runtime, so the walk passes
+        over it.
         """
         if _extract_class_id(caller_id) is None:
             return None
@@ -228,18 +250,28 @@ class InheritanceMixin:
         return None
 
     def _type_checking_only(self, sym_id: str) -> bool:
-        """Whether a Python def sits directly in an ``if TYPE_CHECKING:`` block."""
+        """Whether a Python def sits inside an ``if TYPE_CHECKING:`` block of its class.
+
+        Walks the enclosing block headers outward and stops at the first
+        ``class`` or ``def`` one. Ceiling: the flag is matched by name, so a
+        module rebinding ``TYPE_CHECKING = True`` is read as the typing flag.
+        """
         symbol = self._symbols_by_id.get(sym_id)
         file_path = self._symbol_paths_by_id.get(sym_id)
         if symbol is None or file_path is None:
             return False
-        lines = self._text_of(file_path).splitlines()
+        lines = self._lines_of(file_path)
         if not 0 < symbol.start_line <= len(lines):
             return False
         indent = _indent(lines[symbol.start_line - 1])
         for line in reversed(lines[: symbol.start_line - 1]):
-            if line.strip() and not line.lstrip().startswith("#") and _indent(line) < indent:
-                return _TYPE_CHECKING_IF.match(line) is not None
+            if not line.strip() or line.lstrip().startswith("#") or _indent(line) >= indent:
+                continue
+            if _TYPE_CHECKING_IF.match(line):
+                return True
+            if _SCOPE_HEADER.match(line):
+                return False
+            indent = _indent(line)
         return False
 
     def _ancestor_method(

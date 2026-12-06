@@ -183,7 +183,15 @@ _CSHARP_METHOD_TYPE_PARAMETERS = r"\b{name}\s*<(?P<params>[^<>()]*)>\s*\("
 # VB.NET's own-instance receivers, lowercased: the language is case-insensitive.
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
 # ``def m(cls, ...)``: a Python method whose first parameter is ``cls``.
-_PY_CLS_FIRST_PARAM = re.compile(r"\(\s*cls\s*[,:)]")
+_PY_CLS_FIRST_PARAM = re.compile(r"\s*(?:async\s+)?def\s+\w+\s*(?:\[[^\]]*\])?\s*\(\s*cls\s*[,:)]")
+# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
+_PY_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
+# Where a metaclass's ``cls`` is the metaclass itself, not a class it makes.
+_PY_METACLASS_OWN_CLS = frozenset({"__new__", "__prepare__"})
+# One base naming a metaclass: ``type``, ``abc.ABCMeta``, ``EnumMeta``.
+_PY_METACLASS_BASE = re.compile(r"(?:[\w.]*\.)?(?:type|\w*Meta(?:class)?)(?:\[.*)?")
+# A class header's base list: ``class M[T](...)``.
+_PY_CLASS_BASES = re.compile(r"\s*class\s+\w+\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)")
 
 # Languages where a bare name is scoped lexically: it can only mean the
 # caller's own module, an explicit ``import`` or ``open``, or the prelude, so
@@ -3090,7 +3098,9 @@ class CallResolver(
 
         Only when ``cls`` is the first parameter of a method that is not a
         ``@staticmethod``: a classmethod, ``__new__``, ``__init_subclass__``.
-        A ``cls`` written later (``def register(self, cls)``) is another class.
+        A ``cls`` written later (``def register(self, cls)``) is another class,
+        and so is a metaclass method's ``cls`` (a class the metaclass made),
+        except in its ``__new__`` and ``__prepare__``.
         """
         if receiver_name != "cls" or self._language_of(file_path) != "python":
             return False
@@ -3099,7 +3109,36 @@ class CallResolver(
             return False
         if any(decorator_base(d) == "staticmethod" for d in caller.decorators):
             return False
-        return _PY_CLS_FIRST_PARAM.search(caller.signature) is not None
+        if _PY_CLS_FIRST_PARAM.match(caller.signature) is None:
+            return False
+        if self._python_body_binds(file_path, caller_id, _PY_CLS_REBOUND):
+            return False
+        return caller.name in _PY_METACLASS_OWN_CLS or not self._python_metaclass(
+            self._caller_class_id(caller_id)
+        )
+
+    def _python_body_binds(self, file_path: str, caller_id: str, bound: re.Pattern[str]) -> bool:
+        """Whether a line of the caller's body after its ``def`` line matches *bound*."""
+        span = self._spans_for(file_path).get(caller_id)
+        if span is None:
+            return False
+        return any(bound.search(line) for line in self._lines_of(file_path)[span[0] : span[1]])
+
+    def _python_metaclass(self, class_id: str) -> bool:
+        """Whether *class_id* or an ancestor names ``type`` or a ``...Meta`` class as a base.
+
+        Read off each class's header line: heritage leaves the builtin ``type``
+        out. Ceiling: a metaclass whose bases name neither is missed.
+        """
+        for node in (class_id, *self._ancestors_of(class_id)):
+            symbol = self._symbols_by_id.get(node)
+            path = self._symbol_paths_by_id.get(node)
+            lines = self._lines_of(path) if symbol is not None and path else []
+            if 0 < getattr(symbol, "start_line", 0) <= len(lines) and _names_metaclass_base(
+                lines[symbol.start_line - 1]
+            ):
+                return True
+        return False
 
     def _self_inherited_call(
         self,
@@ -3122,9 +3161,11 @@ class CallResolver(
             return self._cpp_class_member_call(file_path, call, caller_id, bare=False)
         if self._language_of(file_path) not in _INHERITED_LANGUAGES:
             return None
-        sym_id = self._inherited_method(caller_id, call.target_name)
-        if sym_id is None and self._language_of(file_path) == "python":
-            sym_id = self._python_mro_method(caller_id, call.target_name)
+        sym_id = (
+            self._python_inherited_method(caller_id, call.target_name)
+            if self._language_of(file_path) == "python"
+            else self._inherited_method(caller_id, call.target_name)
+        )
         if sym_id is None:
             return None
         return ResolvedCall(caller_id, sym_id, 0.90, call.line, "self_inherited")
@@ -3416,6 +3457,17 @@ def _rivals_a_class_method(symbol_id: str) -> bool:
     """
     parts = symbol_id.split("::")
     return len(parts) >= 3 and id_segment_name(parts[-1]) != id_segment_name(parts[-2])
+
+
+def _names_metaclass_base(header: str) -> bool:
+    """Whether a one-line class header lists a metaclass among its bases.
+
+    A ``metaclass=`` keyword names the class's metaclass, not a base. Ceiling:
+    a base list spanning lines is not read.
+    """
+    found = _PY_CLASS_BASES.match(header)
+    bases = found.group(1).split(",") if found else []
+    return any("=" not in b and _PY_METACLASS_BASE.fullmatch(b.strip()) for b in bases)
 
 
 def _extract_class_from_symbol_id(symbol_id: str) -> str | None:
