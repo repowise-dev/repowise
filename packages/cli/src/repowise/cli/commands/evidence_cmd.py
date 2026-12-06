@@ -111,7 +111,7 @@ def evidence_group() -> None:
     "command",
     default=None,
     help="The command line that ran it, e.g. 'black src': one program and its arguments, "
-    "no shell syntax. An entry point's verify line "
+    "no shell syntax outside single quotes. An entry point's verify line "
     "reruns it under perf measure; without it, a name that does not read as a command "
     "gets a placeholder. Defaults to the one a pyinstrument speedscope file names.",
 )

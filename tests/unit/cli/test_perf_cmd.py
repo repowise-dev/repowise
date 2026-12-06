@@ -291,8 +291,9 @@ def test_paired_text_names_the_control_and_the_aa_band(
     assert result.exit_code == 1
     lines = result.stdout.splitlines()
     assert "Slower (interleaved: 4 paired rounds with an A/A control)" in lines
-    assert any(line.startswith("  control ") for line in lines)
-    assert any("A/A band 2.0%" in line for line in lines)
+    # The control runs base and head in turn: its ratios are shown, never a median time of its own.
+    assert not any(line.startswith("  control ") for line in lines)
+    assert any("A/A band 2.0% (control ratios median" in line for line in lines)
 
 
 def test_a_base_placed_apart_from_the_head_reads_noise_and_says_where_to_put_it(

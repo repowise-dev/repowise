@@ -159,13 +159,40 @@ MAX_COMMAND_CHARS = 1000
 #: redirection, substitution and expansion. A stored command is printed in a
 #: verify line an agent runs, and a host stores what an uploader sent.
 _SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
+#: What a shell still expands inside double quotes.
+_DOUBLE_QUOTED_SYNTAX = frozenset("$`!")
+#: A command's pieces, in order: a single-quoted word, a double-quoted one (its
+#: escapes kept inside), a backslash and the character it escapes, or any one
+#: character (a lone quote or backslash is one left open).
+_COMMAND_PIECE_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|.""", re.DOTALL)
+
+
+def _unquoted_shell_syntax(command: str) -> list[str] | None:
+    """The shell syntax (:data:`_SHELL_SYNTAX`) *command* holds outside quotes, and
+    what it holds inside double quotes that a shell still expands there; None
+    when a quote is left open. Single quotes keep everything literal, so a jq
+    filter or an awk program (``jq '.[] | select(.a)' f``) is one argument. A
+    backslash keeps a quote from closing, but never makes shell syntax safe:
+    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``, and ends a double-quoted
+    word at its ``\\"``, so such a word is checked as if it were unquoted."""
+    found: set[str] = set()
+    for piece in _COMMAND_PIECE_RE.findall(command):
+        if piece in ("'", '"', "\\"):
+            return None
+        if piece[0] == "'" and len(piece) > 1:
+            continue
+        quoted = piece[0] == '"' and '\\"' not in piece
+        found.update((_DOUBLE_QUOTED_SYNTAX if quoted else _SHELL_SYNTAX).intersection(piece))
+    return sorted(found)
 
 
 def _check_command(command: str | None) -> None:
     """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
-    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
-    which also refuses ``<args>`` left unfilled): a verify line prints it as
-    one program for an agent to run. Quotes pass, for arguments with spaces."""
+    holds a control character, or holds shell syntax outside quotes
+    (:func:`_unquoted_shell_syntax`, which also refuses ``<args>`` left
+    unfilled): a verify line prints it as one program for an agent to run.
+    Quoted arguments pass as they are, spaces and ``| ( ) $`` in single quotes
+    included."""
     if command is None:
         return
     if not command.strip():
@@ -174,11 +201,15 @@ def _check_command(command: str | None) -> None:
         raise _bad_option(
             "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
         )
-    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+    found = _unquoted_shell_syntax(command)
+    if found is None:
+        raise _bad_option("--command", "a quote is left open; close it.")
+    if found:
         raise _bad_option(
             "--command",
-            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
-            "for an agent to run (fill in <args> if the line still holds it).",
+            f"one program and its arguments, without {' '.join(found)} outside single quotes: "
+            "a verify line prints it for an agent to run (single-quote an argument that holds "
+            "them, such as a jq filter; fill in <args> if the line still holds it).",
         )
 
 

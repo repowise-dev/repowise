@@ -30,6 +30,11 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   checkout's ``target`` directory holds, under Linux ``perf record``; its
   ``perf script`` is folded into collapsed stacks whose frames name their
   file and line (:mod:`.perf_script_fold`).
+- C and C++: a binary the checkout built (ELF, Linux), under gperftools'
+  ``libprofiler`` (``LD_PRELOAD``, SIGPROF), symbolised by ``pprof -proto
+  -symbolize=local`` into a pprof profile whose frames carry file, line and
+  inlined functions. It needs no ``perf_event_open``, so it samples in a
+  container or sandbox that blocks perf.
 
 Anything else is refused with the reason: a build tool's JVM (``mvn``,
 ``gradle``) or a .NET program has a recipe in ``evidence setup`` that the
@@ -141,6 +146,19 @@ _JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt",
 ASPROF = "asprof"
 JFR = "jfr"
 PERF = "perf"
+PPROF = "pprof"
+#: gperftools' CPU profiler, preloaded into the program.
+LIBPROFILER = "libprofiler.so"
+#: Where distributions install ``libprofiler.so`` (Debian/Ubuntu multiarch, Fedora, source builds).
+_LIB_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+    "/usr/local/lib",
+)
+#: SIGPROF rate: gperftools' default, and the ceiling a gVisor sandbox allows.
+_GPERF_HZ = 100
 
 
 @dataclass(frozen=True)
@@ -301,6 +319,8 @@ def plan_profile(
         plan = _jvm_plan(rest, repo_root, which, platform)
     elif language == "rust":
         plan = _rust_plan(rest, name, repo_root, which, platform)
+    elif language == "native":
+        plan = _native_plan(rest, name, repo_root, which, platform)
     elif language == "python":
         plan = _python_plan(
             prefix,
@@ -331,8 +351,8 @@ def _language(
     which: Callable[[str], str | None],
     repo_root: Path,
 ) -> str | None:
-    """``python``, ``go``, ``node``, ``bun``, ``jvm`` or ``rust`` for the program *rest* starts,
-    or None when unknown."""
+    """``python``, ``go``, ``node``, ``bun``, ``jvm``, ``rust`` or ``native`` (C or C++) for
+    the program *rest* starts, or None when unknown."""
     if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
         return "python"
     if name in ("go", "node", "bun"):
@@ -350,7 +370,9 @@ def _resolved_language(
     program: str, which: Callable[[str], str | None], repo_root: Path
 ) -> str | None:
     """``python`` for an installed Python tool: a venv launcher on Windows, a ``python``
-    shebang elsewhere; ``rust`` for a binary cargo built in the checkout's ``target``."""
+    shebang elsewhere; ``rust`` for a binary cargo built in the checkout's ``target``;
+    ``native`` for another ELF binary the checkout holds that no Go or Rust
+    toolchain built (:func:`_native_built`)."""
     found = which(program)
     if not found:
         return None
@@ -364,7 +386,9 @@ def _resolved_language(
     if first.startswith(b"#!"):
         return "python" if b"python" in first else None
     # A compiled binary (no shebang) under the checkout's cargo ``target`` directory.
-    return "rust" if _cargo_built(path, repo_root) else None
+    if _cargo_built(path, repo_root):
+        return "rust"
+    return "native" if first.startswith(b"\x7fELF") and _native_built(path, repo_root) else None
 
 
 def _first_line(path: Path) -> bytes | None:
@@ -432,8 +456,8 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
     return ProfileRefusal(
         "unsupported",
         f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test), "
-        "node, java, and Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
-        "target directory) commands; for another program, record a profile with its own "
+        "node, java, Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
+        "target directory) and C or C++ (a Linux binary built in the checkout) commands; for another program, record a profile with its own "
         "profiler and store it with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
     )
 
@@ -1407,6 +1431,137 @@ def _rust_plan(
     )
 
 
+_LIBPROFILER_INSTALL = (
+    "sudo apt-get install libgoogle-perftools-dev  # Debian, Ubuntu: libprofiler.so",
+    "sudo dnf install gperftools-devel  # Fedora",
+)
+_PPROF_INSTALL = (
+    "go install github.com/google/pprof@latest  # pprof, which symbolises the profile (Go 1.22+)",
+)
+#: ``PT_INTERP``: the program header a dynamically linked ELF names its loader in.
+_PT_INTERP = 3
+# Markers a Go or Rust toolchain leaves in every binary it links: the Go build
+# info header and the Rust standard library's source path.
+_OTHER_TOOLCHAINS = (b"\xff Go buildinf:", b"/rustc/")
+
+
+def _native_built(path: Path, repo_root: Path) -> bool:
+    """Whether the ELF binary at *path* lies in the checkout and no Go or Rust
+    toolchain built it: a C or C++ build's output (``build/app``, ``src/app``).
+
+    Ceiling: read whole once per plan; a multi-GB binary is read too."""
+    try:
+        path.resolve().relative_to(repo_root.resolve())
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return False
+    return not any(mark in data for mark in _OTHER_TOOLCHAINS)
+
+
+def _elf_dynamic(path: Path) -> bool:
+    """Whether the ELF at *path* is dynamically linked (has a ``PT_INTERP`` program
+    header), so the loader honours ``LD_PRELOAD``. A static binary never loads
+    gperftools that way."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(64)
+            wide, order = head[4] == 2, "little" if head[5] == 1 else "big"
+            at, size, count = (0x20, 0x36, 0x38) if wide else (0x1C, 0x2A, 0x2C)
+            offset = int.from_bytes(head[at : at + (8 if wide else 4)], order)
+            entry = int.from_bytes(head[size : size + 2], order)
+            entries = int.from_bytes(head[count : count + 2], order)
+            f.seek(offset)
+            table = f.read(entry * entries)
+    except (OSError, IndexError):
+        return False
+    return any(
+        int.from_bytes(table[i : i + 4], order) == _PT_INTERP
+        for i in range(0, len(table) - 3, max(entry, 1))
+    )
+
+
+def _libprofiler(platform: str) -> Path | None:
+    """gperftools' ``libprofiler.so`` where the distribution installs it, or None."""
+    if not platform.startswith("linux"):
+        return None
+    for directory in _LIB_DIRS:
+        for candidate in sorted(Path(directory).glob(f"{LIBPROFILER}*")):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _native_plan(
+    rest: tuple[str, ...],
+    name: str,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+) -> ProfilePlan | ProfileRefusal:
+    """A C or C++ binary under gperftools, symbolised to pprof (file, line, inlined frames).
+
+    The library is preloaded into the program only (``env`` sets it), never
+    into a launcher before it. The binary must keep its debug line tables
+    (``-g``) and is best built with frame pointers (``-fno-omit-frame-pointer``),
+    which gperftools walks.
+    """
+    if not platform.startswith("linux"):
+        return ProfileRefusal(
+            "unsupported",
+            "a C or C++ binary is profiled with gperftools, which preloads into a Linux "
+            "process: profile it on Linux, or record a profile with this platform's profiler "
+            "and store it with `repowise evidence add`",
+            language="native",
+        )
+    lib = _libprofiler(platform)
+    pprof = which(PPROF)
+    if lib is None or not pprof:
+        missing = " and ".join(
+            what
+            for what, gone in ((LIBPROFILER, lib is None), (PPROF, not pprof))
+            if gone
+        )
+        return ProfileRefusal(
+            "profiler_missing",
+            f"{missing} not found: a C or C++ binary is profiled with gperftools' "
+            f"{LIBPROFILER} and symbolised with pprof; install them, then run this again",
+            install=(_LIBPROFILER_INSTALL if lib is None else ()) + (() if pprof else _PPROF_INSTALL),
+            language="native",
+        )
+    # Absolute, so pprof finds the binary whatever directory it converts from.
+    binary = os.path.abspath(which(rest[0]) or rest[0])
+    if not _elf_dynamic(Path(binary)):
+        return ProfileRefusal(
+            "unsupported",
+            f"`{rest[0]}` is statically linked, so gperftools cannot be preloaded into it: "
+            "link it dynamically, or link it with -lprofiler and run it with "
+            "CPUPROFILE=<file>, then store the pprof profile with `repowise evidence add`",
+            language="native",
+        )
+    workload = " ".join([name, *_name_words(rest[1:])])
+    recording = f"{PROFILE_DIR}/{_slug(workload)}.gperf.prof"
+    data = str(repo_root / recording)
+    return ProfilePlan(
+        language="native",
+        profiler="gperftools",
+        run=(
+            "env",
+            f"LD_PRELOAD={lib.as_posix()}",
+            f"CPUPROFILE={data}",
+            f"CPUPROFILE_FREQUENCY={_GPERF_HZ}",
+            *rest,
+        ),
+        profile=f"{PROFILE_DIR}/{_slug(workload)}.pb.gz",
+        input_format="pprof",
+        value_kind="cpu",
+        workload=workload,
+        workload_class="entry_point",
+        timed=rest,
+        scratch=(recording,),
+        convert=(pprof, "-proto", "-symbolize=local", binary, data),
+    )
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -1537,6 +1692,7 @@ __all__ = [
     "EXIT_WRAPPER",
     "JFR",
     "PERF",
+    "PPROF",
     "PYINSTRUMENT",
     "PYSPY",
     "PYTHON_PROFILERS",

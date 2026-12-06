@@ -145,7 +145,8 @@ To profile one command you already run, without the plan, hand it to
 `setup.cfg`) and an installed program whose shebang runs Python, py-spy for
 other Python commands, `go test -cpuprofile`, `node --cpu-prof`, async-profiler or JDK Flight
 Recorder for `java`, Linux `perf` for `cargo run`, `cargo test`, `cargo bench`
-and a binary under `target/`), runs the command once,
+and a binary under `target/`, gperftools for a C or C++ binary the checkout
+built on Linux), runs the command once,
 stores the profile, prints the run's measured rows and saves a `perf measure`
 baseline of the command, so the fix is checked with one more line:
 
@@ -156,6 +157,17 @@ repowise perf measure --against before -- mytool build
 ```
 
 A missing profiler is named with its install line, and nothing is installed.
+A C or C++ binary (an ELF file in the checkout that no Go or Rust toolchain
+built) runs with gperftools' `libprofiler.so` preloaded into the program, not
+into a launcher before it (`env LD_PRELOAD=... CPUPROFILE=...
+CPUPROFILE_FREQUENCY=100`); a program it starts inherits the profiler and
+writes the same file, so profile the program that does the work. `pprof
+-proto -symbolize=local` turns the recording into a pprof profile whose frames
+carry file, line and inlined functions. It needs no `perf_event_open`, so it
+samples in a container or sandbox that blocks Linux perf. Build with `-g` and
+`-fno-omit-frame-pointer`. Without `libprofiler.so` (`libgoogle-perftools-dev`,
+`gperftools-devel`) or `pprof` (`go install github.com/google/pprof@latest`) it
+is refused with those install lines.
 A `python -m pytest` run whose root config's `addopts` starts pytest-xdist
 workers (`-n auto`) is profiled and timed with `-n0`, since the in-process
 profile of pytest's own process holds none of the workers' tests (crewAI's suite read "waits 90%"

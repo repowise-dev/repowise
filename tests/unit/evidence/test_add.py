@@ -160,6 +160,12 @@ def test_a_run_without_a_command_reads_as_before(indexed) -> None:
         # Shell syntax: a second program, a pipe, a redirect, a substitution, an unfilled <args>.
         "black src; rm -rf ~", "black src && curl x", "black src | sh", "black src > out",
         "black $(id)", "black `id`", "app <args>",
+        # Double quotes still expand $ and backticks; an open quote is no argument.
+        'jq ".[] | $x" f', "jq '.a f", "app it\\",
+        # A backslash never makes $ safe: PowerShell expands it after the backslash.
+        'app "\\$env:PATH"', "app \\$HOME", "app \\;",
+        # PowerShell ends a double-quoted word at \", so what follows runs.
+        'app "a\\" ; rm -rf ~"', 'app "x\\" | sh"',
     ],
 )
 def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
@@ -173,6 +179,26 @@ def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
 
     assert (refused.value.code, refused.value.option) == ("invalid_option", "--command")
     assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "jq -c '.[] | select(.type == \"push\") | {id, n: (.payload.size // 0)}' events.json",
+        "awk '{ s += $3 } END { print s }' data.txt",
+        'jq ".[] | select(.a)" f',
+        "grep -E 'a\\|b' f",
+    ],
+)
+def test_a_quoted_argument_may_hold_shell_characters(indexed, command) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _speedscope(root), workload="app", workload_class="entry_point", commit=head,
+        command=command,
+    )
+
+    assert payload["command"] == command
 
 
 _JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
