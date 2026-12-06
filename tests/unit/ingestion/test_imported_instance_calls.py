@@ -272,3 +272,30 @@ def test_an_instance_of_a_private_class_or_a_class_alias_reaches_its_method(tmp_
         ("pkg/clean.py::use", "pkg/loader.py::_CacheLoader::get"),
         ("pkg/clean.py::use", "pkg/loader.py::_chord::from_dict"),
     }
+
+
+def test_a_capitalised_imported_value_reaches_its_class_or_ancestor_method(tmp_path: Path) -> None:
+    # Django ``DNS_NAME = CachedDnsName()`` and ``D = Distance`` (``unit_attname`` on its base).
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/utils.py": (
+                "class CachedDnsName:\n    def get_fqdn(self):\n        return 'h'\n"
+                "DNS_NAME = CachedDnsName()\n"
+                "class MeasureBase:\n    @classmethod\n    def unit_attname(cls, u):\n        return u\n"
+                "class Distance(MeasureBase):\n    pass\n"
+                "class Other:\n    def get_fqdn(self):\n        return 'o'\n"
+                "D = Distance\n"
+            ),
+            "pkg/clean.py": (
+                "from pkg.utils import DNS_NAME, D\n"
+                "def use():\n    DNS_NAME.get_fqdn()\n    D.unit_attname('m')\n"
+            ),
+        },
+    )
+
+    assert calls == {
+        ("pkg/clean.py::use", "pkg/utils.py::CachedDnsName::get_fqdn"),
+        ("pkg/clean.py::use", "pkg/utils.py::MeasureBase::unit_attname"),
+    }

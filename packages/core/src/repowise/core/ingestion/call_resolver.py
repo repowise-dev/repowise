@@ -2909,8 +2909,10 @@ class CallResolver(
         if not self._imports_a_module_value(file_path, receiver_name or ""):
             return False, None
         # A value's method is its class's, or none: never another class's.
-        if self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line):
-            return True, self._resolve_typed_receiver(file_path, call, caller_id)
+        imported = self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line)
+        if imported is not None:
+            typed = self._resolve_typed_receiver(file_path, call, caller_id)
+            return True, typed or self._imported_class_member(imported, call, caller_id)
         # Its type unread, the flat lookup answers as it always did only when
         # its file declares the method once: of two, last-wins is a guess.
         # A name imported twice or rebound through ``global`` may hold anything.

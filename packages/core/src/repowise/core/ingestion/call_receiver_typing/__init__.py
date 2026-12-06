@@ -894,6 +894,24 @@ class ReceiverTypingMixin(
         symbol = self._symbols_by_id.get(f"{source}::{found[0][0]}")
         return found[0][0] if symbol is not None and symbol.kind == "class" else None
 
+    def _imported_class_member(
+        self, imported: tuple[str, str], call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """The method *call* names on the class *imported* reads, declared or the
+        one its ancestors declare. Reached where the typed tier declines a
+        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``)."""
+        type_name, source = imported
+        found = self._class_named(source, type_name, caller_id)
+        if found is None:
+            return None
+        class_id = found[1]
+        method = self._declares(class_id, call.target_name) or self._ancestor_method(
+            class_id, call.target_name, caller_id
+        )
+        if method is None or method == caller_id:
+            return None
+        return self._body_typed_call(caller_id, method, "import", call.line)
+
     def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
         """Whether *file_path* imports *name* more than once, or it or the file
         the import reads rebinds it through ``global``."""
