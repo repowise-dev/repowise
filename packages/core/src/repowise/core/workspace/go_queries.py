@@ -310,12 +310,16 @@ class _Reader:
             self._note_constants(file, node, self.read_elsewhere)
             return [replace(site, via="open")]
         self._note_constants(file, node, self.read_in_function)
+        return [self._placed(file, node, fn, text, site)]
+
+    def _placed(self, file: _File, node: Any, fn: Any, text: str, site: StatementSite) -> StatementSite:
+        """*site* on *fn* when its text is sent there, read as the send gets it; else open."""
         flow = self._flow(file, node, fn)
         if flow is None or not flow.sent:
-            return [replace(site, via="open")]
+            return replace(site, via="open")
         sent = _sent_text(text, flow)
         placed = _site(file.path, sent, node.start_point[0] + 1) if sent != text else site
-        return [placed if placed is not None else replace(site, via="open")]
+        return placed if placed is not None else replace(site, via="open")
 
     def _each_constant(self, file: _File, node: Any) -> list[StatementSite]:
         out = []
@@ -505,19 +509,24 @@ def _assigned(file: _File, stmt: Any, child: Any) -> tuple[str, str]:
     being assigned; an escape when it is stored in a field, an element, or
     anything but one plain name."""
     right = stmt.child_by_field_name("right") or stmt.child_by_field_name("value")
-    if right is None or child.id != right.id:
-        lefts = stmt.child_by_field_name("left")
-        return ("none", "") if lefts is not None and child.id == lefts.id else ("escape", "")
     lefts = stmt.child_by_field_name("left")
+    if right is None or child.id != right.id:
+        return ("none", "") if lefts is not None and child.id == lefts.id else ("escape", "")
     targets = lefts.named_children if lefts is not None else stmt.children_by_field_name("name")
-    # One value: the text, or a call keeping it whose first result is the text
-    # (``q, args, err := sqlx.In(q, ...)``). ``a, b := x, y`` or a field: not read here.
+    target = _one_target(file, stmt, right, targets)
+    return ("local", target) if target is not None else ("escape", "")
+
+
+def _one_target(file: _File, stmt: Any, right: Any, targets: list[Any]) -> str | None:
+    """The one plain name a single value goes to (or, for a call keeping the
+    text, ``q, args, err := sqlx.In(q, ...)``, its first result); None for
+    ``a, b := x, y``, a field, or ``q += text`` (read with q's own text)."""
     if len(right.named_children) != 1 or not targets or targets[0].type != "identifier":
-        return ("escape", "")
+        return None
     op = stmt.child_by_field_name("operator")
     if op is not None and file.text(op) not in ("=", ":="):
-        return ("escape", "")  # ``q += text``: read with q's own text, below
-    return ("local", file.text(targets[0]))
+        return None
+    return file.text(targets[0])
 
 
 def _one_local(reader: _Reader, file: _File, fn: Any, name: str, flow: _Flow) -> bool:
@@ -534,16 +543,22 @@ def _one_local(reader: _Reader, file: _File, fn: Any, name: str, flow: _Flow) ->
                 return False  # a parameter, a range or a case variable
             continue
         declared = declared or stmt.type in ("short_var_declaration", "var_spec", "const_spec")
-        op = stmt.child_by_field_name("operator")
-        value = stmt.child_by_field_name("right") or stmt.child_by_field_name("value")
-        if op is not None and file.text(op) == "+=" and value is not None:
-            added = value.named_children
-            _grow(reader, file, added[0] if len(added) == 1 else value, flow)
-        elif value is None or not any(
-            n.type == "identifier" and file.text(n) == name for n in file.walk(value)
-        ):
-            sets += 1
+        sets += _sets(reader, file, stmt, name, flow)
     return declared and sets == 1
+
+
+def _sets(reader: _Reader, file: _File, stmt: Any, name: str, flow: _Flow) -> int:
+    """1 when *stmt* gives *name* a new text, 0 when it grows its own."""
+    op = stmt.child_by_field_name("operator")
+    value = stmt.child_by_field_name("right") or stmt.child_by_field_name("value")
+    if op is not None and file.text(op) == "+=" and value is not None:
+        added = value.named_children
+        _grow(reader, file, added[0] if len(added) == 1 else value, flow)
+        return 0
+    reads_itself = value is not None and any(
+        n.type == "identifier" and file.text(n) == name for n in file.walk(value)
+    )
+    return 0 if reads_itself else 1
 
 
 def _setting(node: Any) -> Any:
@@ -673,6 +688,21 @@ def _repo(texts: Mapping[str, str], modules: Mapping[str, tuple[str, bool]]) -> 
     return _Repo(frozenset(defined), dirs, names)
 
 
+def _module_texts(
+    texts: Mapping[str, str], modules: Mapping[str, Any]
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Each module's Go files, and every ``.sql`` file inside a module."""
+    by_module: dict[str, dict[str, str]] = {}
+    sql_files: list[str] = []
+    for path in sorted(texts):
+        root = _module_of(path, modules)
+        if root is not None and path.endswith(SUFFIX):
+            by_module.setdefault(root, {})[path] = texts[path]
+        elif root is not None and path.lower().endswith(".sql"):
+            sql_files.append(path)
+    return by_module, sql_files
+
+
 def read_go_sites(
     texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
 ) -> list[StatementSite]:
@@ -683,14 +713,7 @@ def read_go_sites(
     if not modules:
         return []
     repo = _repo(texts, modules)
-    by_module: dict[str, dict[str, str]] = {}
-    sql_files: list[str] = []
-    for path in sorted(texts):
-        root = _module_of(path, modules)
-        if root is not None and path.endswith(SUFFIX):
-            by_module.setdefault(root, {})[path] = texts[path]
-        elif root is not None and path.lower().endswith(".sql"):
-            sql_files.append(path)
+    by_module, sql_files = _module_texts(texts, modules)
     out: list[StatementSite] = []
     read: list[str] = []
     names: set[str] = set()
