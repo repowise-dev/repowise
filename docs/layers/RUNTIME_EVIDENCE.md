@@ -917,7 +917,8 @@ name may grow (`sql += " AND ..."`), so its columns and filters stay a floor.
 A Django QuerySet is lazy, so its site sits where it is evaluated: a loop or
 comprehension over it, `list`, `len`, `bool`, `if qs`, `x in qs`, an index,
 `get`, `first`, `last`, `earliest`, `latest`, `count`, `exists`, `aggregate`,
-`in_bulk`, `get_or_create`, `update_or_create`, `get_object_or_404`. The index
+`in_bulk`, `get_or_create`, `update_or_create`, `get_object_or_404`,
+`get_list_or_404`, and an `iterator()` where it is consumed. The index
 follows it inside one function through names (`q = q.filter(...)`, every
 assignment merged, so a filter only some add may be there or not) and records
 what the statement will say: the table (`Meta.db_table`, else
@@ -932,8 +933,11 @@ tests the column by name (`exact`, `in`, `gt`, `gte`, `lt`, `lte`, `isnull`,
 through a relation, `**kwargs`, a `Q` built elsewhere or a custom manager whose
 `get_queryset` may change things leaves room for more. Roots are
 `Model.objects` (or any manager the model declares), a related manager
-(`check.ping_set`, `channel.checks`: typed when the instance is, else every
-relation of that name, and only when a QuerySet method follows), `self` and
+(`check.ping_set`, `channel.checks`: typed when the instance is, a proxy's or
+child's through its parent; else every relation of that name, only when a
+QuerySet method follows, and open unless the name is Django's own
+`<model>_set` or a method only Django spells follows, such as `values_list`
+or `select_related`), `self` and
 `cls` in a model or in a manager or QuerySet class, `apps.get_model` (a
 migration's historical model says no columns), and a method the repo's manager
 defines (`Profile.objects.for_user(u)`), read through its `return`s. Models
@@ -942,7 +946,7 @@ a class whose bases reach `models.Model`, an abstract repo model or a
 `django.contrib.auth` base, with its abstract bases' fields; a multi-table
 child or a field class the index does not know leaves the column list open, and
 a proxy reads its model's table. A QuerySet that leaves its function
-(returned, passed on, stored, a template context) and a model class handed to
+(returned, passed on, stored, a template context, read in a nested function) and a model class handed to
 code the index cannot read (`run_export(Check)`, a serializer's or generic
 view's `model`, an `"app.Model"` string such as `AUTH_USER_MODEL`) keep an
 open site on the table. Django's admin and `ModelForm` send statements of
@@ -954,7 +958,8 @@ fields and the `queryset` of a `SimpleListFilter` in the same module,
 `get_queryset` that only filters on fields), a form's unique checks, and each
 relation field's choices (every row of the target). Django also sends
 statements no code line shows, each a site with no function: a model's load by
-primary key (a foreign key's access, `refresh_from_db`, authentication), its
+primary key (a foreign key's access, `refresh_from_db`, authentication; any
+of its selects for a foreign key with `to_field`), its
 writes (an instance's `save` or `delete` from anywhere, so Django writes are
 never named), each reverse foreign key's, one-to-one's and many-to-many's own
 load by its key, and a unique field's check when production code calls
