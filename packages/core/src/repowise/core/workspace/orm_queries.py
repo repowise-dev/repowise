@@ -1156,6 +1156,8 @@ class _Reader:
 
 #: A ``subqueryload(...)`` option's arguments, and the names in them.
 _SUBQUERY_OPTION_RE = re.compile(r"\bsubqueryload\s*\(([^()]*)\)")
+#: Every ``subqueryload(`` call, read or not.
+_SUBQUERY_CALL_RE = re.compile(r"\bsubqueryload\s*\(")
 _OPTION_NAME_RE = re.compile(r"\.\s*(\w+)|[\"'](\w+)[\"']")
 #: ``import subqueryload as sq``: the option under another name.
 _SUBQUERY_ALIAS_RE = re.compile(r"\bsubqueryload\s+as\s+\w")
@@ -1170,11 +1172,15 @@ _ANY_ATTRIBUTE = "*"
 def _subquery_options(text: str) -> set[str]:
     """The attribute names a module's ``subqueryload(...)`` options name;
     :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
-    option under another name or passed on)."""
+    option under another name or passed on, a call inside its arguments)."""
     if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
         return {_ANY_ATTRIBUTE}
+    options = _SUBQUERY_OPTION_RE.findall(text)
+    # ``subqueryload(A.b.of_type(C))``: arguments with a call in them are not read.
+    if len(options) != len(_SUBQUERY_CALL_RE.findall(text)):
+        return {_ANY_ATTRIBUTE}
     names: set[str] = set()
-    for args in _SUBQUERY_OPTION_RE.findall(text):
+    for args in options:
         found = {n for pair in _OPTION_NAME_RE.findall(args) for n in pair if n}
         names |= found if found and "*" not in args else {_ANY_ATTRIBUTE}
     return names

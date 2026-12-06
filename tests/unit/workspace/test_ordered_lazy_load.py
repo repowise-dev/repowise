@@ -211,6 +211,7 @@ def test_a_subqueryload_under_another_name_leaves_no_relationship_on_access() ->
         "def page():\n    return Officer.query.options(subqueryload('*')).all()\n",
         "REL = Officer.notes\n\n\ndef page():\n    return Officer.query.options(subqueryload(REL)).all()\n",
         "load = (subqueryload)\n",
+        "def page():\n    return Officer.query.options(subqueryload(Officer.notes.of_type(N))).all()\n",
     ],
 )
 def test_a_subqueryload_that_may_name_any_relationship_leaves_none_on_access(views: str) -> None:
