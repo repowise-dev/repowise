@@ -1088,20 +1088,24 @@ def _guard(texts: Mapping[str, str], read: set[str]) -> _Guard:
             lowered = text.lower()
             guard.all_open |= bool(_OPENS_ALL_RE.search(lowered))
             guard.jpa |= bool(_JPA_DEPENDENCY_RE.search(lowered))
-        elif base.endswith(("orm.xml", ".hbm.xml")) or (
-            path.endswith(OTHER_JVM) and MAPS_RE.search(text)
-        ):
+        elif _unread_mapping(path, text):
             guard.all_open = True  # a mapping this does not read
             read.add(path)
-        elif CONFIG_RE.search(path):
-            if _custom_naming(text):
-                guard.all_open = True
-                read.add(path)
         elif path.endswith(SUFFIX):
             _guard_java(path, text, guard, read)
     if guard.jpa and not guard.all_open:
         _entity_tables(texts, guard)
     return guard
+
+
+def _unread_mapping(path: str, text: str) -> bool:
+    """``orm.xml``, ``hbm.xml``, an entity in another JVM language, or a
+    configured naming strategy or mapping file (:func:`_custom_naming`)."""
+    if posixpath.basename(path).endswith(("orm.xml", ".hbm.xml")):
+        return True
+    if path.endswith(OTHER_JVM):
+        return bool(MAPS_RE.search(text))
+    return bool(CONFIG_RE.search(path)) and _custom_naming(text)
 
 
 def _guard_java(path: str, text: str, guard: _Guard, read: set[str]) -> None:
@@ -1210,7 +1214,7 @@ def read_java_sites(
     source``), and each statement of a ``.sql`` file, in a repo with a Java
     build file. Pure; no ``symbol_id`` attached. *inputs*, when given, gains
     the files read."""
-    roots = sorted({posixpath.dirname(p) for p in texts if posixpath.basename(p) in MANIFESTS})
+    roots = _roots(texts)
     java = {p: t for p, t in texts.items() if p.endswith(SUFFIX)}
     if not roots:
         return []
@@ -1223,16 +1227,23 @@ def read_java_sites(
     reader = _Reader(java)
     out = reader.sites(guard)
     sql = [p for p in sorted(texts) if p.lower().endswith(".sql") and _under(p, roots)]
-    for path in sql:
-        out.extend(sql_file_sites(path, texts[path]))
+    out.extend(site for path in sql for site in sql_file_sites(path, texts[path]))
     if inputs is not None:
         manifests = [p for p in texts if posixpath.basename(p) in MANIFESTS]
-        files = {*read, *reader.by_path, *sql, *manifests}
-        inputs["files"] = sorted({*inputs.get("files", ()), *files})
-        # A file that comes to read a SQL constant is a new place it is sent from.
-        inputs["java_names"] = sorted(reader.names)
-        inputs["java"] = ["repo"]
+        _note_inputs(inputs, {*read, *reader.by_path, *sql, *manifests}, reader.names)
     return out
+
+
+def _note_inputs(inputs: dict[str, list[str]], files: set[str], names: set[str]) -> None:
+    inputs["files"] = sorted({*inputs.get("files", ()), *files})
+    # A file that comes to read a SQL constant is a new place it is sent from.
+    inputs["java_names"] = sorted(names)
+    inputs["java"] = ["repo"]
+
+
+def _roots(texts: Mapping[str, str]) -> list[str]:
+    """The directories holding a Java build file."""
+    return sorted({posixpath.dirname(p) for p in texts if posixpath.basename(p) in MANIFESTS})
 
 
 def _under(path: str, roots: list[str]) -> bool:
