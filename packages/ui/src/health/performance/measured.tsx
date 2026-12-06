@@ -303,11 +303,12 @@ function MeasuredRowItem({
         <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+        {closure ? (
+          // Before the verdict, as the CLI orders them: "its own code" reads as the closure's.
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
+        ) : null}
         {verdict ? (
           <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
-        ) : null}
-        {closure ? (
-          <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
         ) : null}
         {row.database ? (
           <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">
