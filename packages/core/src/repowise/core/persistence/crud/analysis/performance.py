@@ -1792,7 +1792,8 @@ async def _function_context(
     }
     # A benchmark reaches a function by its direct calls, as before constructions were listed.
     direct = {
-        sid: [s for s in found if s not in constructs.get(sid, ())] for sid, found in sources.items()
+        sid: [s for s in found if s not in constructs.get(sid, ())]
+        for sid, found in sources.items()
     }
     reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, direct)
     near = await tests_for_functions(session, repository_id, symbol_ids)
@@ -2033,7 +2034,11 @@ async def _callers_of(
         )
         for target, source in result:
             out.setdefault(target, []).append(source)
-    built = await construction_edges(session, repository_id, symbol_ids) if constructs is not None else {}
+    built = (
+        await construction_edges(session, repository_id, symbol_ids)
+        if constructs is not None
+        else {}
+    )
     for target, edges in built.items():
         direct = set(out.get(target, ()))
         added = [e.source_node_id for e in edges if e.source_node_id not in direct]

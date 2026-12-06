@@ -229,7 +229,9 @@ async def _modules_meant(
     return out
 
 
-async def _module_files(session: AsyncSession, repo_id: str, names: set[str]) -> dict[str, set[str]]:
+async def _module_files(
+    session: AsyncSession, repo_id: str, names: set[str]
+) -> dict[str, set[str]]:
     """The production files each of *names* is the file stem of."""
     files: dict[str, set[str]] = {}
     if not names:
@@ -362,6 +364,29 @@ async def _construction_edges(
     }
 
 
+def _construction_rows(
+    edges: list[GraphEdge], nodes: dict[str, GraphNode], seen: set[str]
+) -> list[dict]:
+    """Caller rows for calls constructing a target's class, ``via: constructs Foo``; *seen* grows."""
+    rows = []
+    for e in edges:
+        if e.source_node_id in seen:
+            continue
+        seen.add(e.source_node_id)
+        src = nodes.get(e.source_node_id)
+        row = caller_row(
+            e.source_node_id,
+            src.file_path if src else file_of_symbol(e.source_node_id),
+            src.start_line if src else None,
+            e.target_node_id,
+            "calls",
+            first_call_line(e.call_lines_json),
+        )
+        row["via"] = constructs_label(e.target_node_id)
+        rows.append(row)
+    return rows
+
+
 async def caller_evidence(
     session: AsyncSession,
     repo_id: str,
@@ -453,22 +478,9 @@ async def caller_evidence(
             rows.append(row)
     # After every target's own rows, so a constructing caller never takes the
     # place of a direct row another target has.
-    for target in targets:
-        for e in built.get(target.node_id, ()):
-            if e.source_node_id in seen:
-                continue
-            seen.add(e.source_node_id)
-            src = nodes.get(e.source_node_id)
-            row = caller_row(
-                e.source_node_id,
-                src.file_path if src else file_of_symbol(e.source_node_id),
-                src.start_line if src else None,
-                e.target_node_id,
-                "calls",
-                first_call_line(e.call_lines_json),
-            )
-            row["via"] = constructs_label(e.target_node_id)
-            rows.append(row)
+    rows.extend(
+        _construction_rows([e for t in targets for e in built.get(t.node_id, ())], nodes, seen)
+    )
 
     rows.extend(await _registering_files(session, repo_id, rows, nodes, exclude_spec))
     for row in rows:
