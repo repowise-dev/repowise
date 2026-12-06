@@ -309,6 +309,8 @@ def test_lazy_through_reads_the_loader_text_and_nothing_else() -> None:
         "SELECT a FROM officers, officer_incidents AS s WHERE $1 = s.incident_id AND officers.id = s.officer_id",
         "SELECT a FROM officers, officer_incidents, x WHERE $1 = officer_incidents.incident_id "
         "AND officers.id = officer_incidents.officer_id",
+        "SELECT a FROM officers, officer_incidents, x AS y WHERE $1 = officer_incidents.incident_id "
+        "AND officers.id = officer_incidents.officer_id",
         "SELECT a FROM officers, officer_incidents WHERE $1 = officer_incidents.incident_id "
         "AND officers.id = officer_incidents.officer_id AND officers.x = $2",
         "SELECT a FROM officers, officer_incidents WHERE $1 = officer_incidents.incident_id "

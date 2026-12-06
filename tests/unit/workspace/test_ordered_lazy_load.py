@@ -125,6 +125,7 @@ def test_order_by_reads_each_spelling() -> None:
 
     assert read("") == ()
     assert read("order_by=False") == ()
+    assert read("order_by=[]") == ()
     assert read("order_by=B.x") == (("B", "x", False),)
     assert read("order_by=B.x.desc()") == (("B", "x", True),)
     assert read("order_by=sa.desc(B.x)") == (("B", "x", True),)
@@ -133,7 +134,7 @@ def test_order_by_reads_each_spelling() -> None:
     assert read("order_by=[B.x, B.y.desc()]") == (("B", "x", False), ("B", "y", True))
     assert read('order_by="B.x.desc(), B.y"') == (("B", "x", True), ("B", "y", False))
     assert read("order_by=lambda: B.x") == (("B", "x", False),)
-    for unread in ("order_by=x", "order_by=B.x.desc(nulls=1)", 'order_by="B.x +"', "order_by=[]"):
+    for unread in ("order_by=x", "order_by=B.x.desc(nulls=1)", 'order_by="B.x +"'):
         assert read(unread) is None, unread
 
 

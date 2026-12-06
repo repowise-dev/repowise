@@ -668,7 +668,7 @@ def _order_by(call: ast.Call) -> tuple[tuple[str, str, bool], ...] | None:
         return None
     items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
     out = [_order_item(item) for item in items]
-    return tuple(i for i in out if i is not None) if items and None not in out else None
+    return tuple(i for i in out if i is not None) if None not in out else None
 
 
 def _order_expression(node: ast.expr) -> ast.expr | None:

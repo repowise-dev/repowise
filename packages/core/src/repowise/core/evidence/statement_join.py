@@ -789,7 +789,9 @@ def lazy_through(text: str) -> tuple[str, str, str, str] | None:
     items = [_from_item(i) for i in _split_top(text[source.start(1) : where.start()])]
     # The association table is never aliased nor joined: only the target's
     # joined loads ride along.
-    if sorted(i[0] for i in items if i) != sorted((through, table)) or (through, True) in items:
+    if None in items or sorted(i[0] for i in items if i) != sorted((through, table)):
+        return None
+    if (through, True) in items:
         return None
     return (table, through, owner_col, target_col)
 
