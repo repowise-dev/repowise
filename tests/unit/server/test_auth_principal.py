@@ -724,6 +724,75 @@ async def test_page_path_versions_and_notes_outside_scope_are_404(
     ).status_code == 200
 
 
+async def test_page_endpoints_allow_name_scoped_in_scope_repo(
+    client, session_factory, tokens_file
+) -> None:
+    from repowise.core.persistence import crud
+
+    alpha = await _add_repo(session_factory, "alpha")
+    beta = await _add_repo(session_factory, "beta")
+    async with session_factory() as session:
+        for repo_id, page_id in ((alpha, "file_page:a.py"), (beta, "file_page:b.py")):
+            for content in ("v1", "v2"):
+                await crud.upsert_page(
+                    session,
+                    page_id=page_id,
+                    repository_id=repo_id,
+                    page_type="file_page",
+                    title=page_id,
+                    content=content,
+                    target_path=page_id.split(":", 1)[1],
+                    source_hash="h",
+                    model_name="m",
+                    provider_name="p",
+                )
+        await session.commit()
+    _write_tokens(
+        tokens_file,
+        {"id": "ci", "sha256": hash_token(SCOPED), "repos": ["alpha"]},
+    )
+    headers = {"Authorization": f"Bearer {SCOPED}"}
+
+    # Using the repository name as repo_id succeeds for in-scope pages...
+    assert (
+        await client.get("/api/pages/file_page:a.py?repo_id=alpha", headers=headers)
+    ).status_code == 200
+    assert (
+        await client.get(
+            "/api/pages/lookup?page_id=file_page:a.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 200
+    assert (
+        await client.get(
+            "/api/pages/lookup/versions?page_id=file_page:a.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 200
+    assert (
+        await client.patch(
+            "/api/pages/lookup/notes?page_id=file_page:a.py&repo_id=alpha",
+            headers=headers,
+            json={"human_notes": "in scope"},
+        )
+    ).status_code == 200
+
+    # ...and still returns 404 for pages belonging to another repository.
+    assert (
+        await client.get("/api/pages/file_page:b.py?repo_id=alpha", headers=headers)
+    ).status_code == 404
+    assert (
+        await client.get(
+            "/api/pages/lookup/versions?page_id=file_page:b.py&repo_id=alpha", headers=headers
+        )
+    ).status_code == 404
+    assert (
+        await client.patch(
+            "/api/pages/lookup/notes?page_id=file_page:b.py&repo_id=alpha",
+            headers=headers,
+            json={"human_notes": "tampered"},
+        )
+    ).status_code == 404
+
+
 async def test_job_stream_refuses_tool_scoped_bearer(client, session_factory, tokens_file) -> None:
     from repowise.core.persistence import crud
 
