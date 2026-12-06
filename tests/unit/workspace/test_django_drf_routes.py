@@ -708,7 +708,14 @@ urlpatterns = [
     path("own-post/", OwnPost.as_view()),
     path("swapped/", fviews.swapped),
     re_path(r"^fo{2}/$", fviews.post_only),
+    path("anchor#tag/", fviews.post_only),
+    path("v3/", include([path("inner/", fviews.post_only)])),
+    re_path(r"^ba{2}/", include([path("counted/", fviews.post_only)])),
+    # path("old/", include(orphan)),
+    # path("legacy/", include("app.legacy_urls")),
 ]
+
+orphan = [path("orphaned/", fviews.post_only)]
 """
 
 CBV2_PY = r"""
@@ -761,13 +768,46 @@ def test_list_and_decorator_shapes_that_mislead_are_read_or_refused(tmp_path: Pa
     # its own span, so it publishes nothing rather than `/n1/deep`.
     assert not [p for p in paths if "deep" in p]
     # `method_decorator` by keyword or through a variable list may refuse
-    # verbs: the `*` row stays. On a verb's own method that it allows, the
-    # verbs stand.
+    # verbs: the `*` row stays. So does one on a verb's own method: Django's
+    # `put` calls `post`, which `require_POST` answers with a 405.
     assert set(_verbs(rows, "/kw")) == {"*"}
     assert set(_verbs(rows, "/listed")) == {"*"}
-    assert _verbs(rows, "/own-post")["POST"] == "app/cbv2.py::OwnPost::post"
-    assert set(_verbs(rows, "/own-post")) == {"GET", "POST", "PUT"}
+    assert set(_verbs(rows, "/own-post")) == {"*"}
     # A decorator name bound again may be another decorator.
     assert set(_verbs(rows, "/swapped")) == {"*"}
-    # A regex count is no literal path.
+    # A regex count is no literal path, nor a prefix.
     assert not [m for m, p in rows if p.startswith("/fo") and m != "*"]
+    assert not [p for p in paths if "counted" in p]
+    # A `#` inside a string starts no comment.
+    assert _verbs(rows, "/v3/inner") == {"POST": f"{F}::post_only"}
+    # A list only a comment includes is served nowhere.
+    assert not [p for p in paths if "orphaned" in p]
+
+
+ROOT_URLS_PY = """
+from django.urls import include, path
+
+urlpatterns = [
+    path("api/", include("app.api_urls")),
+    # path("ghost/", include("app.api_urls")),
+]
+"""
+
+API_URLS_PY = """
+from django.urls import path
+
+from app import fviews
+
+urlpatterns = [path("ping/", fviews.post_only)]
+"""
+
+
+def test_a_commented_out_module_include_mounts_nothing(tmp_path: Path) -> None:
+    files = {
+        "proj/urls.py": ROOT_URLS_PY,
+        "app/api_urls.py": API_URLS_PY,
+        "app/fviews.py": FVIEWS_PY,
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert _verbs(rows, "/api/ping") == {"POST": f"{F}::post_only"}
+    assert not [p for _, p in rows if "ghost" in p]

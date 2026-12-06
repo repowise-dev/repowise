@@ -29,6 +29,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.framework_routes import (
+    django_commented,
     django_include_sites,
     django_nesting,
     django_prefix,
@@ -116,6 +117,8 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
     aliases = _urls_aliases(content)
     for site in django_include_sites(content):
         var, _, attribute = site.module.rpartition(".")
+        if django_commented(content, site.offset):
+            continue
         if attribute == "urls" or site.module in aliases:
             add(aliases.get(site.module, var), served(site.offset), site.prefix)
     for m in _SPREAD_URLS_RE.finditer(content):

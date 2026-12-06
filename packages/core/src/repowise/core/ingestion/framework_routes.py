@@ -1095,7 +1095,9 @@ def django_prefix(raw: str, verb: str) -> str | None:
     """A URLconf entry's pattern as a path prefix, or None when it is a regex
     that matches more than one path (``^v(\\d+)/``, ``^.*``)."""
     path = _django_path(raw, verb)
-    return None if verb != "path" and _REGEX_SYNTAX_RE.search(path) else path
+    if verb != "path" and (_REGEX_SYNTAX_RE.search(path) or _REGEX_COUNT_RE.search(path)):
+        return None  # `^a{2}/` counts characters too
+    return path
 
 
 def django_mount(raw: str, verb: str) -> str | None:
@@ -1130,17 +1132,21 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
     """
     out: list[tuple[int, int, str | None]] = []
     named: list[tuple[int, int]] = []  # (index in out, include site)
+    commented: list[tuple[int, int]] = []
     for m in _DJANGO_ENTRY_RE.finditer(content):
-        if m.group("handler") != "include" or _commented(content, m.start()):
+        if m.group("handler") != "include":
             continue
-        prefix = django_mount(m.group("path"), m.group("verb"))
         found = _url_list_at(content, _skip_space(content, m.end("after")))
         if found is None:
             continue
         start, end, followed, is_named = found
+        prefix = django_mount(m.group("path"), m.group("verb")) if followed else None
+        if django_commented(content, m.start()):
+            commented.append((start, end))
+            continue
         if is_named:
             named.append((len(out), m.start()))
-        out.append((start, end, prefix if followed else None))
+        out.append((start, end, prefix))
     # `i18n_patterns(...)` serves its entries under the active language's code
     # (`/de/...`), a prefix no path names; with `prefix_default_language=False`
     # the default language is served unprefixed, as written.
@@ -1150,6 +1156,9 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
     _refuse_nested(out, named)
+    # A list only a comment includes is served nowhere it says.
+    live = {(s, e) for s, e, _ in out}
+    out.extend((s, e, None) for s, e in dict.fromkeys(commented) if (s, e) not in live)
     return out
 
 
@@ -1172,10 +1181,21 @@ def _skip_space(content: str, i: int) -> int:
     return i
 
 
-def _commented(content: str, offset: int) -> bool:
-    """Whether a ``#`` comes before *offset* on its line (a ``#`` inside a
-    string there reads as a comment too, which only refuses)."""
-    return "#" in content[content.rfind("\n", 0, offset) + 1 : offset]
+def django_commented(content: str, offset: int) -> bool:
+    """Whether a ``#`` outside the line's quoted strings comes before *offset*
+    on its line (a string spanning lines is not followed)."""
+    quote = ""
+    escaped = False
+    for ch in content[content.rfind("\n", 0, offset) + 1 : offset]:
+        if quote:
+            closes = ch == quote and not escaped
+            escaped = ch == "\\" and not escaped
+            quote = "" if closes else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#":
+            return True
+    return False
 
 
 def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
@@ -1210,7 +1230,7 @@ def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
 
 def _live(content: str, pattern: str) -> int:
     """How many matches of *pattern* sit outside a comment."""
-    return sum(1 for m in re.finditer(pattern, content) if not _commented(content, m.start()))
+    return sum(1 for m in re.finditer(pattern, content) if not django_commented(content, m.start()))
 
 
 def django_nestings(

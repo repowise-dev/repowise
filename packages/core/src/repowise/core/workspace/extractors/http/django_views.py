@@ -291,7 +291,6 @@ _REQUIRE_FIXED = {
 }
 _VERB_DECORATORS = frozenset({_API_VIEW, _REQUIRE, *_REQUIRE_FIXED})
 _METHOD_DECORATOR = "django.utils.decorators.method_decorator"
-_VERB_METHODS = frozenset(v.lower() for v in ("GET", "POST", "PUT", "PATCH", "DELETE"))
 
 
 class RouteVerb(NamedTuple):
@@ -596,51 +595,39 @@ class DjangoViews:
 
 def _verb_method_decorator(views: ClassViews, node: _Node) -> bool:
     """Whether *node*'s class or one of its methods carries a
-    ``method_decorator`` that may refuse a verb its methods name."""
+    ``method_decorator`` that may refuse a verb its methods name.
+
+    One on a verb's own method may too: Django's ``ProcessFormView.put``
+    calls ``post``, so ``require_POST`` on ``post`` refuses PUT.
+    """
     cls = _class_def(views, node)
     module = views.module(node[1])
     if cls is None or module is None:
         return True
     methods = [s for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)]
-    return any(
-        _limits_verbs(d, module, None if owner is cls else owner.name)
-        for owner in (cls, *methods)
-        for d in owner.decorator_list
-    )
+    return any(_limits_verbs(d, module) for owner in (cls, *methods) for d in owner.decorator_list)
 
 
-def _limits_verbs(deco: ast.expr, module: _Module, method: str | None) -> bool:
-    """Whether *deco*, on *method* (None: on the class), is ``method_decorator``
-    of a decorator that may refuse a verb: a verb decorator, unless it sits on
-    that verb's own method and allows it, or one this cannot name (a list held
-    in a variable)."""
+def _limits_verbs(deco: ast.expr, module: _Module) -> bool:
+    """Whether *deco* is ``method_decorator`` of a verb decorator, or of one
+    this cannot name (a list held in a variable)."""
     if not isinstance(deco, ast.Call) or _named(module, deco.func) != _METHOD_DECORATOR:
         return False
     arg = deco.args[0] if deco.args else _keyword(deco, "decorator")
-    target = method if method is not None else _string(_keyword(deco, "name"))
     if not isinstance(arg, ast.expr):
         return True
     inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
-    return any(_refuses(e, module, target) for e in inner)
-
-
-def _refuses(deco: ast.expr, module: _Module, method: str | None) -> bool:
-    """Whether one decorator ``method_decorator`` applies to *method* may
-    refuse a verb its methods name."""
-    call = deco if isinstance(deco, ast.Call) else None
-    name = _named(module, call.func if call is not None else deco)
-    if name is None:
-        return True
-    if name not in _VERB_DECORATORS:
-        return False
-    verbs = _decorator_verbs(call, name)
-    return verbs is None or method not in _VERB_METHODS or method.upper() not in verbs
+    for e in inner:
+        name = _named(module, e.func if isinstance(e, ast.Call) else e)
+        if name is None or name in _VERB_DECORATORS:
+            return True
+    return False
 
 
 def _named(module: _Module, node: ast.expr) -> str | None:
     """The dotted name *node* means through *module*'s imports, ``local.<f>``
-    for a function the module defines, or None (a name a module-level
-    assignment binds, or anything else)."""
+    for a function the module defines, or None (a name the module's own
+    statements bind, or anything else)."""
     expr = _dotted(node)
     head = expr.partition(".")[0] if expr else ""
     if not expr or head in module.assigned:
@@ -654,8 +641,8 @@ def _decorated_verbs(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, module: _Module
 ) -> frozenset[str] | None:
     """The verbs *fn*'s verb decorators all allow, or None when it has none
-    or one is unreadable (a decorator named by a module-level assignment may
-    be one)."""
+    or one is unreadable (a decorator named by a name the module's own
+    statements bind may be one)."""
     found: frozenset[str] | None = None
     for d in fn.decorator_list:
         call = d if isinstance(d, ast.Call) else None
