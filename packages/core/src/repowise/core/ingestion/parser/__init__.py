@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tree_sitter import Language
+from tree_sitter import Language, Node
 
 from ..extractors import extract_heritage, extract_module_docstring
 from ..extractors.imports.dart import _dart_import
@@ -89,6 +89,7 @@ from .grammars import (
     _parse_tree,
     _recover_kotlin_annotated_declarations,
     _recover_kotlin_misparsed_spans,
+    _recover_ts_inline_import_types,
     failed_query_languages,
     grammar_tag_for,
     log,
@@ -260,6 +261,17 @@ class ASTParser:
             if recovered_annotations or root is not parsed_root:
                 parse_errors = _collect_error_nodes(root)
 
+        # Inline ``typeof import(...)`` type arguments misparse under
+        # tree-sitter-typescript (#6559); recover like the Kotlin spans above.
+        ts_original_root: Node | None = None
+        ts_original_src: str | None = None
+        if lang == "typescript":
+            ts_original_root = root
+            ts_original_src = source.decode("utf-8", errors="replace")
+            root, source = _recover_ts_inline_import_types(language, root, source)
+            if root is not ts_original_root:
+                parse_errors = _collect_error_nodes(root)
+
         src = source.decode("utf-8", errors="replace")
 
         # Execute the compiled query ONCE per file; every pass below reads
@@ -277,6 +289,20 @@ class ASTParser:
         symbols = _finalize_symbols(extracted, root, src, file_info)
         _restore_kotlin_annotations(symbols, recovered_annotations)
         imports = _extract_imports(matches, config, file_info, src)
+        if (
+            ts_original_root is not None
+            and ts_original_src is not None
+            and ts_original_root is not root
+        ):
+            # The recovery masks inline ``import(...)`` type arguments to
+            # ``any``, which drops the import edge the misparsed tree still
+            # found; read it back from the original tree.
+            original_matches = _run_query(query, ts_original_root) if query is not None else []
+            seen_modules = {imp.module_path for imp in imports}
+            for imp in _extract_imports(original_matches, config, file_info, ts_original_src):
+                if imp.module_path not in seen_modules:
+                    seen_modules.add(imp.module_path)
+                    imports.append(imp)
         imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
         # An SFC's markup tags (``<Foo />``) are component calls the TS buffer lost.
