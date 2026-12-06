@@ -36,7 +36,9 @@ def _result(*, analysis_persisted: bool) -> SimpleNamespace:
     )
 
 
-@pytest.mark.parametrize(("analysis_persisted", "writes"), [(True, []), (False, ["symbols", "analysis"])])
+@pytest.mark.parametrize(
+    ("analysis_persisted", "writes"), [(True, []), (False, ["symbols", "analysis"])]
+)
 async def test_the_final_persist_writes_analysis_only_without_a_checkpoint(
     tmp_path, monkeypatch, analysis_persisted, writes
 ):

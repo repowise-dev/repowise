@@ -234,6 +234,7 @@ async def persist_result(
         persist_symbol_analysis,
         sweep_store_hygiene,
     )
+    from repowise.core.pipeline.progress import substep
 
     engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
@@ -300,10 +301,12 @@ async def persist_result(
                             session, repo.id, getattr(result, "parsed_files", None)
                         )
                     await persist_analysis(result, session, repo.id)
-            with timed(timings, "persist.routes"):
-                await persist_routes(result, session, repo.id)
-            with timed(timings, "persist.statement_sites"):
-                await persist_statement_sites(result, session, repo.id)
+            # Both re-read the working tree: minutes on a large repo.
+            with substep(progress, "persist.sites"):
+                with timed(timings, "persist.routes"):
+                    await persist_routes(result, session, repo.id)
+                with timed(timings, "persist.statement_sites"):
+                    await persist_statement_sites(result, session, repo.id)
             # Commit boundary 2 of 5: analysis.
             with timed(timings, "persist.commit.analysis"):
                 await session.commit()
@@ -690,9 +693,7 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(
-        state, getattr(result, "decision_report", None), head
-    )
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_full_init_scope(
         state,
         result,

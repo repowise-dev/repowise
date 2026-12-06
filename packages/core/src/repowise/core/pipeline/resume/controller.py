@@ -28,7 +28,7 @@ import structlog
 from ..index_persistence import IndexWrite, apply_index_persistence
 from ..persist import persist_analysis, persist_git, persist_ingestion, persist_symbol_analysis
 from ..phase_timing import timed
-from ..progress import emit_phase_failed, emit_warning
+from ..progress import emit_phase_failed, emit_warning, substep
 from .ledger import ResumeLedger
 from .phases import RESUME_PHASE_ORDER, ResumePhase
 from .rehydrate import (
@@ -204,8 +204,10 @@ class ResumeController:
                     # The scan and the change rebuild inside these writes time
                     # themselves (persist.security_scan, persist.changes) so
                     # the checkpoint total is not mistaken for pure writes.
-                    await persist_ingestion(view, session, self._repo_id, timings=timings)
-                    await persist_git(view, session, self._repo_id, timings=timings)
+                    with substep(progress, "checkpoint.graph"):
+                        await persist_ingestion(view, session, self._repo_id, timings=timings)
+                    with substep(progress, "checkpoint.git"):
+                        await persist_git(view, session, self._repo_id, timings=timings)
                     await apply_index_persistence(
                         session,
                         self._repo_id,
@@ -219,8 +221,7 @@ class ResumeController:
             # only by paying for the whole index a second time.
             emit_warning(
                 progress,
-                f"Index checkpoint not saved ({exc}); "
-                "a resumed run will have to recompute it.",
+                f"Index checkpoint not saved ({exc}); a resumed run will have to recompute it.",
             )
             emit_phase_failed(progress, "checkpoint.index")
             return
@@ -271,8 +272,10 @@ class ResumeController:
         _show_start(progress, "checkpoint.analysis")
         try:
             async with get_session(self._sf) as session:
-                await persist_symbol_analysis(session, self._repo_id, parsed_files)
-                await persist_analysis(view, session, self._repo_id)
+                with substep(progress, "checkpoint.symbols"):
+                    await persist_symbol_analysis(session, self._repo_id, parsed_files)
+                with substep(progress, "checkpoint.analysis_rows"):
+                    await persist_analysis(view, session, self._repo_id)
         except Exception as exc:
             logger.warning("resume_checkpoint_analysis_failed", error=str(exc))
             emit_warning(
@@ -357,4 +360,3 @@ class ResumeController:
         """Record *phase* as completed (analysis / generation persisted by the
         normal end-of-run persist; this just stamps the ledger)."""
         await self._ledger.mark_completed(phase)
-

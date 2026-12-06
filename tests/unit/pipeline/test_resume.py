@@ -322,9 +322,7 @@ async def test_a_failed_index_checkpoint_is_reported(sf, monkeypatch):
     def _boom(*_a: object, **_k: object):
         raise RuntimeError("database is locked")
 
-    monkeypatch.setattr(
-        "repowise.core.pipeline.resume.controller.persist_ingestion", _boom
-    )
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _boom)
 
     progress = _RecordingProgress()
     ctrl = ResumeController(sf, repo_id, resume=False)
@@ -394,7 +392,16 @@ async def test_index_checkpoint_is_timed(sf, monkeypatch):
     )
 
     assert "persist.checkpoint" in recorder.timings
-    assert recorder._inner.phases == [("start", "checkpoint.index"), ("done", "checkpoint.index")]
+    # Each part of the write is a row of its own: minutes each on a large repo.
+    assert recorder._inner.phases == [
+        ("start", "checkpoint.index"),
+        ("start", "checkpoint.graph"),
+        ("done", "checkpoint.graph"),
+        ("start", "checkpoint.git"),
+        ("done", "checkpoint.git"),
+        ("done", "checkpoint.index"),
+    ]
+    assert "checkpoint.graph" in recorder.timings
 
 
 async def test_index_checkpoint_times_the_scan_and_the_change_rebuild(sf, monkeypatch):
@@ -546,6 +553,7 @@ async def test_a_failed_analysis_checkpoint_leaves_the_final_persist_to_write(sf
     monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _boom)
     repo_id = await _make_repo(sf)
     ctrl = ResumeController(sf, repo_id, resume=False)
+    progress = _RecordingProgress()
 
     await ctrl.checkpoint_analysis(
         parsed_files=[],
@@ -553,10 +561,12 @@ async def test_a_failed_analysis_checkpoint_leaves_the_final_persist_to_write(sf
         health_report=None,
         decision_report=None,
         git_metadata_list=[],
-        progress=_RecordingProgress(),
+        progress=progress,
     )
 
     assert ctrl.analysis_persisted is False
+    # The part that failed shows no done row, and nothing after it started.
+    assert progress.phases == [("start", "checkpoint.analysis"), ("start", "checkpoint.symbols")]
 
 
 async def test_decision_extraction_completion_tracking(sf, monkeypatch):
