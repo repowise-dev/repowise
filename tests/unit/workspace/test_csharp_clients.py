@@ -330,6 +330,11 @@ def test_a_wrapper_call_without_its_url_argument_is_skipped() -> None:
                     var page = await client.GetAsync(path);
                     return "t";
                 }
+
+                public Task<HttpResponseMessage> GetAsync(string tenant, string path, HttpClient client)
+                {
+                    return client.GetAsync(path);
+                }
             }
         """,
         "Use.cs": """
@@ -340,13 +345,16 @@ def test_a_wrapper_call_without_its_url_argument_is_skipped() -> None:
                     await factory.Token(client);
                     await factory.Token(path: "/named", client: client);
                     await factory.Token(client, "/admin");
+                    await factory.Token(client: client, "/in-place");
+                    await factory.GetAsync("/tenant", path: "/orders", client: client);
                 }
             }
         """,
     })
     use = {line: row[0] for (path, line), row in found.items() if path == "Use.cs"}
-    # A default the call leaves out, and a URL passed by name, are not guessed.
-    assert use == {8: "http::GET::/admin"}
+    # A default the call leaves out, and a URL passed by name, are not guessed;
+    # nor is a skipped wrapper call read as a direct `GetAsync` of its first argument.
+    assert use == {8: "http::GET::/admin", 9: "http::GET::/in-place"}
 
 
 def test_a_dialect_that_fails_on_one_file_leaves_the_others() -> None:

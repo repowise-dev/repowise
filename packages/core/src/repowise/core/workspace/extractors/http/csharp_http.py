@@ -335,9 +335,10 @@ def _positional(args: list[str], index: int) -> str | None:
     """The argument bound to parameter *index* by position, else ``None``.
 
     A call that leaves an optional parameter out has no argument there, and a
-    named argument at or before *index* may bind any parameter.
+    named argument may bind any parameter. A positional one at *index* is that
+    parameter's: C# lets a named argument before it stand only in its own place.
     """
-    if index >= len(args) or any(_NAMED_ARG_RE.match(a) for a in args[: index + 1]):
+    if index >= len(args) or _NAMED_ARG_RE.match(args[index]):
         return None
     return args[index]
 
@@ -350,9 +351,13 @@ def _wrapper_call_re(methods: frozenset[str]) -> re.Pattern[str]:
 
 
 def wrapper_calls(
-    content: str, names: _FileNames, mounts: Mapping[str, str]
+    content: str, names: _FileNames, mounts: Mapping[str, str], claimed: set[int] | None = None
 ) -> Iterator[ClientCallMatch]:
-    """Calls to a wrapper method the repo declares, through a receiver of its type."""
+    """Calls to a wrapper method the repo declares, through a receiver of its type.
+
+    *claimed* gets the offset of every call to a wrapper, the ones whose URL
+    the call does not pass by position too, so none reads as a direct call.
+    """
     methods = frozenset(k.rpartition(".")[2] for k in mounts if k.startswith(WRAPPER_KEY))
     if not methods:
         return
@@ -367,6 +372,8 @@ def wrapper_calls(
         args = call_arguments(content, m.end() - 1)
         if not args or not int(least) <= len(args) <= int(most):
             continue  # another overload
+        if claimed is not None:
+            claimed.add(offset)
         url = _positional(args, int(index))
         if url is None:
             continue  # the URL is a default the call leaves out, or passed by name
@@ -456,10 +463,11 @@ class CSharpHttpDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
         names = _FileNames(content)
-        wrapped = list(wrapper_calls(content, names, ctx.mounts))
+        claimed: set[int] = set()
+        wrapped = list(wrapper_calls(content, names, ctx.mounts, claimed))
         matches = (
             [
-                *httpclient_calls(content, names, ctx.mounts, frozenset(m.offset for m in wrapped)),
+                *httpclient_calls(content, names, ctx.mounts, frozenset(claimed)),
                 *request_message_calls(content, names, ctx.mounts),
                 *forwarder_calls(content, names),
                 *unitywebrequest_calls(content),
