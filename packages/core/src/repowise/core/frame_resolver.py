@@ -367,15 +367,39 @@ def _relative_path(frame: ProfileFrame) -> str | None:
     return None if path in (".", "..") or path.startswith("../") else path
 
 
+#: The line terminators CPython, Jinja, Pascal and C/C++ compilers count. Not
+#: ``str.splitlines``: that also breaks on form feed, U+0085, U+2028 and U+2029,
+#: which would put every later line of such a file one off.
+_LINE_BREAK_RE = re.compile("\r\n|\r|\n")
+#: ECMAScript also ends a line at U+2028 and U+2029 (``LineTerminator`` in
+#: ECMA-262), and so does TypeScript's scanner, so V8's line numbers count them.
+_JS_LINE_BREAK_RE = re.compile("\r\n|\r|\n|\u2028|\u2029")
+_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
+
+
+def split_source_lines(text: str, path: str) -> list[str]:
+    """*text* split into lines the way the compiler of *path* numbers them.
+
+    Like ``str.splitlines``, a final line ending adds no empty line, so a file
+    without form feeds, U+0085, U+2028 or U+2029 splits exactly as before.
+    """
+    pattern = _JS_LINE_BREAK_RE if path.lower().endswith(_JS_SUFFIXES) else _LINE_BREAK_RE
+    lines = pattern.split(text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
     base = Path(root)
 
     def read_lines(rel: str) -> list[str] | None:
         try:
-            return (base / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            text = (base / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+        return split_source_lines(text, rel)
 
     return read_lines
 

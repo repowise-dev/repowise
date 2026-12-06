@@ -301,3 +301,40 @@ async def test_the_setup_is_read_from_the_commit_that_ran(
     )
     # A run with no Jinja frame reads nothing.
     assert await add._jinja_setup(None, "r", [], tmp_path, on_disk, disk) is None
+
+
+def test_the_commit_reader_splits_lines_the_way_each_compiler_counts_them(
+    tmp_path: Path,
+) -> None:
+    # #6976: CPython and Jinja count only CR and LF; V8 also counts U+2028 and U+2029.
+    from repowise.core.evidence import add
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    files = {
+        "app.py": "import os\n\x0c\n@cache\ndef load():\n    pass\n",
+        "t/page.html": "<p>Terms\u2028of use</p>\n{% block content %}{% endblock %}\n",
+        "lib/send.js": "/* a\u2028b */\nfunction send() {}\n",
+    }
+    git("init", "-q")
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="")
+    git("add", *files)
+    git("commit", "-q", "-m", "one")
+    ran = git("rev-parse", "HEAD")
+    for rel in files:  # the reader must use the commit, not the edited checkout
+        (tmp_path / rel).write_text("edited\n", encoding="utf-8")
+
+    read = add._commit_reader(tmp_path, ran, set())
+
+    assert read("app.py") == ["import os", "\x0c", "@cache", "def load():", "    pass"]
+    assert read("t/page.html") == ["<p>Terms\u2028of use</p>", "{% block content %}{% endblock %}"]
+    assert read("lib/send.js") == ["/* a", "b */", "function send() {}"]
