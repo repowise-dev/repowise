@@ -479,14 +479,21 @@ def one_to_many_loads(
     stored relationship)``. A load two relationships could send names neither."""
     by_load: dict[tuple[str, str], set[str]] = {}
     for table, rel in relationships:
-        key = rel.key_filter
-        if table is None or key is None or not key.closed or key.optional or len(key.required) != 1:
-            continue
-        if rel.through is not None or rel.to_one or rel.column_first:
-            continue
-        (column,) = key.required
-        by_load.setdefault((table.lower(), column.lower()), set()).add(rel.key)
+        column = _key_column(rel)
+        if table is not None and column is not None:
+            by_load.setdefault((table.lower(), column.lower()), set()).add(rel.key)
     return {load: next(iter(keys)) for load, keys in by_load.items() if len(keys) == 1}
+
+
+def _key_column(rel: SiteRelationship) -> str | None:
+    """The one column a one-to-many's own load filters on, parameter first; None
+    for any other relationship, or one whose filter the reader could not read."""
+    key = rel.key_filter
+    if key is None or not key.closed or key.optional or len(key.required) != 1:
+        return None
+    if rel.through is not None or rel.to_one or rel.column_first:
+        return None
+    return next(iter(key.required))
 
 
 def set_off_loads(
