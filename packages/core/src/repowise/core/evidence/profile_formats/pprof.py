@@ -89,6 +89,11 @@ class _Profile:
         self.locations: dict[int, list[tuple[int, int]]] = {}
         #: Function id -> (name, file name, start line), as string-table indices.
         self.functions: dict[int, tuple[int, int, int]] = {}
+        #: Location id -> its mapping id; mapping id -> the mapped file, as a string-table index.
+        self.location_mappings: dict[int, int] = {}
+        self.mappings: dict[int, int] = {}
+        #: The first mapping's id: the profiled executable itself.
+        self.main_mapping: int | None = None
         self.strings: list[str] = []
         #: ``time_nanos``: when the profile started, Unix nanoseconds; 0 when the writer left it out.
         self.time_nanos = 0
@@ -100,6 +105,11 @@ class _Profile:
                 self.sample_types.append((vt.get(1, 0), vt.get(2, 0)))
             elif field == 2:
                 self.samples.append(_sample(data, value, end))
+            elif field == 3:
+                mapping = dict(_scalars(data, value, end))
+                self.mappings[mapping.get(1, 0)] = mapping.get(5, 0)
+                if self.main_mapping is None:
+                    self.main_mapping = mapping.get(1, 0)
             elif field == 4:
                 self._location(data, value, end)
             elif field == 5:
@@ -111,15 +121,30 @@ class _Profile:
                 self.time_nanos = _int64(value)
 
     def _location(self, data: bytes, pos: int, end: int) -> None:
-        loc_id = 0
+        loc_id = mapping_id = 0
         lines: list[tuple[int, int]] = []
         for field, wire, value, sub_end in _fields(data, pos, end):
             if field == 1 and wire == 0:
                 loc_id = value
+            elif field == 2 and wire == 0:
+                mapping_id = value
             elif field == 4 and wire == 2:
                 line = dict(_scalars(data, value, sub_end))
                 lines.append((line.get(1, 0), _int64(line.get(2, 0))))
         self.locations[loc_id] = lines
+        if mapping_id:
+            self.location_mappings[loc_id] = mapping_id
+
+    def _shared_object(self, loc_id: int) -> str:
+        """The library file an unsymbolized address was mapped from (``libz.so.1``),
+        so the split counts its time as a library's, not as the repo caller's own;
+        empty for the profiled executable itself and for a mapping with no file
+        (``[vdso]``)."""
+        mapping = self.location_mappings.get(loc_id)
+        if mapping is None or mapping == self.main_mapping:
+            return ""
+        path = self._string(self.mappings.get(mapping, 0))
+        return path if path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path) else ""
 
     def _string(self, index: int) -> str:
         return self.strings[index] if 0 <= index < len(self.strings) else ""
@@ -197,6 +222,8 @@ class _Profile:
         for function_id, line in reversed(lines or [(0, 0)]):
             name_at, file_at, start = self.functions.get(function_id, (0, 0, 0))
             name, path, start = self._string(name_at), self._string(file_at), _int64(start)
+            if not name and not path:
+                path = self._shared_object(loc_id)
             key = (name, path, line, start)
             if key not in index:
                 index[key] = len(frames)

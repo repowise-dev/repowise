@@ -530,7 +530,7 @@ def _resolve(
     elif frame.language == "pascal":
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
-        outcome = _cpp(frame, symbols)
+        outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
     if isinstance(outcome, str):
@@ -2003,16 +2003,46 @@ _CPP_OPERATOR_RE = re.compile(
     r"operator\s*(?:\(\)|\[\]|->\*?|<=>|<<=?|>>=?|<=?|>=?|new\b|delete\b|[^\w\s(]{1,3})"
 )
 _CPP_OPEN, _CPP_CLOSE = "(<[{", ")>]}"
+# What GCC and Clang append to a function they clone, split or outline: an
+# IPA clone (``f.isra.0``, ``f.constprop.0``, ``f.part.0``), its cold half
+# (``f.cold``), an LTO-local or local alias copy, an LLVM-renamed local
+# (``f.llvm.1234``), and an OpenMP region's body (``f._omp_fn.1``). The
+# demangler writes a C++ clone as ``ns::f(int) [clone .isra.0]``. Every one
+# runs lines of the function it is named after.
+_CPP_CLONE_RE = re.compile(
+    r"(?:\s*\[clone\s+\.[\w.]+\])+$"
+    r"|(?:\.(?:(?:isra|constprop|part|lto_priv|llvm|_omp_fn)\.\d+|cold(?:\.\d+)?|localalias))+$"
+)
+# A lambda's introducer and declarator before the ``{`` that opens its body:
+# ``[captures]``, then optional ``<T>`` and ``(params)``, then specifiers and
+# a trailing return type.
+_CPP_LAMBDA_HEAD_RE = re.compile(
+    r"(?<!operator)\[[^\[\];{}]*\]\s*(?:<[^;{}]*>\s*)?(?:\([^;{}]*\)\s*)?"
+    r"(?:(?:mutable|constexpr|consteval|static|noexcept(?:\([^;{}]*\))?)\s*|->[^;{}]*)*$"
+)
+# A comment or a string/character literal, blanked before braces are counted.
+_CPP_NOISE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
+# The members a compiler writes for a class that declares none: constructors,
+# the destructor and assignment, all named at the class's own line.
+_CPP_IMPLICIT_RE = re.compile(r"~?(?P<cls>\w+)|operator=")
+
+
+def _cpp_clone_base(name: str) -> tuple[str, bool]:
+    """*name* without a compiler clone suffix, and whether it was an OpenMP region's body."""
+    base = _CPP_CLONE_RE.sub("", name)
+    return base, "._omp_fn" in name[len(base) :]
 
 
 def _cpp_scopes(name: str) -> list[list[str]]:
     """``ns::Class::method`` split at its top-level ``::`` into bare names.
 
-    Template arguments, parameters and qualifiers are cut, and a leading
-    return type dropped. A scope that held a parameter list is a function
+    Template arguments, parameters and qualifiers are cut, a leading
+    return type dropped, and a compiler clone suffix (:data:`_CPP_CLONE_RE`)
+    too. A scope that held a parameter list is a function
     with a lambda or local class inside it, so the names start a new group
     there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
     """
+    name = _cpp_clone_base(name)[0]
     groups: list[list[str]] = [[]]
     for piece, called in _cpp_pieces(name):
         groups[-1].append(piece.strip().rsplit(" ", 1)[-1])
@@ -2056,15 +2086,26 @@ def _cpp_bracket(c: str, depth: int, called: bool) -> tuple[int, bool, bool]:
     return depth, called, depth == 0 and not called
 
 
-def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+def _cpp(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
     """A C or C++ frame by line and demangled name (pprof with DWARF lines).
 
     The innermost function at the line must carry the frame's last name, and
     a method its class as the name before it; operators compare without
     spaces. Instantiations of one template share its source span, so they
-    join to the one symbol. A lambda, or a local class's method the index
+    join to the one symbol. A compiler clone (``f.isra.0``, ``f.cold``) is
+    its function; an OpenMP region's body (``f._omp_fn.1``) folds into it.
+    A lambda, or a local class's method the index
     has no symbol for, folds into the function at its line when that is the
-    function the frame names around it. A frame on line 0 (code the
+    function the frame names around it. An inlined lambda named only
+    ``operator()`` folds into the function at its line when the source puts
+    the line inside a lambda's body written in that function. A member the
+    compiler wrote for a class (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``), named at the line the class itself starts on, folds
+    into that class. A frame on line 0 (code the
     optimiser made) is placed by its function's declaration line, which lies
     inside the function's span.
     """
@@ -2074,12 +2115,58 @@ def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRe
     line = frame.line if frame.line >= 1 else frame.start_line or 0
     symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
     if symbol is None:
-        return "no_span"
+        owner = _cpp_implicit_owner(groups[-1], frame.line, symbols)
+        return (owner, True) if owner is not None else "no_span"
     if _cpp_agrees(symbol, groups[-1]):
-        return (symbol, False)
+        return (symbol, _cpp_clone_base(frame.function)[1])
     if any(_cpp_agrees(symbol, names) for names in groups[:-1]):
         return (symbol, True)
+    if groups == [["operator()"]] and frame.line >= 1 and _cpp_in_lambda(lines(), symbol, frame.line):
+        return (symbol, True)
     return "second_signal_mismatch"
+
+
+def _cpp_implicit_owner(
+    names: list[str], line: int, symbols: Sequence[IndexedSymbol]
+) -> IndexedSymbol | None:
+    """The class a compiler-written member *names* (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``) belongs to: the one class or struct named ``Cls`` that
+    starts on *line*, where DWARF places the members nobody wrote."""
+    member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
+    if line < 1 or len(names) < 2 or member is None:
+        return None
+    if member["cls"] is not None and member["cls"] != names[-2]:
+        return None
+    owners = [
+        s for s in symbols
+        if s.kind in ("class", "struct") and s.start_line == line and s.name == names[-2]
+    ]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> bool:
+    """Whether *line* of *symbol* lies in the body of a lambda written in it: a
+    lambda's ``{`` is open on that line, by the braces from the symbol's first
+    line through *line*, comments and literals blanked."""
+    if text is None or not symbol.start_line <= line <= min(symbol.end_line, len(text)):
+        return False
+    before = "\n".join(text[symbol.start_line - 1 : line - 1])
+    source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), f"{before}\n{text[line - 1]}")
+    on_line = len(before) + 1
+    open_lambdas: list[bool] = []
+    start = 0
+    for i, c in enumerate(source):
+        if c == "{":
+            open_lambdas.append(bool(_CPP_LAMBDA_HEAD_RE.search(source, start, i)))
+        elif c == "}" and open_lambdas:
+            if i >= on_line and open_lambdas[-1]:
+                return True
+            open_lambdas.pop()
+        if c in ";{}":
+            start = i + 1
+        if i >= on_line and any(open_lambdas):
+            return True
+    return any(open_lambdas)
 
 
 def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:

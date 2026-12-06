@@ -738,3 +738,102 @@ def test_cpp_line_zero_is_placed_by_the_declaration_line() -> None:
 
 def test_cpp_frame_without_a_name_has_no_second_signal() -> None:
     assert _cpp_resolve(_cpp(20, "")).skipped == {"no_second_signal": 1}
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "line"),
+    [
+        ("parse.isra.0", "src/plain.c", 4),
+        ("parse.constprop.0.isra.0", "src/plain.c", 4),
+        ("parse.part.0", "src/plain.c", 4),
+        ("parse.cold", "src/plain.c", 4),
+        ("ns::Tree::FindPairs(int) [clone .isra.0]", "src/tree.cpp", 20),
+        ("ns::Tree::FindPairs(int) [clone .constprop.0] [clone .cold]", "src/tree.cpp", 20),
+    ],
+)
+def test_cpp_compiler_clone_is_its_function(name: str, path: str, line: int) -> None:
+    resolution = _cpp_resolve(_cpp(line, name, path))
+    assert _one(resolution).name in ("parse", "FindPairs")
+    assert not resolution.resolved[0].folded
+
+
+def test_openmp_region_body_folds_into_its_function() -> None:
+    resolution = _cpp_resolve(_cpp(4, "parse._omp_fn.1", "src/plain.c"))
+    assert _one(resolution).name == "parse"
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize("name", ["other.isra.0", "parse_all.isra.0", "parse.isra"])
+def test_cpp_clone_of_another_function_is_still_a_mismatch(name: str) -> None:
+    # ``parse.isra`` with no number is no suffix GCC writes, so the name stays as is.
+    assert _cpp_resolve(_cpp(4, name, "src/plain.c")).skipped == {"second_signal_mismatch": 1}
+
+
+# FindPairs (lines 10-40) with a lambda on lines 12-14 and a one-line lambda on 16.
+CPP_LAMBDA_SOURCE = {
+    "src/tree.cpp": [""] * 9
+    + [
+        "void Tree::FindPairs(int n) {",  # 10
+        "  // a comment with a [bracket] and a { brace",
+        "  auto pick = [&](const Node* a, const Node* b) -> bool {",  # 12
+        '    return a->key("{") < b->key;',
+        "  };",  # 14
+        "  if (v[0]) { run(); }",
+        "  std::sort(v.begin(), v.end(), [](int a, int b) { return a < b; });",  # 16
+        "  Arr x = Arr{1, 2};",
+    ]
+    + [""] * 30,
+}
+
+
+@pytest.mark.parametrize("line", [12, 13, 14, 16])
+def test_cpp_bare_operator_call_in_a_lambda_body_folds_into_its_function(line: int) -> None:
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=CPP_LAMBDA_SOURCE.get
+    )
+    assert _one(resolution) is CPP_FIND
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize("line", [10, 11, 15, 17])
+def test_cpp_bare_operator_call_outside_any_lambda_is_a_mismatch(line: int) -> None:
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=CPP_LAMBDA_SOURCE.get
+    )
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+def test_cpp_bare_operator_call_without_source_is_a_mismatch() -> None:
+    resolution = _resolve(_cpp(13, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=None)
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+CPP_VALUE = _sym("lib/vfvalue.h", "lib.vfvalue.Value", 48, 90, "class")
+CPP_VALUE_SYMBOLS = {
+    "lib/vfvalue.h": [CPP_VALUE, _sym("lib/vfvalue.h", "lib.vfvalue.Value.isKnown", 60, 62, "method")]
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["ValueFlow::Value::Value", "ValueFlow::Value::Value(ValueFlow::Value const&)",
+     "ValueFlow::Value::~Value", "ValueFlow::Value::operator=(ValueFlow::Value&&)"],
+)
+def test_cpp_member_the_compiler_wrote_at_its_class_line_folds_into_the_class(name: str) -> None:
+    resolution = _resolve(_cpp(48, name, "lib/vfvalue.h"), symbols_by_file=CPP_VALUE_SYMBOLS)
+    assert _one(resolution) is CPP_VALUE
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("ValueFlow::Value::Value", 49),  # not the class's own line
+        ("ValueFlow::Value::Other", 48),  # not a member a compiler writes
+        ("ValueFlow::Other::Other", 48),  # another class's constructor
+        ("Value", 48),  # no class to check
+    ],
+)
+def test_cpp_other_frames_at_a_class_line_stay_no_span(name: str, line: int) -> None:
+    resolution = _resolve(_cpp(line, name, "lib/vfvalue.h"), symbols_by_file=CPP_VALUE_SYMBOLS)
+    assert resolution.skipped == {"no_span": 1}
