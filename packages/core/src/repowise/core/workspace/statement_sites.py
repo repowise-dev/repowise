@@ -79,6 +79,7 @@ from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
 from .go_queries import SUFFIX as _GO_SUFFIX
 from .go_queries import read_go_sites
+from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
 from .java_queries import MANIFESTS as _JAVA_MANIFESTS
 from .java_queries import MAPS_RE as _JAVA_MAPS_RE
 from .java_queries import OTHER_JVM as _OTHER_JVM
@@ -2800,9 +2801,9 @@ def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool
         return True
     if not inputs.get("java"):
         return False
-    if path in set(inputs.get("files") or ()) or base.lower().endswith(
-        ("orm.xml", ".hbm.xml", ".sql")
-    ):
+    if path in set(inputs.get("files") or ()) or _JAVA_CONFIG_RE.search(path):
+        return True
+    if base.lower().endswith(("orm.xml", ".hbm.xml", ".sql")):
         return True
     if not path.endswith((_JAVA_SUFFIX, *_OTHER_JVM)):
         return False
@@ -2858,12 +2859,14 @@ def _go_input(path: str) -> bool:
 
 
 def _java_input(path: str) -> bool:
-    """Whether *path* is read for Java sites: a JVM source, a build file, a JPA mapping."""
+    """Whether *path* is read for Java sites: a JVM source, a build file, a JPA
+    mapping, a Spring Boot or JPA configuration file (its naming strategy)."""
     base = posixpath.basename(path)
     return (
         path.endswith((_JAVA_SUFFIX, *_OTHER_JVM))
         or base in _JAVA_MANIFESTS
         or base.endswith(("orm.xml", ".hbm.xml"))
+        or bool(_JAVA_CONFIG_RE.search(path))
     )
 
 
@@ -2875,7 +2878,19 @@ def _java_texts(repo_path: Path, exclude: Any) -> dict[str, str]:
     found = {
         p: c
         for p, _suffix, c in iter_source_files(
-            repo_path, {_JAVA_SUFFIX, ".xml", ".gradle", ".kts", ".toml", *_OTHER_JVM}, exclude
+            repo_path,
+            {
+                _JAVA_SUFFIX,
+                ".xml",
+                ".gradle",
+                ".kts",
+                ".toml",
+                ".properties",
+                ".yml",
+                ".yaml",
+                *_OTHER_JVM,
+            },
+            exclude,
         )
         if _java_input(p)
     }

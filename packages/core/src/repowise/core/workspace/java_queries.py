@@ -18,7 +18,7 @@ it; ``Connection.prepareStatement(...)`` when the statement is held in a
 local only ever executed in the method). A Spring Data JPA ``@Query(...,
 nativeQuery = true)`` is a site of the repository method it annotates (its
 ``countQuery`` too; a ``Pageable`` method without one also sends a count Spring
-derives, kept as a count site there). Any other text is an open site
+derives, kept as an open count site). Any other text is an open site
 (``via="open"``): one returned, stored in a field, handed to a repo method or
 any other call, sent from a lambda, an anonymous or local class, read from a
 constant another file may read, written in an annotation, and each statement
@@ -41,7 +41,8 @@ and every database-function call (``nextval``, ``now()``) stays open; a site
 on any other table is placed. Where the mapping cannot be read whole the
 whole repo stays open: no entity class in the repo (they come from a jar), a
 table name that is not a literal, ``@Subselect``, ``orm.xml`` or ``hbm.xml``
-mappings, a naming strategy of the repo's own, entities written in Kotlin,
+mappings, a naming strategy other than Spring Boot's and Hibernate's
+standard ones (in code, ``application.properties`` or ``.yml``), entities written in Kotlin,
 Groovy or Scala. The rule is repo-wide, not per build module: modules of one
 repo usually run in one process, so an entity of one module is sent beside the
 JDBC of another. A repo whose build or imports use a library that writes SQL
@@ -110,13 +111,28 @@ _JPA_IMPORTS = ("jakarta.persistence.", "javax.persistence.", "org.hibernate.",
 #: A ``Jdbc*`` class from these packages sends only the text it is given.
 _OWN_JDBC = ("org.springframework.jdbc.", "org.springframework.boot.")
 _IMPORT_RE = re.compile(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;")
-_OPENS_ALL_TEXT_RE = re.compile(r"\bSimpleJdbcCall\b|@Subselect\b|\bjdbcAuthentication\s*\(")
+_OPENS_ALL_TEXT_RE = re.compile(
+    r"\bSimpleJdbcCall\b|@Subselect\b|\bjdbcAuthentication\s*\(|naming_strategy|\b(?:Physical|Implicit)NamingStrategy"
+)
 _TABLE_NAME_RE = re.compile(r"\bwithTableName\s*\(")
 _LITERAL_TABLE_RE = re.compile(r"\bwithTableName\s*\(\s*\"([^\"\\]+)\"\s*\)")
+#: Spring Boot configuration and ``persistence.xml``: where a naming strategy
+#: or a mapping file may be set.
+CONFIG_RE = re.compile(r"(?:^|/)(?:application[\w-]*\.(?:properties|ya?ml)|persistence\.xml)$")
+_NAMING_RE = re.compile(
+    r"(?i)(?:(?:physical|implicit)[-_]?(?:naming[-_]?)?|naming[-_])strategy[\"'\s]*[:=]\s*[\"']?([\w.$]+)"
+)
+#: Naming strategies whose table names :func:`_variants` covers.
+_KNOWN_NAMING = (
+    "SpringPhysicalNamingStrategy", "CamelCaseToUnderscoresNamingStrategy",
+    "PhysicalNamingStrategyStandardImpl", "SpringImplicitNamingStrategy",
+    "ImplicitNamingStrategyJpaCompliantImpl",
+)  # fmt: skip
 #: Hibernate's own generator tables.
 _HIBERNATE_TABLES = frozenset({"hibernate_sequence", "hibernate_sequences"})
 _SPEL_RE = re.compile(r"[:?]?#\{[^}]*\}")
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
+_PACKAGE_RE = re.compile(r"(?m)^\s*package\s+([\w.]+)\s*;")
 _CLASS_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
 #: A class that declares no such field and extends nothing.
 _MISSING = object()
@@ -338,7 +354,7 @@ class _Reader:
         annotation = _enclosing(node, frozenset({"annotation"}), stop=_FUNCTIONS)
         if annotation is not None and _jpql(file, annotation):
             return []  # JPQL, or a native query read by _query_sites
-        if _in_constant_value(node) or _jpql_argument(file, node):
+        if _in_constant_value(node) or self._jpql_argument(file, node):
             return []  # a constant is read where it is read
         text = self.text_of(file, node)
         site = _site(file.path, text, _line(node)) if text is not None else None
@@ -349,6 +365,24 @@ class _Reader:
             return [replace(site, via="open")]
         return self._placed(file, node, fn, text, site)
 
+    def _jpql_argument(self, file: _File, node: Any) -> bool:
+        """Whether *node* is the text of ``createQuery(...)`` on an
+        ``EntityManager`` or Hibernate ``Session``: JPQL."""
+        parent = node.parent
+        if (
+            parent is None
+            or parent.type != "argument_list"
+            or parent.named_children[0].id != node.id
+        ):
+            return False
+        call = parent.parent
+        name = call.child_by_field_name("name") if call is not None else None
+        obj = call.child_by_field_name("object") if call is not None else None
+        if name is None or obj is None or file.text(name) != "createQuery":
+            return False
+        fn = _enclosing(call, _FUNCTIONS)
+        return self._receiver_type(file, obj, fn) in ("EntityManager", "Session")
+
     def _placed(
         self, file: _File, node: Any, fn: Any, text: str, site: StatementSite
     ) -> list[StatementSite]:
@@ -356,7 +390,7 @@ class _Reader:
         flow = self._flow(file, node, fn)
         if flow is _JPQL_FLOW:
             return []
-        if flow is None or not flow.sent:
+        if flow is None or not flow.sent or _shares_line(file, fn, _line(node)):
             return [replace(site, via="open")]
         sent = _sent_text(text, flow)
         placed = _site(file.path, sent, _line(node)) if sent != text else site
@@ -438,7 +472,7 @@ class _Reader:
                     flow.formatted = True
                     child, parent = call, call.parent
                     continue
-                if _jpql_argument(file, child):
+                if self._jpql_argument(file, child):
                     return ("jpql", "")
                 return ("send", "") if self._sends(file, call, fn) else ("escape", "")
             elif kind == "variable_declarator":
@@ -533,10 +567,13 @@ class _Reader:
     def _superclass(self, file: _File, cls: Any) -> tuple[_File, Any] | None:
         """The repo's one class *cls* extends, else None."""
         name = _superclass_name(file, cls)
-        paths = self.classes.get(name, ()) if name else ()
+        paths = self.classes.get(name.rsplit(".", 1)[-1], ()) if name else ()
         if len(paths) != 1:
             return None
         found = self._parsed(next(iter(paths)))
+        if not _refers_to(file, name or "", found):
+            return None
+        name = (name or "").rsplit(".", 1)[-1]
         decls = [n for n in found.walk() if n.type == "class_declaration"
                  and (n.child_by_field_name("name") is not None)
                  and found.text(n.child_by_field_name("name")) == name]  # fmt: skip
@@ -664,11 +701,31 @@ def _members(body: Any) -> list[Any]:
 
 
 def _superclass_name(file: _File, cls: Any) -> str | None:
+    """The type *cls* extends, as written (``Base``, ``app.db.Base``)."""
     sup = cls.child_by_field_name("superclass")
     typ = sup.named_children[0] if sup is not None and sup.named_children else None
     if typ is not None and typ.type == "generic_type" and typ.named_children:
         typ = typ.named_children[0]
-    return file.text(typ).rsplit(".", 1)[-1] if typ is not None else None
+    return file.text(typ) if typ is not None else None
+
+
+def _refers_to(file: _File, written: str, target: _File) -> bool:
+    """Whether *written* in *file* names the class of that name in *target*:
+    written in full with its package, imported from it, or (unimported) in
+    the same package."""
+    package = _package(target)
+    simple = written.rsplit(".", 1)[-1]
+    if "." in written:
+        return written == f"{package}.{simple}"
+    if f"{package}.{simple}" in file.imports or f"{package}.*" in file.imports:
+        return True
+    imported = any(i.rsplit(".", 1)[-1] == simple for i in file.imports)
+    return not imported and _package(file) == package
+
+
+def _package(file: _File) -> str:
+    found = _PACKAGE_RE.search(file.source.decode("utf-8", "replace"))
+    return found.group(1) if found else ""
 
 
 def _qualified_name(file: _File, node: Any) -> str | None:
@@ -704,6 +761,15 @@ def _function_of(node: Any) -> Any:
             return up if _member_of_named_type(up) else None
         up = up.parent
     return None
+
+
+def _shares_line(file: _File, fn: Any, line: int) -> bool:
+    """Whether another method spans *line* too: a site is placed on a
+    function by its line, so it could land on the other one."""
+    return any(
+        n.type in _FUNCTIONS and n.id != fn.id and _line(n) <= line <= n.end_point[0] + 1
+        for n in file.walk()
+    )
 
 
 def _member_of_named_type(fn: Any) -> bool:
@@ -791,16 +857,6 @@ def _in_constant_value(node: Any) -> bool:
     return {"static", "final"} <= words
 
 
-def _jpql_argument(file: _File, node: Any) -> bool:
-    """Whether *node* is the text of ``createQuery(...)``: JPQL."""
-    parent = node.parent
-    if parent is None or parent.type != "argument_list" or parent.named_children[0].id != node.id:
-        return False
-    call = parent.parent
-    name = call.child_by_field_name("name") if call is not None else None
-    return name is not None and file.text(name) == "createQuery"
-
-
 def _annotation_name(file: _File, node: Any) -> str:
     name = node.child_by_field_name("name")
     return file.text(name).rsplit(".", 1)[-1] if name is not None else ""
@@ -850,8 +906,11 @@ def _pageable(file: _File, method: Any) -> bool:
 
 def _count_site(site: StatementSite) -> StatementSite:
     """The count a paged native query sends with no ``countQuery``: Spring
-    writes it from the query, so only its table and form are known."""
-    return replace(site, columns=None, filters=None, clauses=Clauses(computed=True, width=1))
+    writes it from the query, so only its table and form are known, and any
+    one-call select on the table may be it: open."""
+    return replace(
+        site, via="open", columns=None, filters=None, clauses=Clauses(computed=True, width=1)
+    )
 
 
 def _type_name(file: _File, node: Any) -> str | None:
@@ -1034,6 +1093,10 @@ def _guard(texts: Mapping[str, str], read: set[str]) -> _Guard:
         ):
             guard.all_open = True  # a mapping this does not read
             read.add(path)
+        elif CONFIG_RE.search(path):
+            if _custom_naming(text):
+                guard.all_open = True
+                read.add(path)
         elif path.endswith(SUFFIX):
             _guard_java(path, text, guard, read)
     if guard.jpa and not guard.all_open:
@@ -1048,6 +1111,14 @@ def _guard_java(path: str, text: str, guard: _Guard, read: set[str]) -> None:
     guard.all_open |= opens
     guard.jpa |= uses_jpa
     _simple_inserts(text, guard)
+
+
+def _custom_naming(text: str) -> bool:
+    """Whether a configuration file sets a Hibernate naming strategy whose
+    names this does not derive, or lists a mapping file."""
+    if "<mapping-file>" in text:
+        return True
+    return any(not m.group(1).endswith(_KNOWN_NAMING) for m in _NAMING_RE.finditer(text))
 
 
 def _imports(text: str) -> tuple[bool, bool]:
@@ -1141,7 +1212,11 @@ def read_java_sites(
     the files read."""
     roots = sorted({posixpath.dirname(p) for p in texts if posixpath.basename(p) in MANIFESTS})
     java = {p: t for p, t in texts.items() if p.endswith(SUFFIX)}
-    if not roots or not java:
+    if not roots:
+        return []
+    if not java:
+        if inputs is not None:
+            inputs["java"] = ["repo"]  # a first Java file is read on the next refresh
         return []
     read: set[str] = set()
     guard = _guard(texts, read)
@@ -1164,4 +1239,12 @@ def _under(path: str, roots: list[str]) -> bool:
     return any(root == "" or path.startswith(root + "/") for root in roots)
 
 
-__all__ = ["MANIFESTS", "MAPS_RE", "OTHER_JVM", "PREFILTER_RE", "SUFFIX", "read_java_sites"]
+__all__ = [
+    "CONFIG_RE",
+    "MANIFESTS",
+    "MAPS_RE",
+    "OTHER_JVM",
+    "PREFILTER_RE",
+    "SUFFIX",
+    "read_java_sites",
+]

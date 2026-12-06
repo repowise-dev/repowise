@@ -288,8 +288,9 @@ def test_jpql_is_never_read_as_sql() -> None:
     sites = _sites(REPORT)
     assert [s.name for s in sites if s.file_path == NATIVE_PATH] == ["daily_report"] * 3
     local = _one_method(
-        'String q = "SELECT o FROM Owner o";\n return em.createQuery(q).getResultList();'
-    )
+        'String q = "SELECT o FROM Owner o";\n return em.createQuery(q).getResultList();',
+        "import jakarta.persistence.EntityManager;\n",
+    ).replace("private JdbcTemplate jdbc;", "private EntityManager em;")
     assert not [s for s in _sites(local) if s.file_path == REPO]
 
 
@@ -521,3 +522,82 @@ def test_a_new_file_reading_a_sql_constant_refreshes(tmp_path) -> None:  # type:
     read_sites(_texts(JDBC_REPO), inputs)
     (tmp_path / "Reader.java").write_text("class Reader { String q = OwnerRepo.FIELDS; }\n")
     assert _touches(tmp_path, ["Reader.java"], inputs)
+
+
+def test_two_methods_on_one_line_name_neither() -> None:
+    code = (
+        HEAD
+        + "public class OwnerRepo { private JdbcTemplate jdbc; "
+        + f"Object a(int id) {{ return jdbc.queryForList({TEXT}, id); }} Object b() {{ return null; }} }}\n"
+    )
+    assert _issuer(code, STATEMENT)[0] != "function"
+
+
+def test_a_superclass_of_another_package_is_not_followed() -> None:
+    base = HEAD + "\npublic abstract class Base {\n    protected JdbcTemplate jdbcTemplate;\n}\n"
+    child = f"""package app.web;
+
+import vendor.Base;
+
+public class OwnerRepo extends Base {{
+    public Object run(int id) {{
+        return jdbcTemplate.queryForList({TEXT}, id);
+    }}
+}}
+"""
+    path = "src/main/java/app/web/OwnerRepo.java"
+    texts = {"src/main/java/app/Base.java": base, path: child}
+    assert _issuer(texts, STATEMENT)[0] != "function"
+    imported = {**texts, path: child.replace("import vendor.Base;", "import app.Base;")}
+    assert _issuer(imported, STATEMENT) == ("function", _method("run", path))
+
+
+def test_a_repo_helper_named_create_query_is_not_jpql() -> None:
+    code = _one_method(f"return db.createQuery({TEXT}).list();").replace(
+        "private JdbcTemplate jdbc;", "private JdbcTemplate jdbc;\n    private Db db;"
+    )
+    sender = JDBC_REPO.replace(
+        "public int audit(String what) {",
+        f"public Object again(int id) {{ return jdbc.queryForList({TEXT}, id); }}\n\n    public int audit(String what) {{",
+    )
+    texts = {
+        REPO: sender,
+        "src/main/java/app/Helper.java": code.replace("class OwnerRepo", "class Helper"),
+    }
+    assert _issuer(texts, STATEMENT)[0] != "function"
+
+
+def test_a_paged_native_query_leaves_one_call_selects_open() -> None:
+    other = _one_method(
+        'return jdbc.queryForObject("SELECT sum(r.total) FROM daily_report r WHERE r.total > ?", Long.class);'
+    )
+    texts = {**REPORT, REPO: other}
+    assert (
+        _issuer(texts, "SELECT sum(r.total) FROM daily_report r WHERE r.total > $1")[0]
+        != "function"
+    )
+
+
+def test_a_custom_naming_strategy_keeps_every_site_open() -> None:
+    texts = {**ENTITIES, REPO: TWIN}
+    statement = "INSERT INTO audit_log (what) VALUES ($1)"
+    assert _issuer(texts, statement, JPA_POM)[0] == "function"
+    custom = {
+        **texts,
+        "src/main/resources/application.yml": "spring:\n  jpa:\n    hibernate:\n      naming:\n"
+        "        physical-strategy: com.acme.PrefixNaming\n",
+    }
+    assert _issuer(custom, statement, JPA_POM)[0] != "function"
+    standard = {
+        **texts,
+        "src/main/resources/application.properties": "spring.jpa.hibernate.naming.physical-strategy="
+        "org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy\n",
+    }
+    assert _issuer(standard, statement, JPA_POM)[0] == "function"
+
+
+def test_a_first_java_file_beside_a_build_file_refreshes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    inputs: dict[str, list[str]] = {}
+    read_sites({"pom.xml": POM}, inputs)
+    (tmp_path / "First.java").write_text(JDBC_REPO)
+    assert _touches(tmp_path, ["First.java"], inputs)

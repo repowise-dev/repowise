@@ -1147,7 +1147,7 @@ superclass declares; `JdbcClient.sql(...)` and
 when the statement is held in a local only ever executed there. A Spring Data
 JPA `@Query(..., nativeQuery = true)` is a site of the repository method it
 annotates, its `countQuery` too; a `Pageable` method without one also sends a
-count Spring writes, kept as a count site there. Any other text is an open
+count Spring writes, kept as an open count site. Any other text is an open
 site: returned, stored, logged, handed to a repo method, sent from a lambda or
 an anonymous class, a constant another file may read, an annotation's text,
 a `StringBuilder`'s parts, and each statement of a `.sql` file (`data.sql`,
@@ -1162,8 +1162,8 @@ table that starts with one of those names and `_` (default join and collection
 tables), `hibernate_sequence(s)`, and every database-function call
 (`nextval`); a site on any other table names its method. Where the mapping
 cannot be read whole (no entity class in the repo, a table name that is not a
-literal, `@Subselect`, `orm.xml` or `hbm.xml`, a naming strategy of the repo's
-own, entities in Kotlin, Groovy or Scala), and in a repo that uses a library
+literal, `@Subselect`, `orm.xml` or `hbm.xml`, a naming strategy other than
+Spring Boot's and Hibernate's standard ones, entities in Kotlin, Groovy or Scala), and in a repo that uses a library
 writing SQL from its own model or bringing its own tables (MyBatis, jOOQ,
 Spring Data JDBC or R2DBC, Ebean, QueryDSL, JDBI, EclipseLink, Spring Batch,
 Session JDBC, Quartz, ShedLock, Axon, Envers, Spring Modulith, Spring
