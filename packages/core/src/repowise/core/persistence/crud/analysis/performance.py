@@ -2571,21 +2571,44 @@ async def rows_driven_by(
 
 
 async def run_cost_shares(
-    session: AsyncSession, run_id: str, symbol_id: str
+    session: AsyncSession, repository_id: str, run_id: str, symbol_id: str
 ) -> tuple[float, float] | None:
     """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id*, from
-    its stored costs: the same shares a ranked row of the run carries, for a
-    function that ranked below the rows read. ``None`` when the run is not a
-    profile with a total, or stores no cost for the function."""
-    from ...models import EvidenceRun, EvidenceSymbolCost
+    its stored costs, as ``evidence.hotness`` gives a ranked row of the run
+    its ``self_share`` and ``total_share``: for a function that ranked below
+    the rows read. ``None`` where hotness gives no share or would not rank
+    the row: a run that is not a profile with a total, a run that counts
+    calls (its rows only order), no cost stored under *symbol_id* (an id the
+    function had at the run's commit, since renamed, is not followed), or a
+    stale body (the run is not at the indexed commit and the body digest it
+    stored is not the indexed one)."""
+    from ....analysis.health.coverage.freshness import coverage_freshness
+    from ...models import EvidenceRun, EvidenceSymbolCost, FunctionFact, Repository
 
     run = await session.get(EvidenceRun, run_id)
     if run is None or run.kind != "profile" or not run.total_value:
         return None
     cost = await session.get(EvidenceSymbolCost, (run_id, symbol_id))
-    if cost is None or cost.total_value is None:
+    counts = await session.scalar(
+        select(EvidenceSymbolCost.symbol_id)
+        .where(EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.call_count.is_not(None))
+        .limit(1)
+    )
+    if cost is None or cost.self_value is None or cost.total_value is None or counts:
         return None
-    return (cost.self_value or 0.0) / run.total_value, cost.total_value / run.total_value
+    repo = await session.get(Repository, repository_id)
+    at_head = coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current"
+    indexed = await session.scalar(
+        select(FunctionFact.body_digest).where(
+            FunctionFact.repository_id == repository_id, FunctionFact.symbol_id == symbol_id
+        )
+    )
+    if not at_head and not (cost.body_digest and cost.body_digest == indexed):
+        return None
+    return (
+        min(cost.self_value / run.total_value, 1.0),
+        min(cost.total_value / run.total_value, 1.0),
+    )
 
 
 def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:

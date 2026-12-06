@@ -889,12 +889,13 @@ async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str
     stores none for it, or the read fails (the answer stands without it)."""
     from repowise.core.persistence.crud import run_cost_shares
     from repowise.core.persistence.database import get_session
-    from repowise.server.mcp_server._helpers import _resolve_repo_context
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
 
     try:
         ctx = await _resolve_repo_context(repo)
         async with get_session(ctx.session_factory) as session:
-            shares = await run_cost_shares(session, run_id, handler)
+            repo_id = (await _get_repo(session)).id
+            shares = await run_cost_shares(session, repo_id, run_id, handler)
     except Exception:
         _log.debug("get_answer: the route handler's cost row skipped", exc_info=True)
         return None
