@@ -1460,14 +1460,20 @@ is counted there as `unplaced`.
   pytest-xdist's controller waiting on its workers) stays a wait, and so does an event loop's select, where a coroutine may be awaiting
   its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
-  Open WebUI idle pool threads as 52% waits.
+  Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
+  same way is idle too: a stack whose one repo frame is the function a thread
+  or gevent greenlet start runs (`Thread.run`, `_bootstrap_inner`,
+  `Greenlet.run` directly above it), waiting for work below it, or the leaf on
+  a line of that function calling `time.sleep(` (below). Such a stack adds to
+  no row. Work the loop runs has a frame below it and counts as before.
 - **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
   frame for a C call, so a thread asleep in `time.sleep` called from a repo
   function shows that function as the stack's leaf, on the line of the call. In
   a py-spy profile, a repo frame that ends a stack on a line calling
   `time.sleep(` (or a `sleep(` imported bare; never an awaited one) is a wait,
   named `time.sleep` in its `inside`, not the function's own time. calibre-web's
-  `WorkerThread::run` poll loop had ranked as a 10% self row. Other C calls
+  `WorkerThread::run` poll loop (`queue.get(timeout=1)` then `time.sleep(1)`)
+  had ranked as a 10% self row; it now counts as an idle thread. Other C calls
   that block (a socket read) stay with the function, as any I/O does.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran two or more of this
@@ -1542,8 +1548,10 @@ is counted there as `unplaced`.
   memcached backend's `get`, whose heaviest leaf is a socket read or write)
   gets "read each value once per request and reuse it" (`cache_round_trip`)
   when it holds at least half of the function's time and the run measured at
-  least two callers each driving at least 10% of it; with one caller it stays
-  silent, since that caller may read it once per request already. A template
+  least two callers each driving at least 10% of it, which its why counts
+  among the callers its row's `driven by` lists ("2 of the callers driving it
+  hold 10% or more of it each"); with one caller it stays silent, since that
+  caller may read it once per request already. A template
   line's step is described under template lines above.
 - **Where the time went.** Each stack counts once: `waits` (blocked as above),
   `libraries` (a library frame runs below the innermost repo frame, or on a
@@ -1852,7 +1860,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     it little and names where the time is instead, when waits or libraries hold
     at least 25% of it: waits (fewer round-trips and queries, batched or
     cached) or libraries (call them less); otherwise the time no bucket names
-    (start-up, imports, frames outside indexed code). On fourteen
+    (idle threads, start-up, imports, frames outside indexed code). On fourteen
     real profiles, runs bound by a database, a framework or imports sat at
     0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
   - **No calls recorded**: a run that stored no call inside or into any
@@ -2011,7 +2019,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   run's``, or that several handlers serve it, its handler is inline, it
   joined none when its window was stored, or no stored route window holds
   it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
-  row's time over the run's stored caller paths: where the route's time
+  row's time over the run's stored caller paths, or less of a row whose self
+  time under the handler is a tenth or more of the handler's own time, such as
+  an ORM event listener every statement runs: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a
   template line it drives reads through to that relationship's lazy load),

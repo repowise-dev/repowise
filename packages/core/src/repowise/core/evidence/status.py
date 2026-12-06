@@ -109,13 +109,14 @@ def run_note(shares: Mapping[str, float | None], *, window_evidence: bool = Fals
     the run did not record its split. The share itself is on the run already,
     so the note does not repeat it. Waits or libraries are named only when they
     hold :data:`HOLDS` of the run; otherwise the time is in what no bucket
-    names (start-up, imports, frames outside indexed code). *window_evidence*:
-    production statement or route rows are listed beside this production run."""
+    names (idle threads, start-up, imports, frames outside indexed code).
+    *window_evidence*: production statement or route rows are listed beside
+    this production run."""
     if not outside_repo_code(shares):
         return None
     where = _where(shares, window_evidence) or (
-        "most of its time is outside repo code and its libraries (start-up, imports, "
-        "frames outside indexed code)"
+        "most of its time is outside repo code and its libraries (idle threads, start-up, "
+        "imports, frames outside indexed code)"
     )
     return f"faster code of its own moves this run little: {where}"
 
@@ -198,7 +199,9 @@ def unranked_note(
             f"{NO_REPO_CODE_STEP}"
         )
     if outside_repo_code(shares):
-        where = _where(shares, False) or "it is in start-up, imports and frames outside indexed code"
+        where = _where(shares, False) or (
+            "it is in idle threads, start-up, imports and frames outside indexed code"
+        )
         return (
             f"most time is outside repo code ({split_words(shares)}), so no function ranks. "
             f"{where[0].upper()}{where[1:]}"

@@ -674,6 +674,63 @@ def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
     ).summary()
 
 
+# A thread's own poll loop (``App.run`` started by ``Thread._bootstrap_inner``):
+# parked in its queue's get, asleep on a ``time.sleep`` line (a C call py-spy
+# does not show), running work under it, burning CPU on its own line, and
+# waiting on a result; and the same sleep line outside a thread start.
+LOOP = {
+    **PYSPY,
+    "shared": {
+        "frames": [
+            {"name": "Thread._bootstrap_inner", "file": "/usr/lib/python3.12/threading.py",
+             "line": 1},  # 0
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 1 sleep line
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 8},  # 2 queue get
+            {"name": "Queue.get", "file": "/usr/lib/python3.12/queue.py", "line": 2},  # 3
+            {"name": "Condition.wait", "file": "/usr/lib/python3.12/threading.py", "line": 3},
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 12},  # 5 calls load
+            {"name": "App.load", "file": _f("pkg\\app.py"), "line": 25},  # 6
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 14},  # 7 own work
+            {"name": "Future.result", "file": "/usr/lib/python3.12/concurrent/futures/_base.py",
+             "line": 4},  # 8
+            {"name": "<module>", "file": "C:\\Python\\runpy.py", "line": 88},  # 9
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [[0, 1], [0, 2, 3, 4], [0, 5, 6], [0, 7], [0, 2, 8, 4], [9, 1]],
+            "weights": [2, 3, 1, 1, 1, 1],
+        }
+    ],
+}
+LOOP_LINES = {8: "item = self.queue.get(timeout=1)", 10: "time.sleep(1)", 14: "total += 1"}
+
+
+def _loop_lines(rel: str) -> list[str] | None:
+    if rel != "pkg/app.py":
+        return None
+    return [LOOP_LINES.get(n, "") for n in range(1, 41)]
+
+
+def test_a_threads_own_loop_parked_waiting_for_work_is_idle() -> None:
+    run = profile_formats.get("speedscope").read(_bytes(LOOP))
+    conv = _convert(run, read_lines=_loop_lines)
+    got = _entries(conv)
+    # The queue get and the sleep line under the thread start are idle and on
+    # no row; work under the loop and its own CPU line count as before, and a
+    # wait on a result and the same sleep line outside a thread start are waits.
+    assert (conv.idle, conv.waits) == (5, 2)
+    assert got["pkg.app.App.run"]["self"] == pytest.approx(1)
+    assert got["pkg.app.App.run"]["total"] == pytest.approx(4)
+    assert got["pkg.app.App.load"]["self"] == pytest.approx(1)
+    assert conv.total == 9
+    # With no source to read, the sleep line's time stays the loop's own.
+    unread = _entries(_convert(run))
+    assert unread["pkg.app.App.run"]["self"] == pytest.approx(4)
+
+
 def test_a_wait_is_a_runtime_or_standard_library_frame_only() -> None:
     from repowise.core.evidence.profile_convert import is_wait_frame
 

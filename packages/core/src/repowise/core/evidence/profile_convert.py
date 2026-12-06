@@ -46,6 +46,12 @@ such a C call, :data:`IDLE_LEAVES`) and that waits on no other process is
 queue. An event loop's select stays a wait: a coroutine may be awaiting its
 query there, with no repo frame on the stack. No request waited on it, so it is not a wait; it is counted
 apart (``idle_share`` in :meth:`ProfileConversion.summary`) with the rest.
+So is a Python thread's own loop parked the same way (:meth:`_Tally._parked_loop`):
+a stack whose one maintained repo frame is the function a thread or greenlet
+start runs (:data:`THREAD_STARTS`), waiting below it as above, or the stack's
+leaf on a line that calls ``time.sleep`` (:func:`_sleeping_frames`). A poll loop such as ``queue.get(timeout=1)``
+then ``time.sleep(1)`` costs nothing; any work it runs has a frame below it and
+counts as before. The stack adds to no row, its function's included.
 
 Import time is a row of its own. A Python module body (``<module>``: a
 file's top level, run when it is imported) is the row ``<path>::<module>``
@@ -202,6 +208,13 @@ IDLE_LEAVES: dict[str, frozenset[str]] = {
     "concurrent/futures/thread.py": frozenset({"_worker"}),
     "gunicorn/arbiter.py": frozenset({"sleep", "wait_for_signals"}),
     "gevent/_threading.py": frozenset({"acquire_with_timeout"}),
+}
+#: Frames that start a thread or a greenlet and call its function, by path
+#: suffix and last name segment: ``Thread.run`` calls a target, and
+#: ``_bootstrap_inner`` a subclass's own ``run``.
+THREAD_STARTS: dict[str, frozenset[str]] = {
+    "threading.py": frozenset({"run", "_bootstrap_inner"}),
+    "gevent/greenlet.py": frozenset({"run"}),
 }
 #: Wait frames that can be a request blocked on its own I/O with no repo frame
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
@@ -434,6 +447,13 @@ def awaits_result(frame: ProfileFrame) -> bool:
         return True
     name = frame.function.rsplit(".", 1)[-1]
     return any(name in names and path.endswith("/" + s) for s, names in _RESULT_WAITS.items())
+
+
+def _named_in(frame: ProfileFrame, table: Mapping[str, frozenset[str]]) -> bool:
+    """Whether *frame*'s path ends in a key of *table* whose names hold its last name segment."""
+    path = _rooted(frame.path)
+    name = frame.function.rsplit(".", 1)[-1]
+    return any(name in names and path.endswith("/" + suffix) for suffix, names in table.items())
 
 
 def is_idle_leaf(frame: ProfileFrame) -> bool:
@@ -709,6 +729,7 @@ class _Tally:
         self._reasons = resolution.reasons
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
+        self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
         # Per frame, once: nobody here maintains it, it is a library, it blocks.
         self._unmaintained = [r in _UNMAINTAINED for r in self._reasons]
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
@@ -814,10 +835,11 @@ class _Tally:
         last: dict[str, int] = {}
         in_production = False
         rows = self._rows_on(stack.frames)
+        parked = self._parked_loop(stack.frames)
         for k, i in enumerate(stack.frames):
             hit = self._resolved.get(i)
             self.frame_time["resolved" if hit is not None else str(self._reasons[i])] += weight
-            if hit is None:
+            if hit is None or parked:
                 continue
             in_production = in_production or self._production(hit.path)
             sid = rows[k]
@@ -830,6 +852,9 @@ class _Tally:
                         self._templates[sid] = hit.template_line
                     self._inclusive[sid] += weight
                     self._inclusive_n[sid] += samples
+        if parked:
+            self.idle += weight
+            return
         if in_production:
             self.explained += weight
         self._mark_calls(stack.frames, first)
@@ -1323,6 +1348,24 @@ class _Tally:
         return any(self._python[i] for i in frames) and not any(
             self._child[i] or self._awaits[i] for i in frames
         )
+
+    def _parked_loop(self, frames: tuple[int, ...]) -> bool:
+        """Whether a Python stack is a thread's own loop parked waiting for work
+        (module docstring): its one maintained repo frame sits directly below a
+        thread or greenlet start, and either a wait for work ends the stack below
+        it (as :meth:`_is_idle` reads one) or it is the leaf on a line calling a
+        sleep (:func:`_sleeping_frames`). Work under the loop has another repo frame or a
+        non-wait leaf, so it never reads as parked."""
+        repo = [k for k, i in enumerate(frames) if not self._unmaintained[i]]
+        if len(repo) != 1 or repo[0] == 0:
+            return False
+        k = repo[0]
+        if not self._python[frames[k]] or not self._thread_start[frames[k - 1]]:
+            return False
+        tail = frames[k + 1 :]
+        if not tail:
+            return frames[k] in self._sleeps
+        return self._idle_leaf[tail[-1]] and not any(self._child[i] or self._awaits[i] for i in tail)
 
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""

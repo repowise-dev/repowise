@@ -2149,8 +2149,8 @@ def _cache_round_trip(ctx: _Ctx) -> tuple[str, str]:
     callers = len(_cache_callers(ctx.drivers))
     return (
         f"{ctx.pct} of it is a cache lookup ({ctx.callee}) that asks the cache server over the "
-        f"network ({ctx.leaf}) on every call, a cache hit included; the run measured "
-        f"{callers} callers of it",
+        f"network ({ctx.leaf}) on every call, a cache hit included; {callers} of the callers "
+        f"driving it hold {ALSO:.0%} or more of it each",
         "read each value once per request and reuse it (pass it down or keep it on the "
         "request) instead of a round trip per call",
     )

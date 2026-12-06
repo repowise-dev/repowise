@@ -219,11 +219,11 @@ def test_a_run_that_ranks_nothing_says_why() -> None:
         "function ranks. Libraries hold 86%: calling them less (caching, batching, fewer "
         "queries) moves it"
     )
-    # Neither waits nor libraries hold the time: start-up, imports, unindexed frames.
+    # Neither waits nor libraries hold the time: idle threads, start-up, imports, unindexed frames.
     rest = _run("r1", "w", None, total_value=10.0, repo_self_value=0.1, wait_value=0.1,
                 library_value=0.1, total_samples=1000)
     assert unranked_note(rest, top_samples=5, min_samples=30).endswith(
-        "It is in start-up, imports and frames outside indexed code"
+        "It is in idle threads, start-up, imports and frames outside indexed code"
     )
     # Too short: repo code holds the time, but no function reached the floor.
     short = _run("r1", "w", None, total_value=1.77, repo_self_value=1.2, wait_value=0.0,
