@@ -576,3 +576,31 @@ def test_a_frame_folded_into_the_function_is_not_the_function_running() -> None:
         _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
     )
     assert got["pkg.jobs.fetch"]["drivers"] == [{"function": "_do", "share": 1.0}]
+
+
+def _with_lambda(samples: list[list[int]], weights: list[int]) -> dict[str, dict]:
+    doc = json.loads(_bytes(NESTED))
+    doc["shared"]["frames"].append(
+        {"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2}  # 8
+    )
+    doc["profiles"][0]["samples"] = samples
+    doc["profiles"][0]["weights"] = weights
+    return _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+
+
+def test_time_a_closure_runs_after_its_function_returned_says_so() -> None:
+    # The lambda load_report returned runs from main (3 of 4); once inside
+    # load_report itself (1 of 4), which is load_report's own run.
+    got = _with_lambda([[6, 8, 5], [0, 8, 5]], [3, 1])
+
+    (item,) = got["pkg.jobs.load_report"]["inside"]
+    # A Python frame gives no start line, and a lambda has no name of its own.
+    assert item == {"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0, "closure": {"share": 0.75}}
+
+
+def test_a_closure_running_inside_its_function_is_that_functions_time() -> None:
+    got = _with_lambda([[0, 8, 5]], [1])
+
+    assert got["pkg.jobs.load_report"]["inside"] == [{"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0}]

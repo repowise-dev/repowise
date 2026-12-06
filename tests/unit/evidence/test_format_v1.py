@@ -91,6 +91,31 @@ def test_a_profile_entry_reads_inside_and_drivers_heaviest_first_and_drops_bad_i
     assert (bad.entries[0]["inside"], bad.entries[0]["drivers"]) == (None, None)
 
 
+def test_an_inside_item_keeps_a_valid_closure_and_drops_a_bad_one() -> None:
+    inside = [
+        {"name": "a", "kind": "own", "share": 0.6,
+         "closure": {"share": 0.6, "line": 66, "name": "setState", "extra": 1}},
+        {"name": "b", "kind": "library", "share": 0.3, "closure": {"share": 0.2, "line": 0}},
+        {"name": "c", "kind": "library", "share": 0.1, "closure": {"share": 2}},
+        {"name": "d", "kind": "library", "share": 0.05, "closure": "x",
+         "leaf": {"name": "e", "kind": "native", "share": 0.05, "closure": {"share": 0.05}}},
+    ]
+    doc = parse_evidence(_doc(symbols=[{"path": "a.ts", "function": "f", "self": 1, "inside": inside}]))
+
+    assert doc.entries[0]["inside"] == [
+        {"name": "a", "kind": "own", "share": 0.6,
+         "closure": {"share": 0.6, "line": 66, "name": "setState"}},
+        {"name": "b", "kind": "library", "share": 0.3, "closure": {"share": 0.2}},
+        {"name": "c", "kind": "library", "share": 0.1},
+    ]
+    four = parse_evidence(_doc(symbols=[{"path": "a.ts", "function": "f", "self": 1,
+                                         "inside": [inside[3]]}]))
+    assert four.entries[0]["inside"] == [
+        {"name": "d", "kind": "library", "share": 0.05,
+         "leaf": {"name": "e", "kind": "native", "share": 0.05}}
+    ]
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [
