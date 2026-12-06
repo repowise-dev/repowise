@@ -450,6 +450,10 @@ def _through(
             paths.setdefault(above, path)
 
 
+#: Share of a function's time its stored callees must hold for the list to be read as whole.
+_LISTED_IN_FULL = 0.95
+
+
 def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
     """Whether *row* is a middleware that passes each request on: its time is
     the framework's request chain (:func:`.next_step.is_spine` on a callee
@@ -457,10 +461,12 @@ def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
     frame is above every request's code, so like a framework frame it ends a
     path and is no driver; one that calls *callee* directly still is. A repo
     callee is stored by its qualified name, so a direct call is read by the
-    function's own name: a same-named callee keeps the driver."""
+    function's own name: a same-named callee keeps the driver. Only a stored
+    callee list that holds nearly all of its time (:data:`_LISTED_IN_FULL`)
+    can say *callee* is not among them; a cut list keeps the driver."""
     from .next_step import is_spine
 
-    if row is None:
+    if row is None or sum(_num(c.get("share")) for c in row.inside) < _LISTED_IN_FULL:
         return False
     own = callee.rsplit("::", 1)[-1]
     if any(

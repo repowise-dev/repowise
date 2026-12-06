@@ -851,7 +851,7 @@ class ReceiverTypingMixin(
         PluginLoader(...)`` read in ``pkg/loader.py``, so
         ``connection_loader.all()`` reaches ``PluginLoader.all``.
 
-        Only an unaliased name this file binds once, at module scope, from a
+        Only a name (aliased or not) this file binds once, at module scope, from a
         repository file (or the package re-exporting it) that declares it once
         at module scope and never rebinds it through ``global``. A name the
         caller or this file binds itself refuses. Ceiling: Python only; a

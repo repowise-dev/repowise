@@ -495,3 +495,16 @@ def test_a_middleware_that_calls_the_function_itself_still_drives_it() -> None:
     assert "middleware.py::ApiVersionMiddleware::__call__" in (
         held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
     )
+
+
+def test_a_middleware_whose_callee_list_is_cut_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # Its callees on record hold 80% of its time: the function may be in the rest.
+    by_id = _paperless_chain(
+        ({"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 0.8},)
+    )
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )

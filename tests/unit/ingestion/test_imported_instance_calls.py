@@ -108,3 +108,43 @@ def test_a_local_or_a_submodule_of_that_name_is_not_the_instance(tmp_path: Path)
 
     assert not any("shadowed" in caller for caller, _ in calls)
     assert ("pkg/clean_sub.py::from_module", "pkg/connection_loader.py::Mod::all") not in calls
+
+
+def test_a_method_named_like_a_builtin_is_a_call_and_the_builtin_is_not() -> None:
+    source = (
+        "def f(x, loader):\n"
+        "    loader.all()\n"
+        "    x.format()\n"
+        "    all([1])\n"
+        "    make().filter()\n"
+    )
+    info = FileInfo(
+        path="m.py", abs_path="m.py", language="python", size_bytes=len(source), git_hash="",
+        last_modified=datetime.now(), is_test=False, is_config=False, is_api_contract=False,
+        is_entry_point=False,
+    )
+    calls = {(c.receiver_name, c.target_name) for c in parse_file(info, source.encode()).calls}
+
+    assert ("loader", "all") in calls and ("x", "format") in calls
+    # A bare ``all(...)`` is the builtin, and nothing names the chained receiver.
+    assert (None, "all") not in calls
+    assert not any(target == "filter" and receiver is None for receiver, target in calls)
+
+
+def test_a_parameter_named_like_an_import_is_not_the_imported_module(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/tools.py": "def run():\n    return 1\n",
+            "pkg/clean.py": (
+                "from pkg import tools\n"
+                "def use(tools):\n"
+                "    tools.run()\n"
+                "def direct():\n"
+                "    tools.run()\n"
+            ),
+        },
+    )
+
+    assert calls == {("pkg/clean.py::direct", "pkg/tools.py::run")}
