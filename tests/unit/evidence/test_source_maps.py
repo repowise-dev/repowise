@@ -396,6 +396,12 @@ def _break(root, how):
         doc = json.loads(outer.read_text(encoding="utf-8"))
         doc["mappings"] = _mappings([[(0, 0, 2, 16)]])
         outer.write_text(json.dumps(doc), encoding="utf-8")
+    elif how == "past_text":
+        # The outer map points past the end of the inner bundle's line: a stale pair.
+        outer = root / "packages/p0/dist/index.mjs.map"
+        doc = json.loads(outer.read_text(encoding="utf-8"))
+        doc["mappings"] = _mappings([[(0, 0, 0, 500)]])
+        outer.write_text(json.dumps(doc), encoding="utf-8")
     elif how == "unmapped":
         doc = json.loads(inner.read_text(encoding="utf-8"))
         # The inner line's only segment starts after the column the outer map points at.
@@ -408,7 +414,7 @@ def _break(root, how):
         inner.write_text(json.dumps(doc), encoding="utf-8")
 
 
-@pytest.mark.parametrize("how", ["missing", "invalid", "remote", "past_end", "unmapped", "cycle"])
+@pytest.mark.parametrize("how", ["missing", "invalid", "remote", "past_end", "past_text", "unmapped", "cycle"])
 def test_a_broken_inner_map_leaves_the_frame_unjoined(tmp_path, how):
     # Silence over a guess: no row, no refusal of the run, and never the inner bundle's position.
     _chain(tmp_path, 3)
@@ -440,3 +446,41 @@ def test_an_edited_inner_bundle_or_map_is_not_followed(tmp_path, dirty):
                              symbols_by_file=_APP, read_lines=checkout_reader(tmp_path),
                              dirty_paths=[dirty])
     assert result.document["skipped"] == {"not_indexed": 1}
+
+
+def test_a_vendored_inner_source_ends_the_chain(tmp_path):
+    # A map into node_modules stops there: the dependency is charged as a library.
+    _chain(tmp_path, 2)
+    outer = tmp_path / "packages/p0/dist/index.mjs.map"
+    doc = json.loads(outer.read_text(encoding="utf-8"))
+    doc["sources"] = ["../../../node_modules/dep/dist/index.mjs"]
+    outer.write_text(json.dumps(doc), encoding="utf-8")
+    _write_bundle(tmp_path, "node_modules/dep/dist/index.mjs",
+                  json.loads((tmp_path / "packages/p1/dist/index.mjs.map").read_text()))
+    result = convert_profile(_facade_run(tmp_path), root=str(tmp_path), value_kind="cpu",
+                             symbols_by_file=_APP, read_lines=checkout_reader(tmp_path))
+    assert result.document["symbols"] == []
+    assert result.libraries == result.total > 0
+
+
+def test_a_file_on_neither_side_is_not_read_from_disk(tmp_path):
+    import subprocess
+
+    from repowise.core.evidence import add
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "a.js").write_text("x\n", encoding="utf-8")
+    git("add", "a.js")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    (tmp_path / "untracked.js").write_text("y\n", encoding="utf-8")
+    from_disk: set[str] = set()
+    read = add._commit_reader(tmp_path, git("rev-parse", "HEAD"), from_disk)
+    assert read("a.js")[0] == "x"
+    assert read("untracked.js")[0] == "y"
+    assert read("missing.js") is None
+    # Only the file that was read from disk marks the run's maps as unchecked.
+    assert from_disk == {"untracked.js"}

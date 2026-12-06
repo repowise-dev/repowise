@@ -192,8 +192,14 @@ def test_a_function_node_names_module_keeps_its_name() -> None:
     assert [(f.function, f.line) for f in run.frames if f.path] == [("(module)", 5)]
 
 
-@pytest.mark.parametrize(("ts_weight", "refused"), [(0.5, False), (1.0, True), (40.0, True)])
-def test_compiled_typescript_refuses_only_when_it_holds_time(ts_weight, refused) -> None:
+@pytest.mark.parametrize(("ts_weight", "refused", "stack"), [
+    (0.5, False, (0, 1, 2)),
+    (1.0, True, (0, 1, 2)),
+    (40.0, True, (0, 1, 2)),
+    # Counted on every stack it is on, not as a leaf: an ancestor of JavaScript time counts.
+    (1.0, True, (1, 2, 0)),
+])
+def test_compiled_typescript_refuses_only_when_it_holds_time(ts_weight, refused, stack) -> None:
     # A JavaScript run whose CLI loaded one TypeScript config through a compiler
     # (prisma.config.ts: 2 frames, ~0 ms) joins; the config frames are skipped.
     from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
@@ -203,7 +209,7 @@ def test_compiled_typescript_refuses_only_when_it_holds_time(ts_weight, refused)
         (ProfileFrame("/w/main.js", 1, "javascript", "main", 1),
          ProfileFrame("/w/prisma.config.ts", 3, "typescript", "", 1),
          ProfileFrame("/w/prisma.config.ts", 5, "typescript", "defineConfig", 20)),
-        (Stack((0,), 100.0 - ts_weight, 1), Stack((0, 1, 2), ts_weight, 1)),
+        (Stack((0,), 100.0 - ts_weight, 1), Stack(stack, ts_weight, 1)),
         "samples", "cpu",
     )
     symbols = {"main.js": [_sym("main.js", "main", 1, 3, "function")], "prisma.config.ts": []}

@@ -233,10 +233,12 @@ def _position(line: int, column: int | None, lines: list[list[_Position]]) -> _P
 #: more. Past this the chain is treated as a loop.
 MAX_CHAINED_MAPS = 8
 
-_Map = tuple[str, list[list[_Position]]]
+#: An inner bundle on a chain: its lines' lengths (UTF-16, as maps count
+#: columns) and its map's decoded lines.
+_Link = tuple[list[int], list[list[_Position]]]
 
 
-def _follow(position: _Position, load: Callable[[str], _Map | None]) -> _Position | None:
+def _follow(position: _Position, load: Callable[[str], _Link | None]) -> _Position | None:
     """*position* carried through the maps its source names in turn, or None.
 
     A package that re-bundles another's build (a facade over a ``dist/*.mjs``
@@ -245,9 +247,10 @@ def _follow(position: _Position, load: Callable[[str], _Map | None]) -> _Positio
     a source map composer does. *load* returns the map a source names, None
     when it names none (the chain ends at that source), and raises when it
     names one that cannot be used. Any link that does not hold (an unusable
-    map, a position the next map leaves unmapped or does not reach, a cycle,
-    more than :data:`MAX_CHAINED_MAPS` maps) gives None: the frame stays
-    unjoined rather than land on a guessed position.
+    map, a position past the inner bundle's text or one its map leaves
+    unmapped or does not reach, a cycle, more than :data:`MAX_CHAINED_MAPS`
+    maps) gives None: the frame stays unjoined rather than land on a guessed
+    position.
     """
     seen: set[str] = set()
     while position.source is not None:
@@ -260,8 +263,11 @@ def _follow(position: _Position, load: Callable[[str], _Map | None]) -> _Positio
         if position.source in seen or len(seen) >= MAX_CHAINED_MAPS:
             return None
         seen.add(position.source)
+        widths, lines = mapping
+        if not 1 <= position.line <= len(widths) or position.original_column > widths[position.line - 1] + 1:
+            return None  # The outer map was not built from this inner bundle.
         try:
-            inner = _position(position.line, position.original_column, mapping[1])
+            inner = _position(position.line, position.original_column, lines)
         except EvidenceFormatError:
             return None
         if inner is None:
@@ -277,7 +283,7 @@ def _chained_map(
     exists: Callable[[str], bool],
     is_dirty: Callable[[str], bool],
     origins: Mapping[str, str] | None,
-) -> _Map | EvidenceFormatError | None:
+) -> _Link | EvidenceFormatError | None:
     """The map a mapped *source* names, None when the chain ends there, else the error.
 
     Only checkout JavaScript is followed; a dependency or a source in another
@@ -292,9 +298,12 @@ def _chained_map(
         mapping = _read_map(source, read_lines, exists)
     except EvidenceFormatError as exc:
         return exc
-    if mapping is not None and (is_dirty(source) or is_dirty(mapping[0])):
+    if mapping is None:
+        return None
+    if is_dirty(source) or is_dirty(mapping[0]):
         return _refuse("the bundle or map differs from the indexed commit")
-    return mapping
+    text = read_lines(source) or ()
+    return [len(line.encode("utf-16-le")) // 2 for line in text], mapping[1]
 
 
 def remap_profile(
@@ -325,9 +334,9 @@ def remap_profile(
         return known[path]
 
     is_dirty = dirty_path_checker(root, dirty_paths)
-    chained: dict[str, _Map | EvidenceFormatError | None] = {}
+    chained: dict[str, _Link | EvidenceFormatError | None] = {}
 
-    def load_chained(source: str) -> _Map | None:
+    def load_chained(source: str) -> _Link | None:
         # A mapped source that is JavaScript naming its own map (a facade's inner bundle).
         if source not in chained:
             chained[source] = _chained_map(source, read_lines, exists, is_dirty, origins)

@@ -2010,7 +2010,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
 
     A file git does not hold at *rev* (an untracked bundle or source map) is
-    read from disk and added to *from_disk*; a tracked file that differs at
+    read from disk and, when it is there, added to *from_disk*; a tracked file that differs at
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
@@ -2027,9 +2027,9 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
-            if text is None:
-                from_disk.add(rel)
             cache[rel] = source_lines(text) if text is not None else on_disk(rel)
+            if text is None and cache[rel] is not None:
+                from_disk.add(rel)  # A file on neither side was not read at all.
         return cache[rel]
 
     return read_lines
