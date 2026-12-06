@@ -31,7 +31,10 @@ The run's time is split four ways, each stack into exactly one:
   anywhere on a stack with no repo frame;
 - ``repo_self``: neither, and the innermost repo frame is a production
   function or template line (``code_origin``): time in production repo code itself, the
-  built-ins and runtime it called included;
+  built-ins and runtime it called included. An import a production function's
+  call started (:meth:`_Tally._import_owner`) counts here too, libraries it
+  loads included, not waits: it is that function's self time on its row, and
+  the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies, unresolved frames, and
   stacks with no repo frame that run only the runtime.
 
@@ -1011,30 +1014,63 @@ class _Tally:
         if any(self._wait[i] for i in tail):
             self.buckets["waits"] += weight
             return
-        in_library = any(self._library[i] for i in tail)
-        if in_library:
-            self.buckets["libraries"] += weight
+        owner = None if at is None or rows[at] is None else self._import_owner(frames, at)
+        bucket = self._bucket(frames, at, owner)
+        if bucket is not None:
+            self.buckets[bucket] += weight
         if at is None:
             return
         innermost = frames[at]
         hit = self._resolved.get(innermost)
         sid = rows[at]
         if sid is not None:
-            owner = self._import_owner(frames, at)
             charged = sid if owner is None else rows[owner]
             self._own[charged] += weight
             self._own_n[charged] += samples
-        if hit is not None and (hit.symbol is not None or hit.template_line is not None):
-            # A template line is repo code too; a module body stays out (below).
-            if not in_library and self._production(hit.path):
-                self.buckets["repo_self"] += weight
-        elif sid is None:
+        elif hit is None or (hit.symbol is None and hit.template_line is None):
             # A Go package initializer or a JavaScript module wrapper has no
             # row (a Python module body does: ``<path>::<module>``), so its own
             # time is counted here, never dropped. A module body stays out of
             # ``repo_self`` either way: the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
+
+    def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
+        """The split bucket of a stack that waits on nothing, given its innermost
+        maintained repo frame's position *at* and its import's *owner*
+        (:meth:`_import_owner`): ``repo_self``, ``libraries`` or ``None`` (the rest).
+
+        An import a production function's call started is that function's self
+        time on its row, so it is ``repo_self`` whatever it loads: through repo
+        module bodies (*owner*), or straight from the function into the import
+        machinery (a library it imports). Moving the import is a change to repo
+        code, not calling a library less.
+        """
+        if owner is not None or (at is not None and self._imports_from(frames, at)):
+            return "repo_self"
+        tail = frames if at is None else frames[at + 1 :]
+        if any(self._library[i] for i in tail):
+            return "libraries"
+        hit = None if at is None else self._resolved.get(frames[at])
+        if (
+            hit is not None
+            and (hit.symbol is not None or hit.template_line is not None)
+            and self._production(hit.path)
+        ):
+            # A template line is repo code too; a module body is the rest.
+            return "repo_self"
+        return None
+
+    def _imports_from(self, frames: tuple[int, ...], at: int) -> bool:
+        """Whether the frame at *at* is a production function whose stack goes on
+        straight into the interpreter's import machinery: an import its call started."""
+        below = at + 1
+        return (
+            below < len(frames)
+            and self._import[frames[below]]
+            and self._package[frames[below]] is None
+            and self._calls_imports(frames[at])
+        )
 
     def _repo_module(self, index: int) -> bool:
         """Whether the frame at *index* is a Python module body of this checkout (a

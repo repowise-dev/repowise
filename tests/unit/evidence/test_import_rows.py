@@ -110,11 +110,12 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
             "leaf": {"name": "loads", "kind": "library", "share": 0.2},
         },
     ]
-    # Import time is now charged to rows; the run split is unchanged: the
-    # standard library App.run imports (json) counts as libraries, not repo code.
+    # The run split counts what App.run's call imported as repo code, as its
+    # row does: the repo module (3) and the standard library it imports
+    # itself (json, 2). The module-level imports stay libraries.
     assert conv.self_unattributed == {}
-    assert conv.repo_self == 5
-    assert conv.libraries == 9
+    assert conv.repo_self == 10
+    assert conv.libraries == 7
 
 
 def test_import_rows_rank_with_functions_by_self_time() -> None:
@@ -480,8 +481,10 @@ def test_an_import_a_function_starts_is_its_time_through_every_module_it_runs() 
     assert other["inside"] == [
         {"name": "sqlalchemy", "kind": "library", "share": 1.0, "called": False}
     ]
-    # The run's split is unchanged: loading sqlalchemy is library time.
-    assert conv.libraries == 6
+    # The run's split agrees with the row: the whole import is repo code, the
+    # sqlalchemy it loads included, so no note reads it as library time.
+    assert conv.libraries == 0
+    assert conv.repo_self == 10
     assert conv.document["symbols"][0]["function"] == "pkg.app.App.load"
 
 
@@ -514,9 +517,12 @@ def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:
 def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
     frames: list[dict], why: str
 ) -> None:
-    entries = _entries(_convert(frames, [(list(range(len(frames))), 5)]))
+    conv = _convert(frames, [(list(range(len(frames))), 5)])
+    entries = _entries(conv)
     db = entries[("pkg/db.py", "<module>")]
     assert db["self"] == 5, why
+    # No function owns the import, so the split keeps it out of repo code.
+    assert conv.repo_self == 0, why
     assert all(e["self"] == 0 for k, e in entries.items() if k != ("pkg/db.py", "<module>")), why
     # Nor is the import named by the module on any function's row: those rows are as before.
     named = [

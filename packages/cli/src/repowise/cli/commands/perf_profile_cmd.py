@@ -53,8 +53,17 @@ _DROPPED_SHOWN = 5
 #: The baseline name a measured row's verify line uses (``--save before``).
 BASELINE = "before"
 #: A pyinstrument run with fewer samples than this at 10 ms is profiled again
-#: every 1 ms until its runs hold this many: a function with 1% of the run then
-#: holds the 30 samples (``evidence.rank_min_samples``' default) ranking needs.
+#: every 1 ms: a function with 5% of the run, about what the fifth printed row
+#: holds, then falls under the 30 samples (``evidence.rank_min_samples``'
+#: default) ranking needs. A run at or over it ranks its top rows from the 10 ms
+#: profile as it is: pyinstrument's 1 ms hook weighs on call-heavy functions, so
+#: a re-sample reorders near-tied rows (sqlfluff lint, 873 samples at 10 ms:
+#: ``longest_match`` 3.1% self at 10 ms, 5.7% at 1 ms), which costs precision
+#: where the run could already rank. A CLI's cold start (0.5 s, 50 samples)
+#: still re-samples.
+_FINE_BELOW = 600
+#: The 1 ms runs repeat until they hold this many samples: a function with 1% of
+#: the run then holds the 30 samples ranking needs.
 _FINE_SAMPLES = 3000
 #: At most this many 1 ms runs, started only while they fit about this many seconds.
 _FINE_MAX_RUNS = 20
@@ -405,10 +414,10 @@ class _Profile:
     def _sample_finely(self, seconds: float) -> None:
         """Profile a short pyinstrument run again every 1 ms, and merge the runs.
 
-        A run of *seconds* whose profile holds under :data:`_FINE_SAMPLES` samples
+        A run of *seconds* whose profile holds under :data:`_FINE_BELOW` samples
         at the recipe's 10 ms (a CLI's cold start: 0.5 s is 50 samples, fewer than
         one function needs to rank) runs again under the plan's ``fine_run``
-        until the runs hold that many, at most :data:`_FINE_MAX_RUNS` runs and
+        until the runs hold :data:`_FINE_SAMPLES`, at most :data:`_FINE_MAX_RUNS` runs and
         about :data:`_FINE_BUDGET_S` seconds. The runs merge into the one profile
         of the average run (:func:`merge_repeated_runs`), and a note says so. The
         rank floor is not lowered: the samples are more, not cheaper. When no
@@ -428,7 +437,7 @@ class _Profile:
             held = profile_samples(json.loads(first))
         except ValueError:
             return  # ingest names what is wrong with it
-        if held >= _FINE_SAMPLES:
+        if held >= _FINE_BELOW:
             return
         docs, why = self._fine_runs(fine, path)
         if read_head_commit(self.checkout) != self.head:
@@ -785,8 +794,15 @@ def _same_baseline(kept: Any, job: Any) -> bool:
 
 
 def _closing_lines(doc: dict[str, Any], measured: dict[str, Any] | None) -> list[str]:
-    """What follows the measured rows in text: notes, the baseline, the next step."""
+    """What follows the measured rows in text: where the rows past :data:`_ROWS`
+    are, notes, the baseline, the next step."""
     lines = []
+    more = _rows_left(measured)
+    if more:
+        lines.append(
+            f"{more:,} more row{'s' if more != 1 else ''}: repowise health, or "
+            'get_health(include=["performance"])'
+        )
     if doc["status"] == "profiled" and measured is None and doc["class"] == "benchmark":
         lines.append(
             "\nA benchmark profile ranks no function. If this command runs the program's "
@@ -803,6 +819,13 @@ def _closing_lines(doc: dict[str, Any], measured: dict[str, Any] | None) -> list
     call = doc.get("next_call") or {}
     lines += [f"{call['purpose']}\n  {step['run']}" for step in call.get("steps", ())]
     return lines
+
+
+def _rows_left(measured: dict[str, Any] | None) -> int:
+    """Ranked rows of the run the :data:`_ROWS` printed leave out (each group's
+    ``total`` counts its rows before the cut)."""
+    groups = (measured or {}).get("measured"), (measured or {}).get("measured_in_tests")
+    return sum(g["total"] - len(g["rows"]) for g in groups if g)
 
 
 def _evidence_summary(payload: dict[str, Any]) -> dict[str, Any]:

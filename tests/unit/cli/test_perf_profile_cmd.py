@@ -344,13 +344,30 @@ def test_a_short_run_is_profiled_again_every_millisecond_and_merged(repo, monkey
     assert row["symbol_id"] == "src/app.py::build"
 
 
-def test_a_run_with_enough_samples_runs_once(repo, monkeypatch) -> None:
-    path = _short_run(monkeypatch, repo, samples=3000)
+@pytest.mark.parametrize("samples", [600, 873])
+def test_a_run_with_enough_samples_runs_once(repo, monkeypatch, samples: int) -> None:
+    # 873 is sqlfluff lint's 9.4 s run: its 10 ms profile ranks its top rows,
+    # and a 1 ms re-sample would reorder its near-tied rows.
+    path = _short_run(monkeypatch, repo, samples=samples)
 
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
-    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [3000]
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [samples]
     assert not any("1 ms" in n for n in doc["notes"])
+
+
+def test_rows_past_the_printed_ones_get_a_pointer() -> None:
+    doc = {"status": "profiled", "class": "entry_point", "notes": ["a note"]}
+    group = {"rows": [{}] * 5, "total": 7}
+
+    lines = perf_profile_cmd._closing_lines(doc, {"measured": group})
+
+    assert lines[0] == '2 more rows: repowise health, or get_health(include=["performance"])'
+    assert lines[1] == "a note"
+    # Every ranked row printed: no pointer.
+    whole = {"measured": {"rows": [{}] * 3, "total": 3}}
+    assert perf_profile_cmd._closing_lines(doc, whole) == ["a note"]
+    assert perf_profile_cmd._closing_lines(doc, None) == ["a note"]
 
 
 def test_the_repeats_stop_at_their_cap(repo, monkeypatch) -> None:
