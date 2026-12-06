@@ -284,6 +284,18 @@ class MeasuredVerdict(_Strict):
     symbol: str | None = None
 
 
+class MeasuredClosure(_Strict):
+    """Most of a measured function's time ran in closures it defines, after it returned."""
+
+    #: Share of the function's time (with callees) the closures hold.
+    share: float
+    #: The closure's start line and its own name, when one closure holds it and they are known.
+    line: int | None = None
+    name: str | None = None
+    #: More than one closure holds it.
+    several: bool | None = None
+
+
 class MeasuredRow(_Strict):
     """One ranked production function of one run."""
 
@@ -341,9 +353,13 @@ class MeasuredRow(_Strict):
     #: workloads' runs names it (``evidence.compare``); only where the host
     #: read the comparisons.
     slower: MeasuredRowSlower | None = None
-    #: ``import time`` on a module body's row (the time to import its file);
-    #: absent on a function's row.
+    #: ``import time`` on a module body's row (the time to import its file),
+    #: ``template line 27`` on a template line's, the closures on a row whose
+    #: ``closure`` is set; absent on any other function's row.
     label: str | None = None
+    #: Most of its time ran in closures it defines, after it returned
+    #: (``evidence.action_row.row_closure``); ``label`` then names them. Absent otherwise.
+    closure: MeasuredClosure | None = None
     #: Whether to act on it (``evidence.verdict``), on a row of a run that
     #: leads whose run recorded what is inside it; absent otherwise.
     verdict: MeasuredVerdict | None = None
@@ -353,7 +369,7 @@ class MeasuredRow(_Strict):
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``.
+    #: for ``verdict`` and ``closure``; ``statement_sites`` for a statement row's ``relationship``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 

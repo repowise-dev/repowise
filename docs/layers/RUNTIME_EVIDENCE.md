@@ -1351,14 +1351,16 @@ is counted there as `unplaced`.
   holds it. When it runs after that function returned (a callback a library
   calls later, a decorator's wrapper, an async continuation, a goroutine),
   the function's own frame is nowhere on its stacks, so its time is not that
-  function's work. Each `inside` item then carries `closure`: the share of
-  the function's time that reached it from such a closure, with the
-  closure's start `line` (JavaScript, Go) and its own `name` when it has one.
-  When those shares hold half or more of the function's time, surfaces name
-  the row after the closure (`src/vanilla.ts setState, a closure defined in
-  createStoreImpl (line 66)`, `label` in JSON and MCP) and add the line
-  `closure: 99% of its time runs in the closure after the function that
-  defines it returned, ...`. A closure that runs while its function is still
+  function's work. In JavaScript, Python and Go (where only nested functions
+  fold), each `inside` item then carries `closure`: the share of the
+  function's time that reached it from such a closure, with the closure's
+  start `line` (JavaScript, Go) and its own `name` when one closure holds it
+  and they are known, or `several` when more than one does. When those shares
+  hold more than half of the function's time, surfaces name the row after
+  the closure (`src/vanilla.ts setState, a closure defined in createStoreImpl
+  (line 66)`, or `closures defined in createStoreImpl`; `label` and `closure`
+  in JSON, `label` in MCP) and add the line `closure: 99% of its time runs in
+  the closure after the function that defines it returned, ...`. A closure that runs while its function is still
   on the stack (`items.map(x => ...)`) stays that function's own time.
 - **Template lines are rows.** A Python profiler names a compiled Jinja
   template's code by the template's file and the compiled function's name

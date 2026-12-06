@@ -438,14 +438,16 @@ def action_row(
 
 
 def row_closure(inside: Sequence[Any] | None) -> dict[str, Any] | None:
-    """The closure most of a row's time ran in, from its run's ``inside``: the
+    """The closures most of a row's time ran in, from its run's ``inside``: the
     items' ``closure`` shares summed (time that reached each callee from a closure
     the function defines, running after the function returned), when they hold
-    :data:`.next_step.DOMINANT` of it, with the heaviest closure's ``line`` and
-    ``name``. None otherwise: the function's own run holds most of its time.
+    more than :data:`.next_step.DOMINANT` of it. The closure's ``line`` and
+    ``name`` when every item names the same one, ``several`` when the items
+    name more than one. None otherwise: the function's own run holds most of
+    its time.
 
     Ceiling: shares of the function's time with callees, from the three
-    heaviest callees only, so a closure spread over more reads as less.
+    heaviest callees only, so closures spread over more read as less.
     """
     held = [
         item["closure"]
@@ -453,20 +455,24 @@ def row_closure(inside: Sequence[Any] | None) -> dict[str, Any] | None:
         if isinstance(item, Mapping) and isinstance(item.get("closure"), Mapping)
     ]
     share = sum(float(c.get("share") or 0.0) for c in held)
-    if not held or share < DOMINANT:
+    if not held or share <= DOMINANT:
         return None
-    lead = max(held, key=lambda c: float(c.get("share") or 0.0))
-    return {
-        "share": round(min(share, 1.0), 4),
-        **{k: lead[k] for k in ("line", "name") if lead.get(k) is not None},
-    }
+    out: dict[str, Any] = {"share": round(min(share, 1.0), 4)}
+    named = {(c.get("line"), c.get("name")) for c in held}
+    if any(c.get("several") for c in held) or len(named) > 1:
+        out["several"] = True
+    else:
+        ((line, name),) = named
+        out.update({k: v for k, v in (("line", line), ("name", name)) if v is not None})
+    return out
 
 
 def _row_label(symbol_id: str, closure: Mapping[str, Any] | None = None) -> str | None:
     """How a row reads after its file when its function's name would mislead:
     ``import time`` for a module body, ``template line 27`` for a template's
     line, ``setState, a closure defined in createStore (line 66)`` for a row
-    whose time ran in a closure the function defines (:func:`row_closure`)."""
+    whose time ran in a closure the function defines (:func:`row_closure`),
+    ``closures defined in createStore`` for one whose time ran in several."""
     if is_import_row(symbol_id):
         return IMPORT_TIME
     line = template_row_line(symbol_id)
@@ -476,9 +482,12 @@ def _row_label(symbol_id: str, closure: Mapping[str, Any] | None = None) -> str 
         return None
     path = file_of_symbol(symbol_id)
     function = symbol_id[len(path) + 2 :] if symbol_id.startswith(path + "::") else symbol_id
+    function = function.replace("::", ".")
+    if closure.get("several"):
+        return f"closures defined in {function}"
     name = f"{closure['name']}, " if closure.get("name") else ""
     at = f" (line {closure['line']})" if closure.get("line") else ""
-    return f"{name}a closure defined in {function.replace('::', '.')}{at}"
+    return f"{name}a closure defined in {function}{at}"
 
 
 def _closure_words(row: Mapping[str, Any]) -> str | None:
@@ -488,7 +497,8 @@ def _closure_words(row: Mapping[str, Any]) -> str | None:
     if not closure:
         return None
     return (
-        f"closure: {_pct(closure.get('share'))} of its time runs in the closure after the "
+        f"closure: {_pct(closure.get('share'))} of its time runs in "
+        f"{'closures' if closure.get('several') else 'the closure'} after the "
         "function that defines it returned, not in that function's own run"
     )
 

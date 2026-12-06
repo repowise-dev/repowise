@@ -97,6 +97,9 @@ def test_an_inside_item_keeps_a_valid_closure_and_drops_a_bad_one() -> None:
          "closure": {"share": 0.6, "line": 66, "name": "setState", "extra": 1}},
         {"name": "b", "kind": "library", "share": 0.3, "closure": {"share": 0.2, "line": 0}},
         {"name": "c", "kind": "library", "share": 0.1, "closure": {"share": 2}},
+        {"name": "f", "kind": "library", "share": 0.08, "closure": {"share": 0.09}},  # over its item
+        {"name": "g", "kind": "library", "share": 0.07,
+         "closure": {"share": 0.07, "several": True, "line": 4}},
         {"name": "d", "kind": "library", "share": 0.05, "closure": "x",
          "leaf": {"name": "e", "kind": "native", "share": 0.05, "closure": {"share": 0.05}}},
     ]
@@ -108,8 +111,16 @@ def test_an_inside_item_keeps_a_valid_closure_and_drops_a_bad_one() -> None:
         {"name": "b", "kind": "library", "share": 0.3, "closure": {"share": 0.2}},
         {"name": "c", "kind": "library", "share": 0.1},
     ]
+    many = parse_evidence(_doc(symbols=[{"path": "a.ts", "function": "f", "self": 1,
+                                         "inside": inside[3:]}]))
+    assert many.entries[0]["inside"] == [
+        {"name": "f", "kind": "library", "share": 0.08},
+        {"name": "g", "kind": "library", "share": 0.07, "closure": {"share": 0.07, "several": True}},
+        {"name": "d", "kind": "library", "share": 0.05,
+         "leaf": {"name": "e", "kind": "native", "share": 0.05}},
+    ]
     four = parse_evidence(_doc(symbols=[{"path": "a.ts", "function": "f", "self": 1,
-                                         "inside": [inside[3]]}]))
+                                         "inside": [inside[5]]}]))
     assert four.entries[0]["inside"] == [
         {"name": "d", "kind": "library", "share": 0.05,
          "leaf": {"name": "e", "kind": "native", "share": 0.05}}

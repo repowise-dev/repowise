@@ -591,6 +591,8 @@ _SLEEP_CALL = re.compile(r"^(?!\s*(?:async\s+)?def\s)[^#]*(?<![\w.])(?<!await )(
 _SLEEP_KEY = ("frame", "time.sleep", "")
 #: A closure's own name worth printing: an identifier, not a compiler's ``func1``.
 _CLOSURE_NAME_RE = re.compile(r"(?!func\d+$)[A-Za-z_$][\w$]*")
+#: Languages whose folded frames are always nested functions (:meth:`_Tally._closure`).
+_CLOSURE_LANGUAGES = frozenset({"javascript", "python", "go"})
 
 
 def _sleeping_frames(
@@ -1281,6 +1283,9 @@ class _Tally:
         not that function's work. *line* is the closure's start where the format
         records it (a V8 frame's line, Go's ``s=``), *name* its own name when it
         has one (``setState``, ``wrapper``; not ``func1`` or ``<lambda>``).
+        Only JavaScript, Python and Go fold nothing but nested functions; a
+        C++ implicit constructor or a JVM bridge folds too, so those languages
+        never count here.
 
         Ceiling: a profiler that cuts a deep stack's root side (a depth cap)
         can drop the function's own frame from a stack where it was running,
@@ -1290,9 +1295,11 @@ class _Tally:
         """
         hit = self._resolved.get(frames[at])
         symbol = self._symbols[sid][1]
-        if hit is None or not hit.folded or symbol is None or self._running(frames, symbol):
-            return None
         frame = self._frames[frames[at]]
+        if hit is None or not hit.folded or symbol is None or frame.language not in _CLOSURE_LANGUAGES:
+            return None
+        if self._running(frames, symbol):
+            return None
         line = frame.line if frame.language == "javascript" else frame.start_line
         name = frame.function.rsplit(".", 1)[-1]
         return (line or None, name if _CLOSURE_NAME_RE.fullmatch(name) else None)
@@ -1370,13 +1377,16 @@ class _Tally:
 
     def _closure_item(self, sid: str, key: tuple[Any, ...]) -> dict[str, Any] | None:
         """The ``closure`` of *sid*'s callee *key*: the share of *sid*'s time that
-        reached it from a closure running after *sid* returned (:meth:`_closure`),
-        with the heaviest such closure's ``line`` and ``name`` when known."""
+        reached it from closures running after *sid* returned (:meth:`_closure`),
+        with the closure's ``line`` and ``name`` when one closure holds it all and
+        they are known, ``several`` when more than one does."""
         closures = self._closures.get((sid, key))
         if not closures:
             return None
-        (line, name), _ = min(closures.items(), key=lambda kv: (-kv[1], repr(kv[0])))
         share = round(min(sum(closures.values()) / self._inclusive[sid], 1.0), 4)
+        if len(closures) > 1:
+            return {"share": share, "several": True}
+        ((line, name),) = closures
         return {
             **({"line": line} if line is not None else {}),
             **({"name": name} if name is not None else {}),
@@ -1836,15 +1846,24 @@ def _ts_position_verdict(
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
 
 
-#: A function expression's start: what stands at the column V8 and Bun give it.
-_FUNCTION_START_RE = re.compile(r"(?:async\b\s*)?(?:function\b|\(|<|[A-Za-z_$][\w$]*\s*=>)")
+#: What follows a parameter list that opens a function: an arrow (after an
+#: optional return type) for an arrow function, a body for a ``function``.
+_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
+_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
+#: An arrow function's start at the frame's column: ``async``, generic
+#: parameters, then a parameter list or one bare parameter.
+_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
+_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
 
 
 def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None:
     """The function *frame* names, found by its source line: ``const``, ``let`` or
     ``var`` binds the frame's own name on its line, optionally under a type
-    annotation, and a function expression starts at its column, right after the
-    ``=``. None when the line reads any other way.
+    annotation, and a function starts at its column right after the ``=``: an
+    arrow function (its parameter list closes on the line and an ``=>``
+    follows), or, after ``function``, the parameter list V8 starts it at,
+    followed by its body. None when the line reads any other way (a call, a
+    parenthesised value).
     """
     name, column = frame.function, frame.column
     if not name or not column or lines is None or not 1 <= frame.line <= len(lines):
@@ -1856,11 +1875,36 @@ def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
     bound = re.fullmatch(
-        rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*", head
+        rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*"
+        r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
+        head,
     )
-    if bound is None or not _FUNCTION_START_RE.match(tail):
+    if bound is None or not _starts_function(tail, keyword=bound.group("fn") is not None):
         return None
     return _Bound(frame.line, bound.group("type") is not None)
+
+
+def _starts_function(tail: str, *, keyword: bool) -> bool:
+    """Whether *tail* (a line from a frame's column on) starts a function: a
+    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    if keyword:
+        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
+    if _BARE_ARROW_RE.match(tail):
+        return True
+    at = _ARROW_HEAD_RE.match(tail).end()
+    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
+
+
+def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
+    """Whether the parameter list opening at *text[at]* closes on the line and
+    *rest* follows it. Ceiling: a string holding a parenthesis in a default
+    value miscounts, which only ever refuses."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return rest.match(text, i + 1) is not None
+    return False
 
 
 def _maintained_path(

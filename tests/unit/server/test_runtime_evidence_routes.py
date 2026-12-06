@@ -775,3 +775,21 @@ def test_a_callee_sends_called_only_when_the_run_never_ran_it() -> None:
     plain = MeasuredCallee(name="click", kind="library", share=0.3)
     assert never.model_dump(mode="json")["called"] is False
     assert "called" not in plain.model_dump(mode="json")
+
+
+def test_a_row_named_after_its_closure_fits_the_measured_row_schema() -> None:
+    import json as _json
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.action_row import action_row
+    from repowise.server.schemas.runtime_evidence import MeasuredRow
+
+    measured = SimpleNamespace(
+        symbol_id="src/vanilla.ts::createStoreImpl", run_id="r1", rank=1, self_share=0.2,
+        share_low=None, share_high=None, total_share=0.2, samples=99, freshness="current",
+    )
+    inside = _json.dumps([{"name": "(own code)", "kind": "own", "share": 1.0,
+                           "closure": {"share": 1.0, "line": 66, "name": "setState"}}])
+    row = action_row(measured, inside_json=inside).as_dict()
+
+    assert MeasuredRow.model_validate(row).closure.name == "setState"

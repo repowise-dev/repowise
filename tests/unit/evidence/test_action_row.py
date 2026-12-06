@@ -318,9 +318,7 @@ def test_a_caller_constructing_the_class_is_labelled_on_its_constructor() -> Non
 
 
 def _closure_inside(*shares: float) -> str:
-    closures = [{"line": 66, "name": "setState", "share": shares[0]}] + [
-        {"share": s} for s in shares[1:]
-    ]
+    closures = [{"line": 66, "name": "setState", "share": s} for s in shares]
     return json.dumps(
         [{"name": f"c{i}", "kind": "library", "share": 0.3, "closure": c} for i, c in enumerate(closures)]
     )
@@ -355,3 +353,19 @@ def test_a_closure_with_no_line_or_name_is_named_by_its_method() -> None:
 
     assert row["closure"] == {"share": 1.0}
     assert row["label"] == "a closure defined in Runner.deco"
+
+
+def test_several_closures_are_never_named_as_one() -> None:
+    inside = json.dumps([
+        {"name": "a", "kind": "own", "share": 0.3, "closure": {"share": 0.26, "line": 3, "name": "a"}},
+        {"name": "b", "kind": "own", "share": 0.3, "closure": {"share": 0.25, "line": 9, "name": "b"}},
+    ])
+    row = _row(inside_json=inside).as_dict()
+
+    assert row["closure"] == {"share": 0.51, "several": True}
+    assert row["label"] == "closures defined in _index_storage_bytes"
+    assert row_text(row)[2].startswith("closure: 51% of its time runs in closures after")
+
+
+def test_exactly_half_in_closures_is_not_most() -> None:
+    assert "closure" not in _row(inside_json=_closure_inside(0.3, 0.2)).as_dict()

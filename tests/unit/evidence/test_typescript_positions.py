@@ -306,3 +306,36 @@ def test_a_nested_arrow_run_after_its_function_returned_reads_as_a_closure() -> 
         {"name": "(own code)", "kind": "own", "share": 1.0,
          "closure": {"line": 6, "name": "setState", "share": 1.0}}
     ]
+
+
+@pytest.mark.parametrize(
+    ("line", "at"),
+    [
+        # A function expression: V8 starts it at its parameter list.
+        ("  const setState: StoreApi<number>['setState'] = function (s) {", "(s)"),
+        ("  const setState: StoreApi<number>['setState'] = async (s): Promise<void> => {", "async"),
+    ],
+)
+def test_a_function_expression_bound_under_a_type_vouches_too(line, at) -> None:
+    source = [*_STORE[:5], line, *_STORE[6:]]
+    out = accept_source_positions(
+        _store_run(line.index(at) + 1), "/w", _store_symbols(), read_lines=_store_reader(source)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"javascript"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  const setState: StoreApi<number>['setState'] = (factory())",  # a call, not a function
+        "  const setState: StoreApi<number>['setState'] = (s",  # the parameters do not close here
+    ],
+)
+def test_a_parenthesis_that_opens_no_function_does_not_vouch(line) -> None:
+    source = [*_STORE[:5], line, *_STORE[6:]]
+    out = accept_source_positions(
+        _store_run(line.index("(") + 1), "/w", _store_symbols(), read_lines=_store_reader(source)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"typescript"}
