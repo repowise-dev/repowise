@@ -145,6 +145,9 @@ TEMPLATE_COUNT = "template_count"
 COUNT_PER_ITEM = "count_per_item"
 #: The rule of a cache lookup that is a network round trip on every call.
 CACHE_ROUND_TRIP = "cache_round_trip"
+#: The :class:`Silence` reason of a database read a loop of the function itself
+#: runs: the stored finding does not say whether that loop already reads in chunks.
+_OWN_LOOP_READ = "db_read_own_loop"
 #: Callers of a cache round trip the run must measure, each holding at least
 #: :data:`ALSO` of its time, before "read it once per request" is named.
 _CACHE_CALLERS = 2
@@ -1183,9 +1186,20 @@ def _read_time(
     lead = _lead(group)
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
     if _no_step(family, loop, lazy, drivers):
-        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
+        reason = _silence_reason(family, group, symbol, findings)
+        return Silence(reason, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
     ctx = _Ctx(lang, family, group, share, lead, drivers, loop, lazy)
     return _step(row, ctx, _agreeing(own_static, family))
+
+
+def _silence_reason(
+    family: str,
+    group: Sequence[Mapping[str, Any]],
+    symbol: str,
+    findings: Sequence[Mapping[str, Any]],
+) -> str:
+    """The family, or :data:`_OWN_LOOP_READ` for a read a loop of the function itself runs."""
+    return _OWN_LOOP_READ if family == "db_read" and _own_loop(group, symbol, findings) else family
 
 
 def _no_step(

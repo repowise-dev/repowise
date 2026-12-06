@@ -619,7 +619,7 @@ def test_a_grouped_read_beside_another_query_or_in_a_loop_is_no_grouped_read() -
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]) == "silent:db_read"
+    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]) == "silent:db_read_own_loop"
     # A loop in the function over some other I/O does not repeat the read.
     http = {**own, "boundary": "network", "sink": "http.Get"}
     assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [http]) is None
@@ -629,7 +629,10 @@ def test_a_grouped_read_beside_another_query_or_in_a_loop_is_no_grouped_read() -
     # A loop whose sink is the grouped read, or names none, makes it a read again.
     for sink in ("db.Find(&rows)", None):
         found = {**own, "sink": sink}
-        assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found]) == "silent:db_read"
+        assert (
+            _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found])
+            == "silent:db_read_own_loop"
+        )
     loop = static_finding(
         "articles/serializers.go",
         "Response",
@@ -1328,7 +1331,7 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert _read_as(_counts_row([GORM_FIND]), "go", [fact, own]) == "silent:db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go", [fact, own]) == "silent:db_read_own_loop"
     # A fact about another function says nothing about this one.
     other = grouped_read_fact("articles/models.go::Other", _COUNTS_SOURCE)
     assert _read_as(_counts_row([GORM_FIND]), "go", [other]) == "silent:db_read"
