@@ -801,7 +801,7 @@ def _closing_lines(doc: dict[str, Any], measured: dict[str, Any] | None) -> list
     if more:
         lines.append(
             f"{more:,} more row{'s' if more != 1 else ''}: repowise health, or "
-            'get_health(include=["performance"])'
+            'get_health(include=["performance"], limit=10)'
         )
     if doc["status"] == "profiled" and measured is None and doc["class"] == "benchmark":
         lines.append(

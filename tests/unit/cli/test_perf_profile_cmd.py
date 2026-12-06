@@ -344,6 +344,15 @@ def test_a_short_run_is_profiled_again_every_millisecond_and_merged(repo, monkey
     assert row["symbol_id"] == "src/app.py::build"
 
 
+def test_a_run_just_under_the_floor_is_profiled_again(repo, monkeypatch) -> None:
+    path = _short_run(monkeypatch, repo, samples=599)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [1000] * 3
+    assert any("599 samples" in n for n in doc["notes"]), doc["notes"]
+
+
 @pytest.mark.parametrize("samples", [600, 873])
 def test_a_run_with_enough_samples_runs_once(repo, monkeypatch, samples: int) -> None:
     # 873 is sqlfluff lint's 9.4 s run: its 10 ms profile ranks its top rows,
@@ -362,7 +371,7 @@ def test_rows_past_the_printed_ones_get_a_pointer() -> None:
 
     lines = perf_profile_cmd._closing_lines(doc, {"measured": group})
 
-    assert lines[0] == '2 more rows: repowise health, or get_health(include=["performance"])'
+    assert lines[0] == '2 more rows: repowise health, or get_health(include=["performance"], limit=10)'
     assert lines[1] == "a note"
     # Every ranked row printed: no pointer.
     whole = {"measured": {"rows": [{}] * 3, "total": 3}}

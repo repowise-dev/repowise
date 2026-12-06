@@ -488,6 +488,21 @@ def test_an_import_a_function_starts_is_its_time_through_every_module_it_runs() 
     assert conv.document["symbols"][0]["function"] == "pkg.app.App.load"
 
 
+@pytest.mark.parametrize(
+    ("frames", "repo_self", "why"),
+    [
+        ([_LOAD, _BOOT, _SQLA], 5, "a production function imports a library itself"),
+        ([_TEST, _BOOT, _SQLA], 0, "a test function imports it"),
+        ([_LOAD, _PLUGIN_LOADER, _BOOT, _SQLA], 0, "a library's import_module loads it"),
+    ],
+)
+def test_the_split_counts_an_import_as_repo_code_only_when_a_production_function_started_it(
+    frames: list[dict], repo_self: int, why: str
+) -> None:
+    conv = _convert(frames, [(list(range(len(frames))), 5)])
+    assert (conv.repo_self, conv.libraries) == (repo_self, 5 - repo_self), why
+
+
 def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:
     frames = [_LOAD, _BOOT, _DB, _BOOT, _SQLA]
     inside = _entries(_convert(frames, [([0, 1, 2, 3, 4], 9), ([0], 1)]))[

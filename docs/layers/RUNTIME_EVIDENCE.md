@@ -1340,7 +1340,7 @@ is counted there as `unplaced`.
   function's call started counts here too, the libraries it loads included,
   since that import is the function's own time on its row and moving it is a
   change to repo code), or none of them (test or
-  tooling code, module bodies, unjoined frames, stacks with no repo frame that
+  tooling code, module bodies no function's import owns, unjoined frames, stacks with no repo frame that
   run only the runtime). A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame

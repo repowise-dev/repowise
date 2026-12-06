@@ -1694,7 +1694,7 @@ repowise perf measure --against before -- mytool build
   without the profiler (`--command`) when a verify line can print it as one program. The run's rows are then
   printed as `repowise health` prints them: the run's basis and notes, where to start, and up to 5 rows with
   their next step, why, verdict and verify line. When the run ranks more, one line says how many and where they
-  are (`repowise health`, or `get_health(include=["performance"])`).
+  are (`repowise health`, or `get_health(include=["performance"], limit=10)`).
 - The baseline times the command without the profiler, as `perf measure --save` does. For `go test` it adds
   `-count=1` (the test cache would time a cached result) and, for a benchmark, `-benchtime=10x`, so the
   after-fix line prints that command. A baseline the profiled run says would take over 15 minutes is not

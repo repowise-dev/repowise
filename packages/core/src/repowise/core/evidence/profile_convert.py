@@ -35,8 +35,9 @@ The run's time is split four ways, each stack into exactly one:
   call started (:meth:`_Tally._import_owner`) counts here too, libraries it
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
-- the rest: test or tooling code, module bodies, unresolved frames, and
-  stacks with no repo frame that run only the runtime.
+- the rest: test or tooling code, module bodies no function's import
+  owns, unresolved frames, and stacks with no repo frame that run only the
+  runtime.
 
 Import time is a row of its own. A Python module body (``<module>``: a
 file's top level, run when it is imported) is the row ``<path>::<module>``
@@ -1030,8 +1031,8 @@ class _Tally:
         elif hit is None or (hit.symbol is None and hit.template_line is None):
             # A Go package initializer or a JavaScript module wrapper has no
             # row (a Python module body does: ``<path>::<module>``), so its own
-            # time is counted here, never dropped. A module body stays out of
-            # ``repo_self`` either way: the split counts it with the rest.
+            # time is counted here, never dropped. Such a body has no import
+            # owner, so the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
 
