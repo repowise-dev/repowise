@@ -1368,3 +1368,21 @@ def test_a_go_server_that_imports_pprof_is_recorded_where_it_serves(tmp_path: Pa
     )
     (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
     assert "`go run -tags pprof ./cmd/fx`" in main["reason"]
+
+
+def test_only_the_main_package_that_serves_gets_the_server_recipe(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "server").mkdir()
+    (tmp_path / "cmd" / "server" / "main.go").write_text(SERVER_MAIN)
+    # A comment naming the import serves nothing.
+    (tmp_path / "cmd" / "server" / "doc.go").write_text(
+        'package main\n\n/*\nimport _ "net/http/pprof"\n*/\n'
+    )
+
+    tool, server = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx", "cmd/server"])
+
+    # ``cmd/fx`` runs and exits: a sibling server says nothing about it.
+    assert (tool["workload"], tool["command"]) == ("go run ./cmd/fx", None)
+    assert server["command"].startswith("go tool pprof -proto")
+    assert "`go run -tags pprof ./cmd/server`" in server["reason"]

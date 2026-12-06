@@ -440,7 +440,7 @@ def _through(
         drives = _num(driver.get("share"))
         if not above or above in seen:
             continue
-        if _passes_requests_on(by_id.get(above), caller, drives * held.inclusive):
+        if _passes_requests_on(by_id.get(above), caller):
             continue
         least = max(drives * held.inclusive - off_path, 0.0)
         if least <= 0:
@@ -452,23 +452,25 @@ def _through(
             paths.setdefault(above, path)
 
 
-def _passes_requests_on(row: CostRow | None, callee: str, driven: float) -> bool:
+#: Share of a function's time its stored callees must hold for the list to be
+#: read as whole: only rounding may be missing.
+_LISTED_IN_FULL = 0.995
+
+
+def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
     """Whether *row* is a middleware that passes each request on: its time is
-    the framework's request chain (:func:`.next_step.is_spine` on a library
-    callee holding :data:`DRIVES` of it) and it never calls *callee*, which it
-    drove *driven* of, itself. Such a frame is above every request's code, so
+    the framework's request chain (:func:`.next_step.is_request_chain` on a library
+    callee holding :data:`DRIVES` of it) and it never calls *callee* itself. Such a frame is above every request's code, so
     like a framework frame it ends a path and is no driver; one that calls
     *callee* directly still is. A repo callee is stored by its qualified name,
     so a direct call is read by the function's own name: a same-named callee
-    keeps the driver. The stored callee list is cut at its heaviest few, so it
-    proves *callee* absent only when the time it leaves out is less than
-    *driven*."""
-    from .next_step import is_spine
+    keeps the driver. The stored callee list is cut at its heaviest few, so
+    it proves *callee* absent only when it is whole (:data:`_LISTED_IN_FULL`)."""
+    from .next_step import is_request_chain
 
     if row is None:
         return False
-    listed = sum(_num(c.get("share")) for c in row.inside)
-    if (1.0 - listed) * row.inclusive >= driven:
+    if sum(_num(c.get("share")) for c in row.inside) < _LISTED_IN_FULL:
         return False
     own = callee.rsplit("::", 1)[-1]
     if any(
@@ -481,7 +483,7 @@ def _passes_requests_on(row: CostRow | None, callee: str, driven: float) -> bool
         top is not None
         and top.get("kind") != "repo"
         and _num(top.get("share")) >= DRIVES
-        and is_spine(str(top.get("name") or ""))
+        and is_request_chain(str(top.get("name") or ""))
     )
 
 

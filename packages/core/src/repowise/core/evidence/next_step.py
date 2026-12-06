@@ -1534,10 +1534,15 @@ def _names(name: str) -> set[str]:
     return out
 
 
-def is_spine(name: str) -> bool:
+#: Spine names any library may also use for its own work (``celery.dispatch``).
+_GENERIC_SPINE = frozenset({"handle", "next", "dispatch"})
+
+
+def is_request_chain(name: str) -> bool:
     """Whether the frame *name* is the framework's request chain (router and
-    middleware), as the ``spine`` family reads a callee."""
-    return bool(_names(name) & _SPINE)
+    middleware) by a name only that chain uses: the ``spine`` family without
+    its one-word names (:data:`_GENERIC_SPINE`)."""
+    return bool(_names(name) & (_SPINE - _GENERIC_SPINE))
 
 
 def _receiver(name: str) -> str:

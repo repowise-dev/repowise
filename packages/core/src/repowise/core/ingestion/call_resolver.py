@@ -2913,6 +2913,9 @@ class CallResolver(
             return True, self._resolve_typed_receiver(file_path, call, caller_id)
         # Its type unread, the flat lookup answers as it always did only when
         # its file declares the method once: of two, last-wins is a guess.
+        # A name imported twice or rebound through ``global`` may hold anything.
+        if self._imported_name_ambiguous(file_path, receiver_name or ""):
+            return True, None
         source = self._import_names.get(file_path, {}).get(receiver_name or "", "")
         return self._declared_more_than_once(source, call.target_name), None
 

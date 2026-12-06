@@ -519,3 +519,25 @@ def test_a_driver_whose_time_is_a_repo_function_named_like_the_chain_still_drive
     assert "middleware.py::ApiVersionMiddleware::__call__" in (
         held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
     )
+
+
+def test_a_middleware_whose_list_misses_a_few_percent_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # 4% of its time is in callees the stored list cut: a direct call may be there.
+    by_id = _paperless_chain(
+        (
+            {"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 0.94},
+            {"name": "re.compile", "kind": "library", "share": 0.02},
+        )
+    )
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+    # A library's own ``dispatch`` is no request chain.
+    by_id = _paperless_chain(({"name": "celery.dispatch", "kind": "library", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )

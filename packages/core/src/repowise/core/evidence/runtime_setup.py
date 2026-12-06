@@ -853,6 +853,12 @@ def _go_sources(directory: Path, recursive: bool) -> Iterable[tuple[Path, str]]:
             continue
 
 
+def _code(text: str) -> str:
+    """Go *text* without its comments (a string holding ``//`` or ``/*`` is cut
+    too, which only hides a match)."""
+    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
 def _serves_pprof(main_dir: Path) -> bool:
     """Whether a file of the ``main`` package at *main_dir* that every build
     compiles (no ``//go:build`` line) blank-imports net/http/pprof.
@@ -861,7 +867,7 @@ def _serves_pprof(main_dir: Path) -> bool:
     such a program is told to add the listener it already has.
     """
     return any(
-        _PPROF_IMPORT.search(text) and "//go:build" not in text
+        "//go:build" not in text and _PPROF_IMPORT.search(_code(text))
         for _, text in _go_sources(main_dir, recursive=False)
     )
 
@@ -871,7 +877,12 @@ def _go_unit_serves(unit_dir: Path) -> bool:
     ``main`` packages get the recipe for a server under load. Ceiling: a
     server started only through a framework's own method name (``r.Run()``)
     is read as a program that exits."""
-    return any(_GO_SERVES.search(text) for _, text in _go_sources(unit_dir, recursive=True))
+    return any(_GO_SERVES.search(_code(text)) for _, text in _go_sources(unit_dir, recursive=True))
+
+
+def _go_main_serves(main_dir: Path) -> bool:
+    """Whether a file of the ``main`` package at *main_dir* starts a server."""
+    return any(_GO_SERVES.search(_code(text)) for _, text in _go_sources(main_dir, recursive=False))
 
 
 def _go_run_target(root: str, rel: str, cwd: str, commit: str | None) -> dict[str, Any]:
@@ -924,7 +935,6 @@ def _go_server_target(
         f"{serve}, drive it with its real requests, and run this command while they run; it "
         f"records {GO_PPROF_SECONDS} s. Then run"
         + (f": {ingest}." if ingest else " evidence add; evidence needs a git checkout for the commit.")
-        + " A program that runs and exits: profile it through a benchmark or test."
     )
     target = _target(
         "entry_point",
@@ -954,19 +964,22 @@ def _go_targets(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
-    serves: bool | None = None
-    for main in mains:
-        rel = "" if main == root else _owned(root, owners, main, dir_language="go")
-        if rel is None:
-            continue
-        if serves is None:
-            serves = _go_unit_serves(repo_root / root)
-        target = (
+    owned = [
+        (main, rel)
+        for main in mains
+        if (rel := "" if main == root else _owned(root, owners, main, dir_language="go")) is not None
+    ]
+    # A main package serves when its own files start a server; the one main
+    # package of a unit also when the unit's code does (miniflux starts it in
+    # internal/). Of several, one serving tells nothing about its siblings.
+    sole_serves = len(owned) == 1 and _go_unit_serves(repo_root / root)
+    for main, rel in owned:
+        serves = sole_serves or _go_main_serves(repo_root / main)
+        out.append(
             _go_server_target(root, repo_root / main, rel, cwd, commit)
             if serves
             else _go_run_target(root, rel, cwd, commit)
         )
-        out.append(target)
     out = out[:PER_CLASS]
     bench_dirs = sorted(
         {

@@ -876,6 +876,20 @@ class ReceiverTypingMixin(
             return None
         return type_name, source
 
+    def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* imports *name* more than once, or it or the file
+        the import reads rebinds it through ``global``."""
+        parsed = self._parsed_files.get(file_path)
+        imports = parsed.imports if parsed else ()
+        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
+            return True
+        if _rebinds_global(self._text_of(file_path), name):
+            return True
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        source = binding.source_file if binding is not None else None
+        exported = (binding.exported_name if binding is not None else None) or name
+        return bool(source) and _rebinds_global(self._text_of(source), exported)
+
     def _imports_a_module_value(self, file_path: str, name: str) -> bool:
         """Whether *file_path*'s ``from x import name`` binds a value its repository
         file assigns at module scope (an instance, a constant), not a module,
@@ -884,8 +898,7 @@ class ReceiverTypingMixin(
         if binding is None or binding.is_module_alias or binding.source_file is None:
             return False
         exported = binding.exported_name or name
-        source = self._instance_file(binding.source_file, exported, file_path)
-        return source is not None and exported in self._module_types_in(source, "python")
+        return self._instance_file(binding.source_file, exported, file_path) is not None
 
     def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
         """The repository file declaring *exported* at module scope, as an import
@@ -898,11 +911,17 @@ class ReceiverTypingMixin(
             f"{exported}/__init__.py"
         ):
             return None
-        if exported not in self._module_types_in(source, "python"):
+        if not self._module_value(source, exported):
             source = self._barrel_origins.get(source, {}).get(exported) or ""
-        if source in ("", file_path) or source not in self._parsed_files:
+        if source in ("", file_path) or not self._module_value(source, exported):
             return None
         return source
+
+    def _module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* assigns *name* at module scope (a variable or a
+        constant symbol), whatever its type."""
+        symbol = self._symbols_by_id.get(f"{file_path}::{name}")
+        return symbol is not None and symbol.kind in ("variable", "constant")
 
     def _imported_name_binding(
         self, file_path: str, caller_id: str, name: str, line: int | None
@@ -913,11 +932,7 @@ class ReceiverTypingMixin(
         binding = self._import_bindings.get(file_path, {}).get(name)
         if binding is None or binding.is_module_alias or binding.source_file is None:
             return None
-        parsed = self._parsed_files.get(file_path)
-        imports = parsed.imports if parsed else ()
-        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
-            return None
-        if _rebinds_global(self._text_of(file_path), name):
+        if self._imported_name_ambiguous(file_path, name):
             return None
         if self._import_maps.source_at(file_path, name, line) != binding.source_file:
             return None

@@ -218,3 +218,30 @@ def test_an_unread_instance_keeps_a_method_its_file_declares_once(tmp_path: Path
     )
 
     assert calls == {("pkg/clean.py::cause", "pkg/display.py::Display::warning")}
+
+
+def test_an_ambiguous_or_rebound_import_never_takes_the_files_one_method(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": (
+                "class A:\n    def get(self):\n        return 1\n"
+                "def make():\n    return A()\n"
+                "one = make()\ntwo = make()\n"
+            ),
+            "pkg/b.py": (
+                "class B:\n    def get(self):\n        return 1\n"
+                "shared = B()\n"
+                "def reset():\n    global shared\n    shared = None\n"
+            ),
+            "pkg/clean.py": (
+                "from pkg.a import one as loader\n"
+                "if False:\n    from pkg.a import two as loader\n"
+                "def twice():\n    loader.get()\n"
+            ),
+            "pkg/clean_global.py": "from pkg.b import shared\ndef use():\n    shared.get()\n",
+        },
+    )
+
+    assert calls == set()
