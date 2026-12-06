@@ -599,9 +599,12 @@ _METHOD_RE = re.compile(r"[A-Z]{1,16}")
 #: literal numeric segment (``/v2/2024/report``) is refused too; name it
 #: ``:year`` in the file.
 _VALUE_SEGMENT_RE = re.compile(r"\d+|[^/]*@[^/]*|[0-9a-fA-F-]{16,}")
-#: Longest statement text kept: enough to name its tables and functions for
-#: the statement-site join, never a whole statement.
-STATEMENT_TEXT_MAX = 200
+#: Longest statement text kept, values masked: enough to read its shape at
+#: request time (an ORM's select lists its columns first, so a subquery-eager
+#: load's subquery, which names the load that set it off, sits past the first
+#: thousand characters); longer text is cut, its identity being the
+#: ``statement_fp``. No surface prints the text.
+STATEMENT_TEXT_MAX = 4096
 # One left-to-right pass of PostgreSQL's lexical rules, so a quote inside a
 # comment, a name or another string is read as what it sits in. Quoted text
 # and numbers outside a parameter (``$1``) are values, never kept; a
@@ -645,7 +648,7 @@ def statement_text(value: Any) -> str | None:
 
 def masked_statement(value: Any) -> str | None:
     """:func:`statement_text` before the cut, for the statement-site join only
-    (a PostgREST call names its function past the first 200 characters).
+    (a statement may name what it does past :data:`STATEMENT_TEXT_MAX`).
     Never stored."""
     if not isinstance(value, str):
         return None

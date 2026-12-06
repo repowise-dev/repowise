@@ -177,8 +177,20 @@ A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
 `--version`: under 600 samples) runs again sampled every 1 ms, and the runs are
 stored as one average run with every sample behind its shares; the notes say
 how many ran. A longer run keeps its 10 ms profile, since the 1 ms hook weighs
-on functions that make many calls and reorders near-tied rows. When the run
-ranks more than the 5 rows printed, a last line says how many more and where.
+on functions that make many calls and reorders near-tied rows.
+pyinstrument samples the main thread alone. A run it shows waiting most of
+the time (half or more) in an event loop's select or on work in flight on
+another thread (a future's result, a join: `asyncio.to_thread`, an executor)
+runs again under `py-spy record --idle --subprocesses`, which samples every
+thread at every tick on the same wall clock, and that profile is stored with a
+note: py-spy's own wrapper process is left out, the threads fold into one run,
+and a thread parked waiting for work counts as idle; its times add up every
+thread's, as any py-spy profile's do. When no thread but the
+main one ran work (a loop awaiting its own I/O), py-spy is missing, or its run
+fails, the main thread's profile is stored and the note says why. On crewAI's
+`test_project.py` the main thread showed only `Flow::kickoff` waiting in the
+event loop; the worker threads hold the provider token-count retries.
+When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -984,6 +996,37 @@ column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
 
+In a repo with a Prisma schema (a `.prisma` file that declares a model), the
+TypeScript and JavaScript files issue sites too. The schema gives each model's
+table (`@@map`, `@@schema`), its columns (`@map`; an `Unsupported(...)` or
+`@ignore` field is never selected), the columns Prisma fills on insert (a
+client-side `@default`, `@updatedAt`), its relations and implicit many-to-many
+tables (`_AToB`), and `relationMode`. A Prisma Client call
+(`prisma.user.findMany({...})`, on any receiver: `this.prisma`, a
+transaction's `tx`, `ctx.db`) is a site in the function holding it, with what
+the statement Prisma 5, 6 and 7 write for it will say: a find selects every
+scalar column (`select`, which always reads the id too, and `omit` narrow it), `count` and `aggregate` select
+through a subquery and `groupBy` selects calls. Its filter columns are the
+ones `where` may test, a closed set (a value that is `undefined` at run time
+drops its condition), and a relation filter leaves them unread. Each
+`include` (or a relation in `select`) loads its target in a statement of its
+own, `WHERE target.key IN (...)`, through the join table for a many-to-many,
+and so adds a site on that table in the same function. A write carries the
+columns its `data` names plus the ones Prisma fills, and with
+`relationMode = "prisma"` the reads and writes Prisma sends on the rows that
+reference it. Arguments held in a parameter (`findWebsite(criteria)`) and a
+model held in one (`client[model].findMany`) are read at each caller of the
+function, through its imports, up to three calls up. What the index cannot
+read whole leaves open sites on every table the call may reach (any select
+for an `include` it cannot see; any write and the key reads a nested write
+sends for `data` it cannot see), and a delegate handed on (`paginate(prisma.user)`)
+leaves both, so those statements stay ambiguous. A helper nothing in the
+code names sends nothing. A `$queryRaw` tagged template or the text of
+`$queryRawUnsafe(...)` is a whole literal SQL statement, and any other SQL
+string or template literal in a function is read as Python's literal SQL is;
+a table glued to an interpolation that no model's table starts with
+(`level${n}`, a CTE) is none of the schema's. Prisma 8's query builder (`db.orm.public.User.where(...).all()`, `db.sql.public.user`) writes other text and is not read yet: each such chain leaves the tables its model reaches open, so none of its statements is named.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
@@ -1015,8 +1058,9 @@ know rules nothing out. The row's `issuer` says what it found:
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |
 
-Ceiling: only Python code issues sites so far; a statement another language
-sends stays unjoined, never joined wrong.
+Ceiling: Python code, and TypeScript and JavaScript through Prisma, issue
+sites so far; a statement another language or ORM sends stays unjoined, never
+joined wrong.
 
 Each statement workload's newest run is read back as the `statements` group of
 the measured view (REST `measured` route, `repowise health`, MCP
@@ -1120,7 +1164,9 @@ and its rows never rank against code changed since.
   the summed calls. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
-- The text is stored short (200 characters) with comments dropped and every
+- The text is stored up to 4 KB (4,096 characters, enough to read a
+  subquery-eager load's subquery past an ORM's long column list; longer text
+  is cut, the statement id stays whole) with comments dropped and every
   quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
 
@@ -1298,8 +1344,15 @@ is counted there as `unplaced`.
   class in snake case (`department` for `Department`): its verdict names the
   load (`investigate: 100% of its time is in Environment.getattr reading
   `department.incidents`: the lazy load of relationship `Department.incidents`
-  (199 loads, 7% of `production database` statement time)`) and `via` the
-  relationship. Each function the run measured rendering the line must render
+  (199 loads, 7% of `production database` statement time; 36% with the
+  subquery-eager loads of `Incident.officers`, `Incident.links`,
+  `Incident.license_plates` they set off)`) and `via` the relationship. A
+  subquery-eager load counts toward the lazy load that set it off when its
+  subquery is that load's own text (`FROM incidents WHERE $1 =
+  incidents.department_id`, the parameter first, as only SQLAlchemy's lazy
+  loader writes it), exactly one relationship's lazy load is that text, and
+  both sit in one window. Ceiling: a parent that is a many-to-many's lazy
+  load, or a subquery with an `ORDER BY`, is not read. Each function the run measured rendering the line must render
   that template itself, passing `receiver=` a name every assignment in it sets
   from a query on the owner (`Department.query...`, `session.get(Department,
   ...)`), and the template must not rebind the name (`{% for %}`, `{% set %}`,
@@ -1408,6 +1461,14 @@ is counted there as `unplaced`.
   its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits.
+- **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
+  frame for a C call, so a thread asleep in `time.sleep` called from a repo
+  function shows that function as the stack's leaf, on the line of the call. In
+  a py-spy profile, a repo frame that ends a stack on a line calling
+  `time.sleep(` (or a `sleep(` imported bare; never an awaited one) is a wait,
+  named `time.sleep` in its `inside`, not the function's own time. calibre-web's
+  `WorkerThread::run` poll loop had ranked as a 10% self row. Other C calls
+  that block (a socket read) stay with the function, as any I/O does.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran two or more of this
   repository's production modules (by `code_origin`: never a vendored copy or
@@ -1489,7 +1550,9 @@ is counted there as `unplaced`.
   stack with no repo frame: a dependency, including Go's module cache, or the
   standard library: GOROOT, CPython's `Lib`, the JDK (by name in a stack with
   no files), Node's `node:` modules;
-  the frames `inside` calls `library`), `repo_self` (neither, and that frame is
+  the frames `inside` calls `library`; in a pprof profile, an address in a
+  shared library that has no symbols, such as `libz.so` or libc's `malloc`,
+  is that library's), `repo_self` (neither, and that frame is
   a production function by `code_origin`: time in production repo code itself,
   the built-ins and runtime it called included; an import a production
   function's call started counts here too, the libraries it loads included,
@@ -1711,7 +1774,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   name, with the class checked for a method; template instantiations share
   their template's one symbol, a lambda or a local class's method charges the
   function around it, and a frame on line 0 (optimised code) is placed by its
-  function's declaration line. A C++ frame that names no file (collapsed
+  function's declaration line. A function GCC or Clang cloned or split
+  (`f.isra.0`, `f.constprop.0`, `f.part.0`, `f.cold`, `[clone .isra.0]`) is
+  `f`, and an OpenMP region's outlined body (`f._omp_fn.1`) charges `f`. An
+  inlined lambda named only `operator()` charges the function around it when
+  the source puts its line inside a lambda's body written in that function. A
+  constructor, destructor or assignment the compiler wrote, named at the line
+  its class starts on (`Value::Value` at `class Value {`), charges the class. A C++ frame that names no file (collapsed
   stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
   Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
   `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
@@ -1931,11 +2000,17 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     and `get_health` adds it as `verdict`, with `via` naming the other row.
 - **Answers** (`get_answer`): a question with clear speed intent (slow, faster,
   hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
-  long, optimize) leads with a `measured` block of up to 3 rows from the
+  long, optimize, expensive or costly statements, queries, loops or functions,
+  queries that take the most time) leads with a `measured` block of up to 3 rows from the
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first, then the rows that route's handler drives (at least half of a
+  first (when no row is for it, `asked_route` says so in one clause before
+  the run's rows, and `answer` opens with it: `` `GET /api/recipes` joined no
+  handler (no route the index read matches it), so the rows are the whole
+  run's``, or that several handlers serve it, its handler is inline, it
+  joined none when its window was stored, or no stored route window holds
+  it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
   row's time over the run's stored caller paths: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a

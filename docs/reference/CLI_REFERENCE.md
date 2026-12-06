@@ -1484,6 +1484,7 @@ writes nothing.
 | `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled. Required when the profiler's output does not say (collapsed stacks, py-spy). | the profile's own: pyinstrument and cProfile `wall`, pprof `cpu`, `.cpuprofile` `wall` |
 | `--allow-partial` | Store the run even when over half its entries do not map; flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset (wins over the file's), or `now` (used when the file records none). | the time the file records: pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, a v1 window's end; else unknown |
+| `--window START/END` | The wall-clock window the run covers, two ISO 8601 times with their UTC offsets, START first (`2026-12-05T09:00:00Z/2026-12-05T09:02:00Z`), for a file that states none: a profile recorded while a production window ran. Stored with the run as a v1 file's `window` is, and its end dates a run whose file records no time. Refused for a file that states its own window; adding the same run again with another window corrects it. | none |
 | `--path` | Repo path. | cwd, or the workspace primary |
 | `--format` | `table` or `json`. | `table` |
 
@@ -1697,6 +1698,13 @@ repowise perf measure --against before -- mytool build
   stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
   same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
   other profilers run once.
+- pyinstrument samples the main thread alone. When half or more of its run waits in an event loop's select or
+  on a result in flight elsewhere (a future, a join: `asyncio.to_thread`, an executor), the command runs once
+  more under `py-spy record --idle --subprocesses` (every thread at every tick, `wall`), and that profile is
+  stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the threads
+  fold into one run, and threads parked waiting for work count as idle. When no thread but the main one ran
+  work, py-spy is missing (or needs root on macOS), or its run fails, the pyinstrument profile is stored and
+  the note says why. `--profiler pyinstrument` keeps the main-thread profile.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
   text it becomes is the stored profile. `perf record` follows every process the command starts, so a process
   none of whose frames lies in the checkout (cargo before it starts the program, the compiler) and a build script are left out of the profile and named in

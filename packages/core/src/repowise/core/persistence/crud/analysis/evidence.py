@@ -64,6 +64,23 @@ class EvidenceWrite:
     runs_pruned: int
 
 
+def _restamp(
+    same: EvidenceRun, run: Mapping[str, Any], inferred_measured_at: datetime | None
+) -> None:
+    """What a run ingested again corrects on the stored one."""
+    # A sender that says when the run was measured corrects the time (a source re-fetch).
+    if run.get("measured_at") is not None:
+        same.measured_at = run["measured_at"]
+    elif same.measured_at is None and inferred_measured_at is not None:
+        same.measured_at = inferred_measured_at
+    # So does a window (``evidence add --window`` on a file that states none).
+    if run.get("window_start") is not None:
+        same.window_start, same.window_end = run["window_start"], run.get("window_end")
+    # A run stored before the fold existed gets it from the same file.
+    if same.timing_summary_json is None and run.get("timing_summary_json"):
+        same.timing_summary_json = run["timing_summary_json"]
+
+
 async def save_evidence_run(
     session: AsyncSession,
     repository_id: str,
@@ -122,14 +139,7 @@ async def save_evidence_run(
     ).scalar_one_or_none()
     if same is not None:
         same.ingested_at = at
-        # A sender that says when the run was measured corrects the time (a source re-fetch).
-        if run.get("measured_at") is not None:
-            same.measured_at = run["measured_at"]
-        elif same.measured_at is None and inferred_measured_at is not None:
-            same.measured_at = inferred_measured_at
-        # A run stored before the fold existed gets it from the same file.
-        if same.timing_summary_json is None and run.get("timing_summary_json"):
-            same.timing_summary_json = run["timing_summary_json"]
+        _restamp(same, run, inferred_measured_at)
         await session.flush()
         return EvidenceWrite(same.id, restamped=True, rows_written=0, runs_pruned=0)
 
@@ -1362,6 +1372,47 @@ async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRu
         ).where(EvidenceRouteLatency.run_id.in_(keep))
     )
     return fold_routes(runs, [tuple(p) for p in points])
+
+
+async def route_join_status(
+    session: AsyncSession, repository_id: str, keys: Collection[str]
+) -> dict[str, str]:
+    """Why each route of *keys* (``METHOD template``, ``route_join.route_template``
+    form) is on no handler's row in the newest production route windows: the
+    route join's reason against the routes the index holds now
+    (``unknown_route``, ``ambiguous_route``, ``no_handler``), ``not_stored``
+    when no window holds the route, ``not_joined`` when the index now joins
+    it but its window was stored before. A route a window put on a handler is
+    left out. Two reads, a third for the stored routes when one did not join."""
+    from ....evidence.measured_fold import query_runs_to_read
+    from ....evidence.route_join import match_route, route_index, route_template
+    from ..http_routes import list_http_routes
+
+    def key(method: str, route: str) -> str:
+        return f"{method.upper()} {route_template(route)}"
+
+    wanted = set(keys)
+    keep = query_runs_to_read(await _production_runs(session, repository_id, "route_latency"))
+    stored: dict[str, list[tuple[str, str, str | None]]] = {}
+    if keep:
+        rows = await session.execute(
+            select(
+                EvidenceRouteLatency.method,
+                EvidenceRouteLatency.route,
+                EvidenceRouteLatency.handler_symbol_id,
+            ).where(EvidenceRouteLatency.run_id.in_(keep))
+        )
+        for method, route, handler in rows:
+            if key(method, route) in wanted:
+                stored.setdefault(key(method, route), []).append((method, route, handler))
+    out = {k: "not_stored" for k in wanted if k not in stored}
+    unjoined = {k: v for k, v in stored.items() if not any(h for _, _, h in v)}
+    if unjoined:
+        index = route_index(await list_http_routes(session, repository_id))
+        for k, found in unjoined.items():
+            method, route, _ = found[0]
+            out[k] = match_route(method, route, index).reason or "not_joined"
+    return out
 
 
 async def _production_runs(

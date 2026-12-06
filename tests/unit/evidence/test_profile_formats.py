@@ -298,6 +298,8 @@ def _pprof(
     functions: dict[int, tuple[str, str, int]],
     sample_types: tuple[tuple[str, str], ...] = (("samples", "count"), ("cpu", "nanoseconds")),
     packed: bool = True,
+    mappings: dict[int, str] | None = None,
+    location_mappings: dict[int, int] | None = None,
 ) -> bytes:
     """A Profile message; each sample is (location ids leaf first, values)."""
     strings = [""]
@@ -317,9 +319,12 @@ def _pprof(
         else:
             body = b"".join(_pb(1, i) for i in ids) + b"".join(_pb(2, v) for v in values)
         out += _pb(2, body)
+    for map_id, filename in (mappings or {}).items():
+        out += _pb(3, _pb(1, map_id) + _pb(5, s(filename)))
     for loc_id, lines in locations.items():
         line_msgs = b"".join(_pb(4, _pb(1, f) + _pb(2, ln)) for f, ln in lines)
-        out += _pb(4, _pb(1, loc_id) + line_msgs)
+        mapped = (location_mappings or {}).get(loc_id)
+        out += _pb(4, _pb(1, loc_id) + (_pb(2, mapped) if mapped else b"") + line_msgs)
     for fn_id, (name, path, start) in functions.items():
         out += _pb(5, _pb(1, fn_id) + _pb(2, s(name)) + _pb(4, s(path)) + _pb(5, start))
     return out + b"".join(_pb(6, text.encode()) for text in strings)
@@ -345,6 +350,42 @@ def test_comments_packed_or_not_still_sniff_and_read() -> None:
         assert detect_profile_format(data) == "pprof"
         run = profile_formats.get("pprof").read(gzip.compress(data))
         assert sum(s.samples or 0 for s in run.stacks) == 2
+
+
+def test_an_unsymbolized_address_in_a_shared_library_is_that_library_file() -> None:
+    # gperftools + ``pprof -symbolize=local`` on a C binary: libz has no symbols,
+    # so its addresses carry no name or file; the executable's own unsymbolized
+    # address (the first mapping) and a vdso one keep no file.
+    data = _pprof(
+        samples=[([1, 4], [1, 10]), ([2, 4], [1, 10]), ([3, 4], [1, 10])],
+        locations={1: [], 2: [], 3: [], 4: [(1, 7)]},
+        functions={1: ("main", "/work/app/main.c", 3)},
+        mappings={1: "/work/app/app", 2: "/usr/lib/libz.so.1", 3: "[vdso]"},
+        location_mappings={1: 2, 2: 1, 3: 3, 4: 1},
+    )
+    run = profile_formats.get("pprof").read(data)
+    leaves = {run.frames[s.frames[-1]]: s.weight for s in run.stacks}
+    assert sorted(f.path for f in leaves) == ["", "/usr/lib/libz.so.1"]
+    # The split then counts libz's time as a library's, not as main's own.
+    from repowise.core.evidence.profile_convert import is_library_frame
+
+    assert [is_library_frame(f, "outside_root") for f in sorted(leaves, key=lambda f: f.path)] == [
+        False,
+        True,
+    ]
+
+
+def test_an_executable_listed_after_a_library_never_reads_as_a_library() -> None:
+    # A converter that lists the vdso first: the executable's own address keeps no file.
+    data = _pprof(
+        samples=[([1, 2], [1, 10])],
+        locations={1: [], 2: [(1, 7)]},
+        functions={1: ("main", "/work/app/main.c", 3)},
+        mappings={1: "[vdso]", 2: "/work/app/app"},
+        location_mappings={1: 2, 2: 2},
+    )
+    run = profile_formats.get("pprof").read(data)
+    assert [run.frames[s.frames[-1]].path for s in run.stacks] == [""]
 
 
 def test_a_real_go_profile_reads_cpu_time_with_inlined_frames_innermost_last() -> None:
@@ -828,3 +869,70 @@ def test_a_wait_through_library_frames_is_the_repo_callers_wait_with_a_wait_leaf
         0.9,
     )
     assert (conv.waits, conv.libraries) == (9, 1)
+
+
+def test_an_event_loop_or_a_result_in_flight_is_a_handed_off_share() -> None:
+    from repowise.core.evidence.profile_convert import handed_off_share
+
+    # The loop's select (2 of 14) and the future's result and xdist's wait on its
+    # workers (1 each); idle threads and a child-process wait are not handed off.
+    run = profile_formats.get("speedscope").read(_bytes(IDLE))
+    assert handed_off_share(run) == pytest.approx(4 / 14)
+    # pyinstrument shows the loop's select as the built-in it calls.
+    loop = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=3, language="python", function="App.run"),
+            ProfileFrame(path="<built-in>", line=0, language="python", function="epoll.poll"),
+        ),
+        stacks=(Stack((0, 1), 3.0, 3), Stack((0,), 1.0, 1)),
+        unit="s",
+        value_kind="wall",
+    )
+    assert handed_off_share(loop) == pytest.approx(0.75)
+    assert handed_off_share(replace(loop, stacks=())) == 0.0
+
+
+def _sleeping(tool: str | None, line_text: str):
+    """A py-spy-shaped run whose one stack ends in App.run at line 10, reading *line_text* there."""
+    lines = [""] * 40
+    lines[9] = line_text
+    run = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=10, language="python", function="App.run"),
+        ),
+        stacks=(Stack((0,), 2.0, 2),),
+        unit="s",
+        value_kind=None,
+        tool_name=tool,
+    )
+    return _convert(run, read_lines=lambda rel: lines if rel == "pkg/app.py" else None)
+
+
+def test_a_py_spy_leaf_on_a_line_that_calls_time_sleep_waits_in_c() -> None:
+    conv = _sleeping("py-spy", "            time.sleep(1)  # poll")
+    # py-spy without native frames shows App.run as the leaf: it sleeps, it does not run.
+    assert (conv.repo_self, conv.waits) == (0, 2)
+    row = _entries(conv)["pkg.app.App.run"]
+    assert row["self"] == 0
+    # Named as the sleep it is, as a sleep pyinstrument samples is (its own frame).
+    assert row["inside"] == [{"name": "time.sleep", "kind": "wait", "share": 1.0}]
+    assert _sleeping("py-spy", "        sleep(0.5)").waits == 2
+
+
+@pytest.mark.parametrize(
+    ("tool", "text"),
+    [
+        ("py-spy", "            self.step()"),
+        ("py-spy", "            await asyncio.sleep(1)"),
+        ("py-spy", "            x = 1  # time.sleep(1)"),
+        ("py-spy", "            self.sleep(1)"),
+        ("py-spy", "            await sleep(1)"),
+        ("py-spy", "    def sleep(self, seconds):"),
+        # pyinstrument's lines are the function's first; its sleep is a frame of its own.
+        ("pyinstrument", "            time.sleep(1)"),
+        (None, "            time.sleep(1)"),
+    ],
+)
+def test_only_a_py_spy_leaf_on_a_sleep_call_reads_as_sleeping(tool, text) -> None:
+    conv = _sleeping(tool, text)
+    assert (conv.repo_self, conv.waits) == (2, 0)

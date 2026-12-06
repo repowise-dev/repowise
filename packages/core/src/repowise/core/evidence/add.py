@@ -736,6 +736,18 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None) -> EvidenceDocument:
+    """*doc* covering ``--window``, as a file that states it would: stored with the
+    run, named in the add result, its end the run's time when nothing else says
+    one. Refused for a file that states its own."""
+    if window is None:
+        return doc
+    if doc.window_start or doc.window_end:
+        raise _bad_option("--window", "the file states its own window; leave --window out.")
+    start, end = (as_utc(at) for at in window)
+    return replace(doc, window_start=start, window_end=end)
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -752,6 +764,7 @@ async def store_evidence(
     measured_at: datetime | None = None,
     command: str | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -764,6 +777,8 @@ async def store_evidence(
     records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
     caller ran the workload, ``perf profile``'s start); those only fill a time
     a re-added run lacks.
+    *window* (``--window``) is the wall-clock window a run whose file states
+    none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -809,6 +824,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
+    doc = _with_window(doc, window)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -892,7 +908,7 @@ async def store_evidence(
         repo.id,
         fields,
         rows,
-        inferred_measured_at=as_utc(prepared.measured_at or ran_at),
+        inferred_measured_at=as_utc(prepared.measured_at or doc.window_end or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )
@@ -1998,6 +2014,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
+    from repowise.core.analysis.security.masking import source_lines
     from repowise.core.frame_resolver import checkout_reader
 
     on_disk = checkout_reader(root)
@@ -2012,7 +2029,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
             if text is None:
                 from_disk.add(rel)
-            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+            cache[rel] = source_lines(text) if text is not None else on_disk(rel)
         return cache[rel]
 
     return read_lines
