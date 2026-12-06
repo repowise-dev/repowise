@@ -2338,27 +2338,38 @@ async def _lazy_loads(
     from ....evidence.template_loads import one_to_many_loads, set_off_loads, window_loads
     from ..statement_sites import relationship_loads
 
-    pairs = [
-        (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
-        for window in statements
-        for c in window.rows
-        if c.issuer == "relationship"
-    ]
-    if not pairs:
+    def rows(window: Any) -> list[tuple[str, int, float | None, str | None]]:
+        return [
+            (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
+            for c in window.rows
+            if c.issuer == "relationship"
+        ]
+
+    keys = {row[0] for window in statements for row in rows(window)}
+    held = await relationship_loads(session, repository_id, keys)
+    on_access = [k for k, s in held.items() if s.relationship and s.relationship.on_access]
+    if not on_access:
         return []
     # Every relationship: a load two of them could send sets off nothing.
     sites = await relationship_loads(session, repository_id, None)
-    on_access = [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
     parents = one_to_many_loads((s.name, s.relationship) for s in sites.values() if s.relationship)
-    texts = await _relationship_statements(session, statements)
-    return window_loads(pairs, on_access, set_off_loads(texts, parents))
+    set_off = set_off_loads(await _relationship_statements(session, statements), parents)
+    return [
+        load
+        for window in statements
+        for load in window_loads(
+            rows(window),
+            on_access,
+            {key: found for (run, key), found in set_off.items() if run == window.run.id},
+        )
+    ]
 
 
 async def _relationship_statements(
     session: AsyncSession, statements: list[Any]
-) -> list[tuple[str | None, str, str | None, float | None]]:
+) -> list[tuple[str, str, str | None, float | None]]:
     """Each statement the join put on a relationship in *statements*' windows:
-    ``(workload, relationship key, stored text, share of the window's
+    ``(run id, relationship key, stored text, share of the window's
     statement time)``."""
     from ...models import EvidenceStatementStats as Stats
 
@@ -2374,7 +2385,7 @@ async def _relationship_statements(
     for run_id, key, stored, ms in result:
         whole = windows[run_id].total_ms
         share = (ms or 0.0) / whole if whole > 0 else None
-        out.append((windows[run_id].run.workload_name, key, stored, share))
+        out.append((run_id, key, stored, share))
     return out
 
 

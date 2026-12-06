@@ -91,17 +91,44 @@ def test_the_reason_names_the_line_the_load_and_its_share() -> None:
 def test_the_reason_adds_the_subquery_eager_loads_a_load_sets_off() -> None:
     found = Silence(UNNAMED, "Environment.getattr", 0.9997, "library")
     rows = [(INCIDENTS.key, 199, 0.0708, "production database")]
-    set_off = {
-        ("production database", INCIDENTS.key): (("Incident.officers", "Incident.links"), 0.26)
-    }
+    set_off = {INCIDENTS.key: (("Incident.officers", "Incident.links"), 0.26)}
     (load,) = window_loads(rows, [INCIDENTS.key], set_off)
     assert look_through(found, load).endswith(
         "(199 loads, 7% of `production database` statement time; 33% with the subquery-eager "
         "loads of `Incident.officers`, `Incident.links` they set off)"
     )
-    # Another window's set-off loads are not this one's.
-    (other,) = window_loads([(INCIDENTS.key, 199, 0.0708, "replica")], [INCIDENTS.key], set_off)
-    assert other.set_off == ()
+    # Past three, the rest are counted.
+    many = {INCIDENTS.key: (("A.a", "B.b", "C.c", "D.d", "E.e"), 0.1)}
+    (load,) = window_loads(rows, [INCIDENTS.key], many)
+    assert "of `A.a`, `B.b`, `C.c` and 2 more they set off)" in look_through(found, load)
+
+
+def test_set_off_loads_never_add_up_two_windows() -> None:
+    from repowise.core.evidence.statement_join import Columns, SiteRelationship
+    from repowise.core.evidence.template_loads import one_to_many_loads, set_off_loads
+
+    eager = (
+        "SELECT officers.id AS officers_id, anon_1.incidents_id AS anon_1_incidents_id FROM "
+        "(SELECT incidents.id AS incidents_id FROM incidents WHERE $1 = incidents.department_id) "
+        "AS anon_1 JOIN officer_incidents AS officer_incidents_1 ON anon_1.incidents_id = "
+        "officer_incidents_1.incident_id JOIN officers ON officers.id = officer_incidents_1.officer_id"
+    )
+    by_department = SiteRelationship(
+        INCIDENTS.key, key_filter=Columns(frozenset({"department_id"}))
+    )
+    parents = one_to_many_loads([("incidents", by_department)])
+    officers = f"{M}::Incident::officers"
+    found = set_off_loads(
+        [("prod", officers, eager, 0.2), ("staging", officers, eager, 0.8)], parents
+    )
+    assert found == {
+        ("prod", INCIDENTS.key): (("Incident.officers",), 0.2),
+        ("staging", INCIDENTS.key): (("Incident.officers",), 0.8),
+    }
+    # A relationship onto the same table whose join the reader could not read
+    # may send that subquery too: the table names no parent.
+    unread = SiteRelationship(f"{M}::Location::incidents")
+    assert one_to_many_loads([("incidents", by_department), ("incidents", unread)]) == {}
 
 
 def test_one_relationship_in_two_windows_names_neither_windows_numbers() -> None:

@@ -46,6 +46,7 @@ OTHER = "How does login check the password?"
         "Show me the costliest statements in the window.",
         "Which functions are the most expensive in the export?",
         "Which slow queries does the dashboard send?",
+        "Which query takes the longest?",
     ],
 )
 def test_speed_questions_route(question):
@@ -87,6 +88,13 @@ def test_speed_questions_route(question):
         "Is it expensive to maintain two caches?",
         "What does the query cost estimator do?",
         "Which SQL statements does the migration generate?",
+        "What is the least expensive method to store secrets?",
+        "Which code paths are most expensive to maintain?",
+        "Which functions are most expensive to maintain?",
+        "Which SQL statements use the most tables?",
+        "Which query uses the most memory?",
+        "Which queries take the most parameters?",
+        "Which queries cost the most in BigQuery billing?",
         "",
     ],
 )

@@ -91,7 +91,9 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 #: so each counts only of statements, queries, loops or functions: ``expensive
 #: queries``, ``statements are expensive``, ``queries take the most time``
 #: (``query parameters`` or a ``search query`` alone is not a speed word).
-_WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?|methods?|code\s+paths?)"
+_WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
+#: What else ``expensive`` prices: work on the code, not its run.
+_NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -117,11 +119,13 @@ _SPEED_INTENT = re.compile(
           (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
       | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
           (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
-      | (?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
-      | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?(?:expensive|costly)
-      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|uses?|used|costs?|eats?|spends?)
-          \s+(?:the\s+)?(?:most|longest)
-    )\b""".replace("_WORK", _WORK),
+      | (?<!least\s)(?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
+      | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?
+          (?:expensive|costly)_NOT_RUN_COST
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|spends?|eats?|uses?|used)
+          \s+(?:the\s+)?most\s+(?:time|cpu|wall)
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took)\s+(?:the\s+)?longest
+    )\b""".replace("_WORK", _WORK).replace("_NOT_RUN_COST", _NOT_RUN_COST),
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -432,7 +436,7 @@ _UNJOINED_WHY = {
     "unknown_route": "joined no handler (no route the index read matches it)",
     "ambiguous_route": "joined no handler (several handlers serve it)",
     "no_handler": "joined no handler (its handler is inline, with no function to name)",
-    "not_joined": "joined no handler (its window was stored before the index read its route)",
+    "not_joined": "joined no handler when its window was stored",
     "not_stored": "is in no stored route window",
 }
 
@@ -455,8 +459,10 @@ async def _unjoined_routes(
     status = await route_join_status(session, repo_id, asked)
     if not status:
         return None
-    parts = [f"`{route}` {_UNJOINED_WHY[why]}" for route, why in sorted(status.items())]
-    return f"{'; '.join(parts)}, so the rows are the whole run's"
+    # Two routes at most: the clause says why the rows are the run's, no more.
+    parts = [f"`{route}` {_UNJOINED_WHY[why]}" for route, why in sorted(status.items())[:2]]
+    more = f" (and {len(status) - 2} more routes)" if len(status) > 2 else ""
+    return f"{'; '.join(parts)}{more}, so the rows are the whole run's"
 
 
 async def _asked_and_hint(

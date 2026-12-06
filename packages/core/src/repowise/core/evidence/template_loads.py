@@ -317,7 +317,9 @@ def look_through(found: Silence, load: RelationshipLoad) -> str:
         share = f", {_pct(load.share)}%"
         share += f" of `{load.workload}` statement time" if load.workload else ""
         if load.set_off:
-            names = ", ".join(f"`{name}`" for name in load.set_off)
+            names = ", ".join(f"`{name}`" for name in load.set_off[:_SET_OFF_NAMED])
+            more = len(load.set_off) - _SET_OFF_NAMED
+            names += f" and {more} more" if more > 0 else ""
             share += (
                 f"; {_pct(load.share + load.set_off_share)}% with the subquery-eager loads "
                 f"of {names} they set off"
@@ -326,6 +328,10 @@ def look_through(found: Silence, load: RelationshipLoad) -> str:
         f"{pct} of its time is in Environment.getattr reading `{_snake(load.owner)}.{load.attr}`: "
         f"the lazy load of relationship `{load.name}` ({load.calls:,} loads{share})"
     )
+
+
+#: Subquery-eager loads a verdict names; it counts the rest.
+_SET_OFF_NAMED = 3
 
 
 def _pct(share: float) -> str:
@@ -455,18 +461,16 @@ def _bound_by_tags(text: str) -> set[str]:
 def window_loads(
     rows: Iterable[tuple[str, int, float | None, str | None]],
     on_access: Iterable[str],
-    set_off: Mapping[tuple[str | None, str], tuple[tuple[str, ...], float]] | None = None,
+    set_off: Mapping[str, tuple[tuple[str, ...], float]] | None = None,
 ) -> list[RelationshipLoad]:
     """The relationship rows of statement windows (``(key, calls, share,
     workload)``) whose relationship loads on access (*on_access*, keys), each
-    with the subquery-eager loads it sets off in its window (*set_off*,
-    :func:`set_off_loads`)."""
+    with the subquery-eager loads it sets off (*set_off* by key, of the same
+    one window as *rows*: :func:`set_off_loads`)."""
     keys = set(on_access)
     found = set_off or {}
     return [
-        RelationshipLoad(k, c, s, w, *found.get((w, k), ((), 0.0)))
-        for k, c, s, w in rows
-        if k in keys
+        RelationshipLoad(k, c, s, w, *found.get(k, ((), 0.0))) for k, c, s, w in rows if k in keys
     ]
 
 
@@ -476,13 +480,25 @@ def one_to_many_loads(
     """``{(table, col): key}``: the relationship whose own lazy load is ``FROM
     table WHERE $1 = table.col`` (a one-to-many whose key filter is that one
     column, parameter first), from each relationship's ``(target table, its
-    stored relationship)``. A load two relationships could send names neither."""
+    stored relationship)``. A load two relationships could send names neither,
+    and a table a relationship loads by a join the reader could not read (it
+    may be that text too) names none. Ceiling: code that sends the same text
+    itself (``Query.with_parent``) is not told apart."""
     by_load: dict[tuple[str, str], set[str]] = {}
+    unread: set[str] = set()
     for table, rel in relationships:
+        if table is None:
+            continue
+        if not rel.known:
+            unread.add(table.lower())
         column = _key_column(rel)
-        if table is not None and column is not None:
+        if column is not None:
             by_load.setdefault((table.lower(), column.lower()), set()).add(rel.key)
-    return {load: next(iter(keys)) for load, keys in by_load.items() if len(keys) == 1}
+    return {
+        load: next(iter(keys))
+        for load, keys in by_load.items()
+        if len(keys) == 1 and load[0] not in unread
+    }
 
 
 def _key_column(rel: SiteRelationship) -> str | None:
@@ -497,23 +513,23 @@ def _key_column(rel: SiteRelationship) -> str | None:
 
 
 def set_off_loads(
-    statements: Iterable[tuple[str | None, str, str | None, float | None]],
+    statements: Iterable[tuple[str, str, str | None, float | None]],
     parents: Mapping[tuple[str, str], str],
-) -> dict[tuple[str | None, str], tuple[tuple[str, ...], float]]:
-    """``{(workload, parent key): (names, share)}``: the subquery-eager loads
+) -> dict[tuple[str, str], tuple[tuple[str, ...], float]]:
+    """``{(window, parent key): (names, share)}``: the subquery-eager loads
     each relationship's own lazy load sets off, from each stored relationship
-    statement ``(workload, its relationship's key, its text, its share of the
-    window's statement time)``. A statement counts when its text is a
-    subquery-eager load whose subquery is one relationship's lazy load
+    statement ``(its window's run id, its relationship's key, its text, its
+    share of that window's statement time)``. A statement counts when its text
+    is a subquery-eager load whose subquery is one relationship's lazy load
     (``StatementShape.eager_parent``, *parents* from :func:`one_to_many_loads`):
     every one of those loads sends it. Names are costliest first."""
-    by_parent: dict[tuple[str | None, str], dict[str, float]] = {}
-    for workload, key, text, share in statements:
+    by_parent: dict[tuple[str, str], dict[str, float]] = {}
+    for window, key, text, share in statements:
         shape = statement_shape(text)
         parent = parents.get(shape.eager_parent) if shape and shape.eager_parent else None
         if parent is None or parent == key or share is None:
             continue
-        loads = by_parent.setdefault((workload, parent), {})
+        loads = by_parent.setdefault((window, parent), {})
         loads[key] = loads.get(key, 0.0) + share
     out = {}
     for found, loads in by_parent.items():

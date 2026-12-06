@@ -1927,9 +1927,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   first (when no row is for it, `asked_route` says so in one clause before
   the run's rows, and `answer` opens with it: `` `GET /api/recipes` joined no
   handler (no route the index read matches it), so the rows are the whole
-  run's``, or that several handlers serve it, its handler is inline, its window
-  was stored before the index read its route, or no stored route window holds
-  it), then the rows that route's handler drives (at least half of a
+  run's``, or that several handlers serve it, its handler is inline, it
+  joined none when its window was stored, or no stored route window holds
+  it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
   row's time over the run's stored caller paths: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a
