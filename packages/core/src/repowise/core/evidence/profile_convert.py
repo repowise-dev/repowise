@@ -144,6 +144,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
 from repowise.core.frame_resolver import (
     frame_paths,
+    js_starts_function,
     parse_clr_frame,
     parse_jvm_frame,
     resolve_frames,
@@ -2053,16 +2054,6 @@ def _ts_position_verdict(
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
 
 
-#: What follows a parameter list that opens a function: an arrow (after an
-#: optional return type) for an arrow function, a body for a ``function``.
-_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
-_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
-#: An arrow function's start at the frame's column: ``async``, generic
-#: parameters, then a parameter list or one bare parameter.
-_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
-_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
-
-
 def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None:
     """The function *frame* names, found by its source line: ``const``, ``let`` or
     ``var`` binds the frame's own name on its line, optionally under a type
@@ -2086,32 +2077,9 @@ def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None
         r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
         head,
     )
-    if bound is None or not _starts_function(tail, keyword=bound.group("fn") is not None):
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
         return None
     return _Bound(frame.line, bound.group("type") is not None)
-
-
-def _starts_function(tail: str, *, keyword: bool) -> bool:
-    """Whether *tail* (a line from a frame's column on) starts a function: a
-    parameter list and a body after ``function`` (*keyword*), else an arrow."""
-    if keyword:
-        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
-    if _BARE_ARROW_RE.match(tail):
-        return True
-    at = _ARROW_HEAD_RE.match(tail).end()
-    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
-
-
-def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
-    """Whether the parameter list opening at *text[at]* closes on the line and
-    *rest* follows it. Ceiling: a string holding a parenthesis in a default
-    value miscounts, which only ever refuses."""
-    depth = 0
-    for i in range(at, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[i], 0)
-        if depth == 0:
-            return rest.match(text, i + 1) is not None
-    return False
 
 
 def _maintained_path(

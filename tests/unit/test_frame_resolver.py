@@ -465,6 +465,103 @@ def test_javascript_column_past_the_line_is_a_mismatch() -> None:
     assert _js_line("function handler() {}", 99).skipped == {"second_signal_mismatch": 1}
 
 
+# -- wrapped handlers: const h = wrap(async (req, res) => ...) --------------------
+
+# Positions as Node 22's cpuprofile reports them (probed): an async arrow at
+# ``async``, an arrow with one bare parameter at that parameter, a ``function``
+# expression at its parameter list.
+WRAPPED = [
+    "const catchAsync = (fn) => (req, res, next) => {",  # 1
+    "  Promise.resolve(fn(req, res, next)).catch((err) => next(err));",
+    "};",
+    "const createUser = catchAsync(async (req, res) => {",  # 4
+    "  res.send(await make(req.body, (x) => x));",
+    "});",
+    "export const GET = withWorkspace(",  # 7
+    "  async ({ req, workspace }) => {",
+    "    return 1;",
+    "  },",
+    '  { requiredPermissions: ["x"] },',
+    ");",
+    "const getUser = catchAsync(async function (req) {",  # 13
+    "  return 1;",
+    "});",
+    "const both = withAuth(opts, async (req) => req);",  # 16
+    "const nested = withA(withB(req => req));",  # 17
+    "const later = await wrap(async () => 1);",  # 18
+    "const made = new Wrap(async () => 1);",  # 19
+    "function outer() {",  # 20
+    "  const inner = wrap(async () => 1);",
+    "}",
+    "const result = (wrap)(async () => 1);",  # 23
+    "const typed: Handler = catchAsync(async (req) => req);",  # 24
+]
+WRAPPED_SYMBOLS = [
+    _sym("src/c.js", "c.catchAsync", 1, 3),
+    _sym("src/c.js", "c.createUser", 4, 6, "variable"),
+    _sym("src/c.js", "c.GET", 7, 12, "constant"),
+    _sym("src/c.js", "c.getUser", 13, 15, "variable"),
+    _sym("src/c.js", "c.both", 16, 16, "variable"),
+    _sym("src/c.js", "c.nested", 17, 17, "variable"),
+    _sym("src/c.js", "c.later", 18, 18, "variable"),
+    _sym("src/c.js", "c.made", 19, 19, "variable"),
+    _sym("src/c.js", "c.outer", 20, 22),
+    _sym("src/c.js", "c.result", 23, 23, "variable"),
+    _sym("src/c.js", "c.typed", 24, 24, "constant"),
+]
+
+
+def _wrapped(line: int, at: str, *, nth: int = 0, symbols=WRAPPED_SYMBOLS):
+    text = WRAPPED[line - 1]
+    column = -1
+    for _ in range(nth + 1):
+        column = text.index(at, column + 1)
+    frame = ProfileFrame(f"{ROOT}/src/c.js", line, "javascript", column=column + 1)
+    res = resolve_frames(
+        [frame],
+        root=ROOT,
+        symbols_by_file={"src/c.js": list(symbols)},
+        read_lines=lambda _p: WRAPPED,
+    )
+    if res.resolved:
+        hit = res.resolved[0]
+        return hit.symbol.name, hit.folded
+    return res.reasons[0]
+
+
+def test_javascript_wrapped_handler_joins_the_const_it_is_bound_to() -> None:
+    assert _wrapped(4, "async") == ("createUser", False)
+    assert _wrapped(8, "async") == ("GET", False)  # the call opens a line above
+    assert _wrapped(13, "(", nth=1) == ("getUser", False)  # function expression: its parameter list
+    assert _wrapped(17, "req") == ("nested", False)  # first argument of nested wrappers
+    assert _wrapped(24, "async") == ("typed", False)
+
+
+def test_javascript_curried_arrow_folds_into_its_function() -> None:
+    # catchAsync's returned (req, res, next) => ... opens on catchAsync's own line.
+    assert _wrapped(1, "(req") == ("catchAsync", True)
+    # The outer arrow itself still joins unfolded.
+    assert _wrapped(1, "(fn)") == ("catchAsync", False)
+
+
+def test_javascript_wrapped_shapes_that_do_not_single_out_the_handler_stay_skipped() -> None:
+    assert _wrapped(16, "async") == "no_span"  # not the first argument
+    assert _wrapped(5, "(x)") == "no_span"  # a callback written in the handler's body
+    assert _wrapped(18, "async") == "no_span"  # awaited: not a wrapper call
+    assert _wrapped(19, "async") == "no_span"  # a constructor
+    assert _wrapped(23, "async") == "no_span"  # a parenthesised callee
+    assert _wrapped(4, "res)") == "no_span"  # a column inside the parameter list
+
+
+def test_javascript_wrapped_const_inside_a_function_folds_into_that_function() -> None:
+    assert _wrapped(21, "async") == ("outer", True)
+
+
+def test_javascript_wrapped_needs_one_binding_holding_the_line() -> None:
+    twin = _sym("src/c.js", "c.other", 4, 6, "variable")
+    assert _wrapped(4, "async", symbols=[*WRAPPED_SYMBOLS, twin]) == "no_span"
+
+
 def test_drive_root_without_slash_and_unc_roots_fold_case() -> None:
     syms = {"a.py": [_sym("a.py", "a.f", 1, 3)]}
     frame = ProfileFrame("C:/A.py", 2, "python", function="f")
