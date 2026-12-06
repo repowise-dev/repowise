@@ -1466,6 +1466,44 @@ def next_route_verbs(content: str) -> list[tuple[str, int]]:
     return out
 
 
+# One entry of an export list: `GET`, or `handler as GET`.
+_NEXT_LIST_ENTRY_RE = re.compile(rf"(?:(?P<local>[\w$]+)\s+as\s+)?(?P<verb>{_NEXT_VERBS})")
+_NEXT_LIST_HEAD_RE = re.compile(r"export\s*\{")
+_FROM_RE = re.compile(r"\s*from\b")
+# `export const PUT = PATCH;`: a verb exported as another name of the module.
+_NEXT_ALIAS_RE = re.compile(
+    rf"^[^\S\n]*(?P<export>export)\s+(?:const|let|var)\s+(?P<verb>{_NEXT_VERBS})"
+    r"\s*=\s*(?P<local>[\w$]+)\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+
+
+def next_listed_handlers(content: str) -> list[tuple[str, str, int]]:
+    """``(verb, local name, offset)`` per verb exported as a name of this
+    module: through an ``export { ... }`` list (``export { handler as GET,
+    POST }``) or as an alias (``export const PUT = PATCH;``).
+
+    *offset* is the ``export``, as in :func:`next_route_verbs`. A list
+    re-exporting another module (``export { GET } from "./x"``) or
+    destructuring a value (``export const { GET } = handlers``) names no local,
+    and gives nothing.
+    """
+    out = [
+        (m.group("verb"), m.group("local"), m.start("export"))
+        for m in _NEXT_ALIAS_RE.finditer(content)
+    ]
+    for m in _NEXT_HANDLER_LIST_RE.finditer(content):
+        head = _NEXT_LIST_HEAD_RE.match(content, m.start("export"))
+        if head is None or _FROM_RE.match(content, m.end()):
+            continue
+        for part in m.group("body").split(","):
+            entry = _NEXT_LIST_ENTRY_RE.fullmatch(part.strip())
+            if entry is not None:
+                local = entry.group("local") or entry.group("verb")
+                out.append((entry.group("verb"), local, m.start("export")))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Flask
 # ---------------------------------------------------------------------------

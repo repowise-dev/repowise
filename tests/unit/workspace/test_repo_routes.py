@@ -617,3 +617,57 @@ async def test_a_failed_write_keeps_the_rows_and_clears_the_stamp(
         assert await stored_routes_fingerprint(session, repo_id) is None
     finally:
         await index.close()
+
+
+def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) -> None:
+    from repowise.core.workspace.contracts import bind_symbol_ids
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    files = {
+        "app/api/a/route.ts": (
+            "const handler = async (req: Request) => Response.json({});\n"
+            "export { handler as GET, handler as POST };\n"
+        ),
+        "app/api/c/route.ts": (
+            "const GET = withAuth(async () => Response.json({}));\n"
+            "export { GET };\n"
+            "export const { PUT } = handlers;\n"
+        ),
+        # The local is declared elsewhere: never bound by its name repo-wide.
+        "app/api/d/route.ts": "import { other } from './x';\nexport { other as GET };\n",
+        "app/api/e/route.ts": 'export { GET } from "../c/route";\n',
+        "lib/other.ts": "export function other() {}\n",
+        # An alias of another verb, and an export list above a function it
+        # does not export: never the function below.
+        "app/api/f/route.ts": (
+            "export async function PATCH() {}\n"
+            "export const PUT = PATCH;\n"
+            'export { GET } from "../c/route";\n'
+            "async function helper() {}\n"
+        ),
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    index = _index(
+        _sym("app/api/a/route.ts", "handler", 1, 1),
+        _sym("app/api/c/route.ts", "GET", 1, 1),
+        _sym("lib/other.ts", "other", 1, 1),
+        _sym("app/api/f/route.ts", "PATCH", 1, 1),
+        _sym("app/api/f/route.ts", "helper", 4, 4),
+        root=tmp_path,
+    )
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    bind_symbol_ids(contracts, index)
+    rows = routes_from_contracts(contracts, index, lambda rel: (tmp_path / rel).read_text())
+    assert [(r.method, r.path, r.handler, r.handler_symbol_id) for r in rows] == [
+        ("GET", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("POST", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("GET", "/api/c", "GET", "app/api/c/route.ts::GET"),
+        ("PUT", "/api/c", None, None),
+        ("GET", "/api/d", "other", None),
+        ("GET", "/api/e", None, None),
+        ("PATCH", "/api/f", None, "app/api/f/route.ts::PATCH"),
+        ("PUT", "/api/f", "PATCH", "app/api/f/route.ts::PATCH"),
+        ("GET", "/api/f", None, None),
+    ]

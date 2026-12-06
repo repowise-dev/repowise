@@ -115,6 +115,8 @@ def routes_from_contracts(
         expr = meta.get("handler")
         if expr is None and framework in _JS_ROUTERS and read_file is not None:
             expr = _js_handler_expression(read_file(c.file_path), c.line, str(path), str(method))
+        elif expr is None and framework == "next-app" and read_file is not None:
+            expr = _next_listed_handler(read_file(c.file_path), c.line, str(method))
         symbol_id = _handler_symbol(c, framework, expr, index, go_walk)
         route = Route(
             method=str(method),
@@ -158,6 +160,10 @@ def _handler_symbol(
         return None
     if framework in _PYTHON_DECORATORS:
         return bound.symbol_id if bound.start_line >= c.line else None
+    if framework == "next-app":
+        # The route line is the handler's own `export`; a function below an
+        # export list (`export { GET } from "./x"`) is not the one it exports.
+        return bound.symbol_id if bound.start_line == c.line else None
     # An annotation stack is inside the span on the JVM and .NET, so the
     # symbol holding the line is the annotated one.
     return bound.symbol_id if framework in _DECLARATIVE else None
@@ -198,6 +204,9 @@ def _resolve_named(
         local = _named_in(index.symbols_for_file(file_path), name)
         if local is not None:
             return local
+    if framework == "next-app":
+        # A name an export list binds is declared in the route file itself.
+        return None
     if framework in _JS_ROUTERS:
         # Only what a relative import names is followed: `mod.fn` off a whole
         # module, or `fn` imported by name. A package or aliased spec is no answer.
@@ -401,6 +410,23 @@ def _js_route_calls_on(content: str, line: int) -> list[tuple[RouteMatch, int]]:
 
 #: koa-router's (and Express 3's) ``del`` registers DELETE.
 _JS_VERB_ALIASES = {"DEL": "DELETE"}
+
+
+def _next_listed_handler(content: str | None, line: int, method: str) -> str | None:
+    """The local name an ``export { handler as GET }`` list on *line* exports as
+    *method*, the App Router handler; None when the list names none or two."""
+    if not content:
+        return None
+    from repowise.core.ingestion.framework_routes import next_listed_handlers
+
+    from .extractors.base import line_at
+
+    found = {
+        local
+        for verb, local, offset in next_listed_handlers(content)
+        if verb == method and line_at(content, offset) == line
+    }
+    return found.pop() if len(found) == 1 else None
 
 
 def _read(path: Path) -> str | None:
