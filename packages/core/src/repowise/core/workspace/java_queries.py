@@ -297,25 +297,12 @@ class _Reader:
     def _constant_at(self, file: _File, node: Any) -> _Constant | None:
         """The constant of an enclosing class *node* reads (``Q``, ``Owner.Q``,
         ``this.Q``), unless a local, a parameter or a nearer field binds it."""
-        if node.type == "field_access":
-            obj, name_node = node.child_by_field_name("object"), node.child_by_field_name("field")
-            if obj is None or name_node is None:
-                return None
-            if obj.type != "this" and not (
-                obj.type == "identifier" and file.text(obj) in _enclosing_names(file, node)
-            ):
-                return None
-            name = file.text(name_node)
-        elif _reads_variable(node):
+        name = _qualified_name(file, node) if node.type == "field_access" else None
+        if node.type != "field_access" and _reads_variable(node):
             name = file.text(node)
-            if name not in self.names:
+            if name not in self.names or _bound_locally(file, node, name):
                 return None
-            fn = _enclosing(node, _FUNCTIONS | {"lambda_expression"})
-            while fn is not None:
-                if _declarations(file, fn, name):
-                    return None  # a local or parameter of that name
-                fn = _enclosing(fn, _FUNCTIONS | {"lambda_expression"})
-        else:
+        if name is None:
             return None
         cls = _owner(node)
         while cls is not None:
@@ -331,16 +318,21 @@ class _Reader:
                 if node.type in _TEXTS and _outermost(file, node):
                     out.extend(self._sites_at(file, node))
             out.extend(self._query_sites(file))
+        out.extend(self._open_constants())
+        return [replace(s, via="open") if guard.opens(s) else s for s in out]
+
+    def _open_constants(self) -> list[StatementSite]:
+        """A constant read where this reader did not follow it (another file,
+        a nested class's shadowing field, a comment) may be sent from anywhere."""
+        out = []
         for (path, _cls, name), const in self.constants.items():
-            # Read where this reader did not follow it (another file, a nested
-            # class's shadowing field, a comment): it may be sent from anywhere.
             elsewhere = not const.private and len(self.spelled.get(name, ())) > 1
             mentions = len(re.findall(rf"\b{re.escape(name)}\b", const.file.text(const.file.root)))
             if elsewhere or not const.reads or len(const.reads) < mentions - 1:
                 site = _site(path, self.text_of(const.file, const.value), _line(const.value))
                 if site is not None:
                     out.append(replace(site, via="open"))
-        return [replace(s, via="open") if guard.opens(s) else s for s in out]
+        return out
 
     def _sites_at(self, file: _File, node: Any) -> list[StatementSite]:
         annotation = _enclosing(node, frozenset({"annotation"}), stop=_FUNCTIONS)
@@ -355,6 +347,12 @@ class _Reader:
         fn = None if annotation is not None else _function_of(node)
         if fn is None:
             return [replace(site, via="open")]
+        return self._placed(file, node, fn, text, site)
+
+    def _placed(
+        self, file: _File, node: Any, fn: Any, text: str, site: StatementSite
+    ) -> list[StatementSite]:
+        """*site* on *fn* when its text is sent there, read as the send gets it; else open."""
         flow = self._flow(file, node, fn)
         if flow is _JPQL_FLOW:
             return []
@@ -370,24 +368,22 @@ class _Reader:
             return []
         out: list[StatementSite] = []
         for node in file.walk():
-            if node.type != "annotation" or _annotation_name(file, node) != "Query":
+            found = _native_query(file, node)
+            if found is not None:
+                out.extend(self._native_sites(file, *found))
+        return out
+
+    def _native_sites(self, file: _File, pairs: dict[str, Any], method: Any) -> list[StatementSite]:
+        out = []
+        for key in ("value", "countQuery"):
+            value = pairs.get(key)
+            text = self.text_of(file, value) if value is not None else None
+            site = _site(file.path, _SPEL_RE.sub(_hole(), text), _line(value)) if text else None
+            if site is None:
                 continue
-            pairs = _pairs(file, node)
-            method = node.parent.parent if node.parent is not None else None
-            native = pairs.get("nativeQuery")
-            if method is None or method.type != "method_declaration" or native is None:
-                continue
-            if file.text(native) != "true":
-                continue
-            for key in ("value", "countQuery"):
-                value = pairs.get(key)
-                text = self.text_of(file, value) if value is not None else None
-                site = _site(file.path, _SPEL_RE.sub(_hole(), text), _line(value)) if text else None
-                if site is None:
-                    continue
-                out.append(site)
-                if key == "value" and "countQuery" not in pairs and _pageable(file, method):
-                    out.append(_count_site(site))
+            out.append(site)
+            if key == "value" and "countQuery" not in pairs and _pageable(file, method):
+                out.append(_count_site(site))
         return out
 
     def _flow(self, file: _File, node: Any, fn: Any) -> _Flow | None:
@@ -470,21 +466,26 @@ class _Reader:
         declarations = [d for d in _declarations(file, fn, name)]
         if len(declarations) != 1 or declarations[0].parent.type != "local_variable_declaration":
             return False
-        for node in file.walk(fn):
-            if node.type != "assignment_expression":
-                continue
-            left = node.child_by_field_name("left")
-            if left is None or left.type != "identifier" or file.text(left) != name:
-                continue
-            right = node.child_by_field_name("right")
-            op = _operator(file, node)
-            if op == "+=" and right is not None:
-                self._grow(file, right, flow)
-            elif not (op == "=" and right is not None and _grows_itself(file, right, name)):
-                return False
-            elif right is not None:
-                self._grow(file, right.child_by_field_name("right") or right, flow)
-        return True
+        return all(
+            self._grows(file, node, name, flow)
+            for node in file.walk(fn)
+            if node.type == "assignment_expression" and _assigns(file, node, name)
+        )
+
+    def _grows(self, file: _File, node: Any, name: str, flow: _Flow) -> bool:
+        """Whether the assignment *node* to *name* only grows its text
+        (``q += ...``, ``q = q + ...``), noted in *flow*."""
+        right = node.child_by_field_name("right")
+        if right is None:
+            return False
+        op = _operator(file, node)
+        if op == "+=":
+            self._grow(file, right, flow)
+            return True
+        if op == "=" and _grows_itself(file, right, name):
+            self._grow(file, right.child_by_field_name("right") or right, flow)
+            return True
+        return False
 
     def _receiver_type(self, file: _File, obj: Any, fn: Any) -> str | None:
         """The one send type a receiver (``jdbc``, ``this.jdbc``) may have; a
@@ -531,14 +532,8 @@ class _Reader:
 
     def _superclass(self, file: _File, cls: Any) -> tuple[_File, Any] | None:
         """The repo's one class *cls* extends, else None."""
-        sup = cls.child_by_field_name("superclass")
-        typ = sup.named_children[0] if sup is not None and sup.named_children else None
-        if typ is not None and typ.type == "generic_type" and typ.named_children:
-            typ = typ.named_children[0]
-        if typ is None:
-            return None
-        name = file.text(typ).rsplit(".", 1)[-1]
-        paths = self.classes.get(name, ())
+        name = _superclass_name(file, cls)
+        paths = self.classes.get(name, ()) if name else ()
         if len(paths) != 1:
             return None
         found = self._parsed(next(iter(paths)))
@@ -668,6 +663,36 @@ def _members(body: Any) -> list[Any]:
     return out
 
 
+def _superclass_name(file: _File, cls: Any) -> str | None:
+    sup = cls.child_by_field_name("superclass")
+    typ = sup.named_children[0] if sup is not None and sup.named_children else None
+    if typ is not None and typ.type == "generic_type" and typ.named_children:
+        typ = typ.named_children[0]
+    return file.text(typ).rsplit(".", 1)[-1] if typ is not None else None
+
+
+def _qualified_name(file: _File, node: Any) -> str | None:
+    """``this.Q`` or ``Owner.Q`` with ``Owner`` an enclosing class: ``Q``."""
+    obj, name_node = node.child_by_field_name("object"), node.child_by_field_name("field")
+    if obj is None or name_node is None:
+        return None
+    if obj.type == "this" or (
+        obj.type == "identifier" and file.text(obj) in _enclosing_names(file, node)
+    ):
+        return file.text(name_node)
+    return None
+
+
+def _bound_locally(file: _File, node: Any, name: str) -> bool:
+    """Whether a method or lambda around *node* declares a variable *name*."""
+    fn = _enclosing(node, _FUNCTIONS | {"lambda_expression"})
+    while fn is not None:
+        if _declarations(file, fn, name):
+            return True
+        fn = _enclosing(fn, _FUNCTIONS | {"lambda_expression"})
+    return False
+
+
 def _function_of(node: Any) -> Any:
     """The method holding *node*, when the code at *node* runs while it does:
     None in a lambda, an anonymous or local class, an initializer."""
@@ -676,19 +701,22 @@ def _function_of(node: Any) -> Any:
         if up.type == "lambda_expression":
             return None
         if up.type in _FUNCTIONS:
-            owner = _owner(up)
-            body = up.parent
-            if owner is None or body is None or body.parent is None:
-                return None
-            if body.type == "enum_body_declarations":
-                body = body.parent
-            # A member of a named type that is itself top level or a member.
-            if body.parent.id != owner.id or owner.parent is None:
-                return None
-            return up if owner.parent.type in ("program", "class_body", "interface_body",
-                                               "enum_body_declarations") else None  # fmt: skip
+            return up if _member_of_named_type(up) else None
         up = up.parent
     return None
+
+
+def _member_of_named_type(fn: Any) -> bool:
+    """Whether *fn* is a member of a named type that is top level or a member itself."""
+    owner = _owner(fn)
+    body = fn.parent
+    if owner is None or body is None or body.parent is None or owner.parent is None:
+        return False
+    if body.type == "enum_body_declarations":
+        body = body.parent
+    return body.parent.id == owner.id and owner.parent.type in (
+        "program", "class_body", "interface_body", "enum_body_declarations"
+    )  # fmt: skip
 
 
 def _in_closure(node: Any, fn: Any) -> bool:
@@ -726,11 +754,7 @@ def _reads_variable(node: Any) -> bool:
 def _outermost(file: _File, node: Any) -> bool:
     """Whether *node* is a whole value: not part of a ``+``, a parenthesis or
     a ``String.format`` format read as one text above it."""
-    if node.type == "identifier" and not _reads_variable(node):
-        return False
-    if node.type == "identifier" and node.parent is not None and node.parent.type == "field_access":
-        return False
-    if node.type == "method_invocation" and not _is_format(file, node):
+    if not _whole_kind(file, node):
         return False
     parent = node.parent
     if parent is None:
@@ -743,6 +767,15 @@ def _outermost(file: _File, node: Any) -> bool:
             call is not None and call.type == "method_invocation" and _is_format(file, call)
         )
     return True
+
+
+def _whole_kind(file: _File, node: Any) -> bool:
+    """Whether *node* can be a text on its own: an identifier read as a
+    variable (not ``x.f``'s ``x``), a ``String.format``, any other text node."""
+    if node.type == "identifier":
+        parent = node.parent
+        return _reads_variable(node) and not (parent is not None and parent.type == "field_access")
+    return node.type != "method_invocation" or _is_format(file, node)
 
 
 def _in_constant_value(node: Any) -> bool:
@@ -792,6 +825,18 @@ def _pairs(file: _File, annotation: Any) -> dict[str, Any]:
         else:
             out["value"] = arg
     return out
+
+
+def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any] | None:
+    """A ``@Query(..., nativeQuery = true)`` on a method: its arguments and the method."""
+    if node.type != "annotation" or _annotation_name(file, node) != "Query":
+        return None
+    pairs = _pairs(file, node)
+    method = node.parent.parent if node.parent is not None else None
+    native = pairs.get("nativeQuery")
+    if method is None or method.type != "method_declaration" or native is None:
+        return None
+    return (pairs, method) if file.text(native) == "true" else None
 
 
 def _pageable(file: _File, method: Any) -> bool:
@@ -887,46 +932,52 @@ def _executed_here(file: _File, call: Any, fn: Any) -> bool:
     if holder is None or holder.type not in ("variable_declarator", "resource"):
         return False
     name_node = holder.child_by_field_name("name")
-    if name_node is None:
+    if name_node is None or len(_declarations(file, fn, file.text(name_node))) != 1:
         return False
     name = file.text(name_node)
-    if len(_declarations(file, fn, name)) != 1:
-        return False
-    executed = False
-    for node in file.walk(fn):
-        if node.type != "identifier" or file.text(node) != name or node.id == name_node.id:
-            continue
-        parent = node.parent
-        obj = parent.child_by_field_name("object") if parent is not None else None
-        if parent is None or parent.type != "method_invocation" or obj is None or obj.id != node.id:
-            return False
-        if _in_closure(node, fn):
-            return False
-        called = parent.child_by_field_name("name")
-        executed |= called is not None and file.text(called) in (_EXECUTES | {"executeBatch"})
-    return executed
+    uses = [
+        n for n in file.walk(fn)
+        if n.type == "identifier" and file.text(n) == name and n.id != name_node.id
+    ]  # fmt: skip
+    called = [_called_on(file, n, fn) for n in uses]
+    return None not in called and bool(set(called) & (_EXECUTES | {"executeBatch"}))
+
+
+def _called_on(file: _File, node: Any, fn: Any) -> str | None:
+    """The method called on *node* (``ps.executeQuery()``), in *fn* itself;
+    None for any other use."""
+    parent = node.parent
+    obj = parent.child_by_field_name("object") if parent is not None else None
+    if parent is None or parent.type != "method_invocation" or obj is None or obj.id != node.id:
+        return None
+    called = parent.child_by_field_name("name")
+    return file.text(called) if called is not None and not _in_closure(node, fn) else None
 
 
 def _local_reads(file: _File, fn: Any, name: str) -> list[Any] | None:
     """Every read of the local *name* in *fn*; None when one sits in a
     closure (it may run elsewhere) or outside the block that declares it."""
     declarations = _declarations(file, fn, name)
-    block = (
-        _enclosing(declarations[0], frozenset({"block", "switch_block_statement_group"}))
-        if declarations
-        else None
-    )
-    reads = []
-    for node in file.walk(fn):
-        if node.type == "identifier" and file.text(node) == name and _reads_variable(node):
-            if node.parent is not None and node.parent.type == "field_access":
-                continue  # x.name: another object's field
-            if _in_closure(node, fn) or block is None:
-                return None
-            if not (block.start_byte <= node.start_byte and node.end_byte <= block.end_byte):
-                return None
-            reads.append(node)
+    if not declarations:
+        return None
+    block = _enclosing(declarations[0], frozenset({"block", "switch_block_statement_group"}))
+    reads = [n for n in file.walk(fn) if n.type == "identifier" and _reads_local(file, n, name)]
+    for node in reads:
+        if _in_closure(node, fn) or block is None:
+            return None
+        if not (block.start_byte <= node.start_byte and node.end_byte <= block.end_byte):
+            return None
     return reads
+
+
+def _reads_local(file: _File, node: Any, name: str) -> bool:
+    """Whether the identifier *node* reads a variable *name* (not ``x.name``)."""
+    parent = node.parent
+    return (
+        file.text(node) == name
+        and _reads_variable(node)
+        and not (parent is not None and parent.type == "field_access")
+    )
 
 
 def _declared(file: _File, declarator: Any, child: Any) -> tuple[str, str]:
@@ -950,6 +1001,11 @@ def _assigned(file: _File, stmt: Any, child: Any) -> tuple[str, str]:
     return ("local", file.text(left)) if _operator(file, stmt) == "=" else ("escape", "")
 
 
+def _assigns(file: _File, node: Any, name: str) -> bool:
+    left = node.child_by_field_name("left")
+    return left is not None and left.type == "identifier" and file.text(left) == name
+
+
 def _grows_itself(file: _File, right: Any, name: str) -> bool:
     """``q + ...``: the local's own text with more glued at its end."""
     if right.type != "binary_expression" or _operator(file, right) != "+":
@@ -967,27 +1023,31 @@ def _guard(texts: Mapping[str, str], read: set[str]) -> _Guard:
     """The tables a library of the repo may send statements on (module
     docstring). *read* gains the files that decided it."""
     guard = _Guard()
-    jpa = False
     for path, text in texts.items():
         base = posixpath.basename(path)
         if base in MANIFESTS:
             lowered = text.lower()
             guard.all_open |= bool(_OPENS_ALL_RE.search(lowered))
-            jpa |= bool(_JPA_DEPENDENCY_RE.search(lowered))
-        elif base.endswith(("orm.xml", ".hbm.xml")) or path.endswith(OTHER_JVM):
+            guard.jpa |= bool(_JPA_DEPENDENCY_RE.search(lowered))
+        elif base.endswith(("orm.xml", ".hbm.xml")) or (
+            path.endswith(OTHER_JVM) and MAPS_RE.search(text)
+        ):
             guard.all_open = True  # a mapping this does not read
             read.add(path)
         elif path.endswith(SUFFIX):
-            opens, uses_jpa = _imports(text)
-            if opens or uses_jpa or MAPS_RE.search(text) or _TABLE_NAME_RE.search(text):
-                read.add(path)
-            guard.all_open |= opens
-            jpa |= uses_jpa
-            _simple_inserts(text, guard)
-    guard.jpa = jpa
-    if jpa and not guard.all_open:
+            _guard_java(path, text, guard, read)
+    if guard.jpa and not guard.all_open:
         _entity_tables(texts, guard)
     return guard
+
+
+def _guard_java(path: str, text: str, guard: _Guard, read: set[str]) -> None:
+    opens, uses_jpa = _imports(text)
+    if opens or uses_jpa or MAPS_RE.search(text) or _TABLE_NAME_RE.search(text):
+        read.add(path)
+    guard.all_open |= opens
+    guard.jpa |= uses_jpa
+    _simple_inserts(text, guard)
 
 
 def _imports(text: str) -> tuple[bool, bool]:
@@ -1092,8 +1152,10 @@ def read_java_sites(
         out.extend(sql_file_sites(path, texts[path]))
     if inputs is not None:
         manifests = [p for p in texts if posixpath.basename(p) in MANIFESTS]
-        files = {*read, *(f.path for f in reader.files), *sql, *manifests}
+        files = {*read, *reader.by_path, *sql, *manifests}
         inputs["files"] = sorted({*inputs.get("files", ()), *files})
+        # A file that comes to read a SQL constant is a new place it is sent from.
+        inputs["java_names"] = sorted(reader.names)
         inputs["java"] = ["repo"]
     return out
 

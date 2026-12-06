@@ -2792,18 +2792,17 @@ def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
 
 def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
     """Whether a changed path can move a Java site: a Java build file (its
-    dependencies decide which tables stay open), a file the last read used,
-    or, in a repo read for Java, a Java file that now holds SQL, maps a table
-    or imports a library that writes SQL, an other JVM file that maps one, a
-    JPA mapping file, or a ``.sql`` file."""
+    dependencies decide which tables stay open), or, in a repo read for Java,
+    a file the last read used, a JPA mapping or ``.sql`` file, or a JVM file
+    that may now matter (:func:`_java_text_matters`)."""
     base = posixpath.basename(path)
     if base in _JAVA_MANIFESTS:
         return True
     if not inputs.get("java"):
         return False
-    if path in set(inputs.get("files") or ()) or base.endswith(("orm.xml", ".hbm.xml")):
-        return True
-    if path.lower().endswith(".sql"):
+    if path in set(inputs.get("files") or ()) or base.lower().endswith(
+        ("orm.xml", ".hbm.xml", ".sql")
+    ):
         return True
     if not path.endswith((_JAVA_SUFFIX, *_OTHER_JVM)):
         return False
@@ -2811,18 +2810,28 @@ def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool
         text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False  # gone, and the read never used it
-    if not path.endswith(_JAVA_SUFFIX):
-        return bool(_JAVA_MAPS_RE.search(text))
-    return bool(
-        _JAVA_PREFILTER_RE.search(text) or _JAVA_MAPS_RE.search(text) or _java_imports_matter(text)
-    )
+    return _java_text_matters(path, text, inputs)
 
 
-def _java_imports_matter(text: str) -> bool:
+def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Java file that now holds SQL, maps a table, imports a library that
+    writes SQL or reads a SQL constant of another file; another JVM file that
+    maps a table."""
     from .java_queries import _imports
 
+    if _JAVA_MAPS_RE.search(text):
+        return True
+    if not path.endswith(_JAVA_SUFFIX):
+        return False
     opens, jpa = _imports(text)
-    return opens or jpa or "withTableName" in text
+    names = set(inputs.get("java_names") or ())
+    return bool(
+        _JAVA_PREFILTER_RE.search(text)
+        or opens
+        or jpa
+        or "withTableName" in text
+        or names & set(_WORD_RE.findall(text))
+    )
 
 
 def sites_fingerprint(repo_path: Path) -> str:

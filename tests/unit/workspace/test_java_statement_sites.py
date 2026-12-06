@@ -514,3 +514,10 @@ def test_a_change_to_a_build_file_or_a_read_java_file_refreshes(tmp_path) -> Non
     assert not _touches(tmp_path, ["Plain.java"], inputs)
     (tmp_path / "Mapped.java").write_text("@Entity class Mapped {}\n")
     assert _touches(tmp_path, ["Mapped.java"], inputs)
+
+
+def test_a_new_file_reading_a_sql_constant_refreshes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    inputs: dict[str, list[str]] = {}
+    read_sites(_texts(JDBC_REPO), inputs)
+    (tmp_path / "Reader.java").write_text("class Reader { String q = OwnerRepo.FIELDS; }\n")
+    assert _touches(tmp_path, ["Reader.java"], inputs)
