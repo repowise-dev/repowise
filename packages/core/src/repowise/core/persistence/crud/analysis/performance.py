@@ -2572,18 +2572,20 @@ async def rows_driven_by(
 
 async def run_cost_shares(
     session: AsyncSession, repository_id: str, run_id: str, symbol_id: str
-) -> tuple[float, float] | None:
-    """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id*, from
-    its stored costs, as ``evidence.hotness`` gives a ranked row of the run
-    its ``self_share`` and ``total_share``: for a function that ranked below
-    the rows read. ``None`` where hotness gives no share or would not rank
-    the row: a run that is not a profile with a total, a run that counts
-    calls (its rows only order), no cost stored under *symbol_id* (an id the
-    function had at the run's commit, since renamed, is not followed), or a
-    stale body (the run is not at the indexed commit and the body digest it
-    stored is not the indexed one)."""
-    from ....analysis.health.coverage.freshness import coverage_freshness
-    from ...models import EvidenceRun, EvidenceSymbolCost, FunctionFact, Repository
+) -> tuple[float, float, dict[str, tuple[float, float]]] | None:
+    """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id* from
+    its stored costs, as ``evidence.hotness`` gives a ranked row of the run its
+    ``self_share`` and ``total_share``, and the functions it drives in the run:
+    ``{symbol id: (self share, share of its time the function drove)}`` over
+    their stored measured callers (``drivers``), ranked or not.
+
+    ``None`` where hotness gives no share or would not rank the row: a run
+    that is not a profile with a total, a run that counts calls (its rows only
+    order), no cost stored under *symbol_id* (an id the function had at the
+    run's commit, since renamed, is not followed), or a stale body (the run is
+    not at the indexed commit and the body digest it stored is not the
+    indexed one). A driven function with a stale body is left out."""
+    from ...models import EvidenceRun, EvidenceSymbolCost
 
     run = await session.get(EvidenceRun, run_id)
     if run is None or run.kind != "profile" or not run.total_value:
@@ -2596,19 +2598,73 @@ async def run_cost_shares(
     )
     if cost is None or cost.self_value is None or cost.total_value is None or counts:
         return None
-    repo = await session.get(Repository, repository_id)
-    at_head = coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current"
-    indexed = await session.scalar(
-        select(FunctionFact.body_digest).where(
-            FunctionFact.repository_id == repository_id, FunctionFact.symbol_id == symbol_id
+    driven = await _driven_costs(session, run_id, symbol_id)
+    fresh = await _fresh_bodies(session, repository_id, run, [cost, *driven])
+    if symbol_id not in fresh:
+        return None
+    total = run.total_value
+    return (
+        min(cost.self_value / total, 1.0),
+        min(cost.total_value / total, 1.0),
+        {
+            c.symbol_id: (min((c.self_value or 0.0) / total, 1.0), s)
+            for c, s in driven.items()
+            if c.symbol_id in fresh
+        },
+    )
+
+
+async def _driven_costs(session: AsyncSession, run_id: str, caller: str) -> dict[Any, float]:
+    """Each cost row of *run_id* whose stored measured callers name *caller*,
+    with the share of its time *caller* drove."""
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    found = await session.scalars(
+        select(EvidenceSymbolCost).where(
+            EvidenceSymbolCost.run_id == run_id,
+            EvidenceSymbolCost.symbol_id != caller,
+            EvidenceSymbolCost.drivers_json.contains(caller),
         )
     )
-    if not at_head and not (cost.body_digest and cost.body_digest == indexed):
-        return None
-    return (
-        min(cost.self_value / run.total_value, 1.0),
-        min(cost.total_value / run.total_value, 1.0),
+    out: dict[Any, float] = {}
+    for row in found:
+        shares = [
+            float(d.get("share") or 0.0)
+            for d in json_list(row.drivers_json) or ()
+            if isinstance(d, Mapping) and d.get("symbol") == caller
+        ]
+        if shares:
+            out[row] = max(shares)
+    return out
+
+
+async def _fresh_bodies(
+    session: AsyncSession, repository_id: str, run: Any, costs: Iterable[Any]
+) -> set[str]:
+    """The symbol ids of *costs* whose body is the one *run* measured: every
+    one when the run is at the indexed commit, else those whose stored body
+    digest is the indexed one (``evidence.hotness`` freshness)."""
+    from ....analysis.health.coverage.freshness import coverage_freshness
+    from ...models import FunctionFact, Repository
+
+    costs = list(costs)
+    repo = await session.get(Repository, repository_id)
+    if coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current":
+        return {c.symbol_id for c in costs}
+    indexed = dict(
+        (
+            await session.execute(
+                select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
+                    FunctionFact.repository_id == repository_id,
+                    FunctionFact.symbol_id.in_([c.symbol_id for c in costs]),
+                )
+            )
+        ).all()
     )
+    return {
+        c.symbol_id for c in costs if c.body_digest and c.body_digest == indexed.get(c.symbol_id)
+    }
 
 
 def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:

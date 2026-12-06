@@ -2083,13 +2083,23 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
             self_value=80.0, total_value=430.0, **over,
         )
 
-    async_session.add_all([cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9)])
+    def under(name: str, share: float) -> str:
+        return json.dumps([{"symbol": f"{APP}::handler", "share": share}])
+
+    async_session.add_all([
+        cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9),
+        cost("r1", "render", drivers_json=under("render", 1.0)),
+        cost("r1", "shared", drivers_json=under("shared", 0.4)),
+    ])
     await async_session.flush()
 
     def shares(run_id: str, name: str = "handler"):
         return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}")
 
-    assert await shares("r1") == (0.08, 0.43)
+    # The functions it drives come with the share of their time it drove.
+    assert await shares("r1") == (
+        0.08, 0.43, {f"{APP}::render": (0.08, 1.0), f"{APP}::shared": (0.08, 0.4)}
+    )
     assert await shares("r1", "other") is None
     assert await shares("w1") is None
     assert await shares("gone") is None

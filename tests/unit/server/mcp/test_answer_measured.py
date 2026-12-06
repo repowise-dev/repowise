@@ -1157,19 +1157,40 @@ def _route_and_profile_view(*, served=("GET /departments/{param}",), drives=1.0,
     }
 
 
+def _stored_from(view):
+    """The costs each profile run of *view* stores, read off its ranked rows."""
+    rows = view["measured"]["rows"]
+    out = {}
+    for own in rows:
+        if own.get("inclusive") is None:
+            continue
+        driven = {
+            r["symbol_id"]: (r["share"], r["caller_shares"][own["symbol_id"]])
+            for r in rows
+            if r["run_id"] == own["run_id"] and own["symbol_id"] in (r.get("caller_shares") or {})
+        }
+        out[(own["run_id"], own["symbol_id"])] = (own["share"], own["inclusive"], driven)
+    return out
+
+
 async def _route_answer(
     monkeypatch, view, driven, question="Why is GET /departments/<int:id> slow?", stored=None
 ):
-    """The answer over *view*; *stored* is ``{(run id, symbol id): (self, inclusive)}``,
-    the costs a run stores for a function the reader did not rank."""
+    """The answer over *view*; *stored* is ``{(run id, symbol id): (self, inclusive,
+    driven)}``, the costs a run stores for the handler and the functions it
+    drives (``{symbol id: (self, share it drove)}``). By default the view's own
+    profile rows are what the run stores."""
     import repowise.server.mcp_server.tool_answer.measured as measured
+
+    if stored is None:
+        stored = _stored_from(view)
 
     async def fake_view(repo, scope, q):
         return view, (), None, True, driven, frozenset(), None
 
     async def fake_cost(repo, run_id, handler):
-        found = (stored or {}).get((run_id, handler))
-        return found and {"run_id": run_id, "share": found[0], "inclusive": found[1]}
+        found = stored.get((run_id, handler))
+        return found and {"share": found[0], "inclusive": found[1], "driven": found[2]}
 
     monkeypatch.setattr(measured, "_measured_view", fake_view)
     monkeypatch.setattr(measured, "_handler_cost", fake_cost)
@@ -1195,17 +1216,11 @@ async def test_a_route_answer_says_how_much_of_the_route_its_rows_explain(monkey
         in whole["answer"]
     )
     # Only the route's row listed: the handler's own self time over its whole,
-    # and the ranked row it drives whole, not listed, is counted apart.
+    # and the function it drives whole, not listed, is counted apart.
     alone = await _route_answer(monkeypatch, _route_and_profile_view(inclusive=0.84), set())
     assert (
-        "In profile run `p`, named rows explain about 10% of this route's handler time; other ranked rows under it "
-        "hold about 40% more (`more`), and the rest is not attributed to a function named "
-        "here. x" in alone["answer"]
-    )
-    no_rest = await _route_answer(monkeypatch, _route_and_profile_view(), set())
-    assert (
-        "In profile run `p`, named rows explain about 19% of this route's handler time; other ranked rows under it "
-        "hold about 79% more (`more`). x" in no_rest["answer"]
+        "In profile run `p`, named rows explain about 10% of this route's handler time; "
+        "other functions under it hold about 40% more. x" in alone["answer"]
     )
 
 
@@ -1290,25 +1305,31 @@ def test_the_explained_share_names_its_run_apart_from_every_listed_run():
 
 
 async def test_a_handler_ranked_below_the_rows_read_is_read_from_its_runs_costs(monkeypatch):
-    """The handler's own row in the listed rows' run, read from the run's stored
-    costs when the reader did not rank it: the same shares, so the same sentence."""
+    """The handler's shares in the listed rows' run, and the functions it drives
+    there, are read from the run's stored costs, ranked or not."""
     handler = "app/views.py::list_officer"
-    driven = {("p", "app/list_officer.html::<template>:27")}
+    line = "app/list_officer.html::<template>:27"
+    driven = {("p", line)}
     view = _route_and_profile_view()
     del view["measured"]["rows"][1]
-    payload = await _route_answer(monkeypatch, view, driven, stored={("p", handler): (0.08, 0.84)})
-    assert "In profile run `p`, named rows explain about 50% of this route's handler time" in (
-        payload["answer"]
+    # Two template lines it drives whole that rank nowhere, one it shares.
+    costs = {line: (0.34, 1.0), "app/a.html::<template>:3": (0.2, 1.0),
+             "app/b.html::<template>:9": (0.1, 1.0), "app/c.py::helper": (0.1, 0.6)}
+    stored = {("p", handler): (0.08, 0.84, costs)}
+    payload = await _route_answer(monkeypatch, view, driven, stored=stored)
+    assert (
+        "In profile run `p`, named rows explain about 50% of this route's handler time; "
+        "other functions under it hold about 36% more." in payload["answer"]
     )
     # Nothing listed under the route: the one profile run of its workload.
-    alone = await _route_answer(monkeypatch, view, set(), stored={("p", handler): (0.08, 0.84)})
-    assert "named rows explain about 10% of this route's handler time; other ranked rows" in (
+    alone = await _route_answer(monkeypatch, view, set(), stored=stored)
+    assert "named rows explain about 10% of this route's handler time; other functions" in (
         alone["answer"]
     )
     # The cost of another run (two wholes) is never read for the listed rows' run.
-    other = await _route_answer(monkeypatch, view, driven, stored={("q", handler): (0.08, 0.84)})
+    other = await _route_answer(monkeypatch, view, driven, stored={("q", handler): stored[("p", handler)]})
     assert "named rows explain" not in other["answer"]
     # Two profile runs of the route's workload and nothing listed: which run is not known.
     view["measured"]["runs"].append({"run_id": "q", "workload_name": "production api"})
-    two = await _route_answer(monkeypatch, view, set(), stored={("p", handler): (0.08, 0.84)})
+    two = await _route_answer(monkeypatch, view, set(), stored=stored)
     assert "named rows explain" not in two["answer"]

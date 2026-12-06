@@ -2241,15 +2241,17 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share; on a route
   question it then says how much of the route's time those rows explain
-  (``In profile run `385719d7`, named rows explain about 48% of this route's handler time; other ranked rows under
-  it hold about 26% more (`more`), and the rest is not attributed to a function
-  named here.``, each part only when it is 5% or more, the run named as the rows name it): the handler's self time
-  plus the self time of each listed row the handler drives whole, then the
-  run's other ranked rows it drives whole, over the handler's time with
-  callees, all in one profile run of the route window's workload (the run the
-  listed rows come from, or with none listed the one profile run of that
-  workload; the handler's own shares are read from that run's stored costs
-  when it ranks below the rows read). Nothing is said when that is
+  (``In profile run `385719d7`, named rows explain about 48% of this route's
+  handler time; other functions under it hold about 35% more.``, or, when
+  those hold under 5% and 5% or more is left, ``...; the rest is not
+  attributed to a function named here.``; the run named as the rows name it):
+  the handler's self time plus the self time of each listed row the handler
+  drives whole, then the self time of every other function the run stores
+  that the handler drives whole (ranked or not), over the handler's time
+  with callees, all read from the stored costs of one profile run of the
+  route window's workload (the run the listed rows come from, or with none
+  listed the one profile run of that workload; a run that counts calls, or
+  a body changed since the run, gives no share). Nothing is said when that is
   not sound (more than one route asked, several handlers, or a route asked that its windows did not
   serve, or served that were not asked, a profile of another workload, rows
   from several runs or from a statement window, a row the handler does not
