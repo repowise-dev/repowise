@@ -608,7 +608,7 @@ def test_no_wait_owner_under_a_quarter_of_the_run_or_mostly_busy() -> None:
 
 def test_two_functions_sharing_the_waits_both_rank_most_waits_first() -> None:
     # A cold `hermes --version`: `git status` in one function, the update check in another.
-    run = _run(total=6.0, samples=29, unit="s", split=(0.02, 5.8, 0.15))
+    run = _run(total=6.0, samples=290, unit="s", split=(0.02, 5.8, 0.15))
     status = _waiter("_git_version_info", total=3.45, wait=0.76)
     update = _waiter("_git_run", total=2.36, wait=0.99)
     small = _waiter("_run_git", total=0.81, wait=0.99)
@@ -625,10 +625,15 @@ def test_the_wait_owner_needs_the_sample_floor_in_its_share_of_counted_ticks() -
     enough = _run(total=1000, samples=60, split=(10, 900, 80))
     assert [w["rank"] for w in _workloads([enough], {"r1": [owner]})] == [1]
     # A timed sampler (pyinstrument, seconds): a long wait is a few samples
-    # carrying its measured length, so the count is no floor.
-    timed = _run(total=1.8, samples=22, unit="s", split=(0.02, 1.6, 0.15))
-    owner = _waiter("a", total=1.19, wait=0.99)
+    # carrying its measured length, so the waits' own count is no floor...
+    timed = _run(total=1.8, samples=40, unit="s", split=(0.02, 1.6, 0.15))
+    owner = _waiter("a", total=1.19, wait=0.99, samples=1)
     assert [w["rank"] for w in _workloads([timed], {"r1": [owner]})] == [1]
+    # ...but a run holding fewer samples than one function needs to rank ranks
+    # no wait owner either (`pre-commit run`: 1 sample of 27).
+    short = _run(total=0.72, samples=27, unit="s", split=(0.01, 0.55, 0.1))
+    owner = _waiter("cmd_output_b", total=0.42, wait=0.99, samples=1)
+    assert _workloads([short], {"r1": [owner]}) == []
 
 
 def test_a_run_without_its_wait_split_ranks_no_wait_owner() -> None:

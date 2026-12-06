@@ -32,6 +32,7 @@ import math
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -822,9 +823,7 @@ async def store_evidence(
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
-        warning = _unprofiled_children(summary, prepared.profiles, stored_outside=outside)
-        if warning is not None:
-            warnings.append(warning)
+        warnings += await _conversion_warnings(session, repo.id, prepared, summary, outside)
     if stored_class == "production":
         summary["window"] = _window(doc)
         if prepared.commit is None:
@@ -1010,10 +1009,6 @@ async def _names_repo_files(
     Ceiling: a library file that shares a root-level file's name (a vendored
     ``utils.py`` beside the repo's own) reads as this code too, and the run is
     refused as it was before, never stored wrongly."""
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import WikiSymbol
-
     frames = {
         f.path.replace("\\", "/").casefold()
         for f in run.frames
@@ -1021,21 +1016,121 @@ async def _names_repo_files(
     }
     if not frames:
         return False
-    indexed = {
-        path.casefold()
-        for path in (
+    indexed, tails = await _indexed_paths(session, repository_id)
+    names = _names_by_short_path if short_python else _names_indexed_file
+    return any(names(frame, indexed, tails) for frame in frames)
+
+
+async def _indexed_files(session: Any, repository_id: str) -> list[str]:
+    """The repository's indexed file paths, as the index spells them."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    return list(
+        (
             await session.execute(
                 select(WikiSymbol.file_path)
                 .where(WikiSymbol.repository_id == repository_id)
                 .distinct()
             )
         ).scalars()
+    )
+
+
+def _tails(path: str) -> list[str]:
+    """Every tail of *path* on a segment boundary: ``a/b/c.py`` gives ``a/b/c.py``, ``b/c.py``, ``c.py``."""
+    return ["/".join(path.split("/")[i:]) for i in range(path.count("/") + 1)]
+
+
+async def _indexed_paths(session: Any, repository_id: str) -> tuple[set[str], set[str]]:
+    """The repository's indexed file paths without case, and every tail of each (:func:`_tails`)."""
+    indexed = {path.casefold() for path in await _indexed_files(session, repository_id)}
+    return indexed, {tail for p in indexed for tail in _tails(p)}
+
+
+async def _installed_copy(
+    session: Any, repository_id: str, run: Any, conversion: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """A warning when this repository's own Python code ran from an installed
+    copy (``site-packages/<pkg>/...``, a non-editable install) for
+    :data:`~.status.HOLDS` or more of a run that spent under
+    :data:`~.status.REPO_BOUND` in the checkout's code: those frames are not
+    the checkout's files, so none of them joined. A frame is a copy when the
+    path below ``site-packages`` is a package module (``pkg/mod.py``, not a
+    lone ``mod.py``) that ends an indexed path of the repository's production
+    code (``code_origin``: a vendored copy is someone else's, so an installed
+    ``requests`` is no copy of ``src/pip/_vendor/requests``), and the run holds
+    two such modules or more. Ceiling:
+    an installed library that shares a package and module name with one this
+    repository maintains reads as a copy."""
+    from .status import HOLDS, outside_repo_code
+
+    if not conversion.get("total") or not outside_repo_code(conversion):
+        return None
+    below = _installed_modules(run)
+    if not below:
+        return None
+    own = await _own_tails(session, repository_id, set(below.values()))
+    copies = {i for i, tail in below.items() if tail in own}
+    if len({below[i] for i in copies}) < 2:
+        # One module is a name collision as often as a copy: a copy runs several.
+        return None
+    by_package: Counter[str] = Counter()
+    for stack in run.stacks:
+        if hit := copies.intersection(stack.frames):
+            by_package[below[min(hit)].split("/", 1)[0]] += stack.weight
+    share = sum(by_package.values()) / conversion["total"]
+    if share < HOLDS:
+        return None
+    package = by_package.most_common(1)[0][0]
+    return {
+        "code": "installed_copy",
+        "installed_copy_share": round(share, 4),
+        "message": (
+            f"{share:.0%} of this run ran this repository's own code from an installed "
+            f"copy (site-packages/{package}), not from the checkout, so none of it joined."
+        ),
+        "remedy": (
+            "Install the package editable (pip install -e ., uv pip install -e .) or run "
+            "it from the checkout, then profile again."
+        ),
     }
-    # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
-    # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
-    tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
-    names = _names_by_short_path if short_python else _names_indexed_file
-    return any(names(frame, indexed, tails) for frame in frames)
+
+
+def _installed_modules(run: Any) -> dict[int, str]:
+    """Per Python frame of *run* in an installed package module, the path below
+    ``site-packages`` without case (``pkg/mod.py``; a lone ``mod.py`` is left out)."""
+    from .profile_convert import installed_module_path
+
+    return {
+        i: tail.casefold()
+        for i, f in enumerate(run.frames)
+        if f.language == "python"
+        and (tail := installed_module_path(f.path)) is not None
+        and "/" in tail
+    }
+
+
+async def _own_tails(session: Any, repository_id: str, wanted: set[str]) -> set[str]:
+    """Those of *wanted* that end an indexed path of the repository's production
+    code (``code_origin``, stored or by path): not a vendored or generated copy,
+    nor an example or test module that shares a library's name."""
+    from .ingest import load_origins
+
+    owners: dict[str, list[str]] = {}
+    for path in await _indexed_files(session, repository_id):
+        for tail in _tails(path.casefold()):
+            if tail in wanted:
+                owners.setdefault(tail, []).append(path)
+    if not owners:
+        return set()
+    origins = await load_origins(session, repository_id, {p for ps in owners.values() for p in ps})
+    return {
+        tail
+        for tail, paths in owners.items()
+        if any(origins.get(p) == "production" for p in paths)
+    }
 
 
 def _names_indexed_file(frame: str, indexed: set[str], tails: set[str]) -> bool:
@@ -1167,6 +1262,20 @@ def _window(doc: EvidenceDocument) -> dict[str, Any]:
         "end": doc.window_end.isoformat() if doc.window_end else None,
         "base_commit_sha": doc.base_commit_sha,
     }
+
+
+async def _conversion_warnings(
+    session: Any, repo_id: str, prepared: PreparedEvidence, summary: Mapping[str, Any], outside: bool
+) -> list[dict[str, Any]]:
+    """What a converted profile warns about: an installed copy of the repo's own
+    package (:func:`_installed_copy`) and processes it did not profile
+    (:func:`_unprofiled_children`). An installed copy explains a run with no
+    repo frame, so the server-master reading of it would be a second, wrong remedy."""
+    copy = await _installed_copy(session, repo_id, prepared.run, summary["conversion"])
+    children = _unprofiled_children(
+        summary, prepared.profiles, stored_outside=outside and copy is None
+    )
+    return [w for w in (children, copy) if w is not None]
 
 
 def _unprofiled_children(
