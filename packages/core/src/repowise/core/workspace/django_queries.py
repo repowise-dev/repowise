@@ -195,7 +195,11 @@ def _merge(values: list[_Value]) -> _Value:
 
 def _same_ref(value: _Value, first: _ModelRef | _Inst) -> bool:
     """*value* is a model class or an instance as *first* is, of its model."""
-    return isinstance(value, (_ModelRef, _Inst)) and type(value) is type(first) and value.model.key == first.model.key
+    return (
+        isinstance(value, (_ModelRef, _Inst))
+        and type(value) is type(first)
+        and value.model.key == first.model.key
+    )
 
 
 def _merge_tuples(found: list[tuple[_QS, ...]]) -> tuple[_QS, ...]:
@@ -227,7 +231,12 @@ def _defined(mod: _Module, cls_name: str, method: str) -> tuple[ast.ClassDef, as
 def _method_named(cls: ast.ClassDef, name: str) -> ast.AST | None:
     """The first method *name* in the body of *cls*."""
     return next(
-        (i for i in cls.body if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name == name), None
+        (
+            i
+            for i in cls.body
+            if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) and i.name == name
+        ),
+        None,
     )
 
 
@@ -262,13 +271,8 @@ class _Reader:
         # Manager and QuerySet classes, by name, to the models that use them.
         self.manager_models: dict[str, list[DjangoModel]] = {}
         for model in models.models.values():
-            for c in self._chain(model):
-                for names in c.managers.values():
-                    if not models._is_manager(names):
-                        continue
-                    for name in names:
-                        if models.named(name) is not None:
-                            self.manager_models.setdefault(name, []).append(model)
+            for name in self._manager_classes(model):
+                self.manager_models.setdefault(name, []).append(model)
         self._returns: dict[tuple[str, str], _Value] = {}
         self._returning: set[tuple[str, str]] = set()
         self.labels = {
@@ -276,6 +280,13 @@ class _Reader:
             for model in models.models.values()
             if (label := models.label(model.path)) is not None
         }
+
+    def _manager_classes(self, model: DjangoModel) -> Iterator[str]:
+        """The repo manager and QuerySet classes *model* declares, by name (once per declaration)."""
+        for c in self._chain(model):
+            for names in c.managers.values():
+                if self.models._is_manager(names):
+                    yield from (name for name in names if self.models.named(name) is not None)
 
     def method_returns(self, owner: tuple[_QS, ...], method: str) -> _Value | object:
         """What a method the repo's manager or QuerySet class defines returns
@@ -296,7 +307,9 @@ class _Reader:
             out.append(self._returns[key])
         return _merge(out)
 
-    def _method(self, model: DjangoModel, name: str) -> tuple[_Module, ast.ClassDef, ast.AST] | None:
+    def _method(
+        self, model: DjangoModel, name: str
+    ) -> tuple[_Module, ast.ClassDef, ast.AST] | None:
         """The one definition of method *name* in the repo manager and QuerySet classes *model* uses."""
         found: list[tuple[_Module, ast.ClassDef, ast.AST]] = []
         for c in self._chain(model):
@@ -363,7 +376,9 @@ class _Reader:
                 continue
             yield _lazy(model, model.table, filters=Columns(frozenset({model.pk})))
             for verb in ("insert", "update", "delete"):
-                yield StatementSite(model.path, model.line, "sql", "table", model.table, verb, "lazy")
+                yield StatementSite(
+                    model.path, model.line, "sql", "table", model.table, verb, "lazy"
+                )
             if self.found.validates:
                 yield from _unique_sites(model)
         for rel in self.models.relations:
@@ -440,7 +455,11 @@ class _Reader:
             elif self._query_name(rel, model) == name:
                 found.append(rel.owner)
         keys = set(found)
-        return self.models.models.get(keys.pop() or "") if len(keys) == 1 and None not in keys else None
+        return (
+            self.models.models.get(keys.pop() or "")
+            if len(keys) == 1 and None not in keys
+            else None
+        )
 
     def _query_name(self, rel: DjangoRelation, model: DjangoModel) -> str | None:
         """The name a lookup from *model* crosses *rel* backwards by; None when
@@ -463,7 +482,12 @@ class _Reader:
         yield from self._choice_sites(model, at)
 
     def _page_sites(
-        self, model: DjangoModel, table: str, kind: str, admin: ast.ClassDef | None, at: tuple[str, int]
+        self,
+        model: DjangoModel,
+        table: str,
+        kind: str,
+        admin: ast.ClassDef | None,
+        at: tuple[str, int],
     ) -> Iterator[StatementSite]:
         """What the admin page, inline or form of *kind* selects from *model*'s table."""
         path, line = at
@@ -473,9 +497,13 @@ class _Reader:
         if kind == "inline":
             keys = {r.column for r in self.models.relations if r.owner == model.key and r.column}
             filters = Columns(frozenset(), frozenset({model.pk, *keys}), True)
-            yield StatementSite(path, line, "sql", "table", table, "select", "lazy", filters=filters)
+            yield StatementSite(
+                path, line, "sql", "table", table, "select", "lazy", filters=filters
+            )
             return
-        classes = {c.name: c for c in self.repo.module(path).classes} if self.repo.module(path) else {}
+        classes = (
+            {c.name: c for c in self.repo.module(path).classes} if self.repo.module(path) else {}
+        )
         found = _admin_filters(model, admin, classes) if kind == "admin" else None
         yield StatementSite(path, line, "sql", "table", table, "select", "lazy", filters=found)
 
@@ -490,12 +518,18 @@ class _Reader:
             choices = None if rel.limited else Columns(frozenset())
             for model_ in self._candidates(rel.target_name, target):
                 if model_.table is not None:
-                    yield StatementSite(path, line, "sql", "table", model_.table, "select", "lazy", filters=choices)
+                    yield StatementSite(
+                        path, line, "sql", "table", model_.table, "select", "lazy", filters=choices
+                    )
 
     def _candidates(self, name: str | None, resolved: DjangoModel | None) -> list[DjangoModel]:
         if resolved is not None:
             return [resolved]
-        return [self.models.models[c.key] for c in self.models.by_name.get(name or "", []) if c.key in self.models.models]
+        return [
+            self.models.models[c.key]
+            for c in self.models.by_name.get(name or "", [])
+            if c.key in self.models.models
+        ]
 
     def _reads(self, name: str | None) -> tuple[tuple[str, int], ...] | None:
         """The lines that read accessor *name*, when it is one relation's alone."""
@@ -535,7 +569,11 @@ def _key_loads(
     prefetch (the join key rides along as an expression)."""
     assert model.table is not None
     custom = _custom_default(model)
-    rows = None if custom or not model.columns else Columns(frozenset(model.columns), frozenset(), model.complete)
+    rows = (
+        None
+        if custom or not model.columns
+        else Columns(frozenset(model.columns), frozenset(), model.complete)
+    )
     path, line = at
     base = StatementSite(path, line, "sql", "table", model.table, "select", "lazy", filters=key)
     whole = rows is not None and rows.closed
@@ -543,7 +581,11 @@ def _key_loads(
     yield replace(base, columns=rows, clauses=form, relationship=relationship)
     yield replace(base, clauses=Clauses(derived=False, computed=True, width=1))  # count
     # ``exists``: ``SELECT $1 AS "a"``, no column of the table.
-    yield replace(base, columns=Columns(frozenset(), frozenset(), True), clauses=Clauses(derived=False, width=1))
+    yield replace(
+        base,
+        columns=Columns(frozenset(), frozenset(), True),
+        clauses=Clauses(derived=False, width=1),
+    )
     yield replace(base, columns=Columns(frozenset(), frozenset({model.pk}), True))
     if prefetch:
         yield replace(base, clauses=Clauses(derived=False, computed=True))
@@ -580,12 +622,18 @@ def _accessors(models: DjangoModels, rel: DjangoRelation) -> Iterator[tuple[str,
     if rel.kind in ("fk", "o2o"):
         yield rel.attr, _Accessor(rel.owner, rel.target, None, False, rel)
         if rel.related:
-            yield rel.related, _Accessor(rel.target or "", rel.owner, rel.column, rel.kind == "fk", rel)
+            yield (
+                rel.related,
+                _Accessor(rel.target or "", rel.owner, rel.column, rel.kind == "fk", rel),
+            )
     else:
         through = rel.through
         yield rel.attr, _Accessor(rel.owner, rel.target, through[1] if through else None, True, rel)
         if rel.related:
-            yield rel.related, _Accessor(rel.target or "", rel.owner, through[2] if through else None, True, rel)
+            yield (
+                rel.related,
+                _Accessor(rel.target or "", rel.owner, through[2] if through else None, True, rel),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +660,9 @@ def _scopes(tree: ast.Module) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
         stack.extend(_child_scopes(node, cls))
 
 
-def _child_scopes(node: ast.AST, cls: ast.ClassDef | None) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
+def _child_scopes(
+    node: ast.AST, cls: ast.ClassDef | None
+) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
     """The functions and classes directly in scope *node*, each with the class holding it."""
     holder = cls if isinstance(node, ast.ClassDef) else None
     for child in _own(node):
@@ -631,7 +681,11 @@ class _ModuleReader:
 
     def read(self) -> None:
         for node in ast.walk(self.mod.tree):
-            if isinstance(node, ast.Attribute) and node.attr in self.r.accessors and isinstance(node.ctx, ast.Load):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in self.r.accessors
+                and isinstance(node.ctx, ast.Load)
+            ):
                 self.r.found.reads.setdefault(node.attr, []).append((self.mod.path, node.lineno))
             elif isinstance(node, ast.Attribute) and node.attr in _VALIDATING:
                 self.r.found.validates = True
@@ -684,6 +738,111 @@ def _outside_bases(bases: Iterable[str], repo: list[str]) -> bool:
     """Whether a base is neither a repo class (*repo*) nor Django's manager or QuerySet."""
     known = {*repo, "Manager", "QuerySet", "BaseManager"}
     return any(b not in known for b in bases)
+
+
+def _manager_qs(owner: _ModelRef, attr: str) -> _Value:
+    """``Model.<attr>``: the QuerySet of a manager the model declares or of
+    Django's own; None for any other attribute."""
+    if owner.historical and attr in ("objects", "_default_manager", "_base_manager"):
+        return (_base_qs(owner.model, True),)
+    if attr in owner.model.managers:
+        return (_base_qs(owner.model, owner.model.managers[attr]),)
+    if attr in ("_default_manager", "_base_manager"):
+        return (_base_qs(owner.model, attr == "_default_manager" and _custom_default(owner.model)),)
+    return None
+
+
+def _super_get_queryset(func: ast.Attribute) -> bool:
+    """``super().get_queryset``."""
+    value = func.value
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "super"
+        and func.attr == "get_queryset"
+    )
+
+
+def _unread_method(owner: tuple[_QS, ...], method: str) -> tuple[_QS, ...]:
+    """A method this does not read: a QuerySet on the same tables saying nothing more."""
+    if method in _SET_OPERATIONS:
+        # ``(SELECT ...) UNION (SELECT ...)``: the first select's filters, and an unread one.
+        return tuple(
+            _QS(qs.model, qs.required | {UNREAD_FILTER}, closed=False, columns=None, computed=None)
+            for qs in owner
+        )
+    return tuple(_QS(qs.model, closed=False, columns=None, computed=None) for qs in owner)
+
+
+def _iterated(node: ast.AST, parent: ast.AST | None) -> bool:
+    """``for x in qs``, ``[... for x in qs]``, ``f(*qs)``, ``[*qs]``: unpacked here."""
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
+        return True
+    return isinstance(parent, ast.Starred)
+
+
+def _compared(node: ast.AST, parent: ast.Compare) -> str:
+    """``x in qs`` iterates the QuerySet; any other comparison sends nothing."""
+    if node not in parent.comparators:
+        return "ignore"
+    ops = parent.ops[parent.comparators.index(cast(ast.expr, node))]
+    return "rows" if isinstance(ops, (ast.In, ast.NotIn)) else "ignore"
+
+
+def _string_args(call: ast.Call) -> list[str]:
+    """The string literals among a call's positional arguments."""
+    return [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+
+
+def _marked(qs: _QS, method: str, call: ast.Call) -> _QS:
+    """``none``, ``select_related``, ``prefetch_related``; any other chain
+    method leaves what the QuerySet says as it is."""
+    if method == "none":
+        return replace(qs, none=True)
+    if method == "select_related":
+        return replace(qs, columns_closed=False)
+    if method == "prefetch_related":
+        return replace(qs, prefetch=qs.prefetch + tuple(_string_args(call)))
+    return qs
+
+
+def _annotated(qs: _QS, method: str, call: ast.Call) -> _QS:
+    """``annotate``, ``alias``, ``extra``: the column list is no longer read."""
+    # An aggregate or function adds an expression item (``COUNT(...) AS "n"``).
+    computed = True if method == "annotate" and _expressions(call) else None
+    return replace(
+        qs,
+        columns=None,
+        columns_closed=False,
+        computed=computed,
+        closed=qs.closed and method != "extra",
+    )
+
+
+def _selection_unread(qs: _QS, method: str, call: ast.Call, names: list[str]) -> bool:
+    """Whether a column-picking call names more than fields by string
+    (``values`` with keywords), or the columns before it are not read."""
+    if len(names) != len(call.args) or (qs.columns is None and method != "values"):
+        return True
+    return bool(call.keywords) and method == "values"
+
+
+def _picked(qs: _QS, method: str, names: list[str], picked: frozenset[str]) -> _QS:
+    """What ``only``, ``defer``, ``values`` or ``values_list`` of the columns *picked* selects."""
+    if method == "only":
+        return replace(qs, columns=picked | {qs.model.pk}, columns_closed=qs.columns_closed)
+    if method == "defer":
+        return replace(
+            qs, columns=(qs.columns or frozenset()) - picked, columns_closed=qs.columns_closed
+        )
+    if method == "values_list" and not names:
+        return qs
+    return replace(qs, columns=picked, columns_closed=True)
+
+
+def _last(values: list[_Value]) -> _Value:
+    """The last of *values*; None when there is none or it adds nothing."""
+    return values[-1] if values and values[-1] is not _NEUTRAL else None
 
 
 def _one_instance(found: _Value) -> _Value:
@@ -766,9 +925,9 @@ class _Scope:
         if isinstance(node, ast.Assign):
             for t in node.targets:
                 self._bind_target(t, node)
-        elif (isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None) or isinstance(
-            node, (ast.For, ast.AsyncFor, ast.comprehension)
-        ):
+        elif (
+            isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+        ) or isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
             self._bind_target(node.target, node)
         else:
             self.unknown.update(_unfollowed_names(node))
@@ -785,7 +944,9 @@ class _Scope:
         """``a, b = ...``: only ``obj`` of ``obj, created = M.objects.get_or_create(...)``
         is followed (an instance), every other name is unknown."""
         first = target.elts[0]
-        self.unknown.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name) and n is not first)
+        self.unknown.update(
+            n.id for n in ast.walk(target) if isinstance(n, ast.Name) and n is not first
+        )
         if not isinstance(first, ast.Name):
             return
         if self._get_or_create(node.value):
@@ -804,7 +965,9 @@ class _Scope:
         if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
             return _one_instance(self.value(node.iter))
         # :meth:`_bind_node` binds only these, and an ``AnnAssign`` only with a value.
-        assert isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+        assert (
+            isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+        )
         value = node.value
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
             # get_or_create's receiver (:meth:`_bind_tuple` binds no other tuple).
@@ -820,17 +983,35 @@ class _Scope:
         last assignment before *at*; else every assignment, merged (*merged*
         always merges: how the name is used anywhere)."""
         if name in self.partial:
-            values = self.partial[name]
-            if self._sequential(name):
-                return values[-1] if values and values[-1] is not _NEUTRAL else None
-            return _merge(values) if values else None
-        if not merged and name in self.binds and name not in self.unknown and self._sequential(name):
-            self.name_value(name, at, merged=True)  # reads each assignment once
-            values = self.each.get(name, [])
-            before = [v for b, v in zip(self.binds[name], values) if _end(b) <= _start(at)]
-            return before[-1] if before and before[-1] is not _NEUTRAL else None
+            return self._partial_value(name)
+        if (
+            not merged
+            and name in self.binds
+            and name not in self.unknown
+            and self._sequential(name)
+        ):
+            return self._value_before(name, at)
         if name in self.merged:
             return self.merged[name]
+        return self._merged_value(name, at)
+
+    def _partial_value(self, name: str) -> _Value:
+        """*name* read while its own assignments are read: those read so far."""
+        values = self.partial[name]
+        if self._sequential(name):
+            return _last(values)
+        return _merge(values) if values else None
+
+    def _value_before(self, name: str, at: ast.AST) -> _Value:
+        """A name assigned only by the function's own statements: its last assignment before *at*."""
+        self.name_value(name, at, merged=True)  # reads each assignment once
+        values = self.each.get(name, [])
+        return _last(
+            [v for b, v in zip(self.binds[name], values, strict=False) if _end(b) <= _start(at)]
+        )
+
+    def _merged_value(self, name: str, at: ast.AST) -> _Value:
+        """Every assignment of *name* merged, or what it holds when this scope does not assign it."""
         if self.cls is not None and self.function and self._first_param() == name:
             return self._self_value(name) if name not in self.binds else None
         if name in self.bound and name not in self.binds:
@@ -840,6 +1021,11 @@ class _Scope:
         binds = self.binds.get(name)
         if not binds:
             return self._outer_name(name, at)
+        return self._read_assignments(name, binds)
+
+    def _read_assignments(self, name: str, binds: list[ast.AST]) -> _Value:
+        """Read each assignment of *name* once (a read of it meanwhile sees
+        :meth:`_partial_value`) and keep them, merged."""
         self.busy.add(name)
         self.partial[name] = []
         for bind in binds:
@@ -853,7 +1039,9 @@ class _Scope:
     def _sequential(self, name: str) -> bool:
         body = getattr(self.node, "body", [])
         binds = self.binds.get(name, ())
-        return self.function and all(isinstance(b, (ast.Assign, ast.AnnAssign)) and b in body for b in binds)
+        return self.function and all(
+            isinstance(b, (ast.Assign, ast.AnnAssign)) and b in body for b in binds
+        )
 
     def _outer_name(self, name: str, at: ast.AST) -> _Value:
         """A name not bound here: ``self``/``cls`` in a method, or a model class."""
@@ -887,7 +1075,9 @@ class _Scope:
         assert self.cls is not None
         fn = self.node
         assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-        classmethod_ = any(isinstance(d, ast.Name) and d.id == "classmethod" for d in fn.decorator_list)
+        classmethod_ = any(
+            isinstance(d, ast.Name) and d.id == "classmethod" for d in fn.decorator_list
+        )
         model = self.r.models.models.get(f"{self.mr.mod.path}::{self.cls.name}")
         if model is not None:
             return _ModelRef(model) if classmethod_ else _Inst(model)
@@ -925,13 +1115,7 @@ class _Scope:
     def _attribute(self, node: ast.Attribute) -> _Value:
         owner = self.value(node.value)
         if isinstance(owner, _ModelRef):
-            if owner.historical and node.attr in ("objects", "_default_manager", "_base_manager"):
-                return (_base_qs(owner.model, True),)
-            if node.attr in owner.model.managers:
-                return (_base_qs(owner.model, owner.model.managers[node.attr]),)
-            if node.attr in ("_default_manager", "_base_manager"):
-                return (_base_qs(owner.model, node.attr == "_default_manager" and _custom_default(owner.model)),)
-            return None
+            return _manager_qs(owner, node.attr)
         if isinstance(owner, tuple) and node.attr == "model" and len(owner) == 1:
             return _ModelRef(owner[0].model)
         if owner is None and isinstance(node.value, ast.Name):
@@ -946,21 +1130,31 @@ class _Scope:
         """``instance.<accessor>``: typed by the instance, else every relation
         of that name, and then only when a QuerySet method follows (``x.checks``
         alone may be anything: a module's function, another object's field)."""
-        found = self.r.accessors.get(node.attr)
-        if not found or isinstance(owner, (_ModelRef, tuple)):
-            return None
-        if isinstance(owner, _Inst):
-            found = [a for a in found if a.owner == owner.model.key]
-        elif not self._continued(node) or self._module_name(node.value):
-            return None
+        found = self._accessors_read(owner, node)
         if not found:
             return None
         many = [a for a in found if a.many]
         if len(many) != len(found):
             one = [a.rows for a in found if not a.many and a.rows]
-            if len(one) == 1 and len(found) == 1:
-                return _Inst(self.r.models.models[one[0]])
+            return (
+                _Inst(self.r.models.models[one[0]]) if len(one) == 1 and len(found) == 1 else None
+            )
+        return self._related_managers(many)
+
+    def _accessors_read(self, owner: _Value, node: ast.Attribute) -> list[_Accessor] | None:
+        """The relations ``owner.<name>`` may read: the instance's, else every
+        one of that name when a QuerySet method follows."""
+        found = self.r.accessors.get(node.attr)
+        if not found or isinstance(owner, (_ModelRef, tuple)):
             return None
+        if isinstance(owner, _Inst):
+            return [a for a in found if a.owner == owner.model.key]
+        if not self._continued(node) or self._module_name(node.value):
+            return None
+        return found
+
+    def _related_managers(self, many: list[_Accessor]) -> _Value:
+        """The QuerySets of related managers: each target's rows by the relation's key."""
         out = []
         for a in many:
             model = self.r.models.models.get(a.rows or "")
@@ -974,40 +1168,40 @@ class _Scope:
     def _call(self, node: ast.Call) -> _Value:
         func = node.func
         if isinstance(func, ast.Name):
-            if func.id == "type" and len(node.args) == 1:
-                inst = self.value(node.args[0])
-                return _ModelRef(inst.model) if isinstance(inst, _Inst) else None
-            if func.id in _SHORTCUTS and node.args:
-                inner = self._as_qs(node.args[0])
-                if inner and _SHORTCUTS[func.id] == "get" and len(inner) == 1:
-                    return _Inst(inner[0].model)
-            return None
+            return self._name_call(node, func.id)
         if not isinstance(func, ast.Attribute):
             return None
         if func.attr == "get_model":
             return self._get_model(node)
         owner = self.value(func.value)
-        if isinstance(owner, _ModelRef) or not isinstance(owner, tuple):
-            if isinstance(func.value, ast.Call) and isinstance(func.value.func, ast.Name) and func.value.func.id == "super" and func.attr == "get_queryset":
-                return self._self_queryset()
+        if not isinstance(owner, tuple):
+            return self._self_queryset() if _super_get_queryset(func) else None
+        return self._method_value(node, func.attr, owner)
+
+    def _name_call(self, node: ast.Call, name: str) -> _Value:
+        """``type(instance)``, or a shortcut that returns one instance (``get_object_or_404``)."""
+        if name == "type" and len(node.args) == 1:
+            inst = self.value(node.args[0])
+            return _ModelRef(inst.model) if isinstance(inst, _Inst) else None
+        if name in _SHORTCUTS and node.args:
+            inner = self._as_qs(node.args[0])
+            if inner and _SHORTCUTS[name] == "get" and len(inner) == 1:
+                return _Inst(inner[0].model)
+        return None
+
+    def _method_value(self, node: ast.Call, method: str, owner: tuple[_QS, ...]) -> _Value:
+        """What a QuerySet method called on *owner* returns."""
+        if method in _INSTANCE or method in ("get_or_create", "update_or_create"):
+            return _Inst(owner[0].model) if len(owner) == 1 and method in _INSTANCE else None
+        if method in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES:
             return None
-        if func.attr in _INSTANCE or func.attr in ("get_or_create", "update_or_create"):
-            return _Inst(owner[0].model) if len(owner) == 1 and func.attr in _INSTANCE else None
-        if func.attr in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES:
-            return None
-        if func.attr in _CHAIN:
-            return tuple(self._apply(qs, func.attr, node) for qs in owner)
+        if method in _CHAIN:
+            return tuple(self._apply(qs, method, node) for qs in owner)
         # A method of the repo's manager or QuerySet: what its returns give.
-        returned = self.r.method_returns(owner, func.attr)
+        returned = self.r.method_returns(owner, method)
         if returned is not _UNREAD:
             return returned
-        if func.attr in _SET_OPERATIONS:
-            # ``(SELECT ...) UNION (SELECT ...)``: the first select's filters, and an unread one.
-            return tuple(
-                _QS(qs.model, qs.required | {UNREAD_FILTER}, closed=False, columns=None, computed=None)
-                for qs in owner
-            )
-        return tuple(_QS(qs.model, closed=False, columns=None, computed=None) for qs in owner)
+        return _unread_method(owner, method)
 
     def _continued(self, node: ast.AST) -> bool:
         """Whether a QuerySet method is called on *node* (``node.filter(...)``)."""
@@ -1023,9 +1217,11 @@ class _Scope:
         if name in self.mr.mod.module_aliases:
             return True
         imported = self.mr.mod.imports.get(name)
-        return imported is not None and (
-            f"{imported[0]}.{imported[1]}" if imported[0] else imported[1]
-        ) in self.r.repo.by_dotted
+        return (
+            imported is not None
+            and (f"{imported[0]}.{imported[1]}" if imported[0] else imported[1])
+            in self.r.repo.by_dotted
+        )
 
     def _self_queryset(self) -> _Value:
         if self.cls is None:
@@ -1035,7 +1231,9 @@ class _Scope:
 
     def _get_model(self, node: ast.Call) -> _Value:
         """``apps.get_model("app", "Model")`` or ``get_model("app.Model")``."""
-        args = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        args = [
+            a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
+        ]
         if len(args) != len(node.args) or not args:
             return None
         text = ".".join(args) if len(args) == 2 else args[0]
@@ -1054,45 +1252,32 @@ class _Scope:
     # -- chain methods ---------------------------------------------------------
 
     def _apply(self, qs: _QS, method: str, call: ast.Call) -> _QS:
-        model = qs.model
         if method in ("filter", "exclude", "complex_filter"):
             return self._filtered(qs, call)
-        if method == "none":
-            return replace(qs, none=True)
-        if method == "select_related":
-            return replace(qs, columns_closed=False)
-        if method == "prefetch_related":
-            names = tuple(a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
-            return replace(qs, prefetch=qs.prefetch + names)
         if method in ("only", "defer", "values", "values_list"):
             return self._selected(qs, method, call)
         if method in ("annotate", "alias", "extra"):
-            # An aggregate or function adds an expression item (``COUNT(...) AS "n"``).
-            computed = True if method == "annotate" and _expressions(call) else None
-            return replace(qs, columns=None, columns_closed=False, computed=computed, closed=qs.closed and method != "extra")
-        if method == "get_queryset":
-            return qs
-        del model
-        return qs
+            return _annotated(qs, method, call)
+        return _marked(qs, method, call)
 
     def _selected(self, qs: _QS, method: str, call: ast.Call) -> _QS:
-        model = qs.model
-        names = [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
-        if len(names) != len(call.args) or (call.keywords and method == "values") or qs.columns is None and method != "values":
+        names = _string_args(call)
+        if _selection_unread(qs, method, call, names):
             return replace(qs, columns=None, columns_closed=False, computed=None)
         if method == "values" and not names:
             return qs if qs.computed is False else replace(qs, columns=None, columns_closed=False)
-        columns = [self._column(model, n, alias=method in ("values", "values_list")) for n in names]
-        if None in columns or qs.computed is not False:
+        picked = self._columns(qs.model, names, alias=method in ("values", "values_list"))
+        if picked is None or qs.computed is not False:
             return replace(qs, columns=None, columns_closed=False, computed=None)
-        picked = frozenset(c for c in columns if c)
-        if method == "only":
-            return replace(qs, columns=picked | {model.pk}, columns_closed=qs.columns_closed)
-        if method == "defer":
-            return replace(qs, columns=(qs.columns or frozenset()) - picked, columns_closed=qs.columns_closed)
-        if method == "values_list" and not names:
-            return qs
-        return replace(qs, columns=picked, columns_closed=True)
+        return _picked(qs, method, names, picked)
+
+    @classmethod
+    def _columns(
+        cls, model: DjangoModel, names: list[str], *, alias: bool
+    ) -> frozenset[str] | None:
+        """The columns of the fields *names*; None when one is not read."""
+        columns = [cls._column(model, n, alias=alias) for n in names]
+        return None if None in columns else frozenset(c for c in columns if c)
 
     @staticmethod
     def _column(model: DjangoModel, name: str, *, alias: bool) -> str | None:
@@ -1129,14 +1314,24 @@ class _Scope:
     def _q(self, model: DjangoModel, node: ast.AST) -> tuple[set[str], bool] | None:
         """The columns a ``Q(...)`` tree (``|``, ``&``, ``~``) names, and whether all were read."""
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.BitAnd)):
-            left, right = self._q(model, node.left), self._q(model, node.right)
-            if left is None or right is None:
-                return None
-            return left[0] | right[0], left[1] and right[1]
+            return self._q_both(model, node)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
             return self._q(model, node.operand)
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Q"):
+        if not (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Q"
+        ):
             return None
+        return self._q_columns(model, node)
+
+    def _q_both(self, model: DjangoModel, node: ast.BinOp) -> tuple[set[str], bool] | None:
+        """``Q(...) | Q(...)``, ``Q(...) & Q(...)``: the columns of both sides."""
+        left, right = self._q(model, node.left), self._q(model, node.right)
+        if left is None or right is None:
+            return None
+        return left[0] | right[0], left[1] and right[1]
+
+    def _q_columns(self, model: DjangoModel, node: ast.Call) -> tuple[set[str], bool]:
+        """The columns one ``Q(...)`` call's lookups name, and whether all were read."""
         columns: set[str] = set()
         read = not node.args
         for kw in node.keywords:
@@ -1155,7 +1350,11 @@ class _Scope:
         return column if plain else None
 
     def _is_query(self, node: ast.expr) -> bool:
-        return any(isinstance(self.value(n), tuple) for n in ast.walk(node) if isinstance(n, (ast.Call, ast.Name, ast.Attribute)))
+        return any(
+            isinstance(self.value(n), tuple)
+            for n in ast.walk(node)
+            if isinstance(n, (ast.Call, ast.Name, ast.Attribute))
+        )
 
     # -- uses ---------------------------------------------------------------------
 
@@ -1163,9 +1362,9 @@ class _Scope:
         for node in self.nodes:
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 self._string(node)
-            elif isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)) and isinstance(
-                getattr(node, "ctx", ast.Load()), ast.Load
-            ):
+            elif isinstance(
+                node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)
+            ) and isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
                 self._read_value(node)
 
     def _read_value(self, node: ast.Name | ast.Attribute | ast.Call | ast.Subscript) -> None:
@@ -1181,7 +1380,11 @@ class _Scope:
     def _shortcut(self, call: ast.Call) -> None:
         """``get_object_or_404(Model, ...)``: the shortcut evaluates the model's QuerySet."""
         name = call.func.id if isinstance(call.func, ast.Name) else None
-        if name not in _SHORTCUTS or not call.args or not isinstance(self.value(call.args[0]), _ModelRef):
+        if (
+            name not in _SHORTCUTS
+            or not call.args
+            or not isinstance(self.value(call.args[0]), _ModelRef)
+        ):
             return
         for qs in self._as_qs(call.args[0]) or ():
             self._evaluate(qs, _SHORTCUTS[name], call.args[0], call)
@@ -1207,49 +1410,54 @@ class _Scope:
         """How a QuerySet expression is used: continued (``chain``), sent
         (``rows``, ``count``, ...), dropped (``ignore``) or passed on (``open``)."""
         if isinstance(parent, ast.Attribute) and parent.value is node:
-            call = self._parent(parent)
-            if isinstance(call, ast.Call) and call.func is parent:
-                method = parent.attr
-                if method in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES:
-                    return method
-                return "chain"
-            return "ignore"  # ``qs.query``, ``qs.model``: no statement
+            return self._method_context(parent)
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return "chain" if isinstance(parent.slice, ast.Slice) else "rows"
-        if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)) and parent.iter is node:
-            return "rows"
-        if isinstance(parent, ast.Starred):
-            return "rows"  # ``f(*qs)``, ``[*qs]``: unpacked here
-        if self._bool_context(node, parent):
+        if _iterated(node, parent) or self._bool_context(node, parent):
             return "rows"
         if isinstance(parent, ast.Compare):
-            if node in parent.comparators:
-                ops = parent.ops[parent.comparators.index(node)]
-                return "rows" if isinstance(ops, (ast.In, ast.NotIn)) else "ignore"
-            return "ignore"
+            return _compared(node, parent)
+        return self._handed_context(node, parent)
+
+    def _method_context(self, attribute: ast.Attribute) -> str:
+        """``qs.<method>(...)``: the method when it sends, else ``chain``."""
+        call = self._parent(attribute)
+        if not (isinstance(call, ast.Call) and call.func is attribute):
+            return "ignore"  # ``qs.query``, ``qs.model``: no statement
+        method = attribute.attr
+        return method if method in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES else "chain"
+
+    def _handed_context(self, node: ast.AST, parent: ast.AST | None) -> str:
+        """A QuerySet handed to a call, a keyword or a name, or dropped."""
         if isinstance(parent, ast.Call) and node in parent.args:
-            name = parent.func.id if isinstance(parent.func, ast.Name) else None
-            if name in _EVALUATING:
-                return "rows"
-            if (
-                isinstance(parent.func, ast.Attribute)
-                and parent.func.attr in _CONSUMING
-                and not isinstance(self.value(parent.func.value), tuple)
-            ):
-                return "rows"  # ``seen.update(qs)``, ``out.extend(qs)``
-            if name in _SHORTCUTS and parent.args[0] is node:
-                return "get" if _SHORTCUTS[name] == "get" else "rows"
-            if self._subquery(parent):
-                return "ignore"
-            return "passed" if self._pass(parent, node) else "open"
+            return self._argument_context(node, parent)
         if isinstance(parent, ast.keyword):
             call = self._parent(parent)
             return "ignore" if isinstance(call, ast.Call) and self._subquery(call) else "open"
         if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and parent.value is node:
             return self._assigned(parent)
-        if isinstance(parent, ast.Expr):
+        return "ignore" if isinstance(parent, ast.Expr) else "open"
+
+    def _argument_context(self, node: ast.AST, call: ast.Call) -> str:
+        """A QuerySet passed by position to *call*."""
+        name = call.func.id if isinstance(call.func, ast.Name) else None
+        if self._consumes(call, name):
+            return "rows"
+        if name in _SHORTCUTS and call.args[0] is node:
+            return "get" if _SHORTCUTS[name] == "get" else "rows"
+        if self._subquery(call):
             return "ignore"
-        return "open"
+        return "passed" if self._pass(call, node) else "open"
+
+    def _consumes(self, call: ast.Call, name: str | None) -> bool:
+        """``list(qs)``, ``len(qs)``, ``seen.update(qs)``, ``out.extend(qs)``: the call iterates it."""
+        if name in _EVALUATING:
+            return True
+        return (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr in _CONSUMING
+            and not isinstance(self.value(call.func.value), tuple)
+        )
 
     def _pass(self, call: ast.Call, arg: ast.AST) -> bool:
         """A QuerySet passed by position to a function this module defines (a
@@ -1258,7 +1466,9 @@ class _Scope:
         (up to :data:`_MAX_PASS` calls deep). False when it cannot be placed."""
         if not isinstance(call.func, ast.Name) or self.depth >= _MAX_PASS:
             return False
-        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(
+            k.arg is None for k in call.keywords
+        ):
             return False
         target = self._local_function(call.func.id)
         if target is None:
@@ -1290,7 +1500,10 @@ class _Scope:
         """A call that puts its QuerySet argument inside another statement's text."""
         if isinstance(call.func, ast.Name) and call.func.id in _SUBQUERY:
             return True
-        if isinstance(call.func, ast.Attribute) and call.func.attr in _CHAIN | _ROWS | _COUNT | _EXISTS | _WRITES:
+        if (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr in _CHAIN | _ROWS | _COUNT | _EXISTS | _WRITES
+        ):
             return isinstance(self.value(call.func.value), tuple)
         return False
 
@@ -1299,9 +1512,7 @@ class _Scope:
             return True
         if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
             return True
-        if isinstance(parent, ast.BoolOp):
-            return True
-        return False
+        return isinstance(parent, ast.BoolOp)
 
     def _assigned(self, stmt: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> str:
         """A QuerySet bound to a local name the reader follows, else passed on."""
@@ -1317,21 +1528,28 @@ class _Scope:
         if qs.none or qs.model.table is None:
             return
         call = self._parent(parent) if isinstance(parent, ast.Attribute) else None
-        if isinstance(call, ast.Call) and kind in ("get", "get_or_create", "update_or_create"):
-            keywords = [k for k in call.keywords if k.arg not in ("defaults", "create_defaults")]
-            qs = self._filtered(qs, ast.Call(func=call.func, args=call.args, keywords=keywords))
-        elif kind == "in_bulk" and isinstance(call, ast.Call) and call.args:
-            qs = replace(qs, required=qs.required | {qs.model.pk})
-        elif kind == "get" and isinstance(parent, ast.Call):
-            qs = self._filtered(qs, ast.Call(func=parent.func, args=parent.args[1:], keywords=parent.keywords))
+        qs = self._sent_filters(qs, kind, call, parent)
         if kind in ("update", "create", "bulk_create", "bulk_update"):
             return
-        line = getattr(parent if isinstance(parent, ast.AST) and hasattr(parent, "lineno") else node, "lineno", 0)
-        if isinstance(parent, ast.comprehension):
-            line = node.lineno
+        line = _evaluation_line(node, parent)
         self.r.found.sites.append(_site(self.mr.mod.path, line, qs, kind, call))
         if kind not in _COUNT | _EXISTS | _AGGREGATE:
             self.r.found.sites.extend(self._prefetch_sites(qs, line))
+
+    def _sent_filters(
+        self, qs: _QS, kind: str, call: ast.AST | None, parent: ast.AST | None
+    ) -> _QS:
+        """*qs* with the lookups the sending call adds (``get(pk=1)``,
+        ``in_bulk(ids)``, ``get_object_or_404(M, pk=1)``)."""
+        if isinstance(call, ast.Call) and kind in ("get", "get_or_create", "update_or_create"):
+            return self._filtered(qs, _lookup_call(call))
+        if kind == "in_bulk" and isinstance(call, ast.Call) and call.args:
+            return replace(qs, required=qs.required | {qs.model.pk})
+        if kind == "get" and isinstance(parent, ast.Call):
+            return self._filtered(
+                qs, ast.Call(func=parent.func, args=parent.args[1:], keywords=parent.keywords)
+            )
+        return qs
 
     def _prefetch_sites(self, qs: _QS, line: int) -> Iterator[StatementSite]:
         for name in qs.prefetch:
@@ -1351,7 +1569,9 @@ class _Scope:
         column = a.column if a.many else rows.pk
         custom = _custom_default(rows)
         filters = Columns(frozenset({column}), closed=not custom) if column else None
-        return StatementSite(self.mr.mod.path, line, "sql", "table", rows.table, "select", "model", filters=filters)
+        return StatementSite(
+            self.mr.mod.path, line, "sql", "table", rows.table, "select", "model", filters=filters
+        )
 
     def _open(self, node: ast.AST, found: Iterable[_QS]) -> None:
         """Open sites: whoever evaluates the QuerySet may add to it, never take
@@ -1362,7 +1582,13 @@ class _Scope:
                 floor = Columns(qs.required, frozenset(), False) if qs.required else None
                 self.r.found.sites.append(
                     StatementSite(
-                        self.mr.mod.path, line, "sql", "table", qs.model.table, "select", "open",
+                        self.mr.mod.path,
+                        line,
+                        "sql",
+                        "table",
+                        qs.model.table,
+                        "select",
+                        "open",
                         filters=floor,
                     )
                 )
@@ -1380,39 +1606,69 @@ class _Scope:
             self._open(node, [_base_qs(model, True)])
             return
         kind, admin = handed
-        self.r.found.sites.extend(self.r.framework_sites(model, kind, admin, (self.mr.mod.path, node.lineno)))
+        self.r.found.sites.extend(
+            self.r.framework_sites(model, kind, admin, (self.mr.mod.path, node.lineno))
+        )
 
     def _bound_model(self, node: ast.expr, parent: ast.AST | None) -> bool:
         """``model = Check`` in a function, the name holding a model class
         wherever it is bound: its uses are read."""
-        if not (self.function and isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and parent.value is node):
+        if not (
+            self.function
+            and isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+            and parent.value is node
+        ):
             return False
         target = parent.targets[0] if isinstance(parent, ast.Assign) else parent.target
-        return isinstance(target, ast.Name) and isinstance(self.name_value(target.id, target, merged=True), _ModelRef)
+        return isinstance(target, ast.Name) and isinstance(
+            self.name_value(target.id, target, merged=True), _ModelRef
+        )
 
-    def _handed_to_django(self, node: ast.AST, parent: ast.AST | None) -> tuple[str, ast.ClassDef | None] | None:
+    def _handed_to_django(
+        self, node: ast.AST, parent: ast.AST | None
+    ) -> tuple[str, ast.ClassDef | None] | None:
         """Where Django's own code takes the model and what it sends is known:
         an admin registration (``admin.site.register(M[, MAdmin])``,
         ``@admin.register(M)``), a ``ModelForm``'s ``Meta.model``, an admin
         inline's ``model``. ``(kind, the admin class when read)``; None otherwise."""
-        if isinstance(parent, ast.Call) and _callee_name(parent) == "register" and node in parent.args:
-            holder = self._parent(parent)
-            if isinstance(holder, ast.ClassDef) and parent in holder.decorator_list:
-                return "admin", holder
-            if len(parent.args) == 1:
-                return "admin", None
-            second = parent.args[1]
-            found = self._class_named(second.id) if isinstance(second, ast.Name) else None
-            return ("admin", found) if found is not None else ("admin_unread", None)
-        if not (isinstance(parent, ast.Assign) and parent.value is node and len(parent.targets) == 1):
+        if (
+            isinstance(parent, ast.Call)
+            and _callee_name(parent) == "register"
+            and node in parent.args
+        ):
+            return self._registered(parent)
+        if not (
+            isinstance(parent, ast.Assign) and parent.value is node and len(parent.targets) == 1
+        ):
             return None
         target = parent.targets[0]
         holder = self._parent(parent)
-        if not (isinstance(target, ast.Name) and target.id == "model" and isinstance(holder, ast.ClassDef)):
+        if not (
+            isinstance(target, ast.Name)
+            and target.id == "model"
+            and isinstance(holder, ast.ClassDef)
+        ):
             return None
+        return self._model_holder(holder)
+
+    def _registered(self, call: ast.Call) -> tuple[str, ast.ClassDef | None]:
+        """An admin registration: the admin class when it is read."""
+        holder = self._parent(call)
+        if isinstance(holder, ast.ClassDef) and call in holder.decorator_list:
+            return "admin", holder
+        if len(call.args) == 1:
+            return "admin", None
+        second = call.args[1]
+        found = self._class_named(second.id) if isinstance(second, ast.Name) else None
+        return ("admin", found) if found is not None else ("admin_unread", None)
+
+    def _model_holder(self, holder: ast.ClassDef) -> tuple[str, ast.ClassDef | None] | None:
+        """``model = M`` in class *holder*: a ``ModelForm``'s ``Meta`` or an admin inline."""
         if holder.name == "Meta":
             outer = self._parent(holder)
-            if isinstance(outer, ast.ClassDef) and any(_last_base(b).endswith("ModelForm") for b in outer.bases):
+            if isinstance(outer, ast.ClassDef) and any(
+                _last_base(b).endswith("ModelForm") for b in outer.bases
+            ):
                 return "form", None
             return None
         if any(_last_base(b).endswith("Inline") for b in holder.bases):
@@ -1426,26 +1682,22 @@ class _Scope:
     def _harmless(self, node: ast.AST, parent: ast.AST | None) -> bool:
         """A model class used where no statement can come of it."""
         if isinstance(parent, ast.Call):
-            if parent.func is node:
-                return True  # ``M(...)``: an instance (its save is a write)
-            name = parent.func.id if isinstance(parent.func, ast.Name) else (
-                parent.func.attr if isinstance(parent.func, ast.Attribute) else None
-            )  # fmt: skip
-            return name in _HARMLESS_CALLS | _RELATION_CTORS or (name in _SHORTCUTS and parent.args[:1] == [node])
+            return _harmless_call(node, parent)
         if isinstance(parent, ast.keyword):
-            call = self._parent(parent)
-            ctor = call.func.id if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) else (
-                call.func.attr if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) else None
-            )  # fmt: skip
-            return parent.arg == "sender" or ctor in _RELATION_CTORS
+            return self._harmless_keyword(parent)
         if isinstance(parent, (ast.ClassDef, ast.Compare, ast.Expr)):
             return True
         if isinstance(parent, ast.Subscript) and parent.value is not node:
             return True  # ``QuerySet[Check]``: a type
         if isinstance(parent, (ast.Tuple, ast.List)) and isinstance(self._parent(parent), ast.Call):
-            call = self._parent(parent)
-            return isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in ("isinstance", "issubclass")
+            return _type_check(self._parent(parent))
         return self._annotation(node)
+
+    def _harmless_keyword(self, keyword: ast.keyword) -> bool:
+        """``sender=M`` (a signal), or a keyword of a relation field."""
+        call = self._parent(keyword)
+        ctor = _callee_name(call) if isinstance(call, ast.Call) else None
+        return keyword.arg == "sender" or ctor in _RELATION_CTORS
 
     def _annotation(self, node: ast.AST) -> bool:
         child, cur = node, self._parent(node)
@@ -1479,6 +1731,42 @@ class _Scope:
             return False
         name = _callee_name(parent)
         return name in _RELATION_CTORS or name == "get_model"
+
+
+def _lookup_call(call: ast.Call) -> ast.Call:
+    """*call* without ``defaults``/``create_defaults``: the lookups of a ``get_or_create``."""
+    keywords = [k for k in call.keywords if k.arg not in ("defaults", "create_defaults")]
+    return ast.Call(func=call.func, args=call.args, keywords=keywords)
+
+
+def _evaluation_line(node: ast.expr, parent: ast.AST | None) -> int:
+    """The line a QuerySet is sent on: its parent's (a call, a loop), or its
+    own in a comprehension."""
+    if isinstance(parent, ast.comprehension):
+        return node.lineno
+    return getattr(
+        parent if isinstance(parent, ast.AST) and hasattr(parent, "lineno") else node, "lineno", 0
+    )
+
+
+def _harmless_call(node: ast.AST, call: ast.Call) -> bool:
+    """A model class called (``M(...)``: an instance, its save a write) or
+    handed to a call that sends nothing for it."""
+    if call.func is node:
+        return True
+    name = _callee_name(call)
+    return name in _HARMLESS_CALLS | _RELATION_CTORS or (
+        name in _SHORTCUTS and call.args[:1] == [node]
+    )
+
+
+def _type_check(call: ast.AST | None) -> bool:
+    """``isinstance(x, (M, ...))``, ``issubclass(...)``."""
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id in ("isinstance", "issubclass")
+    )
 
 
 def _start(node: ast.AST) -> tuple[int, int]:
@@ -1541,13 +1829,17 @@ _CALL_EXPRESSIONS = frozenset(
 def _expressions(call: ast.Call) -> bool:
     """Whether every annotation of ``annotate(...)`` is a call Django renders as one."""
     values = [*call.args, *(k.value for k in call.keywords)]
-    return bool(values) and not any(k.arg is None for k in call.keywords) and all(
-        isinstance(v, ast.Call) and _callee_name(v) in _CALL_EXPRESSIONS for v in values
+    return (
+        bool(values)
+        and not any(k.arg is None for k in call.keywords)
+        and all(isinstance(v, ast.Call) and _callee_name(v) in _CALL_EXPRESSIONS for v in values)
     )
 
 
 def _field_column(
-    model: DjangoModel, key: str, hop: Callable[[DjangoModel, str], DjangoModel | None] | None = None
+    model: DjangoModel,
+    key: str,
+    hop: Callable[[DjangoModel, str], DjangoModel | None] | None = None,
 ) -> tuple[str | None, bool]:
     """The column a lookup (``status``, ``project__id``, ``created__gte``, one
     relation away with *hop*: ``flip__created``) tests, and whether its SQL
@@ -1564,7 +1856,9 @@ def _field_column(
 
 
 def _lookup_column(
-    model: DjangoModel, parts: list[str], hop: Callable[[DjangoModel, str], DjangoModel | None] | None
+    model: DjangoModel,
+    parts: list[str],
+    hop: Callable[[DjangoModel, str], DjangoModel | None] | None,
 ) -> tuple[str | None, list[str]]:
     """The column a lookup's field parts (its lookup taken off) name, and the
     parts it ends on (more than one: a path through relations)."""
@@ -1681,7 +1975,9 @@ def _list_filter(
     return out
 
 
-def _list_filter_item(model: DjangoModel, item: ast.expr, classes: dict[str, ast.ClassDef]) -> set[str] | None:
+def _list_filter_item(
+    model: DjangoModel, item: ast.expr, classes: dict[str, ast.ClassDef]
+) -> set[str] | None:
     """The columns one ``list_filter`` entry may test: a field's lookup, or a
     ``SimpleListFilter`` class's ``queryset``; None when not read."""
     if isinstance(item, ast.Constant) and isinstance(item.value, str):
@@ -1714,9 +2010,16 @@ def _admin_statement_filters(
 ) -> set[str] | None:
     """The filter columns one statement of an admin class adds; None when it
     says something this does not read."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in _ADMIN_QUERY_METHODS:
+    if (
+        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and stmt.name in _ADMIN_QUERY_METHODS
+    ):
         return _admin_queryset_filters(model, stmt) if stmt.name == "get_queryset" else None
-    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+    ):
         return _admin_setting_filters(model, stmt.targets[0].id, stmt.value, classes)
     return set()
 

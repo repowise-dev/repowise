@@ -250,8 +250,7 @@ def _has_eager_get_queryset(node: Node) -> bool:
         fn.type == "function_definition"
         and field_text(fn, "name") == "get_queryset"
         and any(
-            c.type == "call" and _callee_last_segment(c) in _EAGER_QUERYSET_CALLS
-            for c in walk(fn)
+            c.type == "call" and _callee_last_segment(c) in _EAGER_QUERYSET_CALLS for c in walk(fn)
         )
         for fn in walk(body)
     )
@@ -485,10 +484,10 @@ def _literal_value(node: Node | None) -> Any:
 
 def _django_field(stmt: Node, declaring: str) -> DjangoField | None:
     """The field ``attr = <X>Field(...)`` declares; None for any other assignment."""
-    attr = ident(stmt.child_by_field_name("left"))
-    right = stmt.child_by_field_name("right")
-    if attr is None or right is None or right.type != "call":
+    assigned = _assigned_call(stmt)
+    if assigned is None:
         return None
+    attr, right = assigned
     ctor = _callee_last_segment(right) or ""
     qualified = field_text(right, "function")
     known = ctor in _DJANGO_COLUMN_FIELDS | _DJANGO_KEY_FIELDS | _DJANGO_NO_COLUMN
@@ -496,6 +495,30 @@ def _django_field(stmt: Node, declaring: str) -> DjangoField | None:
         return None
     positional, kwargs = _call_args(right)
     flags = {f: _literal_value(kwargs.get(f)) is True for f in _FIELD_FLAGS}
+    column, unread = _django_column(attr, ctor, kwargs, known)
+    target, related, through = _django_relation_names(ctor, positional, kwargs, declaring)
+    return DjangoField(
+        attr, ctor, stmt.start_point[0] + 1, None if unread else column, target, related,
+        through, flags["unique"] or ctor == "OneToOneField", flags["primary_key"], unread,
+        qualified.startswith("models.") or ctor in _DJANGO_KEY_FIELDS,
+        "limit_choices_to" in kwargs,
+    )  # fmt: skip
+
+
+def _assigned_call(stmt: Node) -> tuple[str, Node] | None:
+    """``attr = <call>``: the name and the call; None for any other assignment."""
+    attr = ident(stmt.child_by_field_name("left"))
+    right = stmt.child_by_field_name("right")
+    if attr is None or right is None or right.type != "call":
+        return None
+    return attr, right
+
+
+def _django_column(
+    attr: str, ctor: str, kwargs: dict[str, Node], known: bool
+) -> tuple[str | None, bool]:
+    """A field's own column (``db_column=`` or its attribute's), and whether
+    its columns are unread (an unknown field class, a ``db_column`` not a literal)."""
     db_column = kwargs.get("db_column")
     named = _string_content(db_column) if db_column is not None else None
     unread = not known or (db_column is not None and named is None)
@@ -504,19 +527,20 @@ def _django_field(stmt: Node, declaring: str) -> DjangoField | None:
         column = named or attr
     elif ctor in _DJANGO_KEY_FIELDS:
         column = named or f"{attr}_id"
-    target = related = through = None
-    if ctor in _DJANGO_KEY_FIELDS or ctor == "ManyToManyField":
-        target = _django_target(positional, kwargs, declaring)
-        if "related_name" in kwargs:
-            related = _string_content(kwargs["related_name"]) or "?"
-        if "through" in kwargs:
-            through = _target_name(kwargs["through"]) or "?"
-    return DjangoField(
-        attr, ctor, stmt.start_point[0] + 1, None if unread else column, target, related,
-        through, flags["unique"] or ctor == "OneToOneField", flags["primary_key"], unread,
-        qualified.startswith("models.") or ctor in _DJANGO_KEY_FIELDS,
-        "limit_choices_to" in kwargs,
-    )  # fmt: skip
+    return column, unread
+
+
+def _django_relation_names(
+    ctor: str, positional: list[Node], kwargs: dict[str, Node], declaring: str
+) -> tuple[str | None, str | None, str | None]:
+    """A relation field's target, ``related_name`` and ``through`` as written;
+    all None for any other field."""
+    if not (ctor in _DJANGO_KEY_FIELDS or ctor == "ManyToManyField"):
+        return None, None, None
+    target = _django_target(positional, kwargs, declaring)
+    related = (_string_content(kwargs["related_name"]) or "?") if "related_name" in kwargs else None
+    through = (_target_name(kwargs["through"]) or "?") if "through" in kwargs else None
+    return target, related, through
 
 
 def _body_statements(node: Node) -> Iterator[Node]:
@@ -533,10 +557,10 @@ def _body_statements(node: Node) -> Iterator[Node]:
 
 def _django_manager(stmt: Node) -> tuple[str, frozenset[str]] | None:
     """``attr = SomeManager()`` / ``X.as_manager()`` / ``M.from_queryset(Q)()``."""
-    attr = ident(stmt.child_by_field_name("left"))
-    right = stmt.child_by_field_name("right")
-    if attr is None or right is None or right.type != "call":
+    assigned = _assigned_call(stmt)
+    if assigned is None:
         return None
+    attr, right = assigned
     # Any call: a repo class named here may be a manager (resolved with the repo's classes).
     return attr, frozenset(n for c in walk(right) if (n := ident(c)))
 
@@ -672,7 +696,9 @@ class DjangoModels:
 
     def model_named(self, name: str | None) -> DjangoModel | None:
         """The one repo model of *name*, or None."""
-        found = [self.models[c.key] for c in self.by_name.get(name or "", []) if c.key in self.models]
+        found = [
+            self.models[c.key] for c in self.by_name.get(name or "", []) if c.key in self.models
+        ]
         return found[0] if len(found) == 1 else None
 
     def kind(self, cls: DjangoClass) -> str | None:
@@ -763,35 +789,37 @@ class DjangoModels:
         if self.kind(cls) != "model":
             return None
         chain, concrete, unread = self._lineage(cls)
+        if cls.meta.get("proxy") is True:
+            return self._proxy(cls, concrete)
         fields = [f for c in reversed(chain) for f in c.fields]
-        app_label = cls.meta.get("app_label")
-        label = app_label if isinstance(app_label, str) else (
-            None if "app_label" in cls.meta else self.label(cls.path)
-        )  # fmt: skip
-        proxy = cls.meta.get("proxy") is True
-        if proxy:
-            base = self._model(concrete) if concrete is not None else None
-            if base is None:
-                return None
-            return replace_model(base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True)
-        pk = next((f.column for f in fields if f.primary), None)
-        if concrete is not None and pk is None:
-            pk = f"{concrete.name.lower()}_ptr_id"
-        implicit = [] if any(f.primary for f in fields) or concrete is not None else ["id"]
-        columns = [*implicit, *(f.column for f in fields if f.column)]
-        complete = not unread and concrete is None and not any(f.unread for f in fields)
+        label = self._app_label(cls)
+        pk = _primary_key(fields, concrete)
+        columns, complete = _model_columns(fields, concrete, unread)
         ordering = self._ordering(chain, concrete)
-        unique = tuple(frozenset({f.column}) for f in fields if f.unique and f.column)
-        together = cls.meta.get("unique_together")
-        if together not in (None, ()) or "constraints" in cls.meta:
-            unique += (frozenset(),)  # a constraint the reader does not read
+        unique = _unique_sets(cls, fields)
         return DjangoModel(
             cls.key, cls.name, cls.path, cls.line, self._table(cls, label),
-            tuple(dict.fromkeys(columns)), complete, pk or "id",
+            columns, complete, pk or "id",
             {f.attr: f.column for f in fields if f.column}, ordering,
             self._managers(chain), unique,
             keys=frozenset(f.attr for f in fields if f.ctor in _DJANGO_KEY_FIELDS),
         )  # fmt: skip
+
+    def _proxy(self, cls: DjangoClass, concrete: DjangoClass | None) -> DjangoModel | None:
+        """A proxy model: its concrete model's table and columns under its own name."""
+        base = self._model(concrete) if concrete is not None else None
+        if base is None:
+            return None
+        return replace_model(
+            base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True
+        )
+
+    def _app_label(self, cls: DjangoClass) -> str | None:
+        """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
+        app_label = cls.meta.get("app_label")
+        if isinstance(app_label, str):
+            return app_label
+        return None if "app_label" in cls.meta else self.label(cls.path)
 
     @staticmethod
     def _ordering(chain: list[DjangoClass], concrete: DjangoClass | None) -> tuple[str, ...] | None:
@@ -839,7 +867,9 @@ class DjangoModels:
             return
         chain, _concrete, _unread = self._lineage(cls)
         for fld in (f for c in reversed(chain) for f in c.fields):
-            kind = {"ForeignKey": "fk", "OneToOneField": "o2o", "ManyToManyField": "m2m"}.get(fld.ctor)
+            kind = {"ForeignKey": "fk", "OneToOneField": "o2o", "ManyToManyField": "m2m"}.get(
+                fld.ctor
+            )
             if kind is None:
                 continue
             target = self.model_named(fld.target)
@@ -869,15 +899,7 @@ class DjangoModels:
         if target is None or target.table is None or owner.table is None:
             return None
         if fld.through is not None:
-            through = self.model_named(fld.through)
-            if through is None or through.table is None:
-                return None
-            keys = [r for r in self._relations(through) if r.kind in ("fk", "o2o")]
-            to_owner = [r.column for r in keys if r.target == owner.key]
-            to_target = [r.column for r in keys if r.target == target.key]
-            if owner.key == target.key or len(to_owner) != 1 or len(to_target) != 1:
-                return None
-            return (through.table, str(to_owner[0]), str(to_target[0]))
+            return self._through_model(fld.through, owner, target)
         table = f"{owner.table}_{fld.attr}".lower()
         if len(table) > _MAX_NAME:
             return None
@@ -885,6 +907,55 @@ class DjangoModels:
         if owner.key == target.key:
             return (table, f"from_{own}_id", f"to_{other}_id")
         return (table, f"{own}_id", f"{other}_id")
+
+    def _through_model(
+        self, name: str, owner: DjangoModel, target: DjangoModel
+    ) -> tuple[str, str, str] | None:
+        """A ``through=`` model's table and its key columns to the owner and the target."""
+        through = self.model_named(name)
+        if through is None or through.table is None:
+            return None
+        keys = [r for r in self._relations(through) if r.kind in ("fk", "o2o")]
+        return _join_columns(through.table, keys, owner, target)
+
+
+def _join_columns(
+    table: str, keys: list[DjangoRelation], owner: DjangoModel, target: DjangoModel
+) -> tuple[str, str, str] | None:
+    """A join table's one key column to the owner and one to the target; None
+    for a self relation or when either is not exactly one."""
+    to_owner = [r.column for r in keys if r.target == owner.key]
+    to_target = [r.column for r in keys if r.target == target.key]
+    if owner.key == target.key or len(to_owner) != 1 or len(to_target) != 1:
+        return None
+    return (table, str(to_owner[0]), str(to_target[0]))
+
+
+def _primary_key(fields: list[DjangoField], concrete: DjangoClass | None) -> str | None:
+    """The primary key column: a field's, a child model's link to its parent, or None (``id``)."""
+    pk = next((f.column for f in fields if f.primary), None)
+    if concrete is not None and pk is None:
+        pk = f"{concrete.name.lower()}_ptr_id"
+    return pk
+
+
+def _model_columns(
+    fields: list[DjangoField], concrete: DjangoClass | None, unread: bool
+) -> tuple[tuple[str, ...], bool]:
+    """A model's own columns (the implicit ``id`` first), and whether they are all it selects."""
+    implicit = [] if any(f.primary for f in fields) or concrete is not None else ["id"]
+    columns = [*implicit, *(f.column for f in fields if f.column)]
+    complete = not unread and concrete is None and not any(f.unread for f in fields)
+    return tuple(dict.fromkeys(columns)), complete
+
+
+def _unique_sets(cls: DjangoClass, fields: list[DjangoField]) -> tuple[frozenset[str], ...]:
+    """The column sets a unique constraint covers (an empty one: a constraint not read)."""
+    unique = tuple(frozenset({f.column}) for f in fields if f.unique and f.column)
+    together = cls.meta.get("unique_together")
+    if together not in (None, ()) or "constraints" in cls.meta:
+        unique += (frozenset(),)  # a constraint the reader does not read
+    return unique
 
 
 def replace_model(model: DjangoModel, **changes: Any) -> DjangoModel:
@@ -972,9 +1043,7 @@ def _schema_maps(models: Models | None) -> dict[str, Any]:
 def _with_custom_manager(raw: dict[str, list[_RawClass]], merged: _Merged) -> frozenset[str]:
     """Models whose ``objects`` class eager-loads in ``get_queryset``, or inherit one."""
     eager = {name for name, rcs in raw.items() if any(rc.eager_queryset for rc in rcs)}
-    found = {
-        name for name, rcs in raw.items() if any(rc.manager_names & eager for rc in rcs)
-    }
+    found = {name for name, rcs in raw.items() if any(rc.manager_names & eager for rc in rcs)}
     grew = True
     while grew:
         grew = False
