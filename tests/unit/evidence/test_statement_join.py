@@ -579,3 +579,18 @@ def test_filters_read_what_sqlalchemy_emits(text: str, filters: set[str] | None)
     shape = statement_shape(text)
     assert shape is not None
     assert shape.filters == (frozenset(filters) if filters is not None else None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["SELECT set_config($1, $2, $3)", "SELECT pg_advisory_lock($1)", "select version()"],
+)
+def test_a_postgres_function_drivers_call_themselves_is_no_statement(text: str) -> None:
+    # psycopg runs ``SELECT set_config(...)`` when it opens a connection: a
+    # repo function holding the same call never proves it sent this one.
+    assert statement_shape(text) is None
+
+
+def test_a_repo_function_of_its_own_is_still_a_call() -> None:
+    shape = statement_shape("SELECT refresh_totals($1)")
+    assert shape is not None and shape.name == "refresh_totals"

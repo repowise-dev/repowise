@@ -109,6 +109,18 @@ _SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
 _KEYWORDS = frozenset(
     {"and", "or", "not", "select", "case", "when", "then", "else", "end", "null", "true", "false"}
 )
+#: PostgreSQL's own functions that drivers and libraries call by themselves
+#: (psycopg's connection setup runs ``SELECT set_config(...)``, migration and
+#: lock libraries take advisory locks): a ``SELECT f(...)`` of one may come
+#: from code outside the repo, so it is read as no statement.
+_DRIVER_CALLS = frozenset(
+    {
+        "set_config", "current_setting", "version", "current_schema", "pg_backend_pid",
+        "pg_is_in_recovery", "txid_current", "pg_advisory_lock", "pg_advisory_unlock",
+        "pg_advisory_unlock_all", "pg_try_advisory_lock", "pg_advisory_xact_lock",
+        "pg_try_advisory_xact_lock",
+    }
+)  # fmt: skip
 
 
 def _unquote(name: str) -> str:
@@ -489,7 +501,12 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
     if source is None:
         call = _SELECT_CALL_RE.match(text)
         schema, name = _split_qualified(call.group(1)) if call else (None, "")
-        if call is None or schema in _SYSTEM_SCHEMAS or name in _KEYWORDS:
+        if (
+            call is None
+            or schema in _SYSTEM_SCHEMAS
+            or name in _KEYWORDS
+            or (schema is None and name.lower() in _DRIVER_CALLS)
+        ):
             return None
         return StatementShape(channel, "call", name, schema)
     if source.group(1) is None:

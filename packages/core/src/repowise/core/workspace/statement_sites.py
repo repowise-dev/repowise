@@ -7,8 +7,9 @@ production statement (``statement_stats``) joins to these rows through
 :func:`repowise.core.evidence.statement_join.match_statement`.
 
 What is read (Python; TypeScript and JavaScript in a repo with a Prisma
-schema, :mod:`.prisma_queries`; ceiling: other languages issue no sites yet,
-so their statements stay unjoined, never wrong):
+schema, :mod:`.prisma_queries`; Go literal SQL, :mod:`.go_queries`; ceiling:
+other languages issue no sites yet, so their statements stay unjoined, never
+wrong):
 
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
@@ -29,7 +30,9 @@ so their statements stay unjoined, never wrong):
 * database schedules: ``cron.schedule(...)`` in SQL or Python files, each
   statement of the job as a site with no function;
 * Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
-  TypeScript and JavaScript, against the repo's ``schema.prisma``.
+  TypeScript and JavaScript, against the repo's ``schema.prisma``;
+* literal SQL in Go functions that send it themselves (``db.Query(q, ...)``),
+  and in a Go module's ``.sql`` files (with no function).
 
 A name the index cannot read (only known at run time) is kept as a site with
 no name, so it can make a join ambiguous but never wrong. Test, docs-example,
@@ -67,6 +70,9 @@ from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
+from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
+from .go_queries import SUFFIX as _GO_SUFFIX
+from .go_queries import read_go_sites
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
@@ -76,7 +82,7 @@ from .sqlalchemy_models import DECLARES_RE, declared_tables
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 9
+STATEMENT_SITES_VERSION = 10
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2690,6 +2696,7 @@ def read_sites(
     """
     sites = read_python_sites(texts, inputs, graph, origins)
     sites.extend(read_prisma_sites(texts, inputs))
+    sites.extend(read_go_sites(texts, inputs))
     scheduled = []
     for path, text in texts.items():
         # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
@@ -2713,7 +2720,13 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
-        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
+        if _go_input(path):
+            # A module's requirements decide whether it is read at all.
+            if path in files or posixpath.basename(path) == "go.mod":
+                return True
+            if inputs.get("go") and path.lower().endswith(".sql"):
+                return True  # a statement a Go module may embed or load
+        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",) + (_GO_SUFFIX,)):
             continue
         if path in files:
             return True
@@ -2730,6 +2743,10 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
+        ):
+            return True
+        if path.endswith(_GO_SUFFIX) and (
+            _GO_PREFILTER_RE.search(text) or names & set(_WORD_RE.findall(text))
         ):
             return True
         # TypeScript and JavaScript issue sites only beside a Prisma schema.
@@ -2752,12 +2769,21 @@ def sites_fingerprint(repo_path: Path) -> str:
 
 def sites_relevant(paths: Iterable[str]) -> bool:
     """Whether any of *paths* can change the stored sites (a false yes costs one read)."""
-    return any(p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)) for p in paths)
+    return any(
+        p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)) or _go_input(p)
+        for p in paths
+    )
+
+
+def _go_input(path: str) -> bool:
+    """Whether *path* is read for Go sites: a Go file or a module's ``go.mod``."""
+    return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
-    """The files sites are read from: Python and SQL, and with a Prisma schema
-    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too."""
+    """The files sites are read from: Python and SQL, with a Prisma schema
+    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too,
+    and with a ``go.mod`` the Go files and every ``go.mod``."""
     from .extractors.base import iter_source_files, make_exclude_predicate
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
@@ -2767,6 +2793,11 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
     if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
         more = iter_source_files(repo_path, set(_PRISMA_SUFFIXES), exclude)
         texts.update({p: c for p, _suffix, c in more})
+    mods = {p: c for p, _suffix, c in iter_source_files(repo_path, {".mod"}, exclude)}
+    mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
+    if mods:
+        texts.update(mods)
+        texts.update({p: c for p, _suffix, c in iter_source_files(repo_path, {_GO_SUFFIX}, exclude)})
     return texts
 
 
