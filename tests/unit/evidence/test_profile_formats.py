@@ -161,6 +161,44 @@ def test_evented_speedscope_charges_each_interval_to_the_open_stack() -> None:
     assert "self_samples" not in got["pkg.app.App.run"]
 
 
+def test_a_dotnet_trace_export_reads_its_events_one_at_a_time() -> None:
+    # dotnet-trace's own spacing, an escaped key, and an events array in a profile
+    # of an unknown type left alone.
+    text = (
+        '{ "exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0",'
+        ' "$schema": "https://www.speedscope.app/file-format-schema.json",'
+        ' "shared": { "frames": [ { "name": "Calc!A.B.Run()" }, { "name": "Calc!A.B.Load()" } ] },'
+        ' "profiles": [ { "type": "evented", "unit": "milliseconds", "events": [] },'
+        ' { "type": "evented", "unit": "milliseconds", "events": [ { "type": "O", "frame": 0, "at": 1.5 },'
+        ' { "type": "O", "frame": 1, "at": 2 }, { "type": "C", "frame": 1, "at": 4 },'
+        ' { "type": "C", "frame": 0, "at": 6.5 } ] },'
+        ' { "type": "other", "unit": "milliseconds", "events": [ { "type": "O", "frame": 0, "at": 0 } ] } ],'
+        ' "n\\u0061me": "run" }\n'
+    )
+    run = profile_formats.get("speedscope").read(text.encode())
+    assert {s.frames: s.weight for s in run.stacks} == {(0,): 3.0, (0, 1): 2.0}
+    assert run.skipped == {"unknown_profile_type": 1}
+    assert (run.tool_name, run.value_kind) == ("Microsoft.Diagnostics.Tracing.TraceEvent", "wall")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        '{ "type": "O", "frame": 0, "at": 1 } ] } ] } extra',  # data after the document
+        '{ "type": "O", "frame": 0, "at": 1 }, ] } ] }',  # a trailing comma
+        '{ "type": "O", "frame": 0, "at": 1 }',  # cut off mid-array
+    ],
+)
+def test_a_broken_events_array_is_not_a_speedscope_file(tail: str) -> None:
+    text = (
+        '{"$schema": "https://www.speedscope.app/file-format-schema.json",'
+        ' "shared": {"frames": [{"name": "f"}]},'
+        ' "profiles": [{"type": "evented", "unit": "seconds", "events": [' + tail
+    )
+    with pytest.raises(EvidenceFormatError, match="not a speedscope file"):
+        profile_formats.get("speedscope").read(text.encode())
+
+
 def test_the_document_goes_through_the_v1_parser() -> None:
     conv = _convert(profile_formats.get("speedscope").read(_bytes(PYSPY)))
     doc = parse_evidence(json.dumps(conv.document))
