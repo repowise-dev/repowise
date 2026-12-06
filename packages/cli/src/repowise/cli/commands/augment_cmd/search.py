@@ -856,7 +856,7 @@ async def _rescue(
         return _rescue_symbol_text(pattern, rows, lowered)
 
     # Fall back to FTS on wiki content.
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo_id)
     try:
         fts_rows = await fts.search(pattern, limit=3)
     except Exception:

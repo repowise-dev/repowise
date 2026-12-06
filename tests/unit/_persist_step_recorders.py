@@ -69,7 +69,7 @@ class StepRecorder:
         rec = self
 
         class _FTS:
-            def __init__(self, _engine: Any) -> None:
+            def __init__(self, _engine: Any, **_kw: Any) -> None:
                 pass
 
             async def ensure_index(self) -> None:

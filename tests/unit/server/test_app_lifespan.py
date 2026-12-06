@@ -452,7 +452,10 @@ async def test_shared_database_registers_members_and_skips_failed_lookups(
         async with lifespan(app):
             state = app.state
             assert state.workspace_sessions == {"a-id": state.session_factory}
-            assert state.workspace_fts == {"a-id": state.fts}
+            assert list(state.workspace_fts) == ["a-id"]
+            assert isinstance(state.workspace_fts["a-id"], FullTextSearch)
+            assert state.workspace_fts["a-id"]._engine is state.fts._engine
+            assert state.workspace_fts["a-id"]._repository_id == "a-id"
             assert state.workspace_path_to_repo_id == {str((env / "a").resolve()): "a-id"}
             assert state.workspace_engines == []
 
