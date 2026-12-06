@@ -530,7 +530,7 @@ def _listed(repo: _Repo, mod: _Module, name: ast.Name) -> tuple[_Module, list[as
     holder, wanted = mod, name.id
     source = _import_of(mod, name, name.id)
     if source is not None:
-        other = repo.module_named(source[0])
+        other = repo.module_named(source[0], mod.path, source[1])
         if other is None:
             return None
         holder, wanted = other, source[1]
@@ -638,6 +638,7 @@ def _lazy_site(
     keyed: bool = True,
     secondary: Model | None = None,
     subquery_loaded: frozenset[str] = frozenset(),
+    late: bool = False,
 ) -> StatementSite:
     """The site with no function a relationship's own load gives on its target,
     where the relationship is declared. Its relationship carries how that load
@@ -670,7 +671,7 @@ def _lazy_site(
         )
     return StatementSite(
         path, line, "sql", "table", target.table, "select", "lazy",
-        columns=columns, clauses=Clauses(derived=False) if plain else None,
+        columns=columns, clauses=_plain_form(plain, columns is not None and not late),
         relationship=relationship,
     )  # fmt: skip
 
@@ -690,6 +691,16 @@ def _order(rel: Relationship, target: Model) -> tuple[str, ...] | None:
             return None
         out.append(f"{target.table}.{column}{' desc' if descending else ''}".lower())
     return tuple(out)
+
+
+def _plain_form(plain: bool, listed: bool) -> Clauses | None:
+    """The form of a load SQLAlchemy writes from a model's own table: never
+    through a subquery (*plain*), and, when its column list is read
+    (*listed*: no ``column_property`` or other added expression), plain
+    columns, never a call (``count(...)``, an aggregate). None: not plain."""
+    if not plain:
+        return None
+    return Clauses(derived=False, computed=False) if listed else Clauses(derived=False)
 
 
 #: ``lazy=`` modes whose own statements a relationship's key filter is read for:
@@ -878,7 +889,7 @@ class _Reader:
         self._stack: list[int] = []
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
         #: The send names a production function of the repo defines, with its widest arity.
-        self._defined: dict[str, int] | None = None
+        self._defined: dict[str, tuple[int, bool]] | None = None
         self.criteria = _global_criteria(repo)
 
     def read(self, mods: Iterable[_Module]) -> None:
@@ -1011,13 +1022,20 @@ class _Reader:
         for v in value.variants:
             self.sites.add(_send_site(mod.path, line, v, self.criteria))
 
-    def shadowed(self, name: str) -> bool:
+    def shadowed(self, name: str, receiver: ast.expr | None = None) -> bool:
         """Whether a repo function of the send's name may be the one called (a
-        wrapper that forwards); for ``get``, only one taking two arguments or more."""
+        wrapper that forwards); for ``get``, only one taking two arguments or more.
+        On a receiver named like a session (``session``, ``db.session``) only a
+        wrapper that may wrap a session's send (:func:`_wrappers`) may be."""
         if self._defined is None:
             self._defined = _wrappers(self.repo)
-        width = self._defined.get(name)
-        return width is not None and (name != "get" or width >= 2)
+        found = self._defined.get(name)
+        if found is None:
+            return False
+        width, on_session = found
+        if receiver is not None and _session_named(receiver) and not on_session:
+            return False
+        return name != "get" or width >= 2
 
     def open_tables(self) -> dict[ast.AST, tuple[_Module, frozenset[str]]]:
         """Each escaped builder, its module and the tables its open sites name."""
@@ -1076,6 +1094,13 @@ class _Reader:
         each mapped model's refresh and deferred-column loads."""
         out = []
         hidden = self._hidden_relationships()
+        # A ``column_property`` set after the class (``Offer.n = column_property(...)``)
+        # adds an expression the model reader never sees: no load is then said plain.
+        late = any(
+            _LATE_PROPERTY_RE.search(text)
+            for path, text in self.repo.texts.items()
+            if path.endswith(".py") and self.repo.origin(path) not in ("test", "docs_example")
+        )
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
                 keyed = hidden is not None and not {model.name, target.name} & hidden
@@ -1084,12 +1109,12 @@ class _Reader:
                 out.append(
                     _lazy_site(
                         model, rel, target, reads, keyed=keyed, secondary=secondary,
-                        subquery_loaded=self._subquery_loaded(),
+                        subquery_loaded=self._subquery_loaded(), late=late,
                     )
                 )  # fmt: skip
         for model in self.models.by_key.values():
             if model.mapped:
-                out.extend(_load_sites(model))
+                out.extend(_load_sites(model, late))
         return out
 
     def _subquery_loaded(self) -> frozenset[str]:
@@ -1186,6 +1211,12 @@ def _subquery_options(text: str) -> set[str]:
     return names
 
 
+#: An expression property added to a mapped class outside its body.
+_LATE_PROPERTY_RE = re.compile(
+    r"^\s*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
+    r"|\.add_propert(?:y|ies)\s*\(",
+    re.M,
+)
 #: A class mapped without a declarative model the reader reads.
 _IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")
 
@@ -1213,13 +1244,22 @@ def _assigned_relationships(mod: _Module) -> set[str]:
 _WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
-def _wrappers(repo: _Repo) -> dict[str, int]:
+def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
     """Each send name (``execute``, ``get``, ...) a function of the repo's
-    production code defines, with the most arguments one takes (besides
-    ``self`` / ``cls``; ``*args`` counts two). Every Python file is read, not
-    only the parsed ones: a wrapper's file need not name SQL. A test double
-    never runs in production, so tests and doc examples are left out."""
-    out: dict[str, int] = {}
+    production code defines: the most arguments one takes (besides ``self`` /
+    ``cls``; ``*args`` counts two), and whether one may wrap a session's send:
+    a method of a ``Session`` subclass (through the file's own classes too), or
+    one that passes its own parameter on as a send's statement or model
+    (:func:`_forwards`, a session held by composition). Every Python
+    file is read, not only the parsed ones: a wrapper's file need not name
+    SQL. A test double never runs in production, so tests and doc examples
+    are left out."""
+    out: dict[str, tuple[int, bool]] = {}
+
+    def add(name: str, width: int, on_session: bool) -> None:
+        old_width, old_session = out.get(name, (0, False))
+        out[name] = (max(old_width, width), old_session or on_session)
+
     for path, text in repo.texts.items():
         found = set(_WRAPPER_RE.findall(text)) if path.endswith(".py") else set()
         if not found or repo.origin(path) in ("test", "docs_example"):
@@ -1227,12 +1267,85 @@ def _wrappers(repo: _Repo) -> dict[str, int]:
         try:
             tree = parse_python(text)
         except (SyntaxError, ValueError):
-            out.update(dict.fromkeys(found, 99))  # unread: may take anything
+            for name in found:
+                add(name, 99, True)  # unread: may take anything
             continue
+        in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
-                out[node.name] = max(out.get(node.name, 0), _arity(node))
+                add(node.name, _arity(node), id(node) in in_session or _forwards(node))
     return out
+
+
+def _session_classes(tree: ast.AST) -> list[ast.ClassDef]:
+    """The classes of a file that subclass a session: a base named like one, or
+    another class of the file that does."""
+    classes = [c for c in ast.walk(tree) if isinstance(c, ast.ClassDef)]
+    names: set[str] = set()
+    while True:
+        found = {
+            c.name for c in classes if any(_session_named(b) or _last(b) in names for b in c.bases)
+        }
+        if found <= names:
+            return [c for c in classes if c.name in names]
+        names |= found
+
+
+#: Calls through which a wrapper hands its caller's statement or model on.
+_FORWARD_CALLS = _SEND | {_PAGINATE, "get", "query", "select"}
+
+
+def _forwards(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a function named like a send may send what its caller passes: a
+    call named like one (:data:`_FORWARD_CALLS`) takes one of its parameters in
+    its first argument (the statement, the model), or it has no body of its
+    own (an override may). A route handler's ``get(self, app_id)`` that runs
+    ``session.get(App, app_id)`` passes only a key on: no wrapper. Ceiling: a
+    wrapper that hands the statement to a helper of another name first is not
+    seen; upgrade path: follow the parameter through the repo's calls."""
+    if _stub(node):
+        return True
+    args = node.args
+    params = {
+        a.arg
+        for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        if a is not None and a.arg not in ("self", "cls")
+    }
+    return any(
+        _rooted_at(first, params)
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and _last(call.func) in _FORWARD_CALLS
+        for first in [
+            *call.args[:1],
+            *(k.value for k in call.keywords if k.arg in (None, "statement")),
+        ]
+    )
+
+
+def _rooted_at(expr: ast.expr, params: set[str]) -> bool:
+    """Whether *expr* is one of *params*, or a chain built on one
+    (``stmt.where(...)``, ``*args``): the caller's value itself, not a value
+    a query of the function's own merely mentions (``select(App).where(App.id
+    == app_id)``)."""
+    while isinstance(expr, ast.Attribute | ast.Call | ast.Subscript | ast.Starred):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return isinstance(expr, ast.Name) and expr.id in params
+
+
+def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only a docstring, ``pass``, ``...`` or a ``raise``."""
+    return all(
+        isinstance(stmt, ast.Pass | ast.Raise)
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        for stmt in node.body
+    )
+
+
+def _session_named(node: ast.expr) -> bool:
+    """Whether *node* is named like a SQLAlchemy session (``session``,
+    ``db.session``, ``self._session``, ``AsyncSession``)."""
+    name = _last(node)
+    return name is not None and name.lower().endswith("session")
 
 
 def _global_criteria(repo: _Repo) -> bool:
@@ -1274,7 +1387,7 @@ def _from_tables(value: _Value) -> set[str] | None:
     return {first[0] for first in firsts if first is not None}
 
 
-def _load_sites(model: Model) -> list[StatementSite]:
+def _load_sites(model: Model, late: bool = False) -> list[StatementSite]:
     """What SQLAlchemy sends for *model* with no code line: an instance's refresh
     (after a commit expires it) or a many-to-one load, ``SELECT <columns> FROM t
     WHERE t.pk = $1``, and each deferred column's load on first access."""
@@ -1285,7 +1398,7 @@ def _load_sites(model: Model) -> list[StatementSite]:
     refresh = StatementSite(
         model.path, model.line, "sql", "table", model.table, "select", "lazy",
         columns=columns, filters=by_key,
-        clauses=Clauses(derived=False) if model.complete else None,
+        clauses=_plain_form(model.complete, columns is not None and not late),
     )  # fmt: skip
     out = [refresh]
     for column in sorted(model.deferred):
@@ -1534,13 +1647,15 @@ class _Walker:
         if self.session_get(node, func.attr, receiver):
             # ``session.get(Model, pk)``; ``repo.get(Model, pk)`` on an object may
             # be a wrapper of the repo's own: then it keeps an open site.
-            return self.get(node, sent=receiver is not None or not self.r.shadowed("get"))
+            return self.get(
+                node, sent=receiver is not None or not self.r.shadowed("get", func.value)
+            )
         if receiver is not None and receiver.kind == "hole":
             return self.hole_call(node, receiver, func.attr)
         if receiver is not None:
             return self.method(node, receiver, func.attr)
         counted = _sent_by(node, func.attr)
-        if counted is not None and not self.r.shadowed(func.attr):
+        if counted is not None and not self.r.shadowed(func.attr, func.value):
             return self.send(node, counted=counted)
         return self.other_call(node)
 
@@ -2303,7 +2418,7 @@ class _Walker:
         source = _import_of(self.mod, node, name)
         if source is None:
             return [f for f in self.mod.functions if f.qualname == name]
-        other = self.r.repo.module_named(source[0])
+        other = self.r.repo.module_named(source[0], self.mod.path, source[1])
         return [f for f in other.functions if f.qualname == source[1]] if other else []
 
     def member_functions(self, func: ast.Attribute, owner: str, name: str) -> list[_Function]:
@@ -2311,7 +2426,7 @@ class _Walker:
         if owner in ("self", "cls"):
             return [f for f in self.mod.functions if f.in_class and f.name == name]
         alias = _module_of(self.mod, func, owner)
-        other = self.r.repo.module_named(alias) if alias else None
+        other = self.r.repo.module_named(alias, self.mod.path, name) if alias else None
         return [f for f in other.functions if f.qualname == name] if other else []
 
     def repo_call(self, node: ast.Call, target: _Function) -> _Value | None:

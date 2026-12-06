@@ -52,6 +52,15 @@ _NOT_COLUMNS = frozenset(
 #: Class-body names a declarative base or model sets that are not columns.
 _SETTINGS = frozenset({"metadata", "type_annotation_map", "registry", "query_class"})
 _COLLECTIONS = frozenset({"list", "List", "set", "Set", "Optional", "Union", "None", "Mapped"})
+#: ``__mapper_args__`` keys that change neither a select's columns, its FROM nor
+#: its ``WHERE``: optimistic versioning (only a flush's ``UPDATE`` adds the
+#: version), when server defaults are fetched, flush-time checks.
+_NEUTRAL_MAPPER_ARGS = frozenset(
+    {
+        "version_id_col", "version_id_generator", "eager_defaults", "confirm_deleted_rows",
+        "batch", "passive_deletes", "passive_updates",
+    }
+)  # fmt: skip
 
 # ---------------------------------------------------------------------------
 # Models
@@ -211,7 +220,7 @@ class Models:
             return own
         source = _import_of(mod, at, name) if at is not None else mod.imports.get(name)
         if source is not None:
-            other = self.repo.module_named(source[0])
+            other = self.repo.module_named(source[0], mod.path, source[1])
             if other is None or other is mod or depth > 3:
                 return None
             return self.named(other, source[1], depth + 1)
@@ -254,7 +263,7 @@ class Models:
     def _of_module(self, mod: _Module, expr: ast.Attribute, alias_name: str) -> Model | None:
         """``models.Offer``: the model of that name in the repo module the alias stands for."""
         alias = _module_of(mod, expr, alias_name)
-        other = self.repo.module_named(alias) if alias else None
+        other = self.repo.module_named(alias, mod.path, expr.attr) if alias else None
         if other is not None:
             return self.named(other, expr.attr)
         return None
@@ -431,13 +440,15 @@ class Models:
             return own[:1]
         source = mod.imports.get(name) if isinstance(base, ast.Name) else None
         if source is not None:
-            return self._imported_class(source)
+            return self._imported_class(source, mod.path)
         found = self.classes.get(name, [])
         return found if len(found) <= 1 else None
 
-    def _imported_class(self, source: tuple[str, str]) -> list[tuple[_Module, ast.ClassDef]]:
-        """The class an import names, when its module is in the repo."""
-        other = self.repo.module_named(source[0])
+    def _imported_class(
+        self, source: tuple[str, str], importer: str
+    ) -> list[tuple[_Module, ast.ClassDef]]:
+        """The class an import names (in the file at *importer*), when its module is in the repo."""
+        other = self.repo.module_named(source[0], importer, source[1])
         if other is not None:
             return [(other, c) for c in other.classes if c.name == source[1]][:1]
         return []
@@ -486,6 +497,8 @@ class Models:
         backrefs: list[tuple[str | None, Relationship]],
     ) -> None:
         if attr.startswith("__") or attr in _SETTINGS:
+            if attr == "__mapper_args__" and _neutral_mapper_args(value):
+                return
             if attr in ("__table__", "__mapper_args__"):
                 model.complete = model.whole = False
                 model.mapper_args = model.mapper_args or attr == "__mapper_args__"
@@ -847,6 +860,17 @@ def _last(node: ast.expr | None) -> str | None:
 
 def _callee(node: ast.expr | None) -> str | None:
     return _last(node.func) if isinstance(node, ast.Call) else None
+
+
+def _neutral_mapper_args(value: ast.expr | None) -> bool:
+    """A literal ``__mapper_args__`` dict whose keys all leave selects as they
+    are (:data:`_NEUTRAL_MAPPER_ARGS`); anything else (polymorphic loading, a
+    ``properties`` map, a dict built at run time) may change them."""
+    return (
+        isinstance(value, ast.Dict)
+        and bool(value.keys)
+        and all(isinstance(k, ast.Constant) and k.value in _NEUTRAL_MAPPER_ARGS for k in value.keys)
+    )
 
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:

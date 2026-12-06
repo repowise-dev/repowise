@@ -679,6 +679,98 @@ def test_get_is_a_wrapper_only_when_a_repo_get_takes_two_arguments() -> None:
     assert sent("class Cache:\n    def get(self, key):\n        return None\n")
 
 
+def test_a_session_named_receiver_sends_unless_a_session_subclass_wraps_the_send() -> None:
+    view = (
+        "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+        "def one(session, offer_id):\n"
+        "    with session.begin():\n"
+        "        return db.session.get(Offer, offer_id)\n\n\n"
+        "def listed(maker):\n"
+        "    with maker() as session:\n"
+        "        return session.execute(select(Offer.id, Offer.price)).all()\n"
+    )
+
+    def sent(wrapper: str) -> set[int]:
+        texts = {"app/models.py": MODELS, "app/store.py": wrapper, "app/views.py": view}
+        return {s.line for s in _sites(texts) if s.file_path == "app/views.py" and s.via == "model"}
+
+    methods = (
+        "    def get(self, model, key):\n        return self.cache[model, key]\n\n"
+        "    def execute(self, stmt):\n        return self.cache[stmt]\n"
+    )
+    assert sent("class Store:\n" + methods) == {7, 12}
+    # A wrapper that passes its parameter on may hold a session (``db.session = Store()``).
+    forwards = (
+        "    def get(self, model, key):\n        return self.db.get(model, key)\n\n"
+        "    def execute(self, stmt):\n        return self.db.execute(stmt.where(True))\n"
+    )
+    assert sent("class Store:\n" + forwards) == set()
+    # A route handler that uses its key inside a query of its own wraps nothing.
+    handler = (
+        "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+        "class ShopApi:\n"
+        "    def get(self, shop_id, page):\n"
+        "        return db.session.execute(select(Shop).where(Shop.id == shop_id))\n"
+    )
+    assert sent(handler) == {7, 12}
+    session = "from sqlalchemy.orm import Session\n\n\nclass TenantSession(Session):\n"
+    assert sent(session + methods) == set()
+    # Through the file's own base class too.
+    base = "from sqlalchemy.orm import Session\n\n\nclass Base(Session):\n    pass\n\n\n"
+    assert sent(base + "class Tenant(Base):\n" + methods) == set()
+
+
+def test_version_mapper_args_leave_a_models_filters_read() -> None:
+    def filters(mapper_args: str):
+        models = MODELS.replace(
+            '    __tablename__ = "shops"\n',
+            f'    __tablename__ = "shops"\n    __mapper_args__ = {mapper_args}\n',
+        )
+        texts = {
+            "app/models.py": models,
+            "app/views.py": (
+                "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+                "def named(db, name):\n"
+                "    return db.execute(select(Shop.id).where(Shop.name == name)).all()\n"
+            ),
+        }
+        site = next(s for s in _sites(texts) if s.file_path == "app/views.py")
+        return site.filters
+
+    assert filters('{"version_id_col": "id", "eager_defaults": True}') is not None
+    assert filters('{"polymorphic_on": "name"}') is None
+    assert filters("make_args()") is None
+
+
+def test_a_relationship_or_refresh_load_never_sends_an_aggregate() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import func, select\nfrom app.models import Offer\n\n\n"
+            "def priced(db, shop):\n"
+            "    return db.scalar(select(func.count(Offer.id)).where(Offer.shop_id == shop))\n"
+        ),
+    }
+    models = MODELS + (
+        "\n\nclass Store(Base):\n"
+        '    __tablename__ = "stores"\n'
+        "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+        '    offers = relationship("Offer")\n'
+    )
+    count = "SELECT count(offers.id) AS count_1 FROM offers WHERE offers.shop_id = $1"
+    sites = _sites({**texts, "app/models.py": models})
+    match = match_statement(statement_shape(count), sites)
+    assert (match.issuer, match.symbol_id) == ("function", "app/views.py::priced")
+    # The relationship's own load still agrees with the plain select it sends.
+    load = "SELECT offers.id, offers.shop_id, offers.price, offers.tags FROM offers WHERE $1 = offers.shop_id"
+    assert match_statement(statement_shape(load), sites).issuer != "function"
+    # A column_property set after the class may make any load an expression.
+    late = (
+        models + "\n\nOffer.n = column_property(select(func.count(Offer.id)).scalar_subquery())\n"
+    )
+    sites = _sites({**texts, "app/models.py": late})
+    assert match_statement(statement_shape(count), sites).issuer == "ambiguous"
+
+
 def test_a_select_over_a_module_list_of_columns_is_read() -> None:
     texts = {
         "app/cols.py": "from app.models import Offer\n\nCOLUMNS = (Offer.id, Offer.price)\n",

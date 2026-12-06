@@ -66,7 +66,7 @@ from .sqlalchemy_models import DECLARES_RE, declared_tables
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 7
+STATEMENT_SITES_VERSION = 8
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -115,6 +115,20 @@ _ORM_VERBS = {"select": "select", "insert": "insert", "update": "update", "delet
 # ---------------------------------------------------------------------------
 # Reading Python
 # ---------------------------------------------------------------------------
+
+
+def _import_root(path: str, dotted: str) -> str:
+    """The directory *path* is imported as *dotted* from ("" for the repo's top)."""
+    parts = path[: -len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return "/".join(parts[: len(parts) - len(dotted.split("."))])
+
+
+def _import_root_above(path: str, dotted: str, importer: str) -> bool:
+    """Whether the root *path* is imported as *dotted* from is a directory above *importer*."""
+    root = _import_root(path, dotted)
+    return not root or importer.startswith(root + "/")
 
 
 def _module_names(path: str) -> list[str]:
@@ -354,14 +368,16 @@ class _Repo:
         #: Stored ``code_origin`` per path (see :meth:`origin`); empty without an index.
         self.origins: Mapping[str, str] = origins or {}
         self.modules: dict[str, _Module] = {}
-        self.by_dotted: dict[str, str | None] = {}
+        #: Each dotted name, the files it may import (every suffix of a path).
+        self.by_dotted: dict[str, list[str]] = {}
         for path in texts:
             if path.endswith(".py"):
                 for dotted in _module_names(path):
-                    self.by_dotted[dotted] = None if dotted in self.by_dotted else path
+                    self.by_dotted.setdefault(dotted, []).append(path)
         self.models: dict[str, str | None] = {}
         self.top_packages = {dotted.split(".")[0] for dotted in self.by_dotted}
         self._unparsed: set[str] = set()
+        self._defined_sends: frozenset[str] | None = None
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
 
@@ -410,9 +426,53 @@ class _Repo:
             if path not in self.modules
         )
 
-    def module_named(self, dotted: str) -> _Module | None:
-        path = self.by_dotted.get(dotted)
-        return self.module(path) if path else None
+    def defined_sends(self) -> frozenset[str]:
+        """The names of :data:`_WHOLE_TEXT_CALLS` a production function of the repo defines."""
+        if self._defined_sends is None:
+            self._defined_sends = frozenset(
+                name
+                for path, text in self.texts.items()
+                if path.endswith(".py") and self.origin(path) not in ("test", "docs_example")
+                for name in _DEF_SEND_RE.findall(text)
+            )
+        return self._defined_sends
+
+    def module_named(
+        self, dotted: str, importer: str | None = None, name: str | None = None
+    ) -> _Module | None:
+        """The repo module *dotted* imports *name* from, in the file at *importer*.
+
+        A name only one file can be imported as is that file. When several can
+        (``from models import App`` in a repo that holds ``api/models/`` and
+        ``api/core/rag/models/``), the one whose import root is a directory
+        above *importer* is, when only one is (the repo's own top level alone
+        proves nothing) and no other of them names *name*: Python resolves an
+        absolute import from a root on its path, and a file's own source root
+        sits above it, but a launcher may put another root first, so only an
+        import the others could not satisfy is read. Ceiling: a root beside
+        the importer's is never chosen; upgrade path: read the project's path
+        settings (``pyproject``, ``setup.cfg``).
+        """
+        paths = self.by_dotted.get(dotted) or []
+        if len(paths) > 1:
+            paths = self._one_above(paths, dotted, importer, name)
+        return self.module(paths[0]) if len(paths) == 1 else None
+
+    def _one_above(
+        self, paths: list[str], dotted: str, importer: str | None, name: str | None
+    ) -> list[str]:
+        """The one of *paths* :meth:`module_named` reads (see there), else none."""
+        above = [p for p in paths if importer and _import_root_above(p, dotted, importer)]
+        if name is None or len(above) != 1 or _import_root(above[0], dotted) == "":
+            return []
+        word = re.escape(name)
+        # Another candidate that defines, assigns or imports *name* could serve it.
+        serves = re.compile(
+            rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)", re.M
+        )
+        if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
+            return []
+        return above
 
     def graph_target(self, mod: _Module, call: ast.Call) -> _Function | None:
         """The one module-level repo function the stored code graph resolves
@@ -443,7 +503,7 @@ class _Repo:
             return mod.constants[name]
         if name in mod.imports:
             source, original = mod.imports[name]
-            other = self.module_named(source)
+            other = self.module_named(source, mod.path, original)
             if other is not None and other is not mod:
                 return other.constants.get(original)
         return None
@@ -453,7 +513,7 @@ class _Repo:
             return mod.tables[name]
         if name in mod.imports:
             source, original = mod.imports[name]
-            other = self.module_named(source)
+            other = self.module_named(source, mod.path, original)
             if other is not None and other is not mod:
                 return other.tables.get(original)
         return None
@@ -475,10 +535,11 @@ def _attribute_value(repo: _Repo, mod: _Module, expr: ast.Attribute) -> _Value |
     """``names.EVENTS``: a constant of another module of the repo."""
     owner = expr.value.id  # type: ignore[attr-defined]
     alias = mod.module_aliases.get(owner)
-    other = repo.module_named(alias) if alias else None
+    other = repo.module_named(alias, mod.path, expr.attr) if alias else None
     if other is None and owner in mod.imports:
         source, original = mod.imports[owner]
-        other = repo.module_named(f"{source}.{original}" if source else original)
+        dotted = f"{source}.{original}" if source else original
+        other = repo.module_named(dotted, mod.path, expr.attr)
     if other is not None and expr.attr in other.constants:
         return _Value("constant", (other.constants[expr.attr],))
     return None
@@ -1085,7 +1146,7 @@ def _helper_of(repo: _Repo, mod: _Module, call: ast.Call) -> _Function | None:
     source = _import_of(mod, call, call.func.id)
     if source is None and _shadowed(mod, call, call.func.id):
         return None
-    home = mod if source is None else repo.module_named(source[0])
+    home = mod if source is None else repo.module_named(source[0], mod.path, source[1])
     name = call.func.id if source is None else source[1]
     found = [f for f in home.functions if f.name == name] if home is not None else []
     if len(found) != 1 or "." in found[0].qualname or found[0].in_class:
@@ -1248,48 +1309,106 @@ def _partial(mod: _Module, node: ast.Constant) -> bool:
 _HOLE = "repowise_hole"
 
 
-def _fstring_site(mod: _Module, node: ast.JoinedStr) -> StatementSite | None:
+def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSite | None:
     """An f-string statement: what its literal parts say; a table it interpolates
     is only known at run time, so the site keeps no name."""
     text = "".join(
         v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else _HOLE
         for v in node.values
     )
-    site = _sql_site(mod, text, node.lineno, partial=True)
+    whole = _whole_statement(repo, mod, node) and not _hole_after_table(text)
+    site = _sql_site(mod, text, node.lineno, partial=True, whole=whole)
     if site is None:
         return None
-    if site.name is not None and _HOLE in site.name:
-        return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
 
     def known(columns: Columns | None) -> Columns | None:
         # An interpolated column is one more the code does not name.
         if columns is None:
             return None
+        closed = columns.closed and not any(_HOLE in c for c in columns.required)
         return Columns(
-            frozenset(c for c in columns.required if _HOLE not in c), columns.optional, False
+            frozenset(c for c in columns.required if _HOLE not in c), columns.optional, closed
         )
 
+    if site.name is not None and _HOLE in site.name:
+        # A table only known at run time may carry a WHERE of its own: nothing else holds.
+        return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
     return replace(site, columns=known(site.columns), filters=known(site.filters))
 
 
-def _floor(filters: frozenset[str] | None) -> Columns | None:
+def _hole_after_table(text: str) -> bool:
+    """Whether an f-string hole follows the statement's first table, where it
+    may add conditions (``WHERE a = 1 {more}``, ``FROM users{where}``)."""
+    after = _FROM_TABLE_RE.search(text)
+    if after is None:
+        return _HOLE in text
+    glued = after.group(1) != _HOLE and _HOLE in after.group(1)
+    return glued or _HOLE in text[after.end() :]
+
+
+#: The table a statement names first (what follows it is the statement's own text).
+_FROM_TABLE_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+(\S+)", re.I)
+#: Calls that take a statement's whole text as their first argument and send
+#: or wrap it as it is (SQLAlchemy's ``text``, a DB-API or asyncpg send).
+_WHOLE_TEXT_CALLS = frozenset(
+    {"text", "execute", "executemany", "exec_driver_sql", "fetch", "fetchrow", "fetchval"}
+)
+#: The sends a SQLAlchemy ``text(...)`` written into them goes out through.
+_TEXT_SENDS = frozenset({"execute", "scalar", "scalars", "stream", "stream_scalars"})
+_DEF_SEND_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS | _TEXT_SENDS))})\s*\(")
+
+
+def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
+    """Whether the literal at *node* is a statement's whole text: the first
+    argument of a call that sends or wraps it as it is (``text("...")``,
+    ``cursor.execute(f"...")``). A literal held in a name may grow later
+    (``sql += " WHERE ..."``), so it is not; nor is one handed to a call the
+    repo itself defines under that name (a wrapper may add to it). A
+    ``text("...")`` counts only when it is itself sent where it is built
+    (``conn.execute(text("..."))``): a ``TextClause`` held in a name may be
+    changed before it is sent."""
+    call = _first_argument_of(mod, node)
+    name = _callee_name(call) if call is not None else None
+    if call is None or name not in _WHOLE_TEXT_CALLS or name in repo.defined_sends():
+        return False
+    if name != "text":
+        return True
+    send = _first_argument_of(mod, call)
+    sender = _callee_name(send) if send is not None else None
+    return sender in _TEXT_SENDS and sender not in repo.defined_sends()
+
+
+def _first_argument_of(mod: _Module, node: ast.AST) -> ast.Call | None:
+    """The call *node* is the first positional argument of, else None."""
+    call = mod.parents.get(node)
+    if isinstance(call, ast.Call) and call.args and call.args[0] is node:
+        return call
+    return None
+
+
+def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | None:
     """A literal's filter columns as a floor: what its text tests at least. The
     statement side's unread marker is no column the code names (an f-string
-    hole, ``lower(col)``), so it is never required of a production statement."""
+    hole, ``lower(col)``), so it is never required of a production statement.
+    A *whole* statement's (:func:`_whole_statement`) are all it tests, unless
+    a part is unread."""
     if filters is None:
         return None
-    return Columns(filters - {UNREAD_FILTER}, closed=False)
+    return Columns(filters - {UNREAD_FILTER}, closed=whole and UNREAD_FILTER not in filters)
 
 
-def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> StatementSite | None:
+def _sql_site(
+    mod: _Module, text: str, line: int, *, partial: bool, whole: bool = False
+) -> StatementSite | None:
     """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
     shape = statement_shape(text)
     if shape is None or shape.channel != "sql":
         return None
     # Ceiling: a literal may grow later (``sql += " WHERE ..."``, ``.format``), so
-    # its columns and filters are what it sends at least, never all of it.
+    # its columns and filters are what it sends at least, never all of it; a
+    # *whole* one (sent or wrapped where it is written) is all of it.
     del partial
-    closed = False
+    closed = whole
     return StatementSite(
         file_path=mod.path,
         line=line,
@@ -1300,7 +1419,7 @@ def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> Statement
         via="sql",
         schema=shape.schema,
         columns=Columns(shape.columns, closed=closed) if shape.columns is not None else None,
-        filters=_floor(shape.filters),
+        filters=_floor(shape.filters, whole),
         clauses=_literal_form(text, shape),
     )
 
@@ -1358,12 +1477,15 @@ def _scan(
 def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
     """A site a string, an f-string, a SQL constant or ``Model.query`` holds."""
     if isinstance(node, ast.JoinedStr):
-        return _fstring_site(mod, node)
+        return _fstring_site(repo, mod, node)
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         # An f-string's parts are read whole, above; a docstring is no statement.
         if isinstance(mod.parents.get(node), ast.JoinedStr) or _is_docstring(mod, node):
             return None
-        return _sql_site(mod, node.value, node.lineno, partial=_partial(mod, node))
+        return _sql_site(
+            mod, node.value, node.lineno, partial=_partial(mod, node),
+            whole=_whole_statement(repo, mod, node),
+        )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.
         text = repo.constant(mod, node.id)
@@ -1571,7 +1693,9 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     )
     if not _module_level(target) or alias is None:
         return False
-    return repo.module_named(alias) is target.module or repo.graph_calls(mod, func, target)
+    return repo.module_named(alias, mod.path, target.name) is target.module or repo.graph_calls(
+        mod, func, target
+    )
 
 
 def _module_level(target: _Function) -> bool:
@@ -1586,7 +1710,7 @@ def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: 
     source = _import_of(mod, at, name)
     if mod is target.module:
         return source is None
-    if source is not None and repo.module_named(source[0]) is target.module:
+    if source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
         return source[1] == target.name
     return repo.graph_calls(mod, at, target)
 
@@ -1607,7 +1731,7 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         # anything else (a re-export, an instance, an unresolved module) may be *target*.
         if dotted.split(".")[0] not in repo.top_packages:
             return True
-        other = repo.module_named(dotted)
+        other = repo.module_named(dotted, mod.path, name)
         return (
             other is not None
             and other is not target.module
@@ -2095,13 +2219,19 @@ async def read_statement_sites(
                 WikiSymbol.start_line,
                 WikiSymbol.end_line,
                 WikiSymbol.symbol_id,
-            ).where(
+            )
+            .where(
                 WikiSymbol.repository_id == repo_id,
                 WikiSymbol.file_path.in_(files[i : i + 400]),
                 WikiSymbol.kind.in_(("function", "method")),
             )
             # A stable order, so two identical spans always give the same one (symbol_at keeps the last).
-            .order_by(WikiSymbol.file_path, WikiSymbol.start_line, WikiSymbol.end_line, WikiSymbol.symbol_id)
+            .order_by(
+                WikiSymbol.file_path,
+                WikiSymbol.start_line,
+                WikiSymbol.end_line,
+                WikiSymbol.symbol_id,
+            )
         )
         for row in result:
             spans.setdefault(row.file_path, []).append(
