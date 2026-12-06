@@ -838,6 +838,43 @@ class _Reader:
                 return [site] if site is not None else []
         return []
 
+    def v8_chains(self, file: _File) -> list[StatementSite]:
+        """Prisma 8's query builder (``db.orm.public.User.where(...).all()``,
+        ``db.sql.public.user``): its text (one statement per read, includes
+        joined in) is not read, so each chain leaves the tables its model
+        reaches open and none of its statements is named."""
+        out: list[StatementSite] = []
+        lines: set[int] = set()
+        for node in file.walk():
+            if node.type != "member_expression" or _in_type(node):
+                continue
+            model = self._v8_model(node, file)
+            line = node.start_point[0] + 1
+            if model is not None and line not in lines:
+                lines.add(line)
+                out += _opens(self.schema, model, file.path, line, reads=True, writes=True)
+        return out
+
+    def _v8_model(self, node: Any, file: _File) -> PrismaModel | None:
+        """The model of ``<x>.orm.<namespace>.<Model>`` (or ``.sql.<ns>.<table>``)."""
+        prop = node.child_by_field_name("property")
+        ns = _unwrap(node.child_by_field_name("object"))
+        if prop is None or ns is None or ns.type != "member_expression":
+            return None
+        root = _unwrap(ns.child_by_field_name("object"))
+        kind = (
+            root.child_by_field_name("property")
+            if root is not None and root.type == "member_expression"
+            else None
+        )
+        if kind is None or file.text(kind) not in ("orm", "sql"):
+            return None
+        name = file.text(prop)
+        for model in self.schema.models.values():
+            if model is not None and name in (model.name, model.table):
+                return model
+        return None
+
     def constants(self) -> list[StatementSite]:
         """SQL held in a module-level constant (``const Q = `SELECT ...```):
         a site where a function of its module, or one importing it, reads it."""
@@ -1478,6 +1515,8 @@ def _text_site(
 
 
 _READS = frozenset({"find", "count", "aggregate", "group"})
+#: Prisma 8's query builder: ``<client>.orm.<namespace>.<Model>`` or ``.sql.<namespace>.<table>``.
+_V8_CHAIN_RE = re.compile(r"\.(?:orm|sql)\.[A-Za-z_$][\w$]*\.[A-Za-z_$]")
 #: A module-level constant that may hold SQL.
 _SQL_CONST_RE = re.compile(
     r"(?im)^(?:export\s+)?const\s+[\w$]+\s*=\s*[`'\"]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b"
@@ -2243,6 +2282,9 @@ def read_prisma_sites(
         if roots & set(_WORD_RE.findall(code[path])):
             out.extend(reader.escapes(reader.file(path)))
     out.extend(reader.constants())
+    for path in sorted(code):
+        if _V8_CHAIN_RE.search(code[path]):
+            out.extend(reader.v8_chains(reader.file(path)))
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *schema.files, *reader.parsed})
         inputs["helpers"] = sorted({*inputs.get("helpers", ()), *reader._callers})

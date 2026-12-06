@@ -1001,7 +1001,7 @@ code names sends nothing. A `$queryRaw` tagged template or the text of
 `$queryRawUnsafe(...)` is a whole literal SQL statement, and any other SQL
 string or template literal in a function is read as Python's literal SQL is;
 a table glued to an interpolation that no model's table starts with
-(`level${n}`, a CTE) is none of the schema's.
+(`level${n}`, a CTE) is none of the schema's. Prisma 8's query builder (`db.orm.public.User.where(...).all()`, `db.sql.public.user`) writes other text and is not read yet: each such chain leaves the tables its model reaches open, so none of its statements is named.
 
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same

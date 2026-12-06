@@ -577,3 +577,20 @@ export async function findUserBy(criteria: any) {
     assert _named(files, FIND_BY_EMAIL) == "src/q.ts::byEmail"
     files["src/app/api/users/route.ts"] = files.pop("src/queries/user.ts")
     assert _named(files, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_a_prisma_8_query_chain_keeps_its_tables_open() -> None:
+    # Prisma 8.0.0-rc.40: one statement per read, columns aliased, no OFFSET.
+    v8 = (
+        'SELECT "User"."id" AS "id", "User"."email" AS "email" FROM "public"."users" '
+        'WHERE "User"."full_name" = $1 LIMIT $2'
+    )
+    code = """
+export async function names() {
+  return db.orm.public.User.select('id', 'email').where({ name: 'A' }).limit(10).all();
+}
+export async function raw() {
+  return prisma.$queryRawUnsafe('SELECT "User"."id" AS "id", "User"."email" AS "email" FROM "public"."users" WHERE "User"."full_name" = $1 LIMIT $2');
+}
+"""
+    assert _named(code, v8) == "ambiguous"
