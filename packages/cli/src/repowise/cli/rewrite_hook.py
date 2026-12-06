@@ -157,21 +157,30 @@ FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "build_output",
         re.compile(
-            r"^(npm run b|npm run-script b|pnpm (?:run )?b|yarn (?:run )?b|"
+            r"^(?:npm(?:\.cmd)? (?:run|run-script) "
+            r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)|"
+            r"pnpm (?:run )?build(?::[\w.-]+)?|yarn (?:run )?build(?::[\w.-]+)?|"
             r"tsc\b|cargo (?:build|check)\b|go (?:build|vet)\b|"
             r"make\b|vite build|webpack\b|next build|dotnet build\b|"
-            r"npm run (?:type-check|typecheck|compile)\b|gradle|mvn\b)"
+            r"gradle\b|mvn\b)"
         ),
     ),
     (
         "install_output",
         re.compile(
-            r"^(pip|pip3|uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|"
+            r"^(pip3? install\b|pipx install\b|"
+            r"uv (?:pip )?(?:install|sync|add)|poetry (?:install|add|lock)|"
             r"npm (?:install|ci|i)\b|pnpm (?:install|add|i)\b|yarn (?:install|add)|"
             r"cargo install|brew install|bundle install|composer install)"
         ),
     ),
-    ("infra_plan", re.compile(r"^(?:terraform|tofu) plan\b|^helm (?:diff|upgrade)\b")),
+    (
+        "infra_plan",
+        re.compile(
+            r"^(?:terraform|tofu) plan\b|^helm diff\b|^helm upgrade\b"
+            r"(?=.*\s--dry-run(?:=(?:client|server|true))?(?=\s|$))"
+        ),
+    ),
     ("git_status", re.compile(r"^git status\b(?!.*--porcelain)")),
     # `git log -p` prints diffs, which the hunk renderer keeps; the log
     # renderer would reduce them to subject lines.
