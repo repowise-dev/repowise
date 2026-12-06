@@ -1550,8 +1550,8 @@ is counted there as `unplaced`.
   memcached backend's `get`, whose heaviest leaf is a socket read or write)
   gets "read each value once per request and reuse it" (`cache_round_trip`)
   when it holds at least half of the function's time and the run measured at
-  least two callers each driving at least 10% of it (its why says "several
-  callers each drive 10% or more of it", with no count: `driven by` lists only
+  least two callers each driving at least 10% of it (its why says "two or
+  more callers each drive 10% or more of it", with no count: `driven by` lists only
   the callers the call graph also holds); with one caller it stays silent,
   since that caller may read it once per request already. A template
   line's step is described under template lines above.
@@ -1862,7 +1862,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     it little and names where the time is instead, when waits or libraries hold
     at least 25% of it: waits (fewer round-trips and queries, batched or
     cached) or libraries (call them less); otherwise the time no bucket names
-    (start-up, imports, frames outside indexed code). On fourteen
+    (start-up, imports, frames outside indexed code, and idle threads for a
+    `load_test` or `production` run, whose server threads idle between
+    requests). On fourteen
     real profiles, runs bound by a database, a framework or imports sat at
     0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
   - **No calls recorded**: a run that stored no call inside or into any
