@@ -1724,7 +1724,8 @@ is counted there as `unplaced`.
   time that did not join, broken down by reason. Library time on stacks with
   no repo frame at all (work a library resumes after an `await`, its own
   callbacks) is on no row, so `add` names the package holding at least 10% of
-  the run that way, up to three, by the outermost frame that names an installed
+  the run that way (a stack that loads code, import machinery or a module body,
+  is import time and names none), up to three, by the outermost frame that names an installed
   package (`node_modules`, pnpm's store included, `site-packages`, the Java
   package of a JVM frame that names its source file, outside the JDK; a pathless
   JVM frame may be this checkout's own unplaced class, so it names none): `prettier 46% of the run, with no
