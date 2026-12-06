@@ -47,6 +47,9 @@ OTHER = "How does login check the password?"
         "Which functions are the most expensive in the export?",
         "Which slow queries does the dashboard send?",
         "Which query takes the longest?",
+        "Can we profile the admin user page?",
+        "Should we profile the http client.",
+        "Why is the wall-clock time of the export so high?",
     ],
 )
 def test_speed_questions_route(question):
@@ -95,6 +98,9 @@ def test_speed_questions_route(question):
         "Which query uses the most memory?",
         "Which queries take the most parameters?",
         "Which queries cost the most in BigQuery billing?",
+        "Where is the flag for profiling?",
+        "How do I profile the logged-in user?",
+        "Where is the wall-clock profile parser?",
         "",
     ],
 )
@@ -791,6 +797,66 @@ async def test_a_question_naming_a_workload_is_answered_from_its_runs(
     # Naming another program run: its row only, never the costlier run's.
     load = await _ask("Why is w-r2 slow?")
     assert [r["symbol_id"] for r in load["measured"]["rows"]] == ["src/app.py::g"]
+
+
+@pytest.mark.asyncio
+async def test_a_named_unit_test_run_verifies_with_its_stored_command(
+    setup_mcp, session, materialized
+):
+    from repowise.core.persistence.models import EvidenceRun
+
+    await _seed(session, materialized, [_hot("src/app.py::t", run="r3", self_share=0.3)])
+    before = await _costs._measured()
+    # ``w-r3`` reads as no command: no rerun is offered.
+    assert "verify" not in (await _ask("Why is w-r3 slow?"))["measured"]["runs"][0]
+    run = await session.get(EvidenceRun, "r3")
+    run.workload_command = "python -m pytest -q tests/test_app.py"
+    await session.commit()
+    (shown,) = (await _ask("Why is w-r3 slow?"))["measured"]["runs"]
+    assert shown["verify"] == (
+        "repowise perf measure --save before -- python -m pytest -q tests/test_app.py "
+        "before the change, then --against before after it"
+    )
+    # get_health lists the test run as before.
+    assert await _costs._measured() == before
+
+
+def test_a_named_workloads_words_name_no_file_and_its_unit_test_run_says_how_to_verify():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    claw = "node claw.mjs config get"
+    shares = {"src/entry.ts::main": 0.1, "src/entry.ts::fail": 0.09, "src/db.ts::open": 0.08}
+    shares["claw.mjs::tryImport"] = 0.02
+    tests = "pytest tests/x.py"
+    view = {
+        "measured": {
+            "runs": [{"run_id": "r1", "workload_name": claw, "workload_class": "entry_point"}],
+            "rows": [{"symbol_id": s, "run_id": "r1", "share": v} for s, v in shares.items()],
+        },
+        "measured_in_tests": {
+            "runs": [{"run_id": "t1", "workload_name": tests, "workload_class": "unit_test"}],
+            "rows": [{"symbol_id": "src/db.ts::open", "run_id": "t1", "share": 0.3}],
+        },
+    }
+    # ``claw`` names the program, not the file ``claw.mjs``: the run's top three lead.
+    block = measured_block(view, (), "why is claw config get slow?", (), {claw: ()})
+    assert [r["symbol_id"] for r in block["rows"]] == list(shares)[:3]
+    # A function the question names outside the workload's words still leads.
+    named_fn = measured_block(view, (), "why is tryImport slow in claw config get?", (), {claw: ()})
+    assert named_fn["rows"][0]["symbol_id"] == "claw.mjs::tryImport"
+    # So does one written apart from a mention of the workload, and a label
+    # is cut out by its stored command.
+    label = {"cli baseline": {claw}}
+    view["measured"]["runs"][0]["workload_name"] = "cli baseline"
+    view["measured"]["rows"].append({"symbol_id": "src/s.ts::get", "run_id": "r1", "share": 0.01})
+    get = measured_block(view, (), "why is get slow in claw config get?", (), label)
+    assert get["rows"][0]["symbol_id"] == "src/s.ts::get"
+    plain = measured_block(view, (), "why is claw config get slow?", (), label)
+    assert [r["symbol_id"] for r in plain["rows"]] == list(shares)[:3]
+    # A question naming the unit-test run reruns its tests to verify; unnamed, it never leads.
+    named = measured_block(view, (), f"Why is {tests} slow?", (), {tests: ()})
+    assert named["runs"][0]["verify"].startswith("repowise perf measure --save before -- pytest")
+    assert [r["workload"] for r in measured_block(view, (), "Why is it slow?")["runs"]] == ["cli baseline"]
 
 
 def test_what_names_a_workload():

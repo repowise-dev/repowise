@@ -2146,8 +2146,10 @@ def _measured_run(
         "ordering_only": any(r.ordering_only for r in rows),
         "newer_run": newer,
     }
-    # An entry point's verify runs it; only when stored, so other runs do not grow.
-    if run.workload_command and run.workload_class == "entry_point":
+    # An entry point's verify runs it, and so does a unit-test run's when a
+    # question names it (``action_row.run_verify``); only when stored, so
+    # other runs do not grow.
+    if run.workload_command and run.workload_class in ("entry_point", "unit_test"):
         out["workload_command"] = run.workload_command
     # Production only, so other runs do not grow.
     window = production_window(run)

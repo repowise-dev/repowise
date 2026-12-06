@@ -80,6 +80,22 @@ def test_a_benchmark_measuring_the_function_beats_the_workload_rerun() -> None:
     assert run_verify({"workload_name": "pytest", "workload_class": "unit_test"}) is None
 
 
+def test_a_unit_test_run_a_question_names_reruns_its_tests_under_perf_measure() -> None:
+    run = {"workload_name": "pytest tests/test_x.py", "workload_class": "unit_test"}
+    assert run_verify(run) is None
+    assert run_verify(run, tests_lead=True) == (
+        "repowise perf measure --save before -- pytest tests/test_x.py "
+        "before the change, then --against before after it"
+    )
+    # The stored command is what reran; a name that is no command gets none.
+    stored = {**run, "workload_name": "unit tests", "workload_command": "python -m pytest -q"}
+    assert "-- python -m pytest -q before" in run_verify(stored, tests_lead=True)
+    assert run_verify({**run, "workload_name": "unit tests"}, tests_lead=True) is None
+    # Every other class reads as it did.
+    entry = {"workload_name": "repowise status", "workload_class": "entry_point"}
+    assert run_verify(entry, tests_lead=True) == run_verify(entry)
+
+
 def test_the_json_form_holds_every_field_with_its_source() -> None:
     row = _row(benchmark=BENCH).as_dict()
 

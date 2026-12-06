@@ -22,7 +22,8 @@ repeatable and prints numbers per operation, where a workload rerun measures
 everything else that ran too. Without one, the workload's own rerun
 (:func:`.next_step.verify_command`): ``perf measure`` for an entry point, the
 load again for a load test, the next window for production. A unit-test run
-has neither, so its rows have no verify command.
+has neither, so its rows have no verify command, except in a reply a
+question naming its tests leads (:func:`run_verify`).
 
 Silence holds as everywhere (PLAN section 2): no ``next_step`` without a
 dominant callee, no owner or last change without the function's own blame row
@@ -46,6 +47,7 @@ from repowise.core.ingestion.symbol_identity import (
 from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
 from .next_step import NextStep, Silence, explain, verify_command
+from .next_step import workload_command as rerun_command
 from .payloads import file_language, json_list, weighted_callers
 from .verdict import ACT, Verdict
 
@@ -830,11 +832,22 @@ def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def run_verify(run: Mapping[str, Any]) -> str | None:
-    """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(
-        run.get("workload_name"), run.get("workload_class"), command=run.get("workload_command")
-    )
+def run_verify(run: Mapping[str, Any], *, tests_lead: bool = False) -> str | None:
+    """The workload rerun a run's rows verify with when no benchmark measures them.
+
+    A unit-test run has none, except with *tests_lead* (a reply whose rows are
+    that run's because the question names its tests): they then rerun under
+    ``perf measure`` as an entry point's command does, and a failing test fails
+    the measure. Only when the command is known (stored, or the name reads as
+    one): a placeholder is no command to rerun.
+    """
+    name, command = run.get("workload_name"), run.get("workload_command")
+    workload_class = run.get("workload_class")
+    if tests_lead and workload_class == "unit_test" and name:
+        if not command and rerun_command(name) != name:
+            return None
+        workload_class = "entry_point"
+    return verify_command(name, workload_class, command=command)
 
 
 __all__ = [

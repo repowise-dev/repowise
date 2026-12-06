@@ -2165,7 +2165,10 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     When the row's tests run under one command (pytest today), an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
     no speed verdict; a row without such tests reads as before.
-    A unit-test run has neither.
+    A unit-test run has neither, except in a `get_answer` reply to a question
+    that names it: its run then verifies with `perf measure` over its own
+    command (stored, or its name when that reads as one), where a failing test
+    fails the measure.
   - **Slower**: in `get_health`, a row a slower comparison names says so
     (`slower`: its own measure that got worse and the commits that changed it).
   - **Verdict**: whether to act on the row, read over its whole run (so the
@@ -2225,7 +2228,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   `node openclaw.mjs config get`), never a plain word such as `python`, or failing that a test file or directory
   its command runs, by path or by file name) and
   writes no route is answered from that workload's runs alone, unit-test runs
-  included: another workload's row never leads it. When the named workload ranks
+  included: another workload's row never leads it. The words naming the workload
+  name no function or file (`openclaw` keeps no `openclaw.mjs` row in), and its
+  unit-test run says how to verify (`perf measure` over its command). When the named workload ranks
   nothing, its own run's note leads, and without one no rows are given. Unit-test runs still never lead an unscoped question. A `scope` keeps
   the rows under it. Words that also name other things stay out: `hotspot`
   (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
