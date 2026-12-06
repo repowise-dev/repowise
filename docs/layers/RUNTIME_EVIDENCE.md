@@ -1070,11 +1070,13 @@ the text is its site only while the text stays there: held in its locals,
 reshaped by `fmt.Sprintf`, `+=` or `sqlx.Rebind`/`In`, and handed to a send
 (`Query`, `QueryRow`, `Exec`, their `Context` forms, sqlx's `Get`, `Select`,
 `Named*`) the module does not define itself. A text that goes anywhere else
-(returned, stored in a field, a map or a struct literal, handed to a function
-of the module or to `Prepare`, which runs it later from wherever the
-statement is kept) is an open site, and so is a constant read at package
-level, and each statement of a `.sql` file in the module (embedded or loaded
-by name): they can make a statement ambiguous, never named. A module that
+(returned, stored in a field, a package variable, a map or a struct literal,
+handed to a function of the module or to `Prepare`, which runs it later from
+wherever the statement is kept, sent from a closure that is not called where
+it is written) is an open site, and so is a constant read at package level,
+every text of a module that prepares statements (a `stmt.Exec(...)` takes
+bind values), and each statement of a `.sql` file in the module (embedded or
+loaded by name): they can make a statement ambiguous, never named. A module that
 requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
 goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
 stay unjoined.
