@@ -1145,13 +1145,16 @@ superclass declares; `JdbcClient.sql(...)` and
 `EntityManager.createNativeQuery(...)` when the same chain runs it
 (`.list()`, `.update()`, `.getResultList()`); `Connection.prepareStatement(...)`
 when the statement is held in a local only ever executed there. A Spring Data
-JPA `@Query(..., nativeQuery = true)` is a site of the repository method it
-annotates, its `countQuery` too; a `Pageable` method without one also sends a
-count Spring writes, kept as an open count site. Any other text is an open
-site: returned, stored, logged, handed to a repo method, sent from a lambda or
-an anonymous class, a constant another file may read, an annotation's text,
-a `StringBuilder`'s parts, and each statement of a `.sql` file (`data.sql`,
-migrations). JPQL (`@Query` without `nativeQuery`, `createQuery`) is not read.
+JPA `@Query(..., nativeQuery = true)` or `@NativeQuery` is a site of the
+repository method it annotates, its `countQuery` too; a `Pageable` method
+without one (or with a blank one) also sends a count Spring writes, kept as an
+open count site. Any other text is an open site: returned, stored, logged,
+handed to a repo method, sent from a lambda, an anonymous or local class, or a
+line another method shares, a constant another file may read, an annotation's
+text, a `StringBuilder`'s parts, and each statement of a `.sql` file in a
+module's `src/main/resources` (`data.sql`, `import.sql`, migrations). JPQL
+(`@Query` without `nativeQuery`, `createQuery` on an `EntityManager`) is not
+read.
 
 Hibernate sends statements no Java line shows, and its writes can say exactly
 what hand-written SQL says (`delete from owners where id=$1`). In a repo that

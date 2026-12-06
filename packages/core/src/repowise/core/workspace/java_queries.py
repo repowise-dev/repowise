@@ -16,13 +16,15 @@ interfaces, ``java.sql.Statement``; ``JdbcClient.sql(...)``,
 ``EntityManager``/``Session.createNativeQuery(...)`` when the same chain runs
 it; ``Connection.prepareStatement(...)`` when the statement is held in a
 local only ever executed in the method). A Spring Data JPA ``@Query(...,
-nativeQuery = true)`` is a site of the repository method it annotates (its
-``countQuery`` too; a ``Pageable`` method without one also sends a count Spring
-derives, kept as an open count site). Any other text is an open site
-(``via="open"``): one returned, stored in a field, handed to a repo method or
-any other call, sent from a lambda, an anonymous or local class, read from a
+nativeQuery = true)`` or ``@NativeQuery`` is a site of the repository method
+it annotates (its ``countQuery`` too; a ``Pageable`` method without one, or
+with a blank one, also sends a count Spring derives, kept as an open count
+site). Any other text is an open site (``via="open"``): one returned, stored in
+a field, handed to a repo method or any other call, sent from a lambda, an
+anonymous or local class, or a line another method shares, read from a
 constant another file may read, written in an annotation, and each statement
-of a ``.sql`` file (``data.sql``, ``import.sql``, migrations). Open sites can
+of a ``.sql`` file in a module's ``src/main/resources`` (``data.sql``,
+``import.sql``, migrations). Open sites can
 only make a join ambiguous. JPQL (``@Query`` without ``nativeQuery``,
 ``@NamedQuery``, ``createQuery``) is not SQL and is not read.
 
