@@ -91,7 +91,7 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .call_rust_paths import RustPathCallsMixin
-from .decorator_names import is_property_accessor, property_mutator_role
+from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .language_data import (
@@ -182,6 +182,8 @@ _CSHARP_METHOD_TYPE_PARAMETERS = r"\b{name}\s*<(?P<params>[^<>()]*)>\s*\("
 
 # VB.NET's own-instance receivers, lowercased: the language is case-insensitive.
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
+# ``def m(cls, ...)``: a Python method whose first parameter is ``cls``.
+_PY_CLS_FIRST_PARAM = re.compile(r"\(\s*cls\s*[,:)]")
 
 # Languages where a bare name is scoped lexically: it can only mean the
 # caller's own module, an explicit ``import`` or ``open``, or the prelude, so
@@ -3050,7 +3052,10 @@ class CallResolver(
         can hold the match, so index straight into those instead of scanning
         every file's method dict.
         """
-        if not self._is_self_receiver(file_path, call.receiver_name):
+        if not (
+            self._is_self_receiver(file_path, call.receiver_name)
+            or self._is_python_cls_receiver(file_path, call.receiver_name, caller_id)
+        ):
             return None
         caller_class = _extract_class_from_symbol_id(caller_id)
         if not caller_class:
@@ -3078,6 +3083,24 @@ class CallResolver(
             and self._language_of(file_path) == "vbnet"
         )
 
+    def _is_python_cls_receiver(
+        self, file_path: str, receiver_name: str | None, caller_id: str
+    ) -> bool:
+        """Whether ``cls`` names the caller's own class, as ``self`` names its instance.
+
+        Only when ``cls`` is the first parameter of a method that is not a
+        ``@staticmethod``: a classmethod, ``__new__``, ``__init_subclass__``.
+        A ``cls`` written later (``def register(self, cls)``) is another class.
+        """
+        if receiver_name != "cls" or self._language_of(file_path) != "python":
+            return False
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None or caller.parent_name is None:
+            return False
+        if any(decorator_base(d) == "staticmethod" for d in caller.decorators):
+            return False
+        return _PY_CLS_FIRST_PARAM.search(caller.signature) is not None
+
     def _self_inherited_call(
         self,
         file_path: str,
@@ -3089,7 +3112,9 @@ class CallResolver(
         Strategy 3 can only see the caller's own class in the caller's own
         file. Asked last so it can add an edge and never displace one.
         """
-        if call.receiver_name not in ("self", "this"):
+        if call.receiver_name not in ("self", "this") and not self._is_python_cls_receiver(
+            file_path, call.receiver_name, caller_id
+        ):
             return None
         if self._language_of(file_path) == "cpp":
             if call.receiver_name != "this":
@@ -3098,6 +3123,8 @@ class CallResolver(
         if self._language_of(file_path) not in _INHERITED_LANGUAGES:
             return None
         sym_id = self._inherited_method(caller_id, call.target_name)
+        if sym_id is None and self._language_of(file_path) == "python":
+            sym_id = self._python_mro_method(caller_id, call.target_name)
         if sym_id is None:
             return None
         return ResolvedCall(caller_id, sym_id, 0.90, call.line, "self_inherited")

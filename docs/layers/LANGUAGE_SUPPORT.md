@@ -301,7 +301,7 @@ vocabulary, and every origin has exactly one confidence:
 | Origin | Confidence | What it means |
 |--------|:---:|---|
 | `same_file` | 0.95 | Defined in the calling file. A certainty |
-| `self_scope` | 0.95 | `self` / `this`, a method on the caller's own class |
+| `self_scope` | 0.95 | `self` / `this`, or `cls` in a Python classmethod, a method on the caller's own class |
 | `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
 | `receiver_same_file` | 0.93 | The receiver names a class in the calling file |
 | `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
@@ -318,7 +318,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
 | `receiver_framework_same_package` | 0.90 | A framework decorator retyped the receiver to a class in the same package |
 | `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
-| `self_inherited` | 0.90 | `self` / `this` or Python `super()` names a method declared by exactly one ancestor |
+| `self_inherited` | 0.90 | `self` / `this`, Python `cls` or `super()` names a method declared by exactly one ancestor, or in Python the first class in the MRO that declares it (a def under `if TYPE_CHECKING:` passed over) |
 | `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
 | `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
 | `module_alias` | 0.88 | The receiver is an imported module, or a Rust module path (`crate::index::open_ro()`, `super::f()`, a `mod` the file declares) walked down the module tree, with no `use` needed |

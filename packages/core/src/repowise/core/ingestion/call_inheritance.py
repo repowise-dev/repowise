@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 from .models import CallSite, Symbol
@@ -16,6 +17,13 @@ _EXTERNAL_PREFIX = "external:"
 # Ancestors within four hops: ``heritage_ancestors`` bounds expansion, not
 # reach, so 3 reaches 4.
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
+
+# ``if TYPE_CHECKING:`` or ``elif typing.TYPE_CHECKING:``, the block a stub sits in.
+_TYPE_CHECKING_IF = re.compile(r"\s*(?:el)?if\s+(?:\w+\.)*TYPE_CHECKING\s*:")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def _is_super_call(call: CallSite, language: str) -> bool:
@@ -180,7 +188,8 @@ class InheritanceMixin:
         Ambiguity is terminal: when two ancestors on different branches declare
         the name there is no way to tell which one the call means, and picking
         either mints an edge to a class the call may never reach. Refusing
-        costs an edge; guessing costs correctness.
+        costs an edge; guessing costs correctness. Python's MRO does tell, and
+        ``_python_mro_method`` asks it when this declines.
         """
         if not self._heritage_parents:
             return None
@@ -192,6 +201,46 @@ class InheritanceMixin:
         if self._declares(class_id, method_name) is not None:
             return None
         return self._ancestor_method(class_id, method_name, caller_id)
+
+    def _python_mro_method(self, caller_id: str, method_name: str) -> str | None:
+        """The method a Python ``self.m()`` reaches through the caller's class's MRO.
+
+        Asked when ``_inherited_method`` declines, which it does for an
+        override up one chain (``Env.get_paths`` and ``SystemEnv.get_paths``
+        both reach ``NullEnv``) and past four hops. The MRO orders those, so
+        the first class after the caller's own that declares the name is the
+        one that runs. A base outside the repository ends the walk unanswered,
+        since it may declare the name itself. A def under ``if TYPE_CHECKING:``
+        does not exist at runtime, so the walk passes over it.
+        """
+        if _extract_class_id(caller_id) is None:
+            return None
+        class_id = self._caller_class_id(caller_id)
+        if self._declares(class_id, method_name) is not None:
+            return None
+        for ancestor in (self._mro(class_id) or ())[1:]:
+            if ancestor.startswith(_EXTERNAL_PREFIX):
+                return None
+            sym_id = self._declares(ancestor, method_name)
+            if sym_id is None or self._type_checking_only(sym_id):
+                continue
+            return None if sym_id == caller_id else sym_id
+        return None
+
+    def _type_checking_only(self, sym_id: str) -> bool:
+        """Whether a Python def sits directly in an ``if TYPE_CHECKING:`` block."""
+        symbol = self._symbols_by_id.get(sym_id)
+        file_path = self._symbol_paths_by_id.get(sym_id)
+        if symbol is None or file_path is None:
+            return False
+        lines = self._text_of(file_path).splitlines()
+        if not 0 < symbol.start_line <= len(lines):
+            return False
+        indent = _indent(lines[symbol.start_line - 1])
+        for line in reversed(lines[: symbol.start_line - 1]):
+            if line.strip() and not line.lstrip().startswith("#") and _indent(line) < indent:
+                return _TYPE_CHECKING_IF.match(line) is not None
+        return False
 
     def _ancestor_method(
         self, class_id: str, method_name: str, caller_id: str, *, class_chain_first: bool = False
