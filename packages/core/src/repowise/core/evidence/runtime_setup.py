@@ -156,8 +156,6 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
-    #: The stored Python manifests (``external_systems.declared_in``) that declare pytest-benchmark.
-    pytest_benchmark_in: frozenset[str] = frozenset()
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -187,10 +185,9 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     """The stored entry points, benchmark functions and test files of a repository."""
     from sqlalchemy import or_, select
 
-    from ..analysis.external_systems.pypi_imports import pypi_dist_key
     from ..generation.entry_points import rank_entry_point_paths
     from ..persistence.crud import list_evidence_runs
-    from ..persistence.models import ExternalSystem, GraphNode
+    from ..persistence.models import GraphNode
     from .hotness import LEAD_CLASSES
     from .ingest import load_origins
 
@@ -211,11 +208,6 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     # A copied library's or a generator's tests and benchmarks measure code nobody here maintains.
     ours = {p for p, origin in origins.items() if origin not in _NOT_OURS}
     runs = await list_evidence_runs(session, repository_id)
-    declared = await session.execute(
-        select(ExternalSystem.name, ExternalSystem.declared_in).where(
-            ExternalSystem.repository_id == repository_id, ExternalSystem.ecosystem == "pypi"
-        )
-    )
     return RuntimeInputs(
         entry_files=tuple(
             rank_entry_point_paths(p for p in entries if origins.get(p) == "production")
@@ -229,9 +221,6 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
             if run.kind == "profile" and run.workload_class in _ENTRY_RUN_CLASSES
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
-        pytest_benchmark_in=frozenset(
-            row.declared_in for row in declared if pypi_dist_key(row.name) == "pytest-benchmark"
-        ),
     )
 
 
@@ -601,7 +590,7 @@ def _python_targets(
     out += _served_apps(stack, repo_root, inputs, commit, owners)
     out = out[:PER_CLASS]
 
-    if _declares_pytest_benchmark(repo_root, root, inputs):
+    if _declares_pytest_benchmark(repo_root, root):
         out.append(_pytest_benchmark(stack, repo_root, commit))
     if stack.test:
         # The paths the unit's coverage command runs (``tests/unit`` beside
@@ -756,27 +745,27 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
     )
 
 
-def _declares_pytest_benchmark(repo_root: Path, root: str, inputs: RuntimeInputs) -> bool:
-    """Whether a manifest at the unit's root declares pytest-benchmark: a stored
-    declaration (:attr:`RuntimeInputs.pytest_benchmark_in`, from its
-    ``pyproject.toml`` or a ``requirements*.txt``), else a PEP 735 group of its
-    ``pyproject.toml``, which the package layer reads but does not store.
+def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
+    """Whether a Python manifest at the unit's root declares pytest-benchmark,
+    as the package layer finds and reads them
+    (:func:`~repowise.core.ingestion.external_systems.manifests_in`, the
+    pypi reader with PEP 735 groups).
+
+    Read from the checkout, not the stored declarations: those stop four
+    directories down, leave out ``[dependency-groups]`` (F-L61-4, an owner
+    decision for the registry, unit deps and advisories) and lag a manifest
+    edited since the last index.
 
     Ceiling: a benchmark file alone is not enough, since asv and plain scripts
     use the same names and ``--benchmark-only`` needs the plugin. A declaration
     the reader does not parse (a tool's own environment table) is not seen.
-    Upgrade path: once stored declarations carry ``[dependency-groups]``
-    (F-L61-4, an owner decision for the registry, unit deps and advisories),
-    the ``pyproject.toml`` read goes.
     """
-    if any(posixpath.dirname(path) == root for path in inputs.pytest_benchmark_in):
-        return True
     from ..analysis.external_systems.pypi_imports import pypi_dist_key
-    from ..ingestion.external_systems import pypi
+    from ..ingestion.external_systems import manifests_in, pypi
 
-    manifest = repo_root / root / "pyproject.toml"
-    return manifest.is_file() and any(
+    return any(
         pypi_dist_key(record.name) == "pytest-benchmark"
+        for manifest in manifests_in(repo_root / root, "pypi")
         for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
 

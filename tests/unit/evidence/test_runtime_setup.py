@@ -291,12 +291,11 @@ def test_pytest_benchmark_counts_only_when_a_manifest_declares_it(tmp_path: Path
     _python(tmp_path, extra='# pytest-benchmark once lived here\ndependencies = ["pytest-benchmark-hooks"]\n')
 
     assert "benchmark" not in [t["class"] for t in _targets(tmp_path)]
-    # A requirements file's declaration is read from the stored external systems.
-    stored = RuntimeInputs(pytest_benchmark_in=frozenset({"requirements-dev.txt"}))
-    assert "benchmark" in [t["class"] for t in _targets(tmp_path, stored)]
-    # A nested unit's declaration is not the root unit's.
-    nested = RuntimeInputs(pytest_benchmark_in=frozenset({"tools/requirements-dev.txt"}))
-    assert "benchmark" not in [t["class"] for t in _targets(tmp_path, nested)]
+    # A file the Python readers do not parse declares nothing.
+    (tmp_path / "requirements-dev.in").write_text("pytest-benchmark\n")
+    assert "benchmark" not in [t["class"] for t in _targets(tmp_path)]
+    (tmp_path / "requirements-dev.txt").write_text("pytest-benchmark[histogram]>=4\n")
+    assert "benchmark" in [t["class"] for t in _targets(tmp_path)]
 
 
 def test_pytest_benchmark_runs_in_the_units_environment(tmp_path: Path) -> None:
@@ -930,7 +929,6 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.models import (
         EvidenceRun,
-        ExternalSystem,
         GraphNode,
         HealthFileMetric,
         Repository,
@@ -965,15 +963,6 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
                                    ("pkg/gen_test.go", "BenchmarkGen")):
                     session.add(WikiSymbol(repository_id="r1", file_path=path, symbol_id=f"{path}::{name}",
                                            name=name, qualified_name=name, kind="function"))
-                # pytest-benchmark by any spelling, in Python manifests only.
-                for name, declared_in, ecosystem in (
-                    ("pytest_benchmark", "requirements-dev.txt", "pypi"),
-                    ("pytest-benchmark", "svc/pyproject.toml", "pypi"),
-                    ("pytest-benchmark-hooks", "tools/pyproject.toml", "pypi"),
-                    ("pytest-benchmark", "web/package.json", "npm"),
-                ):
-                    session.add(ExternalSystem(repository_id="r1", name=name, ecosystem=ecosystem,
-                                               declared_in=declared_in))
                 await session.flush()
                 first = await load_runtime_inputs(session, "r1")
                 # A test run is measured but leads no speed answer; a run of the program does.
@@ -1004,7 +993,6 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     assert inputs.entry_files == ("app/__main__.py",)
     assert inputs.benchmarks == (("work/work_test.go", "BenchmarkCrunch"),)
     assert inputs.test_files == ("work/work_test.go",)
-    assert inputs.pytest_benchmark_in == frozenset({"requirements-dev.txt", "svc/pyproject.toml"})
     assert [i.leads for i in (inputs, *seen)] == [False, False, True, True]
     assert seen[0].measured == frozenset({("t", SHA)})
     # Only the entry point's profile is a run of the program.

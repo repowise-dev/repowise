@@ -1531,6 +1531,11 @@ def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
     # Only as the file's opening comment: code that mentions it, or another note, stays ours.
     assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
     assert code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n") == "production"
+    # Only a script or stylesheet: a C file under the same comment is not a bundle.
+    banner = "/*! For license information please see app.js.LICENSE.txt */\n"
+    assert code_origin("src/main.c", banner + "int main(void) { return 0; }\n") == "production"
+    assert code_origin("dist/app.css", banner + ".a{color:red}\n") == "generated"
+    assert code_origin("dist/app.js", "﻿" + banner + "run();\n") == "generated"
 
 
 def test_cocoapods_target_support_files_are_generated() -> None:

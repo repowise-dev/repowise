@@ -1885,7 +1885,7 @@ class TestNoNewModelReader:
 # docs/architecture/single-sources.md: "Stored time as UTC" owns reading a
 # stored time (``core.utc.as_utc``), "Build units and file ownership" owns
 # which unit holds a file or directory, and "Declared dependency in runtime
-# setup" reads stored declarations. The lists only shrink.
+# setup" finds manifests through the package layer. The lists only shrink.
 
 _UTC_HOME = _CORE + "utc.py"
 # A function named for the question ("as_utc", "_utc", "utc") is a copy of it.
@@ -1982,7 +1982,7 @@ class TestRuntimeSetupAsksTheOwners:
             "single-sources.md, 'Build units and file ownership'):\n  "
             + "\n  ".join(found)
             + "\n\nAsk BuildUnitIndex.units_owning / units_owning_dir through _owned,"
-            " and read declarations from RuntimeInputs.pytest_benchmark_in."
+            " and find manifests through external_systems.manifests_in."
         )
 
     @pytest.mark.parametrize(

@@ -14,6 +14,9 @@ from repowise.core.utc import as_utc
 
 _DELTA_PATTERN = f"^({'|'.join(DELTA_FILTERS)})$"
 
+# The hosted commit-history router imports this name; the owner is core.utc.as_utc.
+utc = as_utc
+
 
 @dataclass(frozen=True)
 class HistoryParams:
