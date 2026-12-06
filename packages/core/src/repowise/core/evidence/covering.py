@@ -383,6 +383,44 @@ def pass_through_drivers(
     return {}
 
 
+def driven_from_above(
+    symbol_id: str, by_id: Mapping[str, CostRow], floor: float
+) -> dict[str, float]:
+    """``{caller: share}``: the callers of *symbol_id*'s measured callers, each
+    with the least share of *symbol_id*'s time it can have driven through
+    them, kept when it holds *floor* or more. A function called through two
+    thin wrappers (``user_stats`` and ``admin_stats`` over ``_stats``, each
+    driving half) has no caller on one path with it
+    (:func:`pass_through_drivers`), yet one function above both may drive
+    nearly all of it.
+
+    Each share is the least the stored shares allow, as in
+    :func:`pass_through_drivers`: of a caller's time, all but the part spent
+    on *symbol_id* could have come from the caller's driver, so only what is
+    left over counts. The parts through different callers are separate time
+    of *symbol_id* and add up. One hop only: a driver of a driver of a
+    caller is not read. A caller with no stored row, the function itself and
+    its own callers are not named."""
+    row = by_id.get(symbol_id)
+    if row is None or row.inclusive <= 0:
+        return {}
+    listed = {str(d.get("symbol") or "") for d in row.drivers} | {symbol_id}
+    found: dict[str, float] = {}
+    for driver in row.drivers:
+        caller = str(driver.get("symbol") or "")
+        held = by_id.get(caller)
+        if caller == symbol_id or held is None or held.inclusive <= 0:
+            continue
+        off_path = max(held.inclusive - _num(driver.get("share")) * row.inclusive, 0.0)
+        for above in held.drivers:
+            name = str(above.get("symbol") or "")
+            least = _num(above.get("share")) * held.inclusive - off_path
+            if name and name not in listed and least > 0:
+                found[name] = found.get(name, 0.0) + least
+    shares = {name: min(amount / row.inclusive, 1.0) for name, amount in found.items()}
+    return {name: round(share, 4) for name, share in sorted(shares.items()) if share >= floor}
+
+
 def _named(
     caller: str,
     found: Mapping[str, float],
@@ -523,6 +561,7 @@ __all__ = [
     "CostRow",
     "Covering",
     "covering_callers",
+    "driven_from_above",
     "driven_share",
     "part_under",
     "pass_through_drivers",

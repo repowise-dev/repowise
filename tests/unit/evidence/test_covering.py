@@ -541,3 +541,24 @@ def test_a_middleware_whose_list_misses_a_few_percent_still_drives() -> None:
     assert "middleware.py::ApiVersionMiddleware::__call__" in (
         held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
     )
+
+
+def test_driven_from_above_adds_the_least_share_through_each_caller() -> None:
+    from repowise.core.evidence.covering import driven_from_above
+
+    by_id = {
+        "m.py::_stats": _row("m.py::_stats", 0.1, 0.0, [("m.py::user", 0.5), ("m.py::admin", 0.5)]),
+        # ``user`` only calls ``_stats``; ``admin`` spends half its time elsewhere.
+        "m.py::user": _row("m.py::user", 0.05, 0.0, [("r.py::record", 0.9), ("r.py::detail", 0.1)]),
+        "m.py::admin": _row("m.py::admin", 0.1, 0.0, [("r.py::record", 0.8), ("m.py::user", 0.2)]),
+    }
+    # Through user all 90%: 0.045 of 0.1. Through admin at least 0.08 - 0.05 = 0.03.
+    assert driven_from_above("m.py::_stats", by_id, 0.0) == {
+        "r.py::detail": 0.05,
+        "r.py::record": 0.75,
+    }
+    # The row's own callers are never named above it; the floor drops the rest.
+    assert driven_from_above("m.py::_stats", by_id, 0.5) == {"r.py::record": 0.75}
+    assert driven_from_above("missing.py::f", by_id, 0.0) == {}
+    del by_id["m.py::user"]
+    assert driven_from_above("m.py::_stats", by_id, 0.0) == {"r.py::record": 0.3}

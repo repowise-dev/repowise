@@ -655,7 +655,10 @@ async def step_findings(
     run never ran adds that package's production call sites
     (:func:`_package_calls`); a Go row whose source builds a grouped read adds
     that fact (:func:`_grouped_reads`); a template line that counts a query's
-    rows per item of its loop adds that one (:func:`_template_counts`)."""
+    rows per item of its loop adds that one (:func:`_template_counts`). A row
+    whose callers are driven, past them, mostly by one function adds that
+    fact (:func:`_driven_above`) and the loop findings whose call path names
+    that function."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -698,6 +701,24 @@ async def step_findings(
             )
         )
         found.update({f.id: f for f in result.scalars()})
+    above = await _driven_above(session, repository_id, rows)
+    past = sorted({s for fact in above for s in fact["drivers"]} - targets)
+    for i in range(0, len(past), _BATCH_SIZE):
+        result = await session.execute(
+            select(HealthFinding).where(
+                HealthFinding.repository_id == repository_id,
+                HealthFinding.dimension == "performance",
+                HealthFinding.status == "open",
+                HealthFinding.biomarker_type == "io_in_loop",
+                or_(
+                    *(
+                        HealthFinding.details_json.contains(json.dumps(t), autoescape=True)
+                        for t in past[i : i + _BATCH_SIZE]
+                    )
+                ),
+            )
+        )
+        found.update({f.id: f for f in result.scalars()})
     eager = await _eager_defaults(session, repository_id, named)
     paths = {f.file_path for f in found.values()} | {f["file_path"] for f in eager}
     origins = await load_origins(session, repository_id, paths)
@@ -715,11 +736,52 @@ async def step_findings(
     out = await _loops_that_ran(session, repository_id, rows, out)
     return (
         out
+        + above
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
         + await _grouped_reads(session, repository_id, rows)
         + await _template_counts(session, repository_id, rows)
     )
+
+
+async def _driven_above(
+    session: AsyncSession, repository_id: str, rows: list[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """A :data:`~repowise.core.evidence.next_step.DRIVEN_ABOVE` fact per row of
+    *rows* whose measured callers are driven, in the row's own run, by a
+    function past them holding ``DOMINANT`` of the row's time
+    (:func:`~repowise.core.evidence.covering.driven_from_above`). One read of
+    the rows' and their callers' stored costs; a row with no run or no
+    stored callers costs nothing."""
+    from ....evidence.covering import driven_from_above
+    from ....evidence.next_step import DOMINANT, DRIVEN_ABOVE
+    from ....evidence.payloads import json_list
+    from .performance import _read_cost_rows
+
+    pairs: set[tuple[str, str]] = set()
+    for row in rows:
+        run = getattr(row, "run_id", None)
+        drivers = json_list(getattr(row, "drivers_json", None)) or ()
+        named = [
+            d["symbol"] for d in drivers if isinstance(d, dict) and isinstance(d.get("symbol"), str)
+        ]
+        if run and named:
+            pairs |= {(run, row.symbol_id), *((run, sid) for sid in named)}
+    if not pairs:
+        return []
+    known: dict[tuple[str, str], Any] = {}
+    await _read_cost_rows(session, repository_id, pairs, known)
+    by_run: dict[str, dict[str, Any]] = {}
+    for (run, sid), cost in known.items():
+        by_run.setdefault(run, {})[sid] = cost
+    out = []
+    for run, sid in sorted(
+        {(r.run_id, r.symbol_id) for r in rows if (r.run_id, r.symbol_id) in known}
+    ):
+        held = driven_from_above(sid, by_run[run], DOMINANT)
+        if held:
+            out.append({"kind": DRIVEN_ABOVE, "symbol": sid, "run_id": run, "drivers": held})
+    return out
 
 
 #: A Go file larger than this (generated code) is not read for grouped reads.

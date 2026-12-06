@@ -2459,6 +2459,7 @@ def _explain(
         run.workload_class,
         findings,
         run.workload_command,
+        run.id,
     )
 
 

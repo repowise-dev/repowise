@@ -98,7 +98,7 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -142,6 +142,10 @@ GROUPED_READ = "grouped_read"
 #: query's rows once per item of its ``{% for %}`` loop
 #: (``template_loads.template_count_fact``), and the rule of its step.
 TEMPLATE_COUNT = "template_count"
+#: The :func:`next_step` *findings* kind of the callers above a row's measured
+#: callers that drive :data:`DOMINANT` of its time in one run
+#: (``covering.driven_from_above``): ``symbol``, ``run_id`` and ``drivers``.
+DRIVEN_ABOVE = "driven_above"
 COUNT_PER_ITEM = "count_per_item"
 #: The rule of a cache lookup that is a network round trip on every call.
 CACHE_ROUND_TRIP = "cache_round_trip"
@@ -1184,7 +1188,15 @@ def _read_time(
         return picked
     family, share, group = picked
     family, loop = _refine(
-        family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
+        family,
+        group,
+        inside,
+        lang,
+        symbol,
+        drivers,
+        findings,
+        row.get("workload_class"),
+        _driven_above(row, symbol, findings),
     )
     lead = _lead(group)
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
@@ -1499,11 +1511,13 @@ def _refine(
     drivers: Sequence[Mapping[str, Any]],
     findings: Sequence[Mapping[str, Any]],
     workload_class: Any,
+    above: Collection[str] = (),
 ) -> tuple[str, str | None]:
     """A database family split into read and write, with the loop that repeats it:
     a write a loop repeats in one entry point run is ``db_write_loop``; one
     grouped or ``IN`` read that no loop repeats (in a caller or in the function
-    itself) is ``db_grouped``; a regex run by a function whose job is matching
+    itself) is ``db_grouped``; *above* are the callers past the drivers that
+    drive most of it (:data:`DRIVEN_ABOVE`); a regex run by a function whose job is matching
     its input (a lexer, a parser, a router) is the work (``regex_work``)."""
     if family == "regex_match":
         # Building a matcher per call is no matching, even in a lexer.
@@ -1512,7 +1526,7 @@ def _refine(
     if family != "database":
         return family, None
     family = _database_family(group, symbol)
-    loop = _loop_owner(symbol, drivers, findings)
+    loop = _loop_owner(symbol, drivers, findings, above)
     if family == "db_write" and loop and workload_class == "entry_point":
         family = "db_write_loop"
     if (
@@ -1958,13 +1972,18 @@ def _agreeing(own_static: Sequence[Mapping[str, Any]], family: str) -> Mapping[s
 
 
 def _loop_owner(
-    symbol: str, drivers: Sequence[Mapping[str, Any]], findings: Sequence[Mapping[str, Any]]
+    symbol: str,
+    drivers: Sequence[Mapping[str, Any]],
+    findings: Sequence[Mapping[str, Any]],
+    above: Collection[str] = (),
 ) -> str | None:
     """The function whose loop repeats *symbol*, from static ``io_in_loop`` findings:
-    a loop that calls it, or calls the driver holding most of its time."""
+    a loop that calls it, or calls the driver holding most of its time, or
+    calls one of *above*, a caller past the drivers holding most of it."""
     if not symbol:
         return None
     lead = {d["symbol"] for d in drivers if d.get("symbol") and (d.get("share") or 0) >= DOMINANT}
+    lead |= set(above)
     callers = {d["symbol"] for d in drivers if d.get("symbol")}
     loops = (f for f in findings if f.get("kind") == "io_in_loop")
     owners = (
@@ -1972,6 +1991,21 @@ def _loop_owner(
         for f in loops
     )
     return next((owner for owner in owners if owner), None)
+
+
+def _driven_above(
+    row: Mapping[str, Any], symbol: str, findings: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The callers past *row*'s drivers that drive :data:`DOMINANT` of its time
+    in its own run (a :data:`DRIVEN_ABOVE` fact); none without the row's run."""
+    run = row.get("run_id")
+    for fact in findings if run else ():
+        if fact.get("kind") == DRIVEN_ABOVE and (fact.get("symbol"), fact.get("run_id")) == (
+            symbol,
+            run,
+        ):
+            return [s for s, share in (fact.get("drivers") or {}).items() if share >= DOMINANT]
+    return []
 
 
 def _loop_in_path(
@@ -2322,6 +2356,7 @@ __all__ = [
     "CALLED_KINDS",
     "COUNT_PER_ITEM",
     "DOMINANT",
+    "DRIVEN_ABOVE",
     "EAGER_DEFAULT",
     "GROUPED_READ",
     "IMPORT_LEADS",

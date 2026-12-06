@@ -124,11 +124,19 @@ def row_step(
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
     workload_command: str | None = None,
+    run_id: str | None = None,
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
     found = row_explain(
-        symbol_id, inside, drivers, workload_name, workload_class, findings, workload_command
+        symbol_id,
+        inside,
+        drivers,
+        workload_name,
+        workload_class,
+        findings,
+        workload_command,
+        run_id,
     )
     return found if isinstance(found, NextStep) else None
 
@@ -141,12 +149,15 @@ def row_explain(
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
     workload_command: str | None = None,
+    run_id: str | None = None,
 ) -> NextStep | Silence | None:
     """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
     a run's verdicts read (:func:`.verdict.run_verdicts`). *workload_command*
-    is the run's stored command line, for the step's verify."""
+    is the run's stored command line, for the step's verify; *run_id* the
+    run's id, which a fact of that run only (``DRIVEN_ABOVE``) needs."""
     row = {
         "symbol_id": symbol_id,
+        "run_id": run_id,
         "inside": inside,
         "drivers": drivers,
         "workload_name": workload_name,
