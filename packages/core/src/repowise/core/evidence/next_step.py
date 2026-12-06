@@ -117,6 +117,10 @@ STEP_CLASSES = frozenset({"entry_point", "load_test", "production"})
 DOMINANT = 0.5
 #: A leaf names its callee's cost when it holds this much of the callee's time.
 LEAF_LEADS = 0.5
+#: Share of the function's time a library's deep copy must hold to be its step:
+#: a leaf leading a dominant callee (:data:`LEAF_LEADS` of :data:`DOMINANT`).
+#: Prisma 8's contract load held 53% in arktype's ``deepClone``.
+COPY_LEADS = LEAF_LEADS * DOMINANT
 #: A second family worth naming beside the dominant one (a walk beside its stats).
 ALSO = 0.1
 #: The rule, and the fact kind, of a value built as an eager ``setdefault`` default.
@@ -1562,6 +1566,8 @@ class _Callee:
     leaf_names: set[str]
     #: The leaf holds :data:`LEAF_LEADS` of the callee's time.
     leaf_leads: bool
+    #: The leaf's share of the function's time.
+    leaf_share: float
     lang: str
     #: A static finding on the function says it spawns a process.
     spawns: bool
@@ -1583,6 +1589,7 @@ def _read_callee(
         leaf=leaf_name,
         leaf_names=_names(leaf_name) if leaf_name else set(),
         leaf_leads=bool(leaf_name) and (leaf.get("share") or 0.0) >= LEAF_LEADS * share,
+        leaf_share=float(leaf.get("share") or 0.0),
         lang=lang,
         spawns=any(f.get("boundary") == "subprocess" for f in own_static),
         lazy_rows=lang == "python" and any(_django_lazy(f) for f in own_static),
@@ -1697,6 +1704,18 @@ def _path_callee(c: _Callee) -> bool:
     return bool(c.names & _PATH_INTERNALS) or _last(c.leaf) in _PATH_INTERNALS
 
 
+def _library_copy_callee(c: _Callee) -> bool:
+    """A library call whose leaf is a deep copy (:data:`LIBRARY_COPIES`) holding
+    :data:`LEAF_LEADS` of the call and :data:`COPY_LEADS` of the function itself, so
+    two callees that each copy a little never pool into one step about the first."""
+    return (
+        c.kind == "library"
+        and c.leaf_leads
+        and c.leaf_share >= COPY_LEADS
+        and _last(c.leaf) in LIBRARY_COPIES
+    )
+
+
 def _cgo_callee(c: _Callee) -> bool:
     return c.name == _GO_CGO or (c.lang == "go" and c.leaf == _GO_CGO and c.leaf_leads)
 
@@ -1747,10 +1766,7 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     ("parse", lambda c: bool(c.names & _PARSE)),
     ("deep_copy", lambda c: bool(c.names & _DEEP_COPY)),
     # A library call whose own time is mostly a deep copy of a whole value.
-    (
-        "library_copy",
-        lambda c: c.kind == "library" and c.leaf_leads and _last(c.leaf) in LIBRARY_COPIES,
-    ),
+    ("library_copy", _library_copy_callee),
     ("map_build", lambda c: c.lang == "go" and bool(_GO_MAP.match(c.name))),
     ("reflection", _reflection_callee),
     ("path_parse", _path_callee),
@@ -2244,9 +2260,9 @@ def _library_copy(ctx: _Ctx) -> tuple[str, str]:
     return (
         f"{_pct(float(leaf.get('share') or 0.0))} of it is {ctx.leaf} deep-copying data "
         f"inside {ctx.callee}",
-        f"{ctx.callee} copies its whole input ({ctx.leaf}) on every call: find the option or "
-        "default that makes it copy (a clone setting, a default value or a transform it applies) "
-        "and avoid it, or copy only the part that changes",
+        f"{ctx.callee} spends most of its time deep-copying its input ({ctx.leaf}): find the "
+        "option or default that makes it copy (a clone setting, a default value or a transform "
+        "it applies) and avoid it, or copy only the part that changes",
     )
 
 

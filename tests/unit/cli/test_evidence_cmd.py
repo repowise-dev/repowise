@@ -1572,8 +1572,8 @@ def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_o
         skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9, "generated": 0.1},
         unowned_libraries={"prettier": 0.48, "typescript": 0.12},
     ).endswith(
-        "prettier 48%, typescript 12% of the run, with no repo function on their stacks; no repo "
-        "frames, only vendored and generated files under the checkout (charged to their callers)."
+        "prettier 48%, typescript 12% of the run, with no repo function on their stacks; almost all "
+        "frame time under the checkout is in vendored and generated files (charged to their callers)."
     )
     # Generated files alone, and a remainder under the shares' rounding.
     assert line(skip_rate=0.6, skipped_share_by_reason={"generated": 0.5, "no_span": 0.1}).endswith(
@@ -1581,7 +1581,7 @@ def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_o
         "(charged to their callers)."
     )
     assert line(skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9999, "no_span": 0.0001}).endswith(
-        "no repo frames, only vendored files under the checkout (charged to their callers)."
+        "almost all frame time under the checkout is in vendored files (charged to their callers)."
     )
     # A run with neither reads as before.
     assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(

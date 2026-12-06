@@ -480,7 +480,14 @@ def test_a_library_call_spent_deep_copying_names_the_copy() -> None:
     step = next_step(row, "typescript")
     assert step is not None and (step.rule, step.leaf) == ("library_copy", "deepClone")
     assert step.why == "53% of it is deepClone deep-copying data inside BaseNode.attach"
-    assert step.next.startswith("BaseNode.attach copies its whole input (deepClone) on every call")
+    assert step.next.startswith("BaseNode.attach spends most of its time deep-copying its input (deepClone)")
+    # Two callees that each copy a little pool into one family, but neither copy holds
+    # a quarter of the function: no step about the first.
+    pooled = [
+        _c("prepareA", "library", 0.31, ("deepClone", "library", 0.16)),
+        _c("prepareB", "library", 0.30, ("deepClone", "library", 0.15)),
+    ]
+    assert next_step(_row("v.ts::validate", pooled, klass="entry_point"), "typescript") is None
     # Silent when the copy holds under half the callee's time, or the leaf is a
     # helper outside the closed list (a bare or private clone may copy one level).
     for leaf in (("deepClone", "library", 0.4), ("_clone", "library", 0.53), ("clone", "library", 0.9)):

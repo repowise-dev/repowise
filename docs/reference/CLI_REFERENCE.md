@@ -1501,8 +1501,9 @@ writes nothing.
   own loop with nothing under it, in none of the three) and the share of repo frame
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
   is outside the repo, never skipped repo frame time; vendored and generated files under the
-  checkout (a `node_modules` beside the code) are named apart, left out of the skip rate and
-  charged to their callers. A library holding 10% or more of the run on stacks with no repo frame
+  checkout (a `node_modules` beside the code) are named apart, left out of the printed skip rate
+  and charged to their callers (the JSON `skip_rate` and `skipped_share_by_reason` still count
+  them, as `vendored` and `generated`). A library holding 10% or more of the run on stacks with no repo frame
   at all (work it resumes after an `await`) is named by package, up to three: `prettier 46% of
   the run, with no repo function on its stacks`. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`

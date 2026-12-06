@@ -235,6 +235,19 @@ def test_a_deep_copy_below_a_library_call_names_its_leaf() -> None:
     )
     hash_all = next(e for e in _convert(read(data)).document["symbols"] if e["function"] == "app.hashAll")
     assert hash_all["inside"][0]["leaf"]["name"] == "lib.text.tokenize"
+    # Likewise a callback into another package (a customizer the copy calls).
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4]),
+            (4, "cloneDeepWith", util, 2, 1, [5]),
+            (5, "customize", "file:///work/node_modules/other/index.js", 3, 1, []),
+        ],
+        [5, 5],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    assert entry["inside"][0]["leaf"]["name"] == "customize"
     data = _profile(
         [
             (1, "(root)", "", -1, -1, [2]),

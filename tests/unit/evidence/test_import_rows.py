@@ -586,3 +586,21 @@ def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
         for i in e.get("inside", ())
     ]
     assert "pkg/db.py" not in named, why
+
+
+def test_a_pathless_jvm_dependency_names_library_time_with_no_repo_frame() -> None:
+    from tests.unit.evidence.test_profile_formats import _convert as convert_run
+
+    data = b"java/lang/Thread.run;com/google/gson/Gson.fromJson 10\njava/lang/Thread.run 1\n"
+    conv = convert_run(profile_formats.get("collapsed").read(data))
+    assert conv.summary()["unowned_libraries"] == {"com.google.gson": 0.9091}
+
+
+def test_unowned_libraries_cut_on_the_exact_share_and_cap_at_three() -> None:
+    from repowise.core.evidence.profile_convert import ProfileConversion
+
+    shares = {"a": 4000.0, "b": 2000.0, "c": 1500.0, "d": 1200.0, "e": 999.6}
+    conv = ProfileConversion({"symbols": []}, "us", 10_000.0, 0.0, unowned_libraries=shares)
+    assert conv.summary()["unowned_libraries"] == {"a": 0.4, "b": 0.2, "c": 0.15}
+    near = ProfileConversion({"symbols": []}, "us", 10_000.0, 0.0, unowned_libraries={"e": 999.6})
+    assert "unowned_libraries" not in near.summary()

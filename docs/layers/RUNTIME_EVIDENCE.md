@@ -1589,8 +1589,10 @@ is counted there as `unplaced`.
   the callers the call graph also holds); with one caller it stays silent,
   since that caller may read it once per request already. A library
   call whose leaf is one of those deep copies, holding at least half of the
-  call's time, gets "the library copies its whole input on every call: find the
-  option or default that makes it copy" (`library_copy`): on Prisma 8's
+  call's time and a quarter of the function's, gets "it spends most of its time
+  deep-copying its input: find the option or default that makes it copy"
+  (`library_copy`); a copy that calls back into other code (a customizer,
+  `__deepcopy__`) keeps that code as the leaf. On Prisma 8's
   contract load, arktype's `deepClone` held 53% of `validateSqlContractStructure`
   because one schema default queued a transform. A template
   line's step is described under template lines above.

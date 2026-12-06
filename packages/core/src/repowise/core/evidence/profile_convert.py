@@ -631,10 +631,14 @@ class ProfileConversion:
     def _unowned_named(self) -> dict[str, float]:
         """The packages holding :data:`UNOWNED_NAMED` of the run with no repo frame
         on their stacks, costliest first, at most :data:`UNOWNED_NAMES`."""
+        if not self.total:
+            return {}
         ranked = sorted(self.unowned_libraries.items(), key=lambda kv: (-kv[1], kv[0]))
-        shares = ((name, self.share(value)) for name, value in ranked[:UNOWNED_NAMES])
+        # The cut on the exact share, so 9.996% is not rounded up into it.
         return {
-            name: share for name, share in shares if share is not None and share >= UNOWNED_NAMED
+            name: round(value / self.total, 4)
+            for name, value in ranked[:UNOWNED_NAMES]
+            if value / self.total >= UNOWNED_NAMED
         }
 
     def summary(self) -> dict[str, Any]:
@@ -814,8 +818,8 @@ class _Tally:
         # Per library frame, the installed package it names (any language), for
         # the library time no repo frame holds.
         self._library_package = [
-            library_package(f) if lib else None
-            for f, lib in zip(frames, self._library, strict=True)
+            library_package(f) if lib or self._jvm_dependency(f, r) else None
+            for f, lib, r in zip(frames, self._library, self._reasons, strict=True)
         ]
         self.unowned_libraries: Counter[str] = Counter()
         self._copies = [
@@ -1065,7 +1069,7 @@ class _Tally:
         if len(segment) < 2 or nxt < len(frames):
             return None
         callee = self._frames[segment[0]]
-        return next(
+        copy = next(
             (
                 i
                 for i in segment[1:]
@@ -1075,6 +1079,13 @@ class _Tally:
             ),
             None,
         )
+        # Only when the stack ends in the copy's own file or a built-in: a callback
+        # into other code (another package's customizer, ``__deepcopy__``) is that
+        # code's time.
+        leaf = self._frames[frames[-1]]
+        if copy is None or not (leaf.path == self._frames[copy].path or self._native[frames[-1]]):
+            return None
+        return copy
 
     def _imported(self, frames: tuple[int, ...], k: int) -> tuple[tuple[Any, ...], str]:
         """What the import whose row is at position *k* spent this stack on: the
@@ -1351,6 +1362,13 @@ class _Tally:
             # owner, so the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
+
+    @staticmethod
+    def _jvm_dependency(frame: ProfileFrame, reason: SkipReason | None) -> bool:
+        """A JVM frame outside the checkout with no file (a jar's class): the index
+        would have placed a class of this checkout, so it names a dependency's
+        package, though the split cannot call a pathless frame library code."""
+        return reason == "outside_root" and frame.language in ("java", "kotlin") and not frame.path
 
     def _charge_unowned(self, frames: tuple[int, ...], weight: float) -> None:
         """Library time with no repo frame, to the outermost frame's installed
