@@ -1463,7 +1463,10 @@ class _Tally:
         only, so a ``git`` or a compiler it waits on is in no profile. That work
         is on the other thread's or process's own stacks, so the wait counts in
         no bucket: as a wait it would count the same time twice, and read as I/O.
-        A wait on anything else (I/O, a lock, a sleep, a queue) stays a wait.
+        A multiprocessing queue or pipe joins processes only, so in a run of
+        several processes its wait is on another process too. A wait on
+        anything else (I/O, a lock, a sleep, a thread's ``queue.Queue``) stays
+        a wait.
         Ceiling: a future of a process pool reads as a thread's result, so a
         py-spy run without ``--subprocesses`` leaves its wait out too."""
         if self._threads_sampled and any(self._awaits_thread[i] for i in tail):

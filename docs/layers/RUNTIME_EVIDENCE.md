@@ -1517,10 +1517,10 @@ is counted there as `unplaced`.
   a process) a wait on another thread's result (a future's result, a join,
   `Thread.start`), and in a profile of several processes (py-spy
   `--subprocesses`, or several files) a wait on a Python worker process
-  (multiprocessing, a process pool, pytest-xdist), counts in no bucket, since
-  the other thread's or process's stacks hold the same time as work. A wait on
-  a `subprocess` (any program, which py-spy does not sample), I/O, a lock, a
-  queue or a sleep stays a wait. Such a file also
+  (multiprocessing's pools, queues and pipes, a process pool, pytest-xdist),
+  counts in no bucket, since the other thread's or process's stacks hold the
+  same time as work. A wait on a `subprocess` (any program, which py-spy does
+  not sample), I/O, a lock, a thread's `queue.Queue` or a sleep stays a wait. Such a file also
   gets no warning about processes it did not profile.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
