@@ -333,6 +333,60 @@ def test_a_caller_constructing_the_class_is_labelled_on_its_constructor() -> Non
     assert "constructed_by" not in plain and plain == _row().as_dict()
 
 
+def _closure_inside(*shares: float) -> str:
+    closures = [{"line": 66, "name": "setState", "share": s} for s in shares]
+    return json.dumps(
+        [{"name": f"c{i}", "kind": "library", "share": 0.3, "closure": c} for i, c in enumerate(closures)]
+    )
+
+
+def test_a_row_whose_time_ran_in_its_closure_is_named_as_that_closure() -> None:
+    row = _row(inside_json=_closure_inside(0.3, 0.25)).as_dict()
+
+    assert row["closure"] == {"share": 0.55, "line": 66, "name": "setState"}
+    assert row["label"] == "setState, a closure defined in _index_storage_bytes (line 66)"
+    assert row["sources"]["closure"] == "run_inside"
+    text = row_text(row)
+    assert text[2].startswith("closure: 55% of its time runs in the closure while the function")
+    assert row_compact(row)["label"] == row["label"]
+    assert any(p.startswith("closure: 55%") and p.endswith(f" - {row['label']}") for p in row_why_drivers(row))
+
+
+def test_a_row_mostly_its_own_function_keeps_its_name() -> None:
+    row = _row(inside_json=_closure_inside(0.3, 0.1)).as_dict()
+
+    assert "closure" not in row
+    assert "label" not in row
+    assert not any(line.startswith("closure:") for line in row_text(row))
+
+
+def test_a_closure_with_no_line_or_name_is_named_by_its_method() -> None:
+    inside = json.dumps([{"name": "a", "kind": "own", "share": 0.9, "closure": {"share": 0.7}},
+                         {"name": "b", "kind": "own", "share": 0.4, "closure": {"share": 0.4}}])
+    row = action_row(
+        _measured(symbol_id="src/jobs.py::Runner::deco"), inside_json=inside
+    ).as_dict()
+
+    assert row["closure"] == {"share": 1.0}
+    assert row["label"] == "a closure defined in Runner.deco"
+
+
+def test_several_closures_are_never_named_as_one() -> None:
+    inside = json.dumps([
+        {"name": "a", "kind": "own", "share": 0.3, "closure": {"share": 0.26, "line": 3, "name": "a"}},
+        {"name": "b", "kind": "own", "share": 0.3, "closure": {"share": 0.25, "line": 9, "name": "b"}},
+    ])
+    row = _row(inside_json=inside).as_dict()
+
+    assert row["closure"] == {"share": 0.51, "several": True}
+    assert row["label"] == "closures defined in _index_storage_bytes"
+    assert row_text(row)[2].startswith("closure: 51% of its time runs in closures while")
+
+
+def test_exactly_half_in_closures_is_not_most() -> None:
+    assert "closure" not in _row(inside_json=_closure_inside(0.3, 0.2)).as_dict()
+
+
 def test_a_profile_rows_database_time_reads_as_its_own_line_and_never_in_mcp() -> None:
     """A profile row's ``database`` is one text line beside its self share; the
     MCP form leaves it out (the statement group lists the same function)."""

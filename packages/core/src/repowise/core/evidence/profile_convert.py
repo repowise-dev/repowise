@@ -638,6 +638,10 @@ def is_idle_leaf(frame: ProfileFrame) -> bool:
 _SLEEP_CALL = re.compile(r"^(?!\s*(?:async\s+)?def\s)[^#]*(?<![\w.])(?<!await )(?:time\.)?sleep\(")
 #: What an inside item and a leaf name such a sleep as (:meth:`_Tally._sleep_key`).
 _SLEEP_KEY = ("frame", "time.sleep", "")
+#: A closure's own name worth printing: an identifier, not a compiler's ``func1``.
+_CLOSURE_NAME_RE = re.compile(r"(?!func\d+$)[A-Za-z_$][\w$]*")
+#: Languages whose folded frames are always nested functions (:meth:`_Tally._closure`).
+_CLOSURE_LANGUAGES = frozenset({"javascript", "python", "go"})
 
 
 def _sleeping_frames(
@@ -858,7 +862,7 @@ def convert_profile(
     if map_sources:
         run = remap_profile(run, root=root, read_lines=read_lines, origins=origins,
                             dirty_paths=dirty_paths)
-    run = accept_source_positions(run, root, symbols_by_file, dirty_paths, origins)
+    run = accept_source_positions(run, root, symbols_by_file, dirty_paths, origins, read_lines)
     refuse_compiled_positions(run, root, read_lines, origins)
     resolution = resolve_frames(
         run.frames,
@@ -1040,6 +1044,8 @@ class _Tally:
         self._inside_kinds: dict[tuple[str, tuple[Any, ...]], Counter[str]] = {}
         #: Per symbol and callee, weight by the stack's leaf frame, and each leaf's kind.
         self._leaves: dict[tuple[str, tuple[Any, ...]], Counter[tuple[Any, ...]]] = {}
+        #: Per symbol and callee, weight by the closure it ran in (:meth:`_closure`).
+        self._closures: dict[tuple[str, tuple[Any, ...]], Counter[tuple[Any, ...]]] = {}
         self._leaf_kind: dict[tuple[Any, ...], str] = {}
         self._drivers: dict[str, Counter[tuple[Any, ...]]] = {}
         #: What a callee or caller key is written as.
@@ -1209,6 +1215,7 @@ class _Tally:
                 key, kind = self._imported(frames, first[sid])
             else:
                 key, kind = self._callee(frames, k, below[k])
+                self._note_closure(frames, sid, first[sid], key, weight)
             self._inside.setdefault(sid, Counter())[key] += weight
             self._inside_kinds.setdefault((sid, key), Counter())[kind] += weight
             # A module's imports are named by package, a repo module a function
@@ -1417,6 +1424,46 @@ class _Tally:
             for h in hits
         )
 
+    def _note_closure(
+        self, frames: tuple[int, ...], sid: str, at: int, key: tuple[Any, ...], weight: float
+    ) -> None:
+        """*weight* to the closure *sid*'s callee *key* ran in on this stack, if any."""
+        closure = self._closure(frames, sid, at)
+        if closure is not None:
+            self._closures.setdefault((sid, key), Counter())[closure] += weight
+
+    def _closure(self, frames: tuple[int, ...], sid: str, at: int) -> tuple[Any, ...] | None:
+        """The closure *sid*'s time ran in on this stack, as ``(line, name)``, or None.
+
+        One when *sid*'s outermost frame (position *at*) is a frame folded into
+        it (a closure, lambda or nested function with no symbol of its own) and
+        the function's own frame is nowhere on the stack: it runs while the
+        function that wrote it is not running (after it returned, as a callback
+        a library calls, a decorator's wrapper or a goroutine, or on another
+        thread or task while it waits), so its time is not that function's work. *line* is the closure's start where the format
+        records it (a V8 frame's line, Go's ``s=``), *name* its own name when it
+        has one (``setState``, ``wrapper``; not ``func1`` or ``<lambda>``).
+        Only JavaScript, Python and Go fold nothing but nested functions; a
+        C++ implicit constructor or a JVM bridge folds too, so those languages
+        never count here.
+
+        Ceiling: a profiler that cuts a deep stack's root side (a depth cap)
+        can drop the function's own frame from a stack where it was running,
+        and such a stack reads as a closure. V8 and Bun keep whole stacks;
+        Go's pprof keeps up to its depth limit. Upgrade path: a format flag
+        for truncated stacks, which then never count.
+        """
+        hit = self._resolved.get(frames[at])
+        symbol = self._symbols[sid][1]
+        frame = self._frames[frames[at]]
+        if hit is None or not hit.folded or symbol is None or frame.language not in _CLOSURE_LANGUAGES:
+            return None
+        if self._running(frames, symbol):
+            return None
+        line = frame.line if frame.language == "javascript" else frame.start_line
+        name = frame.function.rsplit(".", 1)[-1]
+        return (line or None, name if _CLOSURE_NAME_RE.fullmatch(name) else None)
+
     def _symbol_key(self, path: str, symbol: IndexedSymbol) -> tuple[Any, ...]:
         key = ("symbol", symbol.symbol_id)
         self._named.setdefault(
@@ -1482,8 +1529,29 @@ class _Tally:
                         "kind": self._leaf_kind[leaf],
                         "share": round(min(weight / self._inclusive[sid], 1.0), 4),
                     }
+            closure = self._closure_item(sid, key)
+            if closure is not None:
+                item["closure"] = closure
             out.append(item)
         return out
+
+    def _closure_item(self, sid: str, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        """The ``closure`` of *sid*'s callee *key*: the share of *sid*'s time that
+        reached it from closures running while *sid* is not (:meth:`_closure`),
+        with the closure's ``line`` and ``name`` when one closure holds it all and
+        they are known, ``several`` when more than one does."""
+        closures = self._closures.get((sid, key))
+        if not closures:
+            return None
+        share = round(min(sum(closures.values()) / self._inclusive[sid], 1.0), 4)
+        if len(closures) > 1:
+            return {"share": share, "several": True}
+        ((line, name),) = closures
+        return {
+            **({"line": line} if line is not None else {}),
+            **({"name": name} if name is not None else {}),
+            "share": share,
+        }
 
     def drivers(self, sid: str) -> list[dict[str, Any]]:
         """*sid*'s ``drivers``: ``function`` (with ``path`` and ``line`` in the repo) and ``share``."""
@@ -1844,6 +1912,7 @@ def accept_source_positions(
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
     dirty_paths: Collection[str] = (),
     origins: Mapping[str, str] | None = None,
+    read_lines: Callable[[str], Sequence[str] | None] | None = None,
 ) -> ProfileRun:
     """*run* with the TypeScript frames whose positions are the source's read as JavaScript.
 
@@ -1854,9 +1923,17 @@ def accept_source_positions(
     whose name the index holds in that file agrees when an indexed function
     of that name starts on its line, disagrees when it lies outside every one,
     and decides nothing on another line inside one (a multi-line signature).
-    A file is read as source when one of its frames agrees and none
-    disagrees, and only when the run's agreeing frames name at least
-    :data:`MIN_AGREEING_TS_FUNCTIONS` functions. Every other TypeScript frame
+    A frame the index has no function for at its line (a ``const`` arrow
+    nested in a function, which the index does not hold) agrees when
+    *read_lines* shows its own name bound there with a function starting at
+    its column (:func:`_bound_at`); that position singles it out, so it
+    agrees even when a function or type member of the same name sits
+    elsewhere in the file. A file is read as source when one of its frames
+    agrees and none disagrees, and only when the run's agreeing frames name
+    at least :data:`MIN_AGREEING_TS_FUNCTIONS` functions, or one of them is
+    bound under a type annotation (``const f: T = (...) =>``): a compiler
+    strips the annotation, so its output cannot put that function at that
+    column. Every other TypeScript frame
     stays as it is: :func:`refuse_compiled_positions` refuses a run with none
     accepted, and the resolver skips the rest (``unsupported_language``).
     Only formats that give a column (a function's start, as V8 and Bun write
@@ -1875,7 +1952,7 @@ def accept_source_positions(
         rel = _maintained_path(frame, root, is_dirty, origins)
         return _index_spelling(rel, symbols_by_file) if rel is not None else None
 
-    accepted = _accepted_files(typescript, index_path, symbols_by_file)
+    accepted = _accepted_files(typescript, index_path, symbols_by_file, read_lines)
     if accepted is None:
         return run
 
@@ -1909,36 +1986,132 @@ def _accepted_files(
     typescript: Sequence[ProfileFrame],
     index_path: Callable[[ProfileFrame], str | None],
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None = None,
 ) -> set[str] | None:
     """The files one of whose frames agrees and none disagrees, or None when they
-    name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all."""
-    agreeing: dict[str, set[str]] = defaultdict(set)
-    disagreeing: set[str] = set()
-    for frame in typescript:
-        rel = index_path(frame)
-        verdict = _ts_position_verdict(frame, symbols_by_file[rel]) if rel is not None else None
-        if verdict is False:
-            disagreeing.add(rel)
-        elif verdict is not None:
-            agreeing[rel].add(verdict)
+    name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all and none
+    is bound under a type annotation (:func:`_bound_at`)."""
+    agreeing, disagreeing = _file_verdicts(typescript, index_path, symbols_by_file, read_lines)
     accepted = {rel for rel in agreeing if rel not in disagreeing}
-    if sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
+    typed = any(isinstance(v, _Bound) and v.typed for rel in accepted for v in agreeing[rel])
+    if not typed and sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
         return None
     return accepted
 
 
-def _ts_position_verdict(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> str | bool | None:
-    """The id of the function *frame* starts where, False when it lies outside every
-    indexed function of its name, None when it says nothing (no function of its name,
-    or a line inside one)."""
+def _file_verdicts(
+    typescript: Sequence[ProfileFrame],
+    index_path: Callable[[ProfileFrame], str | None],
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> tuple[dict[str, set[str | _Bound]], set[str]]:
+    """Per indexed file, what its frames agree on (:func:`_ts_position_verdict`),
+    and the files one of whose frames disagrees."""
+    agreeing: dict[str, set[str | _Bound]] = defaultdict(set)
+    disagreeing: set[str] = set()
+    texts: dict[str, Sequence[str] | None] = {}
+    for frame in typescript:
+        rel = index_path(frame)
+        if rel is None:
+            continue
+        if rel not in texts:
+            texts[rel] = read_lines(rel) if read_lines is not None else None
+        verdict = _ts_position_verdict(frame, symbols_by_file[rel], texts[rel])
+        if verdict is False:
+            disagreeing.add(rel)
+        elif verdict is not None:
+            agreeing[rel].add(verdict)
+    return agreeing, disagreeing
+
+
+@dataclass(frozen=True)
+class _Bound:
+    """A frame's function found by its source line (:func:`_bound_at`): where it
+    starts, and whether a type annotation stands between its name and ``=``."""
+
+    line: int
+    typed: bool
+
+
+def _ts_position_verdict(
+    frame: ProfileFrame, symbols: Sequence[IndexedSymbol], lines: Sequence[str] | None = None
+) -> str | _Bound | bool | None:
+    """The id of the function *frame* starts where, or its :class:`_Bound` when the
+    source binds its name there; False when it lies outside every indexed function
+    of its name, None when it says nothing (no function of its name, or a line
+    inside one)."""
     named = [s for s in symbols if s.name == frame.function
              and s.kind in ("function", "method", "constructor")]
-    if not named:
-        return None
     starting = [s for s in named if s.start_line == frame.line]
     if starting:
         return starting[0].symbol_id
+    bound = _bound_at(frame, lines)
+    if bound is not None:
+        return bound
+    if not named:
+        return None
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
+
+
+#: What follows a parameter list that opens a function: an arrow (after an
+#: optional return type) for an arrow function, a body for a ``function``.
+_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
+_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
+#: An arrow function's start at the frame's column: ``async``, generic
+#: parameters, then a parameter list or one bare parameter.
+_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
+_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
+
+
+def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None:
+    """The function *frame* names, found by its source line: ``const``, ``let`` or
+    ``var`` binds the frame's own name on its line, optionally under a type
+    annotation, and a function starts at its column right after the ``=``: an
+    arrow function (its parameter list closes on the line and an ``=>``
+    follows), or, after ``function``, the parameter list V8 starts it at,
+    followed by its body. None when the line reads any other way (a call, a
+    parenthesised value).
+    """
+    name, column = frame.function, frame.column
+    if not name or not column or lines is None or not 1 <= frame.line <= len(lines):
+        return None
+    # V8 and Bun count columns in UTF-16 code units.
+    units = lines[frame.line - 1].encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return None
+    head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    bound = re.fullmatch(
+        rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*"
+        r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
+        head,
+    )
+    if bound is None or not _starts_function(tail, keyword=bound.group("fn") is not None):
+        return None
+    return _Bound(frame.line, bound.group("type") is not None)
+
+
+def _starts_function(tail: str, *, keyword: bool) -> bool:
+    """Whether *tail* (a line from a frame's column on) starts a function: a
+    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    if keyword:
+        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
+    if _BARE_ARROW_RE.match(tail):
+        return True
+    at = _ARROW_HEAD_RE.match(tail).end()
+    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
+
+
+def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
+    """Whether the parameter list opening at *text[at]* closes on the line and
+    *rest* follows it. Ceiling: a string holding a parenthesis in a default
+    value miscounts, which only ever refuses."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return rest.match(text, i + 1) is not None
+    return False
 
 
 def _maintained_path(

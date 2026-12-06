@@ -3310,6 +3310,14 @@ export interface MeasuredChangedIn {
   pr: number | null;
 }
 
+/** Most of a measured function's time ran in closures it defines, outside its own run. */
+export interface MeasuredClosure {
+  share: number;
+  line?: number | null;
+  name?: string | null;
+  several?: boolean | null;
+}
+
 /**
  * A function that holds a run's time through one helper other callers
  * share while ranking for none of it (``evidence.covering``).
@@ -3460,6 +3468,7 @@ export interface MeasuredRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
   database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
@@ -4852,6 +4861,7 @@ export interface RouteRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
   database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
@@ -5459,6 +5469,7 @@ export interface StatementRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
   database?: MeasuredDatabase | null;
   sources?: Record<string, string>;

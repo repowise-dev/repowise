@@ -284,6 +284,18 @@ class MeasuredVerdict(_Strict):
     symbol: str | None = None
 
 
+class MeasuredClosure(_Strict):
+    """Most of a measured function's time ran in closures it defines, outside its own run."""
+
+    #: Share of the function's time (with callees) the closures hold.
+    share: float
+    #: The closure's start line and its own name, when one closure holds it and they are known.
+    line: int | None = None
+    name: str | None = None
+    #: More than one closure holds it.
+    several: bool | None = None
+
+
 class MeasuredDatabase(_Strict):
     """A profile row's database time (``evidence.measured_fold.database_time``)."""
 
@@ -304,7 +316,7 @@ class MeasuredRow(_OmitAbsentWindow):
     """One ranked production function of one run."""
 
     #: Sent only when it holds a value, so rows without it keep their bytes.
-    _omit_absent: ClassVar[tuple[str, ...]] = ("constructed_by", "database")
+    _omit_absent: ClassVar[tuple[str, ...]] = ("constructed_by", "database", "closure")
 
     symbol_id: str
     file_path: str
@@ -363,9 +375,13 @@ class MeasuredRow(_OmitAbsentWindow):
     #: workloads' runs names it (``evidence.compare``); only where the host
     #: read the comparisons.
     slower: MeasuredRowSlower | None = None
-    #: ``import time`` on a module body's row (the time to import its file);
-    #: absent on a function's row.
+    #: ``import time`` on a module body's row (the time to import its file),
+    #: ``template line 27`` on a template line's, the closures on a row whose
+    #: ``closure`` is set; absent on any other function's row.
     label: str | None = None
+    #: Most of its time ran in closures it defines, outside its own run
+    #: (``evidence.action_row.row_closure``); ``label`` then names them. Absent otherwise.
+    closure: MeasuredClosure | None = None
     #: Whether to act on it (``evidence.verdict``), on a row of a run that
     #: leads whose run recorded what is inside it; absent otherwise.
     verdict: MeasuredVerdict | None = None
@@ -381,7 +397,7 @@ class MeasuredRow(_OmitAbsentWindow):
     #: ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``;
+    #: for ``verdict`` and ``closure``; ``statement_sites`` for a statement row's ``relationship``;
     #: ``statement_stats`` for ``database``.
     sources: dict[str, str] = Field(default_factory=dict)
 

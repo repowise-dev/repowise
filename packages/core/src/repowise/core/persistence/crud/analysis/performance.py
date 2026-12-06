@@ -2276,7 +2276,7 @@ def _measured_row(
     symbol_id = row.symbol_id
     held = spans.get(file_of_symbol(symbol_id), ())
     span = next((s for s in held if s.symbol_id == symbol_id), None)
-    _, drivers_json = costs
+    inside_json, drivers_json = costs
     step = found if isinstance(found, NextStep) else None
     return action_row(
         row,
@@ -2296,6 +2296,7 @@ def _measured_row(
         static_causes=covered.get(symbol_id, ()),
         verdict=verdict,
         driven_through=through,
+        inside_json=inside_json,
         database=database,
     ).as_dict()
 
