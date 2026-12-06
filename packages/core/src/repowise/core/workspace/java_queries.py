@@ -51,7 +51,10 @@ does not read; jOOQ; Spring Data JDBC and R2DBC, which name a table after any
 aggregate class; Ebean, QueryDSL, JDBI, Exposed, EclipseLink; Spring Batch,
 Session JDBC, Quartz, ShedLock, Axon, Envers, Spring Modulith; any ``Jdbc*``
 class outside Spring JDBC, such as Spring Security's ``JdbcUserDetailsManager``;
-``SimpleJdbcCall``) keeps every Java site open. ``SimpleJdbcInsert`` writes
+``SimpleJdbcCall``) keeps every Java site open. Sites on a dummy table
+(``dual``, ``sysibm.sysdummy1``, HSQLDB's ``SYSTEM_USERS``: health checks,
+validation queries, sequence reads) and on Flyway's and Liquibase's history
+tables always stay open; a configuration that moves those tables opens all. ``SimpleJdbcInsert`` writes
 the inserts of the table it names: inserts on it stay open.
 
 Ceilings: an entity in a jar the repo depends on (a shared domain library)
@@ -59,7 +62,9 @@ maps tables this cannot see; a JDBC text that says the same as Hibernate's
 statement on such a table may be named. A receiver typed ``var``, reached
 through a getter or declared in a superclass, a constant inherited or read
 from another class, a text logged or checked before it is sent, and text
-built with a ``StringBuilder`` are not followed: those sites stay open. Kotlin
+built with a ``StringBuilder`` are not followed: those sites stay open. A
+dependency added by a convention plugin (``buildSrc``, an included build) or
+a company parent POM outside the repo is not seen. Kotlin
 sites are not read.
 """
 
@@ -85,9 +90,9 @@ OTHER_JVM = (".kt", ".groovy", ".scala")
 PREFILTER_RE = re.compile(rf"{_SQL_RE.pattern}|\bnativeQuery\b")
 #: A Java file that maps tables (an entity, a join or generator table).
 MAPS_RE = re.compile(
-    r"@(?:Entity|Table|SecondaryTables?|JoinTable|CollectionTable|TableGenerator)\b"
+    r"@(?:(?:jakarta|javax)\.persistence\.)?"
+    r"(?:Entity|Table|SecondaryTables?|JoinTable|CollectionTable|TableGenerator)\b"
 )
-_ENTITY_RE = re.compile(r"@(?:Entity|Table)\b")
 #: Dependencies (lower case) of libraries that write SQL from their own model
 #: or bring their own tables and statements.
 _OPENS_ALL_RE = re.compile(
@@ -108,6 +113,8 @@ _OPENS_ALL_IMPORTS = (
 )  # fmt: skip
 _JPA_IMPORTS = ("jakarta.persistence.", "javax.persistence.", "org.hibernate.",
                 "org.springframework.data.jpa.")  # fmt: skip
+#: Hibernate Validator: bean validation, no SQL (as :data:`_JPA_DEPENDENCY_RE`).
+_VALIDATOR = "org.hibernate.validator."
 #: A ``Jdbc*`` class from these packages sends only the text it is given.
 _OWN_JDBC = ("org.springframework.jdbc.", "org.springframework.boot.")
 _IMPORT_RE = re.compile(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;")
@@ -118,15 +125,38 @@ _TABLE_NAME_RE = re.compile(r"\bwithTableName\s*\(")
 _LITERAL_TABLE_RE = re.compile(r"\bwithTableName\s*\(\s*\"([^\"\\]+)\"\s*\)")
 #: Spring Boot configuration and ``persistence.xml``: where a naming strategy
 #: or a mapping file may be set.
-CONFIG_RE = re.compile(r"(?:^|/)(?:application[\w-]*\.(?:properties|ya?ml)|persistence\.xml)$")
+CONFIG_RE = re.compile(
+    r"(?:^|/)(?:application[\w-]*\.(?:properties|ya?ml)|persistence\.xml|hibernate\.cfg\.xml"
+    r"|hibernate\.properties)$"
+)
+#: A naming strategy set as ``key=value``, ``key: value``, an XML
+#: ``<property name="key" value="..."/>`` or ``<property name="key">...</property>``.
 _NAMING_RE = re.compile(
-    r"(?i)(?:(?:physical|implicit)[-_]?(?:naming[-_]?)?|naming[-_])strategy[\"'\s]*[:=]\s*[\"']?([\w.$]+)"
+    r"(?i)(?:(?:physical|implicit)[-_]?(?:naming[-_]?)?|naming[-_])strategy[\"'\s]*"
+    r"(?:[:=]|\bvalue\s*=|>)\s*[\"']?\s*([\w.$]+)"
+)
+#: A mapping file a JPA or Hibernate configuration lists.
+_MAPPING_FILE_RE = re.compile(r"<mapping-file>|<mapping\s+(?:resource|file|jar)\s*=")
+#: A migration library's history table moved by configuration.
+_HISTORY_TABLE_RE = re.compile(
+    r"(?im)flyway[.\w-]*?\.table\b|flyway[.\w-]*?[-_]table\s*[:=]"
+    r"|(?:database-?)?change-?log-?(?:lock-?)?table(?:-?name)?\s*[:=]"
+    r"|(?s:^\s*(?:flyway|liquibase):.*?^\s+(?:table|database-change-log-table)\s*:)"
 )
 #: Naming strategies whose table names :func:`_variants` covers.
 _KNOWN_NAMING = (
     "SpringPhysicalNamingStrategy", "CamelCaseToUnderscoresNamingStrategy",
     "PhysicalNamingStrategyStandardImpl", "SpringImplicitNamingStrategy",
     "ImplicitNamingStrategyJpaCompliantImpl",
+)  # fmt: skip
+#: Tables statements no repo code sends name: a dummy table that health
+#: checks, validation queries and sequence reads select from (``select 1
+#: from dual``, ``select owner_seq.nextval from dual``, DB2's
+#: ``sysibm.sysdummy1``, HSQLDB's ``INFORMATION_SCHEMA.SYSTEM_USERS``), and
+#: the history tables Flyway and Liquibase write on every start.
+_LIBRARY_TABLES = frozenset(
+    {"dual", "sysdummy1", "system_users", "flyway_schema_history", "schema_version",
+     "databasechangelog", "databasechangeloglock"}
 )  # fmt: skip
 #: Hibernate's own generator tables.
 _HIBERNATE_TABLES = frozenset({"hibernate_sequence", "hibernate_sequences"})
@@ -235,7 +265,7 @@ class _Guard:
         if self.all_open or (self.jpa and site.target == "rpc"):
             return True
         name = (site.name or "").lower()
-        if site.verb == "insert" and name in self.inserts:
+        if name in _LIBRARY_TABLES or (site.verb == "insert" and name in self.inserts):
             return True
         return name in self.tables or any(name.startswith(p) for p in self.prefixes)
 
@@ -283,8 +313,6 @@ class _Reader:
     def text_of(self, file: _File, node: Any, depth: int = 0) -> str | None:
         """The statement text *node* holds, with what is only known at run time
         as a hole; None when no part of it is a literal or a constant."""
-        from .statement_sites import _HOLE
-
         if depth > 16:
             return None
         kind = node.type
@@ -293,22 +321,31 @@ class _Reader:
         if kind == "parenthesized_expression" and node.named_children:
             return self.text_of(file, node.named_children[0], depth + 1)
         if kind in ("identifier", "field_access"):
-            found = self._constant_at(file, node)
-            if found is None:
-                return None
-            found.reads.add(node.id)
-            return self.text_of(found.file, found.value, depth + 1)
+            return self._constant_text(file, node, depth)
         if kind == "binary_expression" and _operator(file, node) == "+":
-            left = self.text_of(file, node.child_by_field_name("left"), depth + 1)
-            right = self.text_of(file, node.child_by_field_name("right"), depth + 1)
-            if left is None and right is None:
-                return None
-            return (left if left is not None else _HOLE) + (right if right is not None else _HOLE)
+            return self._sum_text(file, node, depth)
         if kind == "method_invocation" and _is_format(file, node):
             args = _arguments(node)
             text = self.text_of(file, args[0], depth + 1) if args else None
             return _formatted(text) if text else None
         return None
+
+    def _constant_text(self, file: _File, node: Any, depth: int) -> str | None:
+        found = self._constant_at(file, node)
+        if found is None:
+            return None
+        found.reads.add(node.id)
+        return self.text_of(found.file, found.value, depth + 1)
+
+    def _sum_text(self, file: _File, node: Any, depth: int) -> str | None:
+        """``a + b``: each side's text, a hole for a side only known at run time."""
+        from .statement_sites import _HOLE
+
+        left = self.text_of(file, node.child_by_field_name("left"), depth + 1)
+        right = self.text_of(file, node.child_by_field_name("right"), depth + 1)
+        if left is None and right is None:
+            return None
+        return (left if left is not None else _HOLE) + (right if right is not None else _HOLE)
 
     def _constant_at(self, file: _File, node: Any) -> _Constant | None:
         """The constant of an enclosing class *node* reads (``Q``, ``Owner.Q``,
@@ -454,27 +491,15 @@ class _Reader:
         while parent is not None:
             kind = parent.type
             if kind == "binary_expression":
-                if _operator(file, parent) != "+":
-                    return ("none", "")  # compared, never sent
-                right = parent.child_by_field_name("right")
-                if right is None or right.id == child.id:
-                    return ("escape", "")  # text before it: its verb or table may change
-                self._grow(file, right, flow)
+                found = self._glued(file, parent, child, flow)
+                if found is not None:
+                    return found
             elif kind == "argument_list":
-                call = parent.parent
-                if (
-                    call is None
-                    or call.type != "method_invocation"
-                    or parent.named_children[0].id != child.id
-                ):
-                    return ("escape", "")
-                if _is_format(file, call):
+                if _is_format_argument(file, parent, child):
                     flow.formatted = True
-                    child, parent = call, call.parent
+                    child, parent = parent.parent, parent.parent.parent
                     continue
-                if self._jpql_argument(file, child):
-                    return ("jpql", "")
-                return ("send", "") if self._sends(file, call, fn) else ("escape", "")
+                return self._argument_use(file, parent, child, fn)
             elif kind == "variable_declarator":
                 return _declared(file, parent, child)
             elif kind == "assignment_expression":
@@ -485,6 +510,29 @@ class _Reader:
                 return ("escape", "")
             child, parent = parent, parent.parent
         return ("escape", "")
+
+    def _glued(self, file: _File, op: Any, child: Any, flow: _Flow) -> tuple[str, str] | None:
+        """*child* in ``a + b``: grown when it is ``a``; None to go on up."""
+        if _operator(file, op) != "+":
+            return ("none", "")  # compared, never sent
+        right = op.child_by_field_name("right")
+        if right is None or right.id == child.id:
+            return ("escape", "")  # text before it: its verb or table may change
+        self._grow(file, right, flow)
+        return None
+
+    def _argument_use(self, file: _File, args: Any, child: Any, fn: Any) -> tuple[str, str]:
+        """*child* handed to a call: sent when it is the statement of a send."""
+        call = args.parent
+        if (
+            call is None
+            or call.type != "method_invocation"
+            or args.named_children[0].id != child.id
+        ):
+            return ("escape", "")
+        if self._jpql_argument(file, child):
+            return ("jpql", "")
+        return ("send", "") if self._sends(file, call, fn) else ("escape", "")
 
     def _grow(self, file: _File, added: Any, flow: _Flow) -> None:
         """Note text glued after the statement; glued to its last word unless
@@ -640,6 +688,17 @@ def _is_format(file: _File, call: Any) -> bool:
         obj is not None and name is not None and file.text(obj) == "String"
         and file.text(name) == "format"
     )  # fmt: skip
+
+
+def _is_format_argument(file: _File, args: Any, child: Any) -> bool:
+    """Whether *child* is the format of ``String.format(...)``."""
+    call = args.parent
+    return (
+        call is not None
+        and call.type == "method_invocation"
+        and args.named_children[0].id == child.id
+        and _is_format(file, call)
+    )
 
 
 def _enclosing(node: Any, kinds: frozenset[str], stop: frozenset[str] = frozenset()) -> Any:
@@ -1119,8 +1178,9 @@ def _guard_java(path: str, text: str, guard: _Guard, read: set[str]) -> None:
 
 def _custom_naming(text: str) -> bool:
     """Whether a configuration file sets a Hibernate naming strategy whose
-    names this does not derive, or lists a mapping file."""
-    if "<mapping-file>" in text:
+    names this does not derive, lists a mapping file, or moves a migration
+    library's history table (:data:`_LIBRARY_TABLES`)."""
+    if _MAPPING_FILE_RE.search(text) or _HISTORY_TABLE_RE.search(text):
         return True
     return any(not m.group(1).endswith(_KNOWN_NAMING) for m in _NAMING_RE.finditer(text))
 
@@ -1134,7 +1194,7 @@ def _imports(text: str) -> tuple[bool, bool]:
         opens |= name.startswith(_OPENS_ALL_IMPORTS)
         last = m.group(1).rsplit(".", 1)[-1]
         opens |= last.startswith("Jdbc") and not name.startswith(_OWN_JDBC)
-        jpa |= name.startswith(_JPA_IMPORTS)
+        jpa |= name.startswith(_JPA_IMPORTS) and not name.startswith(_VALIDATOR)
     return opens, jpa
 
 

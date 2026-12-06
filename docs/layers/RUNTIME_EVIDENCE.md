@@ -1163,13 +1163,20 @@ tables), `hibernate_sequence(s)`, and every database-function call
 (`nextval`); a site on any other table names its method. Where the mapping
 cannot be read whole (no entity class in the repo, a table name that is not a
 literal, `@Subselect`, `orm.xml` or `hbm.xml`, a naming strategy other than
-Spring Boot's and Hibernate's standard ones, entities in Kotlin, Groovy or Scala), and in a repo that uses a library
+Spring Boot's and Hibernate's standard ones in code, `application.properties`
+or `.yml`, `persistence.xml`, `hibernate.cfg.xml` or `hibernate.properties`,
+entities in Kotlin, Groovy or Scala), and in a repo that uses a library
 writing SQL from its own model or bringing its own tables (MyBatis, jOOQ,
 Spring Data JDBC or R2DBC, Ebean, QueryDSL, JDBI, EclipseLink, Spring Batch,
 Session JDBC, Quartz, ShedLock, Axon, Envers, Spring Modulith, Spring
 Security's JDBC user store, `SimpleJdbcCall`), every Java site stays open.
-`SimpleJdbcInsert` keeps the inserts on the table it names open. Kotlin SQL is
-not read yet.
+`SimpleJdbcInsert` keeps the inserts on the table it names open. A site on a
+dummy table that health checks, validation queries and sequence reads select
+from (`dual`, `sysibm.sysdummy1`, HSQLDB's `SYSTEM_USERS`) or on Flyway's and
+Liquibase's history tables always stays open, and a configuration that moves
+those history tables keeps every Java site open. A dependency a convention
+plugin (`buildSrc`) or a parent POM outside the repo adds is not seen. Kotlin
+SQL is not read yet.
 
 A `SELECT f(...)` of a PostgreSQL function that drivers and libraries call by
 themselves (`set_config`, which psycopg runs on every connection,

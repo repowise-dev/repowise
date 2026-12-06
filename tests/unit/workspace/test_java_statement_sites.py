@@ -601,3 +601,80 @@ def test_a_first_java_file_beside_a_build_file_refreshes(tmp_path) -> None:  # t
     read_sites({"pom.xml": POM}, inputs)
     (tmp_path / "First.java").write_text(JDBC_REPO)
     assert _touches(tmp_path, ["First.java"], inputs)
+
+
+def test_dummy_and_migration_history_tables_stay_open() -> None:
+    code = _one_method(
+        'jdbc.queryForObject("select owner_seq.nextval from dual", Long.class);\n'
+        'jdbc.queryForObject("select 1 from dual", Integer.class);\n'
+        'jdbc.queryForObject("SELECT 1 FROM INFORMATION_SCHEMA.SYSTEM_USERS", Integer.class);\n'
+        'jdbc.queryForObject("select 1 from sysibm.sysdummy1", Integer.class);\n'
+        'return jdbc.queryForList("SELECT version, success FROM flyway_schema_history", id);'
+    )
+    for statement in (
+        "select owner_seq.nextval from dual",
+        "select 1 from dual",
+        "SELECT 1 FROM INFORMATION_SCHEMA.SYSTEM_USERS",
+        "select 1 from sysibm.sysdummy1",
+        "SELECT version, success FROM flyway_schema_history",
+        'select "installed_rank","version","success" from "public"."flyway_schema_history"',
+    ):
+        assert _issuer(code, statement)[0] != "function", statement
+
+
+def test_a_moved_migration_history_table_keeps_every_site_open() -> None:
+    texts = _texts(JDBC_REPO)
+    statement = "INSERT INTO audit_log (what, at) VALUES ($1, now())"
+    assert _issuer(texts, statement)[0] == "function"
+    for config in (
+        ("src/main/resources/application.properties", "spring.flyway.table=audit_history\n"),
+        ("src/main/resources/application.yml", "spring:\n  flyway:\n    table: audit_history\n"),
+        (
+            "src/main/resources/application.properties",
+            "spring.liquibase.database-change-log-table=changes\n",
+        ),
+    ):
+        assert _issuer({**texts, config[0]: config[1]}, statement)[0] != "function", config
+
+
+def test_naming_strategies_in_hibernate_and_jpa_configuration_open_every_site() -> None:
+    texts = {**ENTITIES, REPO: TWIN}
+    statement = "INSERT INTO audit_log (what) VALUES ($1)"
+    assert _issuer(texts, statement, JPA_POM)[0] == "function"
+    custom = "com.acme.PrefixNaming"
+    for path, text in (
+        (
+            "src/main/resources/META-INF/persistence.xml",
+            f'<property name="hibernate.physical_naming_strategy" value="{custom}"/>',
+        ),
+        (
+            "src/main/resources/META-INF/persistence.xml",
+            f'<property name="hibernate.physical_naming_strategy">{custom}</property>',
+        ),
+        (
+            "src/main/resources/hibernate.cfg.xml",
+            f'<property name="hibernate.physical_naming_strategy">{custom}</property>',
+        ),
+        ("src/main/resources/hibernate.cfg.xml", '<mapping resource="Owner.hbm.xml"/>'),
+        ("src/main/resources/hibernate.properties", f"hibernate.physical_naming_strategy={custom}"),
+    ):
+        assert _issuer({**texts, path: text}, statement, JPA_POM)[0] != "function", text
+
+
+def test_a_fully_qualified_entity_annotation_maps_its_table() -> None:
+    entity = (
+        "package app.model;\n"
+        '@jakarta.persistence.Entity @jakarta.persistence.Table(name = "audit_log")\n'
+        "public class AuditEntry {}\n"
+    )
+    texts = {**ENTITIES, REPO: TWIN, "src/main/java/app/model/AuditEntry.java": entity}
+    assert _issuer(texts, "INSERT INTO audit_log (what) VALUES ($1)", JPA_POM)[0] != "function"
+
+
+def test_a_hibernate_validator_import_is_not_jpa() -> None:
+    validated = JDBC_REPO.replace(
+        "import java.util.List;\n",
+        "import java.util.List;\nimport org.hibernate.validator.constraints.Length;\n",
+    )
+    statement = "INSERT INTO audit_log (what, at) VALUES ($1, now())"
+    assert _issuer(validated, statement) == ("function", _method("audit"))
