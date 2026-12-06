@@ -639,7 +639,8 @@ async def step_findings(
     in a test never reads as an N+1. An import row that loaded a library the
     run never ran adds that package's production call sites
     (:func:`_package_calls`); a Go row whose source builds a grouped read adds
-    that fact (:func:`_grouped_reads`)."""
+    that fact (:func:`_grouped_reads`); a template line that counts a query's
+    rows per item of its loop adds that one (:func:`_template_counts`)."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -702,6 +703,7 @@ async def step_findings(
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
         + await _grouped_reads(session, repository_id, rows)
+        + await _template_counts(session, repository_id, rows)
     )
 
 
@@ -784,6 +786,73 @@ async def _grouped_reads(
             if fact:
                 out.append(fact)
         return out
+
+    return await asyncio.to_thread(read)
+
+
+async def _template_counts(
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[SymbolHotness],
+) -> list[dict[str, Any]]:
+    """The template rows among *rows* whose line counts a query's rows per item
+    of its loop (:func:`~repowise.core.evidence.template_loads.template_count_fact`),
+    each line read from the checkout's git at its run's commit, the template
+    the run measured. A row whose run names no commit, a template that is not
+    production code or that git cannot read there, and a line two runs read
+    differently add nothing; so does a repository without a checkout (hosted)."""
+    import asyncio
+    import subprocess
+    from pathlib import Path
+
+    from ....evidence.format_v1 import template_row_line
+    from ....evidence.ingest import load_origins
+    from ....evidence.template_loads import template_count_fact
+    from ....ingestion.symbol_identity import file_of_symbol
+    from .refactoring_recommendations import repository_checkout
+
+    pairs = sorted(
+        {
+            (r.symbol_id, run)
+            for r in rows
+            if template_row_line(r.symbol_id) is not None and (run := getattr(r, "run_id", None))
+        }
+    )
+    if not pairs:
+        return []
+    origins = await load_origins(session, repository_id, {file_of_symbol(s) for s, _ in pairs})
+    pairs = [(s, run) for s, run in pairs if origins.get(file_of_symbol(s)) == "production"]
+    checkout = await repository_checkout(session, repository_id) if pairs else None
+    if not checkout:
+        return []
+    result = await session.execute(
+        select(EvidenceRun.id, EvidenceRun.commit_sha).where(
+            EvidenceRun.id.in_(sorted({run for _, run in pairs}))
+        )
+    )
+    commits = {run: sha for run, sha in result.all()}
+    root = Path(checkout).resolve()
+
+    def lines_of(path: str, commit: str) -> list[str] | None:
+        try:
+            if not (root / path).resolve().is_relative_to(root):
+                return None
+            raw = _indexed_bytes(root, path, commit)
+            if raw is None or len(raw) > _GROUPED_READ_MAX_BYTES:
+                return None
+            return raw.decode("utf-8").split("\n")
+        except (OSError, UnicodeDecodeError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def read() -> list[dict[str, Any]]:
+        facts: dict[str, dict[str, Any] | None] = {}
+        for symbol_id, run in pairs:
+            commit = commits.get(run)
+            lines = lines_of(file_of_symbol(symbol_id), commit) if commit else None
+            fact = template_count_fact(symbol_id, lines) if lines else None
+            # Every run of the line must read it the same.
+            facts[symbol_id] = fact if facts.get(symbol_id, fact) == fact else None
+        return [f for f in facts.values() if f]
 
     return await asyncio.to_thread(read)
 

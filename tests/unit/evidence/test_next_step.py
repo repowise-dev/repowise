@@ -1462,3 +1462,92 @@ def test_a_go_map_row_keeps_the_plain_map_step(inside: list[dict[str, Any]]) -> 
     assert step is not None and step.rule == "map_build"
     assert "builds and walks a map per call" in step.why
     assert step.next == "build the map once and reuse it, or look up the keys you need directly"
+
+
+# A template line that counts each loop item's rows (calibre-web's sidebar), and a
+# Flask-Caching lookup that asks Redis on every call (CTFd's get_config): the
+# shapes the H1 hunt's top rows wrote.
+
+SIDEBAR_LINE = "cps/templates/layout.html::<template>:126"
+SIDEBAR_COUNT = {
+    "kind": "template_count",
+    "symbol": SIDEBAR_LINE,
+    "file_path": "cps/templates/layout.html",
+    "line": 126,
+    "receiver": "shelf",
+    "attr": "books",
+    "loads_rows": True,
+}
+SIDEBAR_INSIDE = [
+    _c("Context.call", "library", 0.9338, ("CursorFetchStrategy.fetchall", "library", 0.3255)),
+    _c("Environment.getattr", "library", 0.0276),
+    _c("(own code)", "own", 0.0182),
+]
+
+
+def test_a_template_line_counting_each_loop_items_rows_names_one_grouped_count() -> None:
+    step = next_step(_row(SIDEBAR_LINE, SIDEBAR_INSIDE), "html", [SIDEBAR_COUNT])
+    assert step is not None and step.rule == "count_per_item"
+    assert "`shelf.books.all()|length`" in step.why and "once per shelf" in step.why
+    assert step.next.startswith("N+1: count every shelf's books in one grouped query")
+    assert (step.callee, step.leaf) == ("Context.call", "CursorFetchStrategy.fetchall")
+    count = {**SIDEBAR_COUNT, "loads_rows": False}
+    assert (
+        "sends one count query for shelf.books"
+        in next_step(_row(SIDEBAR_LINE, SIDEBAR_INSIDE), "html", [count]).why
+    )
+
+
+def test_a_template_count_needs_the_fact_a_database_leaf_and_the_call_leading() -> None:
+    silent = explain(_row(SIDEBAR_LINE, SIDEBAR_INSIDE), "html", [])
+    assert (silent.reason, silent.callee) == ("unnamed", "Context.call")
+    # Another line's fact.
+    other = {**SIDEBAR_COUNT, "symbol": "cps/templates/layout.html::<template>:127"}
+    assert next_step(_row(SIDEBAR_LINE, SIDEBAR_INSIDE), "html", [other]) is None
+    # The call's time is not the database (a url_for, a gettext).
+    no_db = [_c("Context.call", "library", 0.93, ("Flask.inject_url_defaults", "library", 0.4))]
+    assert next_step(_row(SIDEBAR_LINE, no_db), "html", [SIDEBAR_COUNT]) is None
+    # The call holds less than half of the line.
+    small = [
+        _c("Context.call", "library", 0.45, ("DefaultDialect.do_execute", "library", 0.4)),
+        _c("Environment.getattr", "library", 0.55),
+    ]
+    assert next_step(_row(SIDEBAR_LINE, small), "html", [SIDEBAR_COUNT]) is None
+
+
+MEMOIZE = "Cache.memoize.<locals>.memoize.<locals>.decorated_function"
+CONFIG_INSIDE = [
+    _c(MEMOIZE, "library", 0.99, ("SocketMixin.recv", "library", 0.2626)),
+    _c("(own code)", "own", 0.0059),
+]
+CONFIG_DRIVERS = [
+    {"name": "x", "symbol": "CTFd/utils/modes/__init__.py::generate_account_url", "share": 0.6771},
+    {"name": "y", "symbol": "CTFd/models/__init__.py::Submissions::account_id", "share": 0.1849},
+    {"name": "z", "symbol": "CTFd/utils/config/visibility.py::scores_visible", "share": 0.03},
+]
+
+
+def test_a_cache_lookup_that_asks_the_server_per_call_is_read_once_per_request() -> None:
+    row = _row("CTFd/utils/__init__.py::get_config", CONFIG_INSIDE, CONFIG_DRIVERS)
+    step = next_step(row, "python")
+    assert step is not None and step.rule == "cache_round_trip"
+    assert "(SocketMixin.recv) on every call, a cache hit included" in step.why
+    assert "(generate_account_url 68%, Submissions.account_id 18%)" in step.next
+    assert "read the value once per request" in step.next
+    assert step.leaf == "SocketMixin.recv"
+
+
+def test_a_cache_lookup_with_one_caller_or_no_network_leaf_reads_as_before() -> None:
+    one = _row("CTFd/utils/__init__.py::get_asset_json", CONFIG_INSIDE, CONFIG_DRIVERS[:1])
+    found = explain(one, "python")
+    assert (found.reason, found.callee, found.share) == ("unnamed", MEMOIZE, 0.99)
+    # agate's memoize answers from memory (csvkit): no round trip to name.
+    local = [
+        _c("memoize.<locals>.wrapper", "library", 1.0, ("Column.values_distinct", "library", 0.65))
+    ]
+    in_memory = explain(
+        _row("csvkit/utilities/csvstat.py::get_unique", local, CONFIG_DRIVERS), "python"
+    )
+    assert in_memory.reason == "unnamed"
+    flask = [_c(MEMOIZE, "library", 0.99, ("Query.first", "library", 0.6))]
+    assert next_step(_row("app/x.py::f", flask, CONFIG_DRIVERS), "python") is None

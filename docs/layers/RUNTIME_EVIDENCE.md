@@ -1187,6 +1187,13 @@ is counted there as `unplaced`.
   code that names it or may name any), in one statement window. The statement
   rows sit under a route only when its handler serves no route the question
   does not write, in one route window beside one statement window.
+  A line whose time is mostly a call Jinja runs (`Context.call`,
+  `SandboxedEnvironment.call`) with a database leaf gets a next step
+  (`count_per_item`) when the line, as it was at the run's commit, holds
+  exactly one count of a `{% for %}` loop item's relationship,
+  `item.attr.all()|length` (it loads every row to count them) or
+  `item.attr.count()`: "N+1: count every item's attr in one grouped query for
+  the page". No statement window is needed (a SQLite app has none).
   Ceiling: a line of an included template, or a receiver a helper builds, is
   not read through. A template entry joins only through a profile's frames: a
   hand-written v1 document's `<template>` entry is `unknown_file`. Ceiling: the
@@ -1324,7 +1331,14 @@ is counted there as `unplaced`.
   build holds at least half of the function's time, or, on the constructor's
   own row, when the function building it drives at least half of its time; the
   index reads that shape per function, so an index built before 0.63 learns it
-  on its next update.
+  on its next update. In Python, a cache lookup that asks the cache server on
+  every call (a Flask-Caching `memoize` or `cached` wrapper, or a Redis or
+  memcached backend's `get`, whose heaviest leaf is a socket read or write)
+  gets "read the value once per request and reuse it" (`cache_round_trip`)
+  when it holds at least half of the function's time and the run measured at
+  least two callers each driving at least 10% of it; with one caller it stays
+  silent, since that caller may read it once per request already. A template
+  line's step is described under template lines above.
 - **Where the time went.** Each stack counts once: `waits` (blocked as above),
   `libraries` (a library frame runs below the innermost repo frame, or on a
   stack with no repo frame: a dependency, including Go's module cache, or the

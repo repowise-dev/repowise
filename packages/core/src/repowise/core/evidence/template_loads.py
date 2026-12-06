@@ -43,7 +43,8 @@ from dataclasses import dataclass
 
 from repowise.core.pyparse import parse_python
 
-from .next_step import DOMINANT, Silence
+from .format_v1 import template_row_line
+from .next_step import DOMINANT, TEMPLATE_COUNT, Silence
 
 #: The frame Jinja's attribute access runs under, as profiles name it.
 ATTRIBUTE_ACCESS = frozenset({"Environment.getattr", "jinja2.environment.Environment.getattr"})
@@ -68,6 +69,14 @@ _BINDS_RE = re.compile(
 _IMPORT_AS_RE = re.compile(r"\{%-?\s*(?:import\s+\S+\s+as|from\s+\S+\s+import)\s+([^%]*)%\}")
 _WITH_RE = re.compile(r"\{%-?\s*with\b(.*?)-?%\}", re.S)
 _KWARG_RE = re.compile(r"(\w+)\s*=(?!=)")
+#: A count of a query's rows: ``item.attr.all()|length`` (or ``|count``), or
+#: ``item.attr.count()`` (group 3).
+_COUNT_RE = re.compile(
+    r"(?<![\w.'\"])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\.\s*"
+    r"(?:all\s*\(\s*\)\s*\|\s*(?:length|count)\b|(count)\s*\(\s*\))"
+)
+_LOOP_TAG_RE = re.compile(r"\{%-?\s*(for|endfor)\b(.*?)-?%\}", re.S)
+_FOR_TARGET_RE = re.compile(r"\s*(.*?)\s+in\b", re.S)
 #: The calls that render a template by name.
 _RENDER_CALLS = frozenset({"render_template", "render", "TemplateResponse", "stream_template"})
 #: Calls that load one row of the class their first argument names.
@@ -295,6 +304,66 @@ def look_through(found: Silence, load: RelationshipLoad) -> str:
     )
 
 
+def template_count_fact(symbol_id: str, lines: Sequence[str]) -> dict[str, object] | None:
+    """The fact that template row *symbol_id*'s line counts a query's rows once
+    per item of its ``{% for %}`` loop, read from the template's *lines* as the
+    run measured them (``next_step.TEMPLATE_COUNT``); None otherwise.
+
+    The line must hold exactly one count, ``item.attr.all()|length`` (or
+    ``|count``: it loads every row to count them) or ``item.attr.count()``
+    (one count query), inside a Jinja expression or tag that starts on the
+    line, and ``item`` must be a target of a ``{% for %}`` that is open there.
+    Ceiling: a count inside a macro the loop calls, or through a name a
+    ``{% set %}`` binds in the loop, is never read. Upgrade path: follow the
+    macro call and the ``set``."""
+    number = template_row_line(symbol_id) or 0
+    if not 0 < number <= len(lines):
+        return None
+    # A comment may open on an earlier line: blank every comment, keeping its lines.
+    text = _COMMENT_RE.sub(lambda m: NEWLINE * m.group().count(NEWLINE), NEWLINE.join(lines))
+    starts = [0]
+    for line in text.split(NEWLINE):
+        starts.append(starts[-1] + len(line) + 1)
+    low, high = starts[number - 1], starts[number]
+    counts = []
+    for found in _JINJA_RE.finditer(text):
+        group = 1 if found.group(1) is not None else 2
+        if not low <= found.start() < high:
+            continue
+        # Strings blanked to their own length, so offsets stay the template's.
+        code = _STRING_RE.sub(lambda s: " " * len(s.group()), found.group(group))
+        counts += [(found.start(group) + c.start(), c) for c in _COUNT_RE.finditer(code)]
+    if len(counts) != 1:
+        return None
+    at, count = counts[0]
+    if count.group(1) not in _loop_targets(text, at):
+        return None
+    return {
+        "kind": TEMPLATE_COUNT,
+        "symbol": symbol_id,
+        "file_path": symbol_id.partition("::")[0],
+        "line": number,
+        "receiver": count.group(1),
+        "attr": count.group(2),
+        "loads_rows": count.group(3) is None,
+    }
+
+
+def _loop_targets(text: str, at: int) -> set[str]:
+    """The names the ``{% for %}`` loops open at offset *at* of *text* bind."""
+    open_loops: list[set[str]] = []
+    for tag in _LOOP_TAG_RE.finditer(text):
+        if tag.start() >= at:
+            break
+        if tag.group(1) == "endfor":
+            if open_loops:
+                open_loops.pop()
+            continue
+        target = _FOR_TARGET_RE.match(tag.group(2))
+        open_loops.append(set(re.findall(r"[A-Za-z_]\w*", target.group(1))) if target else set())
+    return set().union(*open_loops)
+
+
 def window_loads(
     rows: Iterable[tuple[str, int, float | None, str | None]], on_access: Iterable[str]
 ) -> list[RelationshipLoad]:
@@ -314,5 +383,6 @@ __all__ = [
     "read_through",
     "reads_attribute_access",
     "rebinds",
+    "template_count_fact",
     "window_loads",
 ]
