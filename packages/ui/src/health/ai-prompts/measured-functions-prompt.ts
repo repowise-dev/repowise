@@ -74,7 +74,7 @@ function closureLine(row: MeasuredRow): string | null {
   const closure = closureText(row);
   if (!closure) return null;
   const body = row.closure?.several ? "those closures' bodies" : "that closure's body";
-  return `   - Closure: ${closure}. Read and change ${body}, not the rest of the function.`;
+  return `   - Closure: ${closure}. The symbol id and location name the function that defines it; the time is in ${body}.`;
 }
 
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {

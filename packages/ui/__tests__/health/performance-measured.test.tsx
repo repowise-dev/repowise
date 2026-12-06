@@ -754,14 +754,14 @@ describe("buildMeasuredFunctionsPrompt", () => {
     const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [row] });
     expect(prompt).toContain("1. `setState, a closure defined in createStoreImpl (line 66)` in ");
     expect(prompt).toContain(
-      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). Read and change that closure's body, not the rest of the function.",
+      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). The symbol id and location name the function that defines it; the time is in that closure's body.",
     );
     const several = buildMeasuredFunctionsPrompt({
       run: measuredRun(),
       rows: [{ ...row, label: "closures defined in createStoreImpl", closure: { share: 0.7, several: true } }],
     });
     expect(several).toContain("70% of its time runs in closures while");
-    expect(several).toContain("Read and change those closures' bodies");
+    expect(several).toContain("the time is in those closures' bodies.");
     // A label without a closure (a template line) keeps the symbol's name, as before.
     const plain = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ label: "template line 27" })] });
     expect(plain).not.toContain("template line 27");
