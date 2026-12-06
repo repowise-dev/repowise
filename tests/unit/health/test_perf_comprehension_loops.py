@@ -181,3 +181,33 @@ def test_a_nested_comprehension_runs_per_item_of_the_outer_one():
         "    return [[session.scalar(select(M).where(M.id == y)) for y in x.ys] for x in xs]\n"
     )
     assert _io_lines(src) == [(3, 3, "session.scalar")]
+
+
+def test_a_generator_compared_or_returned_runs_no_comprehension_below_it():
+    src = _HEAD + (
+        "def biggest(session, xs, other):\n"
+        "    return max((session.scalar(select(M)) for x in xs), other)\n"
+        "def lazy(session, groups):\n"
+        "    return ([session.scalar(select(M).where(M.id == y)) for y in ys] for ys in groups)\n"
+        "def keyed(session, xs):\n"
+        "    return max((session.scalar(select(M).where(M.id == x)) for x in xs), key=len)\n"
+    )
+    assert [line for line, _loop, _sink in _io_lines(src)] == [7]
+
+
+def test_a_constant_string_or_dict_is_no_comprehension_loop():
+    src = _HEAD + (
+        "def f(session):\n"
+        "    a = [session.scalar(select(M).where(M.k == k)) for k in 'ab']\n"
+        "    b = [session.scalar(select(M).where(M.k == k)) for k in {'a': 1}]\n"
+        "    return a, b\n"
+    )
+    assert _io_lines(src) == []
+
+
+def test_a_header_comprehension_on_the_statement_loop_line_keeps_its_loop_line():
+    src = "def run(xs):\n    for item in (\n        [\n         guard(x) for x in xs]): stmt(item)\n"
+    facts = {f.function: f for f in _walk(src).perf_fn_facts}
+    assert dict(facts["run"].loop_call_targets) == {"guard": 4, "stmt": 4}
+    # ``stmt`` runs per pass of the ``for`` on line 2, not of the comprehension on line 3.
+    assert dict(facts["run"].loop_call_lines) == {4: 2}

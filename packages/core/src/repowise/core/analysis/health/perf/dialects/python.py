@@ -144,9 +144,15 @@ def _chunked_iterable(right: Node) -> bool:
 
 
 def _consumed_here(genexp: Node) -> bool:
-    """*genexp* is an argument of a builtin in :data:`_GENERATOR_CONSUMERS` or a
-    method in :data:`_GENERATOR_CONSUMER_METHODS`: the call's whole argument list
-    (``tuple(f(x) for x in xs)``) or one argument."""
+    """*genexp* is the only positional argument of a builtin in
+    :data:`_GENERATOR_CONSUMERS` or a method in :data:`_GENERATOR_CONSUMER_METHODS`
+    (``tuple(f(x) for x in xs)``, ``max((f(x) for x in xs), key=k)``); ``max(gen,
+    other)`` compares the generator itself."""
+    args = genexp.parent
+    if args is not None and args.type == "argument_list":
+        positional = [c for c in args.named_children if c.type != "keyword_argument"]
+        if positional != [genexp]:
+            return False
     call = _call_taking(genexp)
     fn = call.child_by_field_name("function") if call is not None else None
     if fn is None:
@@ -394,9 +400,9 @@ class PythonPerfDialect(
         if node.type == "generator_expression" and not _consumed_here(node):
             return None
         right = header.child_by_field_name("right")
-        if right is None or _constant_iterable(right) or _chunked_iterable(right):
+        if right is None or right.type in ("string", "dictionary"):
             return None
-        return header
+        return None if _constant_iterable(right) or _chunked_iterable(right) else header
 
     # Builtins that wrap a collection without changing what is iterated, so the
     # same-collection O(n^2) shape sees through them: ``for x in enumerate(items)``

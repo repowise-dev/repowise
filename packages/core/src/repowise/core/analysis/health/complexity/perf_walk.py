@@ -663,8 +663,9 @@ class _Frame(NamedTuple):
     # The innermost data-dependent loop's header line, 0 outside one.
     loop_line: int
     # The line of the comprehension whose element this node runs in once per
-    # item, with no statement loop around it; 0 outside one. Only ``io_in_loop``
-    # and the cross-function loop entries read it.
+    # item, with no statement loop around it; 0 outside one, -1 below one that
+    # may not run per item here. Only ``io_in_loop`` and the cross-function
+    # loop entries read it.
     comp_line: int = 0
 
 
@@ -1038,7 +1039,7 @@ class _PerfWalk:
                 self._loop_sink_hits(call, kind, chain, cur, nxt)
         else:
             self._bare_sink_facts(call, kind, nxt)
-            if cur.comp_line:
+            if cur.comp_line > 0:
                 self._comprehension_sink_hit(call, kind, chain[0], cur, nxt)
         if self.do_lock_io and cur.lock_depth >= 1:
             # The round-trip runs under a held lock, serializing every thread.
@@ -1128,7 +1129,7 @@ class _PerfWalk:
         """A non-sink call: a loop marker, or a reachability entry in a loop or under a lock."""
         if cur.loop_depth >= 1:
             self._on_loop_helper_call(call, cur, nxt)
-        elif cur.comp_line and call.method:
+        elif cur.comp_line > 0 and call.method:
             self._record_comprehension_call(call, cur, nxt)
         if self.do_lock_io and cur.lock_depth >= 1 and call.method:
             lock_targets = self._acc(nxt.start, nxt.func)[1]
@@ -1326,13 +1327,17 @@ class _PerfWalk:
         """Push a comprehension's children, its per-item ones with ``comp_line`` set.
 
         Under a statement loop nothing changes: that loop's findings stand as
-        they were. One the dialect does not run per item here (a generator
-        handed on, a constant iterable) clears ``comp_line`` for its children:
-        a recall ceiling for a constant one inside another, never a false hit.
+        they were. Below one the dialect does not run per item here (a generator
+        handed on, a constant iterable) no comprehension is a loop
+        (``comp_line`` -1): a generator's body may never run. A recall ceiling
+        for a constant one around another, never a false hit.
         """
+        if nxt.comp_line < 0:
+            stack.extend((c, nxt) for c in node.children)
+            return
         header = None if nxt.loop_depth else self.dialect.comprehension_header(node)
         if header is None:
-            off = nxt._replace(comp_line=0) if nxt.comp_line else nxt
+            off = nxt if nxt.loop_depth else nxt._replace(comp_line=-1)
             stack.extend((c, off) for c in node.children)
             return
         inside = nxt._replace(comp_line=node.start_point[0] + 1)
@@ -1380,7 +1385,8 @@ class _PerfWalk:
         for method, (line, comp_line) in comp.items():
             if method not in targets:
                 targets[method] = line
-                lines[line] = comp_line
+                # A statement loop's call on the same line keeps its loop line.
+                lines.setdefault(line, comp_line)
         return targets, lines
 
 
