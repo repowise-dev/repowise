@@ -1234,6 +1234,27 @@ async def test_no_explained_clause_when_the_share_is_not_sound(monkeypatch):
     view = _route_and_profile_view()
     picked = [(view["measured"]["rows"][0], {})]
     assert measured._explained_share(picked, view, {"GET /departments/{param}"}) is None
+    # Listed rows from two profile runs, the handler's own in one of them.
+    mixed = _route_and_profile_view()
+    mixed["measured"]["rows"].append(
+        {
+            "symbol_id": "app/helpers.py::load",
+            "run_id": "q",
+            "share": 0.1,
+            "caller_shares": {"app/views.py::list_officer": 1.0},
+        }
+    )
+    mixed["measured"]["runs"].append({"run_id": "q", "workload_name": "production api"})
+    both = {*driven, ("q", "app/helpers.py::load")}
+    payload = await _route_answer(monkeypatch, mixed, both)
+    assert "app/helpers.py::load" in payload["answer"]
+    assert "named rows explain" not in payload["answer"]
+    # One handler serving both asked routes: no one route's time.
+    two = _route_and_profile_view(served=("GET /departments/{param}", "GET /officers"))
+    payload = await _route_answer(
+        monkeypatch, two, driven, "Why are GET /departments/<int:id> and GET /officers slow?"
+    )
+    assert "named rows explain" not in payload["answer"]
     # Two routes asked, one with a row: "this route" is not one route.
     payload = await _route_answer(
         monkeypatch,
@@ -1246,3 +1267,13 @@ async def test_no_explained_clause_when_the_share_is_not_sound(monkeypatch):
     payload = await _route_answer(monkeypatch, _route_and_profile_view(), driven, "Why is it slow?")
     assert "named rows explain" not in payload["answer"]
     assert measured._explained_share([], _route_and_profile_view(), {"GET /x"}) is None
+
+
+def test_the_explained_share_names_its_run_apart_from_every_listed_run():
+    """A profile run the block does not list is cut wide enough to name one run."""
+    from repowise.server.mcp_server.tool_answer.measured import _shown_run_id
+
+    view = {"measured": {"runs": [{"run_id": "abcdefgh1"}, {"run_id": "abcdefgh2"}]}}
+    assert _shown_run_id("abcdefgh1", {"runs": [{"run_id": "w"}]}, view) == "abcdefgh1"
+    assert _shown_run_id("abcdefgh1", {"runs": [{"run_id": "abcdefgh1"[:9]}]}, view) == "abcdefgh1"
+    assert _shown_run_id("abcdefgh1", {"runs": [{"workload": "x"}]}, {}) == "abcdefgh"

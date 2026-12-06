@@ -2247,7 +2247,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   plus the self time of each listed row the handler drives whole, then the
   run's other ranked rows it drives whole, over the handler's time with
   callees, all in one profile run of the route window's workload. Nothing is said when that is
-  not sound (several handlers, or routes asked that its windows did not
+  not sound (more than one route asked, several handlers, or a route asked that its windows did not
   serve, or served that were not asked, a profile of another workload, rows
   from several runs or from a statement window, a row the handler does not
   drive whole, or no profile row of the handler's own among the rows read). An HTTP verb

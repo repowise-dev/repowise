@@ -802,9 +802,8 @@ def _explained_clause(
     if shares is None:
         return None
     named, other, run_id = shares
-    short = [r["run_id"] for r in block["runs"] if run_id.startswith(r.get("run_id") or "-")]
     clause = (
-        f"In profile run `{(short or [run_id[:_RUN_ID_CHARS]])[0]}`, named rows explain "
+        f"In profile run `{_shown_run_id(run_id, block, view)}`, named rows explain "
         f"about {named:.0%} of this route's handler time"
     )
     rest = 1 - named - other >= _REST_SHOWN
@@ -814,6 +813,17 @@ def _explained_clause(
     elif rest:
         clause += "; the rest is not attributed to a function named here"
     return f"{clause}."
+
+
+def _shown_run_id(run_id: str, block: dict[str, Any], view: dict[str, Any] | None) -> str:
+    """*run_id* as *block* shows it (:func:`_short_run_ids`); a run the block
+    does not list is cut the same way against every run *view* lists."""
+    shown = [r["run_id"] for r in block["runs"] if run_id.startswith(r.get("run_id") or "-")]
+    if shown:
+        return shown[0]
+    others = _listed_run_ids(view) - {run_id}
+    width = max([_RUN_ID_CHARS] + [len(os.path.commonprefix([run_id, o])) + 1 for o in others])
+    return run_id[:width]
 
 
 def _explained_share(
@@ -903,13 +913,17 @@ def _unlisted_share(
 def _route_handler(
     pairs: list[tuple[dict[str, Any], dict[str, Any]]], asked: set[str]
 ) -> tuple[str, set[Any]] | None:
-    """The one handler of the *asked* routes and the workload of its route
-    windows, when its windows served exactly those routes; None otherwise."""
+    """The one handler of the one *asked* route and the workload of its route
+    windows, when its windows served that route alone; None otherwise.
+    Ceiling: read over the rows read (ten per run), so a second handler a
+    window joined the route to below them is not seen, and runs are matched
+    by workload name (the reader keys workloads by name, not environment)."""
     rows = [(row, run) for row, run in pairs if _names_route(row, asked)]
     handlers = {row["symbol_id"] for row, _ in rows}
     served = {_route_key(r) for row, _ in rows for r in row["routes"].get("routes") or ()}
     workloads = {run.get("workload_name") for _, run in rows}
-    if len(handlers) != 1 or served != asked or len(workloads) != 1:
+    # One route asked: a handler serving two asked routes has no one route's time.
+    if len(asked) != 1 or len(handlers) != 1 or served != asked or len(workloads) != 1:
         return None
     return next(iter(handlers)), workloads
 
