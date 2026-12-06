@@ -309,6 +309,9 @@ class StatementShape:
     #: A many-to-many's lazy load (:func:`lazy_through`): ``(target,
     #: association table, its owner column, its target column)``.
     lazy_through: tuple[str, str, str, str] | None = None
+    #: A select from one table whose whole ``WHERE`` is ``t.col = $n``
+    #: (:func:`column_key`, Django's per-row load): ``col``.
+    column_key: str | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -503,6 +506,7 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
     return StatementShape(
         channel, "select", name, schema, columns, filters, clauses, key,
         lazy_order=order or (), lazy_through=through,
+        column_key=column_key(text) if order is not None else None,
     )  # fmt: skip
 
 
@@ -717,6 +721,16 @@ _LAZY_KEY_RE = re.compile(
     re.I,
 )
 
+#: A select from one table (no join, no alias) whose whole ``WHERE`` is one
+#: column, written first, equal to one parameter, with nothing after but an
+#: ``ORDER BY``: a reverse foreign key's per-row load as Django writes it
+#: (``FROM "pings" WHERE "pings"."owner_id" = $1``).
+_COLUMN_KEY_RE = re.compile(
+    rf"\bFROM\s+{_NAME}\s+WHERE\s+({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*=\s*"
+    r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*$",
+    re.I,
+)
+
 #: The whole ``WHERE`` of a many-to-many's lazy load (SQLAlchemy 1.4 and 2.0):
 #: ``WHERE $1 = s.owner_col AND t.key = s.target_col``.
 _LAZY_THROUGH_RE = re.compile(
@@ -765,6 +779,17 @@ def lazy_key(text: str) -> str | None:
     follow); None for any other ``WHERE``."""
     found = _LAZY_KEY_RE.search(_without_order(text))
     return _split_qualified(found.group(1))[1] if found else None
+
+
+def column_key(text: str) -> str | None:
+    """The column a select from one table compares with one parameter as its
+    whole ``WHERE`` (column first, as Django writes a reverse foreign key's
+    per-row load; an ``ORDER BY`` may follow); None for any other text."""
+    text = _without_order(text)
+    found = _COLUMN_KEY_RE.search(text)
+    if found is None or _depth(text, found.start()) != 0:
+        return None
+    return _split_qualified(found.group(1))[1]
 
 
 def lazy_through(text: str) -> tuple[str, str, str, str] | None:
@@ -935,6 +960,10 @@ class SiteRelationship:
     #: ``subqueryload`` option in production code names it): never a
     #: subquery-eager load that its parent's query sends.
     on_access: bool = False
+    #: Its load writes the key filter column first (``WHERE t.fk = $1``, as
+    #: Django does), read by :func:`column_key`; else parameter first
+    #: (SQLAlchemy, :func:`lazy_key`).
+    column_first: bool = False
 
     @property
     def name(self) -> str:
@@ -964,6 +993,8 @@ class SiteRelationship:
             out["order"] = list(self.order) if self.order is not None else None
         if self.on_access:
             out["on_access"] = True
+        if self.column_first:
+            out["column_first"] = True
         return out
 
     @classmethod
@@ -984,6 +1015,7 @@ class SiteRelationship:
             raw.get("to_one") is True,
             tuple(str(c) for c in order) if isinstance(order, list) else None,
             raw.get("on_access") is True,
+            raw.get("column_first") is True,
         )
 
 
@@ -1136,7 +1168,7 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
     (a function's site, an open builder, a model's refresh, a schedule) or a
     relationship whose load the reader could not read leaves the statement to
     the function rules, as it was."""
-    if not found or shape.columns is None or shape.lazy_key is None:
+    if not found or shape.columns is None or (shape.lazy_key or shape.column_key) is None:
         return None
     keys = set()
     for site in found:
@@ -1154,9 +1186,13 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
 
 def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
     """Whether *rel*'s own load says what *shape* says: its key filter (the whole
-    ``WHERE``) and its target's columns. Its ``order_by=`` is compared apart."""
+    ``WHERE``, written as its ORM writes it) and its target's columns. Its
+    ``order_by=`` is compared apart."""
     assert rel.key_filter is not None and shape.columns is not None
-    return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
+    key = shape.column_key if rel.column_first else shape.lazy_key
+    if key is None:
+        return False
+    return rel.key_filter.agrees(frozenset({key})) and rel.loads <= shape.columns
 
 
 def _through_relationship(
@@ -1330,6 +1366,7 @@ __all__ = [
     "StatementShape",
     "StatementSite",
     "batched_statement",
+    "column_key",
     "eager_join",
     "match_statement",
     "match_statements",

@@ -17,6 +17,9 @@ sites yet, so their statements stay unjoined, never wrong):
   (:mod:`.orm_queries`); ``insert(M)``, ``update(M)``, ``delete(M)``,
   ``session.add(M(...))`` and a select written some other way (``db.select``)
   by their model (``__tablename__``) or ``Table("x", ...)``;
+* Django QuerySets, placed where they are evaluated, with their table, columns
+  and filter columns, and the loads and writes Django sends with no code line
+  (:mod:`.django_queries`);
 * literal SQL strings inside functions;
 * a table or function name held in a constant (in the file, or imported by
   name from another module of the repo), passed through a helper (the
@@ -60,6 +63,7 @@ from repowise.core.evidence.statement_join import (
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
+from .django_queries import read_django_sites
 from .orm_queries import _string, read_orm_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 
@@ -1910,8 +1914,10 @@ def read_python_sites(
         templates.extend(helpers)
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
+    django, django_names = read_django_sites(repo)
+    sites.extend(django)
     if inputs is not None:
-        _record_inputs(inputs, repo, names, calls, sites)
+        _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
     return sorted(set(sites), key=_site_order)
 
 

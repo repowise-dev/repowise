@@ -914,6 +914,59 @@ one) is the whole statement: its columns and `WHERE` are all it sends, unless
 an interpolation follows the table or a `WHERE` part is unread. One held in a
 name may grow (`sql += " AND ..."`), so its columns and filters stay a floor.
 
+A Django QuerySet is lazy, so its site sits where it is evaluated: a loop or
+comprehension over it, `list`, `len`, `bool`, `if qs`, `x in qs`, an index,
+`get`, `first`, `last`, `earliest`, `latest`, `count`, `exists`, `aggregate`,
+`in_bulk`, `get_or_create`, `update_or_create`, `get_object_or_404`. The index
+follows it inside one function through names (`q = q.filter(...)`, every
+assignment merged, so a filter only some add may be there or not) and records
+what the statement will say: the table (`Meta.db_table`, else
+`<app_label>_<model>`, the app label from the package holding `models.py` or
+its `AppConfig.label`), the columns (each concrete field's, `<fk>_id`,
+`db_column`, the implicit `id`; `only`, `defer`, `values`, `values_list`; open
+after `select_related` or `annotate`), the form (`count`, `exists`,
+`aggregate`, or as many items as columns), and the filter columns: a `filter`,
+`exclude`, `get` or `Q` keyword on the model's own field with a lookup that
+tests the column by name (`exact`, `in`, `gt`, `gte`, `lt`, `lte`, `isnull`,
+`range`; `project` and `project__id` test `project_id`). Any other lookup, one
+through a relation, `**kwargs`, a `Q` built elsewhere or a custom manager whose
+`get_queryset` may change things leaves room for more. Roots are
+`Model.objects` (or any manager the model declares), a related manager
+(`check.ping_set`, `channel.checks`: typed when the instance is, else every
+relation of that name, and only when a QuerySet method follows), `self` and
+`cls` in a model or in a manager or QuerySet class, `apps.get_model` (a
+migration's historical model says no columns), and a method the repo's manager
+defines (`Profile.objects.for_user(u)`), read through its `return`s. Models
+come from the one Django model reader (`analysis/health/perf/orm_models.py`):
+a class whose bases reach `models.Model`, an abstract repo model or a
+`django.contrib.auth` base, with its abstract bases' fields; a multi-table
+child or a field class the index does not know leaves the column list open, and
+a proxy reads its model's table. A QuerySet that leaves its function
+(returned, passed on, stored, a template context) and a model class handed to
+code the index cannot read (`run_export(Check)`, a serializer's or generic
+view's `model`, an `"app.Model"` string such as `AUTH_USER_MODEL`) keep an
+open site on the table. Django's admin and `ModelForm` send statements of
+known shapes, so a registration (`admin.site.register(M)`,
+`@admin.register(M)`, an inline's `model`, a `ModelForm`'s `Meta.model`) adds
+sites with no function instead: the change list's filters (`list_filter`
+fields and the `queryset` of a `SimpleListFilter` in the same module,
+`date_hierarchy`, `search_fields` as an unread filter, the primary key, a
+`get_queryset` that only filters on fields), a form's unique checks, and each
+relation field's choices (every row of the target). Django also sends
+statements no code line shows, each a site with no function: a model's load by
+primary key (a foreign key's access, `refresh_from_db`, authentication), its
+writes (an instance's `save` or `delete` from anywhere, so Django writes are
+never named), each reverse foreign key's, one-to-one's and many-to-many's own
+load by its key, and a unique field's check when production code calls
+`full_clean` or `validate_unique`. A reverse foreign key's load
+(`check.ping_set.all()` in a template: `SELECT ... FROM "api_ping" WHERE
+"api_ping"."owner_id" = $1`, the model's `Meta.ordering` after it) carries its
+relationship, keyed `<target's file>::<Target>::<accessor>`, and names it when
+every candidate is such a load, its whole `WHERE` is that one comparison,
+column first, and its columns and order are the statement's. A filter on that
+key alone from code (`Ping.objects.filter(owner=check)`) is therefore
+ambiguous: a template may send the same text.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
