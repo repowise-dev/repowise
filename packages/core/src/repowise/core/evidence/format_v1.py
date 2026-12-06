@@ -44,7 +44,9 @@ the function costs: its own time and the built-ins and libraries it called,
 never time spent waiting; ``total`` adds its callees in the repo. A profile
 entry whose ``function`` is ``<module>`` (no ``line``) is the file's module
 body: its time is the file's import time, stored as the row
-``<path>::<module>``.
+``<path>::<module>``. One whose ``function`` is ``<template>`` is a line of a
+template (``line`` is the template's line, as a Jinja frame maps to it),
+stored as the row ``<path>::<template>:<line>``.
 Optional on a profile entry, as shares of ``total``: ``inside``, up to three
 callees by ``name`` and ``kind`` (``own``, ``repo``, ``wait``, ``import``,
 ``native``, ``library``) with an optional ``leaf`` of the same shape (the
@@ -98,6 +100,21 @@ IMPORT_TIME = "import time"
 def is_import_row(symbol_id: str) -> bool:
     """Whether *symbol_id* is a module body's row (``<path>::<module>``): import time."""
     return symbol_id.endswith("::" + MODULE_FUNCTION)
+
+
+#: A profile entry's ``function`` for a line of a template (``line`` is the template's).
+TEMPLATE_FUNCTION = "<template>"
+
+
+def template_row_id(path: str, line: int) -> str:
+    """The row of *line* of the template at *path*: ``<path>::<template>:<line>``."""
+    return f"{path}::{TEMPLATE_FUNCTION}:{line}"
+
+
+def template_row_line(symbol_id: str) -> int | None:
+    """The template line a template row (:func:`template_row_id`) names; None for any other row."""
+    _, sep, line = symbol_id.rpartition(f"::{TEMPLATE_FUNCTION}:")
+    return int(line) if sep and line.isdigit() else None
 
 
 #: Items of ``inside`` and of ``drivers`` read per entry; more are dropped, lightest first.
@@ -697,6 +714,7 @@ __all__ = [
     "MODULE_FUNCTION",
     "QUERY_SCOPES",
     "STATEMENT_TEXT_MAX",
+    "TEMPLATE_FUNCTION",
     "TEST_OUTCOMES",
     "VALUE_KINDS",
     "EvidenceDocument",
@@ -710,5 +728,7 @@ __all__ = [
     "route_entry",
     "statement_entry",
     "statement_text",
+    "template_row_id",
+    "template_row_line",
     "test_entry",
 ]

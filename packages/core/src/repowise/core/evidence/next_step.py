@@ -98,7 +98,7 @@ from repowise.core.ingestion.languages.python_modules import STDLIB_NAMES
 from repowise.core.ingestion.symbol_identity import base_symbol_id, file_of_symbol
 from repowise.core.pyparse import parse_python
 
-from .format_v1 import is_import_row
+from .format_v1 import is_import_row, template_row_line
 
 #: Workload classes whose rows lead, so their rows get a step.
 STEP_CLASSES = frozenset({"entry_point", "load_test", "production"})
@@ -1023,6 +1023,11 @@ def explain(
         lead = _lead(inside)
         silent = Silence(IMPORT_TIME, str(lead.get("name") or ""), lead.get("share"))
         return _unused_import(row, inside, findings) or silent
+    if template_row_line(symbol) is not None:
+        # A template line: every step is worded for a function, so none speaks;
+        # the verdict names what its time went to.
+        lead = _lead(inside)
+        return Silence(UNNAMED, str(lead.get("name") or ""), lead.get("share"), lead.get("kind"))
     lang = _family(language)
     if lang in _NO_LEXICON:
         return Silence(NO_LEXICON)

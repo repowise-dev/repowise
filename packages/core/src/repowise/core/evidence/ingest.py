@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from repowise.core.ingestion.symbol_identity import (
@@ -26,7 +27,13 @@ from repowise.core.ingestion.symbol_identity import (
 )
 from repowise.core.test_paths import dotted_name_file, files_by_stem, nodeid_function
 
-from .format_v1 import EVIDENCE_FORMAT, MODULE_FUNCTION, EvidenceDocument
+from .format_v1 import (
+    EVIDENCE_FORMAT,
+    MODULE_FUNCTION,
+    TEMPLATE_FUNCTION,
+    EvidenceDocument,
+    template_row_id,
+)
 from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, WORKLOAD_CLASSES, evidence_kinds
 from .route_join import RouteIndex, match_route, route_index
 from .statement_join import StatementSite, batched_statement, match_statement, statement_shape
@@ -152,6 +159,11 @@ def _normalized_function_name(path: str, function: str) -> str:
     if path.endswith(_JVM_EXTENSIONS):
         return _normalize_jvm_function(path, function)
     return function
+
+
+#: What ``by_file`` holds for a template a converted profile's frames joined
+#: (``add._template_files``): no symbols, and only template rows join to it.
+TEMPLATE_FILE: Mapping[str, list[IndexedSymbol]] = MappingProxyType({})
 
 
 def resolve_location(
@@ -285,6 +297,13 @@ def _join(
         # A module body's row: the reserved id, no symbol to look up.
         if path in by_file:
             symbol_id, reason = f"{path}::{MODULE_FUNCTION}", None
+        else:
+            symbol_id, reason = None, "unknown_file"
+    elif kind == "profile" and location["function"] == TEMPLATE_FUNCTION:
+        # A template line's row: only a template a profile's frame joined
+        # (``add._template_files``), never an indexed file.
+        if by_file.get(path) is TEMPLATE_FILE and location["line"] is not None:
+            symbol_id, reason = template_row_id(path, location["line"]), None
         else:
             symbol_id, reason = None, "unknown_file"
     else:

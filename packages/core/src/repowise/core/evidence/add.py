@@ -790,7 +790,7 @@ async def store_evidence(
     origins = await load_origins(session, repo.id, paths)
     joined = join_entries(
         doc,
-        await load_symbols(session, repo.id, paths),
+        _template_files(doc, conversion) | await load_symbols(session, repo.id, paths),
         origins,
         changed or frozenset(),
         await _statement_sites(session, repo.id, doc),
@@ -1666,6 +1666,19 @@ def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
             twice.add(s.id)
         out[s.id] = b"\n".join(lines[s.start_line - 1 : s.end_line])
     return {sid: text for sid, text in out.items() if sid not in twice}
+
+
+def _template_files(doc: Any, conversion: Any) -> dict[str, Any]:
+    """The templates a converted profile's frames joined (``frame_resolver._template``),
+    as files with no symbols, so their line rows join. A template is not indexed;
+    only the resolver's read of the checkout vouches for one, so a hand-written
+    document's template entry stays ``unknown_file``."""
+    from .format_v1 import TEMPLATE_FUNCTION
+    from .ingest import TEMPLATE_FILE
+
+    if conversion is None:
+        return {}
+    return {e["path"]: TEMPLATE_FILE for e in doc.entries if e.get("function") == TEMPLATE_FUNCTION}
 
 
 @dataclass(frozen=True)

@@ -1021,7 +1021,7 @@ they are joined.
 
 | Kind | Entry fields |
 |---|---|
-| `profile` | location (`function` `<module>` with no `line` is the file's import time); `self` (what the function costs, waits excluded) and `total` (inclusive) in `unit` (one required); `self_samples`, `total_samples`; `calls` from deterministic tracers only; optional `inside` (up to 3 of `{name, kind, share}`, each with an optional `leaf` of the same shape; a `<module>` entry's `library` item may carry `called: false`) and `drivers` (up to 3 of `{function, share}`, plus `path` and `line` for a repo caller), shares of `total` |
+| `profile` | location (`function` `<module>` with no `line` is the file's import time; `<template>` with `line` is a template line, joined only from a converted profile); `self` (what the function costs, waits excluded) and `total` (inclusive) in `unit` (one required); `self_samples`, `total_samples`; `calls` from deterministic tracers only; optional `inside` (up to 3 of `{name, kind, share}`, each with an optional `leaf` of the same shape; a `<module>` entry's `library` item may carry `called: false`) and `drivers` (up to 3 of `{function, share}`, plus `path` and `line` for a repo caller), shares of `total` |
 | `benchmark` | `name` (one per run, parameters included); optional location; `unit`, `lower_is_better`, `median`, `mean`, `min`, `max`, `stddev`, `rounds`, `iterations`, `allocs_per_op`, `bytes_per_op` (one value required) |
 | `test_timing` | `id` (`path::qualname`); optional location; `duration_s` and `outcome` (`passed`, `failed`, `skipped`, `error`; one required); optional `classname` (a dotted name, placed on its file at ingest, when there is no `path`) and `first_in_class` |
 | `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location, or no `site` and the statement's `query` text, which joins to the one function the statement sites name (else the entry is skipped as `ambiguous_statement` or `no_statement_site`); `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
@@ -1102,7 +1102,38 @@ is counted there as `unplaced`.
   `generated`, `vendored`,
   `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
   `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
-  its file's end and whose method no name singles out), `nested_def` (below).
+  its file's end and whose method no name singles out), `nested_def` (below),
+  `unmapped_template` (below).
+- **Template lines are rows.** A Python profiler names a compiled Jinja
+  template's code by the template's file and the compiled function's name
+  (`root`, `block_content`, `macro`), at a line of the Python Jinja generated.
+  In a run that holds Jinja's own frames, such a frame under the checkout
+  root joins the template line it ran: the template is read from the
+  checkout (or the profiled commit), compiled here, and the line mapped back
+  through Jinja's own `debug_info`. Two checks: the compiled function holding
+  the line must be the frame's, and the template line must be written in it.
+  The run's Jinja frames say whether the app rendered with the sync or the
+  async API (they compile to different lines); a run that shows neither or
+  both joins only where the two agree. An app may set `trim_blocks` or
+  `lstrip_blocks`, which move compiled lines too, so the line must map the
+  same under all four settings. Anything else counts as `unmapped_template`:
+  a template that does not compile here, a function that disagrees, a line
+  whose mapping moves with the settings (often one next to a block tag). A template has no indexed symbols, so it is ranked
+  as the row `<path>::<template>:<line>`, shown as "template line 27": its self
+  time is what that line costs and counts as repo code (a `department.incidents | length` that
+  lazy-loads every incident holds the load), and its `drivers` skip the
+  templates around it (a base layout, an include) to the code that rendered
+  it, which surfaces then list as its caller (`driven by: views.py::list_officer
+  100%`). A repo function a template line calls is driven by that line
+  (`list.html:303`). A template entry joins only through a profile's frames: a
+  hand-written v1 document's `<template>` entry is `unknown_file`. Ceiling: the
+  template is compiled with the Jinja installed here and its built-in
+  extensions; another Jinja version that lays out compiled code differently,
+  custom delimiters, an app filter Jinja folds into a constant, or a form
+  feed or Unicode line separator in the template map to another line inside
+  the same function (the function check catches a shift across functions). Django templates do not
+  compile to Python, so their frames are Django's own and stay
+  `outside_root`.
 - **Nested code.** Lambdas, generator expressions and nested functions with no
   symbol of their own are charged to the enclosing function when the frame's
   qualified name shows it, and a Pascal nested routine when the enclosing

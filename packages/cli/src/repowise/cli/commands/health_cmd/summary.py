@@ -154,7 +154,8 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
                 console.print(f"  [dim]{escape(line)}[/dim]")
             rows = [r for r in group["rows"] if r["run_id"] == run["run_id"]]
             for row in rows:
-                # An import row reads "<file> import time", not "<file>::<module>".
+                # An import row reads "<file> import time", not "<file>::<module>";
+                # a template line's "<file> template line 27".
                 name = row["symbol_id"]
                 if row.get("label"):
                     name = f"{row['file_path']} {row['label']}"

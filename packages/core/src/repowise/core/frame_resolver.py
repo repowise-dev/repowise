@@ -16,6 +16,8 @@ caller names.
 
 from __future__ import annotations
 
+import ast
+import functools
 import posixpath
 import re
 from collections import Counter
@@ -26,6 +28,7 @@ from urllib.parse import unquote
 
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
+from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -64,6 +67,10 @@ SkipReason = Literal[
     # Python: a def nested in an indexed function, named only by its own name
     # (``co_name``), that the index holds no symbol for (:attr:`FrameResolution.nested`)
     "nested_def",
+    # A Jinja template's frame whose compiled line maps to no one template line:
+    # the template does not compile here, or the frame's function is not the
+    # compiled function holding its line (:func:`jinja_template_line`)
+    "unmapped_template",
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
@@ -111,6 +118,9 @@ class ResolvedFrame:
     #: The frame was a closure, lambda, generator expression or nested function
     #: with no symbol of its own, charged to the symbol (or file) around it.
     folded: bool = False
+    #: A Jinja template's frame: the template line it ran, *path* the template
+    #: (*symbol* None). A template has no symbols; its row is the line.
+    template_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,13 @@ class _Nested:
     """A ``nested_def`` frame: a def written inside *symbol* that has no symbol of its own."""
 
     symbol: IndexedSymbol
+
+
+@dataclass(frozen=True)
+class _Template:
+    """A Jinja template's frame, at *line* of its template."""
+
+    line: int
 
 
 @dataclass(frozen=True)
@@ -241,18 +258,25 @@ def resolve_frames(
     """
     paths = _PathMap(root, symbols_by_file, dirty_paths)
     reader = _read_once(read_lines) if read_lines is not None else None
+    run_frames = tuple(frames)
+    jinja_modes = _jinja_modes(run_frames)
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
     nested: dict[int, ResolvedFrame] = {}
-    for i, frame in enumerate(frames):
-        outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
+    for i, frame in enumerate(run_frames):
+        outcome = _resolve(
+            frame, paths, symbols_by_file, origins, reader, working_tree or {}, jinja_modes
+        )
         if changed_reason is not None and outcome in ("dirty", "edited"):
             outcome = changed_reason
         if not isinstance(outcome, tuple):
             reasons.append(outcome)
             continue
         path, hit = outcome
-        if isinstance(hit, _Nested):
+        if isinstance(hit, _Template):
+            resolved.append(ResolvedFrame(i, path, None, template_line=hit.line))
+            reasons.append(None)
+        elif isinstance(hit, _Nested):
             nested[i] = ResolvedFrame(i, path, hit.symbol, True)
             reasons.append("nested_def")
         else:
@@ -422,7 +446,8 @@ def _resolve(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
-) -> tuple[str, _Hit | _Nested] | SkipReason:
+    jinja_modes: tuple[bool, ...] = (),
+) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
     rel = paths.relative(frame.path)
     if rel is None:
         return "outside_root"
@@ -436,6 +461,8 @@ def _resolve(
         "cpp",
         *_BY_NAME,
     ):
+        if jinja_modes and _is_jinja_frame(frame):
+            return _template(frame, rel, paths, origins, read_lines, jinja_modes)
         return "unsupported_language"
     # A JVM or .NET frame without a line still has its type, method and parameters;
     # a Rust one its demangled path (:func:`_rust_by_name`); a C or C++ one
@@ -513,6 +540,223 @@ def _unchanged_hit(
         return "dirty"
     indexed = on_disk.unchanged.get(symbol.symbol_id)
     return "edited" if indexed is None else (rel, (indexed, folded))
+
+
+# -- Jinja templates -----------------------------------------------------------
+
+#: The functions Jinja compiles a template into: the template body, a block, a
+#: macro or call block, a recursive loop. Only these are read as template frames.
+_JINJA_FUNCTIONS = frozenset({"root", "macro", "loop"})
+_JINJA_DEBUG_RE = re.compile(r"^debug_info = '([0-9=&]*)'$", re.MULTILINE)
+#: ``Template`` methods that render sync and async (``jinja2/environment.py``).
+_JINJA_SYNC_RENDER = frozenset({"render", "generate", "stream"})
+_JINJA_ASYNC_RENDER = frozenset({"render_async", "generate_async", "make_module_async"})
+#: ``(trim_blocks, lstrip_blocks)``: an app may set either, and they move
+#: compiled lines, so a frame's line must map the same under all four.
+_JINJA_WHITESPACE = ((False, False), (True, False), (False, True), (True, True))
+#: The extensions Jinja ships that add tags, so a template using one compiles.
+_JINJA_EXTENSIONS = ("jinja2.ext.do", "jinja2.ext.loopcontrols", "jinja2.ext.i18n")
+
+
+def _is_jinja_frame(frame: ProfileFrame) -> bool:
+    """A frame that may be a Jinja template's: a Python profiler names a compiled
+    template's code by the template's file and the compiled function's name. A
+    V8 frame (a script in an HTML page) carries a column and is never one."""
+    name = frame.function.rsplit(".", 1)[-1]
+    return frame.column is None and (name in _JINJA_FUNCTIONS or name.startswith("block_"))
+
+
+def _template(
+    frame: ProfileFrame,
+    rel: str,
+    paths: _PathMap,
+    origins: Mapping[str, str] | None,
+    read_lines: Callable[[str], list[str] | None] | None,
+    jinja_modes: tuple[bool, ...],
+) -> tuple[str, _Template] | SkipReason:
+    """A Jinja frame joined to the template line it ran, in the one checkout file
+    its path names. A template has no indexed symbols, so the file is read
+    from the checkout (or the commit that ran) instead of looked up."""
+    if frame.line < 1:
+        return "bad_line"
+    if paths.is_dirty(rel):
+        return "dirty"
+    origin = (origins or {}).get(rel) or path_origin(rel)
+    if origin == "generated":
+        return "generated"
+    if origin == "vendored":
+        return "vendored"
+    lines = read_lines(rel) if read_lines is not None else None
+    if lines is None:
+        return "no_source"
+    source = "\n".join(lines)
+    found = {jinja_template_line(source, frame.function, frame.line, enable_async=m) for m in jinja_modes}
+    # A run that does not show how Jinja rendered joins only where both ways agree.
+    line = found.pop() if len(found) == 1 else None
+    return "unmapped_template" if line is None else (rel, _Template(line))
+
+
+def _jinja_modes(frames: Sequence[ProfileFrame]) -> tuple[bool, ...]:
+    """How the run's Jinja rendered, from Jinja's own frames, as the
+    ``enable_async`` values to compile a template with: ``(False,)`` for the
+    sync API, ``(True,)`` for the async one (``render_async``,
+    ``jinja2/async_utils.py``), both when the run shows neither or both (the
+    two compile to different lines), and none when no Jinja frame is in the
+    run at all: then no frame is read as a template's."""
+    seen: set[bool] = set()
+    jinja = False
+    for frame in frames:
+        path = frame.path.replace("\\", "/")
+        if "jinja2/" not in path:
+            continue
+        jinja = True
+        if path.endswith("jinja2/async_utils.py"):
+            seen.add(True)
+        elif path.endswith("jinja2/environment.py"):
+            name = frame.function.rsplit(".", 1)[-1]
+            if name in _JINJA_SYNC_RENDER:
+                seen.add(False)
+            elif name in _JINJA_ASYNC_RENDER:
+                seen.add(True)
+    if not jinja:
+        return ()
+    return tuple(seen) if len(seen) == 1 else (False, True)
+
+
+def jinja_template_line(
+    source: str, function: str, line: int, *, enable_async: bool = False
+) -> int | None:
+    """The line of the Jinja template *source* that compiled line *line* ran, or None.
+
+    A profiler reads a compiled template's code object: the template's file,
+    but the line of the Python Jinja generated, and the compiled function's
+    name (``root``, ``block_content``, ``macro``). The template is compiled
+    here (*enable_async* as the app's environment rendered: the async API
+    compiles to other lines) and the line mapped back through the
+    ``debug_info`` Jinja writes for its own tracebacks. Two checks first: the
+    innermost compiled function holding *line* must be *function* (its
+    qualified name, when the profiler wrote one), and the template line must
+    be written in that function. The app may set ``trim_blocks`` or
+    ``lstrip_blocks``, which move compiled lines, so the line must map the
+    same under all four settings; a line near a block tag often does not, and
+    is left out.
+
+    Ceiling: the template is compiled by the Jinja installed here with its
+    built-in extensions. An app whose Jinja version lays out compiled code
+    differently, whose environment changes the syntax, or whose own filter
+    Jinja folds into a constant (called with constant arguments) maps to
+    another line; so does a template holding a form feed or a Unicode line
+    separator, which the checkout reader splits on and Jinja does not. The
+    function check catches a shift across functions, not one inside a
+    function. Upgrade path: record the Jinja version and the environment's
+    options with the profile, then compile with exactly those.
+    """
+    found = {
+        _mapped_line(_jinja_compiled(source, enable_async, trim), function, line)
+        for trim in _JINJA_WHITESPACE
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def _mapped_line(compiled: _JinjaLayout | None, function: str, line: int) -> int | None:
+    """:func:`jinja_template_line` against one compiled layout. The line that
+    renders the parent template (``{% extends %}``) is written after the
+    template's last node, so it maps to the ``extends`` line instead."""
+    if compiled is None:
+        return None
+    functions, debug, parents = compiled
+    holding = [f for f in functions if f[0] <= line <= f[1]]
+    if not holding:
+        return None
+    start, end, name, qualified = max(holding, key=lambda f: f[0])
+    if function not in (name, qualified):
+        return None
+    line = parents.get(line, line)
+    mapped = [(t, c) for t, c in debug if start <= c <= line]
+    if not mapped:
+        return None
+    if mapped[-1][1] == start and any(start < c <= end for _t, c in debug):
+        # Only the function's own tag maps here: its setup code (resolving
+        # the names it reads), which no line of its body ran. A body all on
+        # the tag's line has no entry of its own, so that line is the body's.
+        return None
+    return mapped[-1][0]
+
+
+class _AnyName(dict[str, Any]):
+    """Filters or tests by any name: a template's own filters are the app's, and
+    compiling needs only that one exists (its call is written the same way)."""
+
+    def __contains__(self, key: object) -> bool:
+        return True
+
+    def __getitem__(self, key: Any) -> Any:
+        return super().get(key, _app_filter)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return super().get(key, _app_filter)
+
+
+def _app_filter(*args: Any, **kwargs: Any) -> None:
+    """An app's own filter or test: it raises, so Jinja never folds a call to it
+    into a constant (the app's real one may not fold either)."""
+    raise RuntimeError("an app filter is not called at compile time")
+
+
+#: A compiled template: its functions, its ``debug_info`` pairs, and its
+#: parent-render lines (:func:`_jinja_compiled`).
+_JinjaLayout = tuple[list[tuple[int, int, str, str]], list[tuple[int, int]], dict[int, int]]
+
+
+@functools.lru_cache(maxsize=128)
+def _jinja_compiled(
+    source: str, enable_async: bool, whitespace: tuple[bool, bool]
+) -> _JinjaLayout | None:
+    """The compiled functions (start, end, name, qualified name) of a Jinja
+    template, its ``debug_info`` pairs (template line, compiled line) in
+    compiled-line order, and per compiled line that renders the parent
+    template the line that loaded it; None when it does not compile here."""
+    try:
+        import jinja2
+
+        trim, lstrip = whitespace
+        env = jinja2.Environment(
+            extensions=list(_JINJA_EXTENSIONS),
+            enable_async=enable_async,
+            trim_blocks=trim,
+            lstrip_blocks=lstrip,
+        )
+        env.filters = _AnyName(env.filters)
+        env.tests = _AnyName(env.tests)
+        code = env.compile(source, raw=True)
+        tree = parse_python(code)
+    except Exception:  # a template this Jinja cannot compile names no line
+        return None
+    found = _JINJA_DEBUG_RE.search(code)
+    if found is None:
+        return None
+    pairs = (pair.split("=") for pair in found.group(1).split("&") if pair)
+    debug = sorted(((int(t), int(c)) for t, c in pairs), key=lambda tc: tc[1])
+    functions: list[tuple[int, int, str, str]] = []
+
+    def walk(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qualified = f"{scope}.<locals>.{child.name}" if scope else child.name
+                functions.append((child.lineno, child.end_lineno or child.lineno, child.name, qualified))
+                walk(child, qualified)
+            else:
+                walk(child, scope)
+
+    walk(tree, "")
+    parents: dict[int, int] = {}
+    loaded: int | None = None
+    for number, text in enumerate(code.splitlines(), start=1):
+        if "parent_template = environment.get_template(" in text:
+            loaded = number
+        elif "parent_template.root_render_func(" in text and loaded is not None:
+            parents[number] = loaded
+    return functions, debug, parents
 
 
 # -- Go ------------------------------------------------------------------------

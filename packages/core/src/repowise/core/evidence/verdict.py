@@ -38,7 +38,7 @@ from typing import Any
 from repowise.core.ingestion.symbol_identity import base_symbol_id
 
 from .covering import Covering
-from .format_v1 import is_import_row
+from .format_v1 import is_import_row, template_row_line
 from .next_step import (
     DOMINANT,
     IMPORT_TIME,
@@ -278,6 +278,8 @@ def _fn(symbol: str) -> str:
     body's row reads as its file's import."""
     if is_import_row(symbol):
         return f"the import of {symbol.split('::', 1)[0].rsplit('/', 1)[-1]}"
+    if (line := template_row_line(symbol)) is not None:
+        return f"{symbol.split('::', 1)[0].rsplit('/', 1)[-1]}:{line}"
     return symbol.rsplit("/", 1)[-1].split("::", 1)[-1].replace("::", ".")
 
 

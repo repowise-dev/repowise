@@ -30,7 +30,7 @@ The run's time is split four ways, each stack into exactly one:
   Node's ``node:`` modules included) runs below its innermost repo frame, or
   anywhere on a stack with no repo frame;
 - ``repo_self``: neither, and the innermost repo frame is a production
-  function (``code_origin``): time in production repo code itself, the
+  function or template line (``code_origin``): time in production repo code itself, the
   built-ins and runtime it called included;
 - the rest: test or tooling code, module bodies, unresolved frames, and
   stacks with no repo frame that run only the runtime.
@@ -61,6 +61,13 @@ a sample reads as never called. Ceiling: a Go package initializer or a
 JavaScript module wrapper has no row (no probe profile shows them above the
 share rule); its self time counts under ``self_unattributed`` as
 ``module_body``.
+
+A Jinja template's frame (``frame_resolver.jinja_template_line``) is a row per
+template line, ``<path>::<template>:<line>``, ranked by self time like a
+function: a template line that lazy-loads a relationship holds that load's
+time. Its ``drivers`` skip the templates around it (a base layout, an
+include) to the code that rendered it; a repo function a template line calls
+is driven by that line (``<path>:<line>``).
 
 ``explained`` (weight on stacks with a production frame anywhere) is still
 written for older readers; it says nothing about cost, since a CLI's entry
@@ -107,7 +114,9 @@ from .format_v1 import (
     EVIDENCE_FORMAT,
     MAX_SPLIT_ITEMS,
     MODULE_FUNCTION,
+    TEMPLATE_FUNCTION,
     EvidenceFormatError,
+    template_row_id,
 )
 
 if TYPE_CHECKING:
@@ -572,8 +581,10 @@ class _Tally:
         self._resolved = {r.index: r for r in resolution.resolved}
         self._nested = resolution.nested
         self._origins = origins
-        #: Per row id, its file and symbol (None for a module body's row).
+        #: Per row id, its file and symbol (None for a module body's or a template line's row).
         self._symbols: dict[str, tuple[str, IndexedSymbol | None]] = {}
+        #: Per template line's row id, the template line.
+        self._templates: dict[str, int] = {}
         self._inclusive: defaultdict[str, float] = defaultdict(float)
         self._own: defaultdict[str, float] = defaultdict(float)
         self._inclusive_n: Counter[str] = Counter()
@@ -616,7 +627,9 @@ class _Tally:
             if self._unmaintained[i]:
                 continue
             hit = self._resolved.get(i)
-            if hit is None or (hit.symbol is None and not self._python[i]):
+            if hit is not None and hit.template_line is not None:
+                rows[k], module = template_row_id(hit.path, hit.template_line), None
+            elif hit is None or (hit.symbol is None and not self._python[i]):
                 module = None
             elif hit.symbol is not None:
                 rows[k], module = hit.symbol.symbol_id, None
@@ -651,6 +664,8 @@ class _Tally:
                 if sid not in first:
                     first[sid] = k
                     self._symbols[sid] = (hit.path, hit.symbol)
+                    if hit.template_line is not None:
+                        self._templates[sid] = hit.template_line
                     self._inclusive[sid] += weight
                     self._inclusive_n[sid] += samples
         if in_production:
@@ -695,7 +710,10 @@ class _Tally:
         self._imported_rows.update(
             sid
             for sid, at in first.items()
-            if at > 0 and self._import[frames[at - 1]] and self._symbols[sid][1] is None
+            if at > 0
+            and self._import[frames[at - 1]]
+            and self._symbols[sid][1] is None
+            and sid not in self._templates
         )
 
     def _enters_as_call(self, package: str, above: int | None) -> bool:
@@ -726,7 +744,7 @@ class _Tally:
             if not self._unmaintained[frames[k]]:
                 at = k
         for sid, k in last.items():
-            module = self._symbols[sid][1] is None
+            module = self._symbols[sid][1] is None and sid not in self._templates
             if module:
                 key, kind = self._imported(frames, first[sid])
             else:
@@ -739,7 +757,7 @@ class _Tally:
                 leaf = self._leaf_key(frames[-1])
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
-            prev = above[k]
+            prev = self._driver_at(frames, sid, above, above[k])
             if prev >= 0:
                 key = self._driver_key(frames, prev)
             elif k > 0:
@@ -845,6 +863,22 @@ class _Tally:
         key, _ = self._repo_key(frames[at], callee=False)
         return key
 
+    def _driver_at(self, frames: tuple[int, ...], sid: str, above: list[int], prev: int) -> int:
+        """The position of *sid*'s driver, *prev* (the repo frame above it), or for
+        a template line the code that rendered it: the templates around it (a
+        base layout, an include, joined or not) are that render."""
+        if sid in self._templates:
+            while prev >= 0 and self._is_template(frames[prev]):
+                prev = above[prev]
+        return prev
+
+    def _is_template(self, index: int) -> bool:
+        """A template's frame: joined to its line, or one whose line did not map."""
+        hit = self._resolved.get(index)
+        if hit is not None:
+            return hit.template_line is not None
+        return self._reasons[index] == "unmapped_template"
+
     def _running(self, frames: tuple[int, ...], symbol: IndexedSymbol) -> bool:
         """Whether one of *frames* is *symbol*'s own frame, not one folded into it."""
         hits = (self._resolved.get(i) for i in frames)
@@ -866,8 +900,15 @@ class _Tally:
         hit = self._resolved.get(index)
         if hit is None:
             return self._frame_key(index), "repo"
+        if hit.template_line is not None:
+            key: tuple[Any, ...] = ("template", hit.path, hit.template_line)
+            self._named.setdefault(
+                key,
+                {"name": f"{hit.path}:{hit.template_line}", "path": hit.path, "line": hit.template_line},
+            )
+            return key, "repo"
         if hit.symbol is None:
-            key: tuple[Any, ...] = ("module", hit.path)
+            key = ("module", hit.path)
             self._named.setdefault(key, {"name": "<module>", "path": hit.path})
             return key, "import" if callee else "repo"
         return self._symbol_key(hit.path, hit.symbol), "repo"
@@ -953,7 +994,8 @@ class _Tally:
         if sid is not None:
             self._own[sid] += weight
             self._own_n[sid] += samples
-        if hit is not None and hit.symbol is not None:
+        if hit is not None and (hit.symbol is not None or hit.template_line is not None):
+            # A template line is repo code too; a module body stays out (below).
             if not in_library and self._production(hit.path):
                 self.buckets["repo_self"] += weight
         elif sid is None:
@@ -964,17 +1006,22 @@ class _Tally:
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
 
+    def _location(self, sid: str) -> dict[str, Any]:
+        """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""
+        symbol = self._symbols[sid][1]
+        if symbol is not None:
+            return {"function": symbol.qualified_name, "line": symbol.start_line}
+        if sid in self._templates:
+            return {"function": TEMPLATE_FUNCTION, "line": self._templates[sid]}
+        return {"function": MODULE_FUNCTION}
+
     def entries(self, *, counted: bool) -> list[dict[str, Any]]:
         """One v1 entry per symbol, costliest first: self, then inclusive."""
         order = sorted(self._symbols, key=lambda sid: (-self._own[sid], -self._inclusive[sid], sid))
         return [
             {
                 "path": self._symbols[sid][0],
-                **(
-                    {"function": symbol.qualified_name, "line": symbol.start_line}
-                    if (symbol := self._symbols[sid][1]) is not None
-                    else {"function": MODULE_FUNCTION}
-                ),
+                **self._location(sid),
                 "self": self._own[sid],
                 "total": self._inclusive[sid],
                 **(

@@ -39,10 +39,10 @@ from typing import Any
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-from .format_v1 import IMPORT_TIME, is_import_row
+from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
 from .next_step import NextStep, Silence, explain, verify_command
-from .payloads import file_language, weighted_callers
+from .payloads import file_language, json_list, weighted_callers
 from .verdict import ACT, Verdict
 
 #: ``verify`` reruns the benchmarks that measure the function.
@@ -368,6 +368,14 @@ def action_row(
     kept for the listed callers only.
     """
     symbol_id = measured.symbol_id
+    if not callers and template_row_line(symbol_id) is not None:
+        # A template is rendered by name, so no call graph edge reaches it: the
+        # code the run measured rendering it is its only caller.
+        callers = [
+            d["symbol"]
+            for d in json_list(drivers_json) or ()
+            if isinstance(d, Mapping) and isinstance(d.get("symbol"), str)
+        ]
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
     verify, basis = row_verify(
         benchmark, workload_name, workload_class, tests.tests, workload_command
@@ -399,12 +407,21 @@ def action_row(
         verify_basis=basis,
         on_static_findings=sorted(static_causes),
         slower=row_slower(symbol_id, compare, workload_name),
-        label=IMPORT_TIME if is_import_row(symbol_id) else None,
+        label=_row_label(symbol_id),
         statements=dict(statements) if statements is not None else None,
         routes=dict(routes) if routes is not None else None,
         verdict=verdict,
         relationship=dict(relationship) if relationship is not None else None,
     )
+
+
+def _row_label(symbol_id: str) -> str | None:
+    """How a row with no function reads after its file: ``import time`` for a
+    module body, ``template line 27`` for a template's line."""
+    if is_import_row(symbol_id):
+        return IMPORT_TIME
+    line = template_row_line(symbol_id)
+    return f"template line {line}" if line is not None else None
 
 
 def statement_facts(cost: Any) -> dict[str, Any]:
@@ -708,7 +725,7 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
         # Open with ``get_health(opportunity_id=...)``.
         out["on_static_findings"] = row["on_static_findings"]
     if row.get("label"):
-        out["label"] = row["label"]  # "import time": a module body's row
+        out["label"] = row["label"]  # a module body's or a template line's row (_row_label)
     return (
         out
         | _statements_compact(row.get("statements"))
