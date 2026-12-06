@@ -686,3 +686,88 @@ def test_a_list_included_under_several_prefixes_serves_each(tmp_path: Path) -> N
     assert _verbs(rows, "/v1/ping") == {"POST": f"{F}::post_only"}
     assert _verbs(rows, "/v2/ping") == {"POST": f"{F}::post_only"}
     assert not _verbs(rows, "/ping")
+
+
+EDGE2_URLS_PY = r"""
+from django.urls import include, path, re_path
+
+from app import fviews
+from app.cbv2 import KeywordGuard, ListedGuard, OwnPost
+
+shared = [path("ping/", fviews.post_only)]
+nested = [path("deep/", fviews.post_only)]
+spaced = [path("sp/", fviews.post_only)]
+
+urlpatterns = [
+    path("v1/", include(shared)),
+    # path("ghost/", include(shared)),
+    path("api/", include([path("n1/", include(nested))])),
+    path("s1/", include (spaced)),
+    path("kw/", KeywordGuard.as_view()),
+    path("listed/", ListedGuard.as_view()),
+    path("own-post/", OwnPost.as_view()),
+    path("swapped/", fviews.swapped),
+    re_path(r"^fo{2}/$", fviews.post_only),
+]
+"""
+
+CBV2_PY = r"""
+from django.utils.decorators import method_decorator
+from django.views.decorators.http import require_POST
+from django.views.generic import FormView
+
+GUARDS = [require_POST]
+
+
+@method_decorator(decorator=require_POST, name="dispatch")
+class KeywordGuard(FormView):
+    pass
+
+
+@method_decorator(GUARDS, name="dispatch")
+class ListedGuard(FormView):
+    pass
+
+
+class OwnPost(FormView):
+    @method_decorator(require_POST)
+    def post(self, request, *args, **kwargs):
+        return None
+"""
+
+FVIEWS2_PY = (
+    FVIEWS_PY
+    + r"""
+
+require_GET = require_POST
+
+
+@require_GET
+def swapped(request):
+    return None
+"""
+)
+
+
+def test_list_and_decorator_shapes_that_mislead_are_read_or_refused(tmp_path: Path) -> None:
+    files = {"proj/urls.py": EDGE2_URLS_PY, "app/cbv2.py": CBV2_PY, "app/fviews.py": FVIEWS2_PY}
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    paths = {p for _, p in rows}
+    # A commented-out include serves nothing; an include with a space is one.
+    assert _verbs(rows, "/v1/ping") == {"POST": f"{F}::post_only"}
+    assert not [p for p in paths if "ghost" in p or p == "/ping"]
+    assert _verbs(rows, "/s1/sp") == {"POST": f"{F}::post_only"}
+    # A named list included inside another list: its outer prefix is not in
+    # its own span, so it publishes nothing rather than `/n1/deep`.
+    assert not [p for p in paths if "deep" in p]
+    # `method_decorator` by keyword or through a variable list may refuse
+    # verbs: the `*` row stays. On a verb's own method that it allows, the
+    # verbs stand.
+    assert set(_verbs(rows, "/kw")) == {"*"}
+    assert set(_verbs(rows, "/listed")) == {"*"}
+    assert _verbs(rows, "/own-post")["POST"] == "app/cbv2.py::OwnPost::post"
+    assert set(_verbs(rows, "/own-post")) == {"GET", "POST", "PUT"}
+    # A decorator name bound again may be another decorator.
+    assert set(_verbs(rows, "/swapped")) == {"*"}
+    # A regex count is no literal path.
+    assert not [m for m, p in rows if p.startswith("/fo") and m != "*"]

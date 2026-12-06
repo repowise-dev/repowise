@@ -569,6 +569,8 @@ class _Module:
     rebound: frozenset[str]
     #: Module-level functions, for the URL rewrite a forwarding ``Api`` method calls.
     functions: dict[str, _Function] = field(default_factory=dict)
+    #: Names a module-level assignment binds: such a name is not its import.
+    assigned: frozenset[str] = frozenset()
 
 
 def _rebound(tree: ast.Module) -> frozenset[str]:
@@ -596,7 +598,8 @@ def _module_of(file_path: str, text: str) -> _Module | None:
         return None
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     functions = {n.name: n for n in tree.body if isinstance(n, _Function)}
-    return _Module(classes, imports_of(tree, file_path), _rebound(tree), functions)
+    assigned = frozenset(name for stmt in tree.body for name in _assigned(stmt))
+    return _Module(classes, imports_of(tree, file_path), _rebound(tree), functions, assigned)
 
 
 @dataclass

@@ -1108,29 +1108,39 @@ def django_mount(raw: str, verb: str) -> str | None:
 
 def is_literal_path(path: str) -> bool:
     """Whether a :func:`django_routes` path holds no regex syntax (a
-    ``re_path`` pattern matching many paths keeps some)."""
-    return _REGEX_SYNTAX_RE.search(path) is None
+    ``re_path`` pattern matching many paths keeps some, a ``{2}`` count too)."""
+    return _REGEX_SYNTAX_RE.search(path) is None and _REGEX_COUNT_RE.search(path) is None
+
+
+_REGEX_COUNT_RE = re.compile(r"\{[\d,\s]+\}")
 
 
 def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
     """``(start, end, prefix)`` of each URL list an ``include(...)`` in *content*
     mounts: written inline (``include([...])``, ``include(([...], "ns"))``) or a
-    module-level name bound once to a list and named nowhere else
-    (``api = [...]`` ... ``include(api)``). *prefix* is :func:`django_prefix`'s.
+    module-level name bound once to a list and otherwise only included
+    (``api = [...]`` ... ``include(api)``), once per include. *prefix* is
+    :func:`django_mount`'s, None for one this cannot read as a path.
 
     Every entry in such a list is served under the prefix (and under the
     prefixes of the lists around it), which is where a URLconf's own entries
     are read from. A name used in any other place may be served elsewhere too,
-    so it is not followed.
+    and one included inside another list is served under that list's prefix as
+    well: both are returned with a None prefix, so their entries publish none.
     """
     out: list[tuple[int, int, str | None]] = []
+    named: list[tuple[int, int]] = []  # (index in out, include site)
     for m in _DJANGO_ENTRY_RE.finditer(content):
-        if m.group("handler") != "include":
+        if m.group("handler") != "include" or _commented(content, m.start()):
             continue
         prefix = django_mount(m.group("path"), m.group("verb"))
-        span = _url_list_at(content, _skip_space(content, m.end("after")))
-        if span is not None:
-            out.append((*span, prefix))
+        found = _url_list_at(content, _skip_space(content, m.end("after")))
+        if found is None:
+            continue
+        start, end, followed, is_named = found
+        if is_named:
+            named.append((len(out), m.start()))
+        out.append((start, end, prefix if followed else None))
     # `i18n_patterns(...)` serves its entries under the active language's code
     # (`/de/...`), a prefix no path names; with `prefix_default_language=False`
     # the default language is served unprefixed, as written.
@@ -1139,6 +1149,12 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
         if close != -1:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
+    # A named list included inside another list is served under that list's
+    # prefix too, which its own span does not hold: none is published.
+    for i, site in named:
+        start, end, _ = out[i]
+        if any(s < site < e for s, e, _ in out):
+            out[i] = (start, end, None)
     return out
 
 
@@ -1152,26 +1168,45 @@ def _skip_space(content: str, i: int) -> int:
     return i
 
 
-def _url_list_at(content: str, i: int) -> tuple[int, int] | None:
-    """The span of the URL list ``include(`` takes at *i*, or None."""
+def _commented(content: str, offset: int) -> bool:
+    """Whether a ``#`` comes before *offset* on its line (a ``#`` inside a
+    string there reads as a comment too, which only refuses)."""
+    return "#" in content[content.rfind("\n", 0, offset) + 1 : offset]
+
+
+def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
+    """``(start, end, followed, named)`` of the URL list ``include(`` takes at
+    *i*, or None when it takes none.
+
+    A list written inline is followed. A module-level name bound once to a
+    list and otherwise only included (as often as it is: each include serves
+    the whole list under its own prefix) is followed too; one named anywhere
+    else may be served elsewhere as well, so its span is returned unfollowed
+    and its entries publish no route.
+    """
     if content.startswith("(", i):  # include(([...], "app_name"))
         i = _skip_space(content, i + 1)
     if content.startswith("[", i):
         close = match_paren(content, i, quotes="'\"", hash_comments=True)
-        return (i, close) if close != -1 else None
+        return (i, close, True, False) if close != -1 else None
     name = _PY_NAME_RE.match(content, i)
     after = _skip_space(content, name.end()) if name else -1
     if name is None or not content.startswith((")", ","), after):
         return None
-    uses = re.findall(rf"(?<![\w.]){name.group()}\b", content)
     binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
-    # Bound once and otherwise only included, as often as it is: each include
-    # serves the whole list under its own prefix.
-    included = re.findall(rf"(?<![\w.])include\(\s*\(?\s*{name.group()}\s*[,)]", content)
-    if binding is None or len(uses) != len(included) + 1:
+    if binding is None:
         return None
     close = match_paren(content, binding.end() - 1, quotes="'\"", hash_comments=True)
-    return (binding.end() - 1, close) if close != -1 else None
+    if close == -1:
+        return None
+    uses = _live(content, rf"(?<![\w.]){name.group()}\b")
+    included = _live(content, rf"(?<![\w.])include\s*\(\s*\(?\s*{name.group()}\s*[,)]")
+    return binding.end() - 1, close, uses == included + 1, True
+
+
+def _live(content: str, pattern: str) -> int:
+    """How many matches of *pattern* sit outside a comment."""
+    return sum(1 for m in re.finditer(pattern, content) if not _commented(content, m.start()))
 
 
 def django_nestings(

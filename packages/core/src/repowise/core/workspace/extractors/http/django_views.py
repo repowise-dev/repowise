@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.framework_routes import django_prefix
 
-from .flask_views import ClassViews, Handler, _dotted, _keyword, _string
+from .flask_views import ClassViews, Handler, _dotted, _keyword, _Module, _string
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
@@ -291,6 +291,7 @@ _REQUIRE_FIXED = {
 }
 _VERB_DECORATORS = frozenset({_API_VIEW, _REQUIRE, *_REQUIRE_FIXED})
 _METHOD_DECORATOR = "django.utils.decorators.method_decorator"
+_VERB_METHODS = frozenset(v.lower() for v in ("GET", "POST", "PUT", "PATCH", "DELETE"))
 
 
 class RouteVerb(NamedTuple):
@@ -569,9 +570,9 @@ class DjangoViews:
         sym = self.views.function(self._file, expr)
         module = self.views.module(sym.file_path) if sym is not None else None
         fn = module.functions.get(sym.name) if module is not None and sym is not None else None
-        if fn is None or sym is None or module is None or sym.name in module.rebound:
+        if fn is None or sym is None or module is None or sym.name in module.assigned:
             return None
-        verbs = _decorated_verbs(fn, module.imports)
+        verbs = _decorated_verbs(fn, module)
         if not verbs:
             return None
         # Named by its module, as the index qualifies it: the URLconf may
@@ -594,50 +595,84 @@ class DjangoViews:
 
 
 def _verb_method_decorator(views: ClassViews, node: _Node) -> bool:
-    """Whether *node*'s class or one of its methods is decorated by
-    ``method_decorator`` with a decorator that limits verbs."""
+    """Whether *node*'s class or one of its methods carries a
+    ``method_decorator`` that may refuse a verb its methods name."""
     cls = _class_def(views, node)
     module = views.module(node[1])
     if cls is None or module is None:
         return True
     methods = [s for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)]
     return any(
-        _limits_verbs(d, module.imports) for owner in (cls, *methods) for d in owner.decorator_list
+        _limits_verbs(d, module, None if owner is cls else owner.name)
+        for owner in (cls, *methods)
+        for d in owner.decorator_list
     )
 
 
-def _limits_verbs(deco: ast.expr, imports: dict[str, str | None]) -> bool:
-    """Whether *deco* is ``method_decorator(...)`` of a verb decorator (or of
-    a list holding one)."""
-    if not isinstance(deco, ast.Call) or not deco.args:
+def _limits_verbs(deco: ast.expr, module: _Module, method: str | None) -> bool:
+    """Whether *deco*, on *method* (None: on the class), is ``method_decorator``
+    of a decorator that may refuse a verb: a verb decorator, unless it sits on
+    that verb's own method and allows it, or one this cannot name (a list held
+    in a variable)."""
+    if not isinstance(deco, ast.Call) or _named(module, deco.func) != _METHOD_DECORATOR:
         return False
-    if _imported(imports, _dotted(deco.func)) != _METHOD_DECORATOR:
-        return False
-    arg = deco.args[0]
-    inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
-    targets = (e.func if isinstance(e, ast.Call) else e for e in inner)
-    return any(_imported(imports, _dotted(t)) in _VERB_DECORATORS for t in targets)
+    arg = deco.args[0] if deco.args else _keyword(deco, "decorator")
+    target = method if method is not None else _string(_keyword(deco, "name"))
+    if not isinstance(arg, ast.expr):
+        return True
+    for e in arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]:
+        call = e if isinstance(e, ast.Call) else None
+        name = _named(module, call.func if call is not None else e)
+        if name is None:
+            return True
+        if name not in _VERB_DECORATORS:
+            continue
+        verbs = _decorator_verbs(call, name)
+        if verbs is None or target not in _VERB_METHODS or target.upper() not in verbs:
+            return True
+    return False
+
+
+def _named(module: _Module, node: ast.expr) -> str | None:
+    """The dotted name *node* means through *module*'s imports, ``local.<f>``
+    for a function the module defines, or None (a name a module-level
+    assignment binds, or anything else)."""
+    expr = _dotted(node)
+    head = expr.partition(".")[0] if expr else ""
+    if not expr or head in module.assigned:
+        return None
+    if expr in module.functions:
+        return f"local.{expr}"
+    return _imported(module.imports, expr)
 
 
 def _decorated_verbs(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, imports: dict[str, str | None]
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, module: _Module
 ) -> frozenset[str] | None:
     """The verbs *fn*'s verb decorators all allow, or None when it has none
-    or one is unreadable."""
+    or one is unreadable (a decorator named by a module-level assignment may
+    be one)."""
     found: frozenset[str] | None = None
     for d in fn.decorator_list:
         call = d if isinstance(d, ast.Call) else None
-        name = _imported(imports, _dotted(call.func if call is not None else d))
-        if name is not None and name in (_API_VIEW, _REQUIRE):
-            verbs = _listed_verbs(call, name)
-        elif name in _REQUIRE_FIXED:
-            verbs = _REQUIRE_FIXED[name] if call is None else None
-        else:
+        expr = _dotted(call.func if call is not None else d)
+        if expr and expr.partition(".")[0] in module.assigned:
+            return None
+        name = _named(module, call.func if call is not None else d)
+        if name not in _VERB_DECORATORS or name is None:
             continue
+        verbs = _decorator_verbs(call, name)
         if verbs is None:
             return None
         found = verbs if found is None else found & verbs
     return found
+
+
+def _decorator_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
+    """The verbs one verb decorator allows, or None when unreadable."""
+    if name in (_API_VIEW, _REQUIRE):
+        return _listed_verbs(call, name)
+    return _REQUIRE_FIXED[name] if call is None else None
 
 
 def _listed_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
