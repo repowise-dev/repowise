@@ -522,3 +522,41 @@ def test_jvm_reading_past_argfiles_and_program_arguments() -> None:
     assert isinstance(plan, ProfilePlan) and plan.workload == "java app/com.acme.Main"
     assert isinstance(toolchain, ProfilePlan) and toolchain.workload == "cargo run build"
     assert toolchain.timed == ("cargo", "+nightly", "run", "--", "build")
+
+
+@pytest.mark.parametrize(
+    ("shebang", "interpreter"),
+    [
+        ("#!/opt/aws/venv/bin/python", "/opt/aws/venv/bin/python"),
+        ("#!/usr/bin/env python3", "python3"),
+    ],
+)
+def test_a_python_entry_script_on_path_runs_in_process_with_its_interpreter(
+    tmp_path: Path, shebang: str, interpreter: str
+) -> None:
+    # aws-cli v2 ships `bin/aws` with a python shebang and no console script.
+    script = tmp_path / "aws"
+    script.write_text(f"{shebang}\nimport awscli.clidriver\n")
+    plan = plan_profile(
+        ("aws", "ec2", "run-instances", "--generate-cli-skeleton"),
+        repo_root=ROOT,
+        which=lambda name: str(script) if name == "aws" else None,
+        imports=lambda launcher, _module: launcher == (interpreter,),
+        platform="linux",
+    )
+
+    assert isinstance(plan, ProfilePlan) and plan.profiler == "pyinstrument"
+    assert plan.run[:2] == (interpreter, "-c")
+    assert f"runpy.run_path(\\'{script.as_posix()}\\'" in plan.run[2]
+    assert plan.run[3:] == ("ec2", "run-instances", "--generate-cli-skeleton")
+    assert plan.timed == ("aws", "ec2", "run-instances", "--generate-cli-skeleton")
+    assert plan.workload == "aws ec2 run-instances"
+
+
+def test_a_non_python_shebang_is_still_refused(tmp_path: Path) -> None:
+    script = tmp_path / "tool"
+    script.write_text("#!/bin/sh\nexec true\n")
+    plan = plan_profile(
+        ("tool",), repo_root=ROOT, which=lambda name: str(script), imports=lambda *_: True
+    )
+    assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"

@@ -82,6 +82,20 @@ def test_console_scripts_keep_plain_targets_only(tmp_path: Path) -> None:
     assert python_scripts(tmp_path) == {"app": "app", "mod": "app"}
 
 
+def test_console_scripts_fall_back_to_setup_cfg(tmp_path: Path) -> None:
+    # pre-commit declares its launcher only in setup.cfg.
+    (tmp_path / "setup.cfg").write_text(
+        "[metadata]\nname = pre_commit\n[options.entry_points]\nconsole_scripts =\n"
+        "    pre-commit = pre_commit.main:main\n    bad = pre_commit.main:main [extra]\n"
+    )
+    assert console_scripts(tmp_path) == {"pre-commit": ("pre_commit.main", "main")}
+    # [project.scripts] wins when both declare launchers.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\n[project.scripts]\nx = "x.cli:run"\n'
+    )
+    assert console_scripts(tmp_path) == {"x": ("x.cli", "run")}
+
+
 def _python(root: Path, *, scripts: str = 'app = "app.cli:main"\n', extra: str = "") -> None:
     (root / "pyproject.toml").write_text(
         f'[project]\nname = "app"\n{extra}[project.scripts]\n{scripts}'

@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -169,13 +170,8 @@ def run_command(
             if meter is not None:
                 meter.close()
             raise
-        timed_out = False
         try:
-            exit_code: int | None = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc)
-            proc.wait()
-            exit_code, timed_out = None, True
+            exit_code, timed_out = _wait(proc, timeout)
         except BaseException:
             # Ctrl-C or any other interruption must not leave the run behind.
             _kill_tree(proc)
@@ -223,6 +219,41 @@ def _spawn(
             proc.wait()
             raise
     return proc
+
+
+def _wait(proc: subprocess.Popen[bytes], timeout: float | None) -> tuple[int | None, bool]:
+    """Block until *proc* exits, killing its tree at *timeout*: (exit code, timed out).
+
+    On POSIX ``Popen.wait(timeout=...)`` is a sleep-poll loop whose sleeps
+    double up to 50 ms, so a run's end is seen up to 50 ms late and wall times
+    snap to that step. A blocking ``wait()`` returns the moment the process is
+    reaped; a watchdog thread enforces the timeout instead. Ctrl-C still
+    interrupts the blocking wait. Windows waits on the process handle with the
+    timeout, which already returns at exit.
+    """
+    if os.name == "nt" or timeout is None:
+        try:
+            return proc.wait(timeout=timeout), False
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            proc.wait()
+            return None, True
+    done = threading.Event()
+    fired = threading.Event()
+
+    def watchdog() -> None:
+        if not done.wait(timeout):
+            fired.set()
+            _kill_tree(proc)
+
+    guard = threading.Thread(target=watchdog, name="repowise-run-timeout", daemon=True)
+    guard.start()
+    try:
+        exit_code = proc.wait()
+    finally:
+        done.set()
+        guard.join()
+    return (None, True) if fired.is_set() else (exit_code, False)
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
