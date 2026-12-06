@@ -842,7 +842,9 @@ _GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve
 
 def _go_sources(directory: Path, recursive: bool) -> Iterable[tuple[Path, str]]:
     """Each non-test ``.go`` file under *directory* (outside ``vendor``) with its text."""
-    for path in directory.rglob("*.go") if recursive else directory.glob("*.go"):
+    from ..fs_walk import iter_glob
+
+    for path in iter_glob(directory, "*.go") if recursive else directory.glob("*.go"):
         if path.name.endswith("_test.go") or "vendor" in path.relative_to(directory).parts:
             continue
         try:

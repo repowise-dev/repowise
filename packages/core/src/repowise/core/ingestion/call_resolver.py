@@ -2913,10 +2913,13 @@ class CallResolver(
             return True, self._resolve_typed_receiver(file_path, call, caller_id)
         # Its type unread, the flat lookup answers as it always did only when
         # its file declares the method once: of two, last-wins is a guess.
-        source = self._import_names.get(file_path, {}).get(receiver_name or "")
-        parsed = self._parsed_files.get(source or "")
-        declared = sum(s.name == call.target_name for s in parsed.symbols) if parsed else 0
-        return declared > 1, None
+        source = self._import_names.get(file_path, {}).get(receiver_name or "", "")
+        return self._declared_more_than_once(source, call.target_name), None
+
+    def _declared_more_than_once(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* declares more than one symbol named *name*."""
+        parsed = self._parsed_files.get(file_path)
+        return parsed is not None and sum(s.name == name for s in parsed.symbols) > 1
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?
