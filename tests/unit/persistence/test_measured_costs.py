@@ -2065,6 +2065,32 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
 
 
+async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_session) -> None:
+    """``run_cost_shares``: self and inclusive shares of a profile run, as a
+    ranked row carries them; none for a run that is not a profile or a
+    function the run stores no cost for."""
+    from repowise.core.persistence.crud import run_cost_shares
+
+    repo = await insert_repo(async_session)
+    async_session.add(_run(repo.id, "r1"))
+    async_session.add(_route_run(repo.id, "w1"))
+    async_session.add(
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::handler", repository_id=repo.id,
+            self_value=80.0, total_value=430.0,
+        )
+    )
+    await async_session.flush()
+    total = (await async_session.get(EvidenceRun, "r1")).total_value
+
+    assert await run_cost_shares(async_session, "r1", f"{APP}::handler") == (
+        80.0 / total, 430.0 / total
+    )
+    assert await run_cost_shares(async_session, "r1", f"{APP}::other") is None
+    assert await run_cost_shares(async_session, "w1", f"{APP}::handler") is None
+    assert await run_cost_shares(async_session, "gone", f"{APP}::handler") is None
+
+
 async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
     async_session,
 ) -> None:

@@ -305,7 +305,7 @@ async def attach_measured(
         _short_run_ids(block, _listed_run_ids(view))
         if unjoined:
             block = {"asked_route": f"{unjoined}, so the rows are the scope's", **block}
-        _lead_with(payload, block, _explained_clause(picked, view, question, block))
+        _lead_with(payload, block, await _explained_clause(picked, view, question, block, repo))
     elif hint is not None:
         # No row leads at all: why, and what changes it, says more than the route.
         _place_hint(payload, hint, lead=in_scope)
@@ -786,19 +786,27 @@ _REST_SHOWN = 0.05
 _WHOLE_DRIVER = 0.999
 
 
-def _explained_clause(
+async def _explained_clause(
     picked: list[tuple[dict[str, Any], dict[str, Any]]],
     view: dict[str, Any] | None,
     question: str,
     block: dict[str, Any],
+    repo: str | None = None,
 ) -> str | None:
     """How much of an asked route's handler time, in the profile run it names,
     the listed rows explain, and the ranked rows not listed that the handler
     drives (``more`` lists them), so an agent that fixes one row knows whether
     the route holds more. ``None`` when the share is not known soundly
     (:func:`_explained_share`). The run is named as *block* names it (a route
-    window's share is of another whole)."""
-    shares = _explained_share(picked, view, _asked_routes(question))
+    window's share is of another whole). The handler's own row in that run
+    is read from its stored costs when it ranks below the rows read
+    (:func:`_handler_cost`)."""
+    target = _explained_target(picked, view, _asked_routes(question))
+    if target is None:
+        return None
+    handler, run_id, listed, own = target
+    own = own or await _handler_cost(repo, run_id, handler)
+    shares = _explained_share(list(_rows_in_scope(view or {}, ())), own, handler, listed)
     if shares is None:
         return None
     named, other, run_id = shares
@@ -826,27 +834,21 @@ def _shown_run_id(run_id: str, block: dict[str, Any], view: dict[str, Any] | Non
     return run_id[:width]
 
 
-def _explained_share(
+def _explained_target(
     picked: list[tuple[dict[str, Any], dict[str, Any]]],
     view: dict[str, Any] | None,
     asked: set[str],
-) -> tuple[float, float, str] | None:
-    """The share of the asked route's handler's time, in one profile run, that
-    the listed rows hold, that the run's other ranked rows it drives whole
-    hold, and that run's id: the handler's own self time (the route row names
-    it) plus the self time of each listed profile row the handler drives whole
-    (``caller_shares``), over the handler's inclusive time in that run.
-    Every share is of the one run, so no denominator mixes windows. A driver's
-    share is of a row's inclusive time, so only a whole one says all of the
-    row's self time is under the handler.
+) -> tuple[str, str, list[dict[str, Any]], dict[str, Any] | None] | None:
+    """The asked route's handler, the one profile run its share is read in,
+    the listed profile rows, and the handler's own row in that run when the
+    reader ranked it (else ``None``, read by :func:`_handler_cost`).
 
-    ``None`` when that is not sound: not one handler, or its route row not
-    listed, a handler whose route windows served other routes than the ones
-    asked (its time is not theirs alone), a profile run of another workload
-    than the route window's (another load), listed rows from several runs or
-    from a statement window, a listed row the handler is not known to drive
-    whole, or no profile row of the handler's own with its inclusive time in
-    the run (the reader ranks ten per run)."""
+    ``None`` when no share is sound: not one handler, or its route row not
+    listed, a handler whose route windows served other routes than the one
+    asked (its time is not that route's alone), listed rows from several runs
+    or from a statement window, or a profile run of another workload than the
+    route window's (another load); with no profile row listed, not exactly
+    one profile run of that workload."""
     pairs = list(_rows_in_scope(view or {}, ()))
     found = _route_handler(pairs, asked)
     # A scope that leaves the route's row out names no handler: its self time is not named.
@@ -854,7 +856,65 @@ def _explained_share(
         return None
     handler, workloads = found
     listed = [row for row, _ in picked if not row.get("routes")]
-    own = _own_profile_row(pairs, handler, workloads, listed)
+    if not all(_profile_row(row) and not row.get("relationship") for row in listed):
+        return None
+    profile_runs = {
+        run["run_id"]
+        for run in ((view or {}).get("measured") or {}).get("runs") or ()
+        if run.get("run_id") and {run.get("workload_name")} == workloads
+    }
+    runs = {row["run_id"] for row in listed} or profile_runs
+    if len(runs) != 1 or not runs <= profile_runs:
+        return None
+    (run_id,) = runs
+    own = next(
+        (
+            r
+            for r, _ in pairs
+            if r["run_id"] == run_id and r["symbol_id"] == handler and _profile_row(r)
+        ),
+        None,
+    )
+    return handler, run_id, listed, own
+
+
+async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str, Any] | None:
+    """The handler's own row in profile run *run_id* from its stored costs
+    (``crud.run_cost_shares``): ``run_id``, ``share`` (self) and ``inclusive``,
+    the same shares of the run a ranked row carries. ``None`` when the run
+    stores none for it, or the read fails (the answer stands without it)."""
+    from repowise.core.persistence.crud import run_cost_shares
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _resolve_repo_context
+
+    try:
+        ctx = await _resolve_repo_context(repo)
+        async with get_session(ctx.session_factory) as session:
+            shares = await run_cost_shares(session, run_id, handler)
+    except Exception:
+        _log.debug("get_answer: the route handler's cost row skipped", exc_info=True)
+        return None
+    if shares is None:
+        return None
+    return {"run_id": run_id, "share": shares[0], "inclusive": shares[1]}
+
+
+def _explained_share(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    own: dict[str, Any] | None,
+    handler: str,
+    listed: list[dict[str, Any]],
+) -> tuple[float, float, str] | None:
+    """The share of the handler's time in its profile run (*own*, its row
+    there) that the listed rows hold, that the run's other ranked rows it
+    drives whole hold, and that run's id: the handler's own self time (the
+    route row names it) plus the self time of each listed profile row the
+    handler drives whole (``caller_shares``), over the handler's inclusive
+    time in that run. Every share is of the one run, so no denominator mixes
+    windows. A driver's share is of a row's inclusive time, so only a whole
+    one says all of the row's self time is under the handler. ``None``
+    without *own*, or when a listed row is not driven whole by the handler.
+    Ceiling: "other ranked rows" are the rows read (ten per run)."""
     named = _held_share(own, listed, handler) if own else None
     if own is None or named is None:
         return None
@@ -865,29 +925,6 @@ def _explained_share(
 def _profile_row(row: dict[str, Any]) -> bool:
     """Whether *row* is a profile run's (not a route's or statements' window)."""
     return not row.get("routes") and not row.get("statements")
-
-
-def _own_profile_row(
-    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
-    handler: str,
-    workloads: set[Any],
-    listed: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """The handler's own profile row in the one run the *listed* rows come
-    from (with none listed, the one run of its route windows' workload that
-    ranks it); None when there is not exactly one such run, or a listed row
-    is a statement window's (another whole)."""
-    profile = [
-        row
-        for row, run in pairs
-        if row["symbol_id"] == handler
-        and _profile_row(row)
-        and {run.get("workload_name")} == workloads
-    ]
-    if not all(_profile_row(row) and not row.get("relationship") for row in listed):
-        return None
-    runs = {row["run_id"] for row in listed} or {row["run_id"] for row in profile}
-    return next((r for r in profile if {r["run_id"]} == runs), None)
 
 
 def _unlisted_share(

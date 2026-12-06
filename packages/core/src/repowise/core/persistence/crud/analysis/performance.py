@@ -2570,6 +2570,24 @@ async def rows_driven_by(
     return out
 
 
+async def run_cost_shares(
+    session: AsyncSession, run_id: str, symbol_id: str
+) -> tuple[float, float] | None:
+    """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id*, from
+    its stored costs: the same shares a ranked row of the run carries, for a
+    function that ranked below the rows read. ``None`` when the run is not a
+    profile with a total, or stores no cost for the function."""
+    from ...models import EvidenceRun, EvidenceSymbolCost
+
+    run = await session.get(EvidenceRun, run_id)
+    if run is None or run.kind != "profile" or not run.total_value:
+        return None
+    cost = await session.get(EvidenceSymbolCost, (run_id, symbol_id))
+    if cost is None or cost.total_value is None:
+        return None
+    return (cost.self_value or 0.0) / run.total_value, cost.total_value / run.total_value
+
+
 def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:
     """Whether *caller* drives most of *symbol_id* or a part of its own time
     (:func:`rows_driven_by`)."""

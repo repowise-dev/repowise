@@ -2246,11 +2246,14 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   named here.``, each part only when it is 5% or more, the run named as the rows name it): the handler's self time
   plus the self time of each listed row the handler drives whole, then the
   run's other ranked rows it drives whole, over the handler's time with
-  callees, all in one profile run of the route window's workload. Nothing is said when that is
+  callees, all in one profile run of the route window's workload (the run the
+  listed rows come from, or with none listed the one profile run of that
+  workload; the handler's own shares are read from that run's stored costs
+  when it ranks below the rows read). Nothing is said when that is
   not sound (more than one route asked, several handlers, or a route asked that its windows did not
   serve, or served that were not asked, a profile of another workload, rows
   from several runs or from a statement window, a row the handler does not
-  drive whole, or no profile row of the handler's own among the rows read). An HTTP verb
+  drive whole, or no cost the run stores for the handler). An HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed, or on another function of the top row's file, points at
   the top row's function instead. When the newest
