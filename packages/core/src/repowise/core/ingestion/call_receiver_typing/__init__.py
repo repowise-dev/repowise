@@ -771,6 +771,9 @@ class ReceiverTypingMixin(
             return self._framework_typed_call(caller_id, sym_id, tier, call.line)
         if scope == "field":
             return self._field_typed_call(caller_id, sym_id, tier, call.line)
+        if scope == "imported":
+            # The instance came in through an import, so the edge is an import's.
+            return self._body_typed_call(caller_id, sym_id, "import", call.line)
         return self._body_typed_call(caller_id, sym_id, tier, call.line)
 
     def _receiver_type_and_scope(
@@ -827,7 +830,54 @@ class ReceiverTypingMixin(
             if type_name is not None:
                 return type_name, "framework", file_path
         type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
+        if type_name is None and language == "python":
+            imported = self._imported_instance_type(file_path, caller_id, receiver_name, line)
+            if imported is not None:
+                return imported[0], "imported", imported[1]
         return type_name, "body", file_path
+
+    def _imported_instance_type(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> tuple[str, str] | None:
+        """The type of the module-level instance ``from pkg.loader import name``
+        binds, and the file declaring it: ``connection_loader =
+        PluginLoader(...)`` read in ``pkg/loader.py``, so
+        ``connection_loader.all()`` reaches ``PluginLoader.all``.
+
+        Only an unaliased name this file binds once, at module scope, from a
+        repository file (or the package re-exporting it) that declares it once
+        at module scope and never rebinds it through ``global``. A name the
+        caller or this file binds itself refuses. Ceiling: Python only; a
+        chained ``loader.connection_loader.all()`` and JS/TS ``import {
+        client }`` stay unresolved until each gets its own precision check.
+        """
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return None
+        if self._import_maps.source_at(file_path, name, line) != binding.source_file:
+            return None
+        if name in self._module_types_in(file_path, "python"):
+            return None
+        if self._binds_locally(file_path, caller_id, "python", name):
+            return None
+        exported = binding.exported_name or name
+        source = binding.source_file
+        # ``from . import cli`` binds the submodule ``cli.py``, even when that
+        # module also declares a ``cli = Group()`` of its own.
+        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
+            f"{exported}/__init__.py"
+        ):
+            return None
+        if exported not in self._module_types_in(source, "python"):
+            source = self._barrel_origins.get(source, {}).get(exported) or ""
+        if source in ("", file_path) or source not in self._parsed_files:
+            return None
+        type_name = self._module_types_in(source, "python").get(exported)
+        if type_name is None or re.search(
+            rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(exported)}\b", self._text_of(source), re.M
+        ):
+            return None
+        return type_name, source
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool
@@ -1168,7 +1218,10 @@ class ReceiverTypingMixin(
             return None
         if type_name is not None and language == "python" and "::" in type_name:
             return self._located(file_path, type_name)  # typed from a call
-        return None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        found = None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        if found is not None and scope == "imported":
+            return found[0], found[1], "import"
+        return found
 
     def _chain_hop(
         self, found: tuple[str, str, str], field: str, language: str

@@ -2878,6 +2878,18 @@ class CallResolver(
         # Strategy 1b: receiver in import names (non-alias fallback for backward compat)
         if name_file is None:
             return None
+        if self._language_of(file_path) == "python":
+            # A parameter of the import's name holds what its caller passes.
+            if self._python_parameter_at(file_path, call.line, receiver_name):
+                return None
+            # An imported module-level instance is no module: its method is its
+            # class's, read through the type, ahead of the file's flat
+            # last-declared one of that name. Ceiling: when the type does not
+            # declare it, the flat lookup below still answers, as it always did.
+            if self._imported_instance_type(file_path, caller_id, receiver_name, call.line):
+                typed = self._resolve_typed_receiver(file_path, call, caller_id)
+                if typed is not None:
+                    return typed
         published = self._published_by(name_file, receiver_name, call.target_name)
         hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit

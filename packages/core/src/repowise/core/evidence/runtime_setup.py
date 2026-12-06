@@ -828,6 +828,77 @@ def _go_bench_results(root: str, rel_dir: str, cwd: str, commit: str | None) -> 
     )
 
 
+#: Where the recipe asks a Go program to serve net/http/pprof: the port its docs use.
+GO_PPROF_ADDR = "localhost:6060"
+#: A pprof CPU profile one recipe run records, in seconds.
+GO_PPROF_SECONDS = 120
+
+
+def _serves_pprof(main_dir: Path) -> bool:
+    """Whether a non-test file of the ``main`` package at *main_dir* imports net/http/pprof.
+
+    Ceiling: an import in another package the program links is not seen, so
+    such a program is told to add the listener it already has.
+    """
+    try:
+        files = [p for p in main_dir.glob("*.go") if not p.name.endswith("_test.go")]
+        return any('"net/http/pprof"' in p.read_text(encoding="utf-8", errors="ignore") for p in files)
+    except OSError:
+        return False
+
+
+def _go_server_target(
+    root: str, main_dir: Path, rel: str, cwd: str, commit: str | None
+) -> dict[str, Any]:
+    """A Go ``main`` package run as it serves, profiled through net/http/pprof: never a step.
+
+    ``go run`` and a built binary take no profiler flag, so the program serves
+    pprof (one it lacks is added for the run, behind a build tag so a normal
+    build leaves it out) and ``go tool pprof`` records it under load. Like the
+    JVM target, the ingest line is in the reason, so the target is shown but
+    not offered (no ``ingest``) until the run exists. A program that runs and
+    exits is still best profiled through a benchmark or test.
+    """
+    package = _go_package_arg(rel)
+    name, profile = _named(root, f"go run {package}", ".pprof")
+    command = (
+        f"go tool pprof -proto -seconds {GO_PPROF_SECONDS} -output {_from(root, profile)} "
+        f"http://{GO_PPROF_ADDR}/debug/pprof/profile"
+    )
+    if _serves_pprof(main_dir):
+        serve = (
+            f"It imports net/http/pprof: start it with pprof served on {GO_PPROF_ADDR} (or put "
+            "the address it uses in the command)"
+        )
+    else:
+        serve = (
+            f"Add a file to {package} for the run, with `//go:build pprof` first so a normal "
+            'build leaves it out: `package main`, `import ("net/http"; _ "net/http/pprof")` and '
+            f'`func init() {{ go http.ListenAndServe("{GO_PPROF_ADDR}", nil) }}`. Start it with '
+            f"`go run -tags pprof {package}`"
+        )
+    ingest = evidence_ingest_line(profile, name, "load_test", commit) if commit else None
+    reason = (
+        f"{serve}, drive it with its real requests, and run this command while they run; it "
+        f"records {GO_PPROF_SECONDS} s. Then run"
+        + (f": {ingest}." if ingest else " evidence add; evidence needs a git checkout for the commit.")
+        + " A program that runs and exits: profile it through a benchmark or test."
+    )
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="pprof",
+        # A build that cannot read pprof says so instead.
+        reason=reason if _readable("pprof") else None,
+    )
+    # Takes no arguments: the run it records is the one the agent started.
+    return {**target, "serves": True}
+
+
 def _go_targets(
     stack: Stack,
     repo_root: Path,
@@ -845,18 +916,7 @@ def _go_targets(
         rel = "" if main == root else _owned(root, owners, main, dir_language="go")
         if rel is None:
             continue
-        workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
-        out.append(
-            _target(
-                "entry_point",
-                workload,
-                cwd=cwd,
-                command=None,
-                profile=None,
-                commit=commit,
-                reason="go run takes no profiler flag; profile this program through a benchmark or test.",
-            )
-        )
+        out.append(_go_server_target(root, repo_root / main, rel, cwd, commit))
     out = out[:PER_CLASS]
     bench_dirs = sorted(
         {

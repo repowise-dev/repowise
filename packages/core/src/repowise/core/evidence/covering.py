@@ -437,7 +437,7 @@ def _through(
     off_path = max(held.inclusive - amount, 0.0)
     for driver in held.drivers:
         above = str(driver.get("symbol") or "")
-        if not above or above in seen:
+        if not above or above in seen or _passes_requests_on(by_id.get(above), caller):
             continue
         drives = _num(driver.get("share"))
         least = max(drives * held.inclusive - off_path, 0.0)
@@ -448,6 +448,28 @@ def _through(
         else:
             found[above] = found.get(above, 0.0) + least
             paths.setdefault(above, path)
+
+
+def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
+    """Whether *row* is a middleware that passes each request on: its time is
+    the framework's request chain (:func:`.next_step.is_spine` on a callee
+    holding :data:`DRIVES` of it) and it never calls *callee* itself. Such a
+    frame is above every request's code, so like a framework frame it ends a
+    path and is no driver; one that calls *callee* directly still is. A repo
+    callee is stored by its qualified name, so a direct call is read by the
+    function's own name: a same-named callee keeps the driver."""
+    from .next_step import is_spine
+
+    if row is None:
+        return False
+    own = callee.rsplit("::", 1)[-1]
+    if any(
+        c.get("kind") == "repo" and str(c.get("name") or "").rsplit(".", 1)[-1] == own
+        for c in row.inside
+    ):
+        return False
+    top = max(row.inside, key=lambda c: _num(c.get("share")), default=None)
+    return top is not None and _num(top.get("share")) >= DRIVES and is_spine(str(top.get("name") or ""))
 
 
 def _top_driver(row: CostRow) -> tuple[str, float] | None:

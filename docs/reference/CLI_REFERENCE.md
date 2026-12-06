@@ -1574,8 +1574,9 @@ writes nothing.
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
-  no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  no `command`, no `ingest`, or something left to fill says why in `reason` (a Go `package main`
+  is recorded as a server under load through net/http/pprof, with the file that serves it for the
+  run when it does not import it, and its ingest line; TypeScript a compiler ran has positions in its output, with the recipe that works:
   `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
@@ -1677,7 +1678,7 @@ repowise perf measure --against before -- mytool build
 - Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
-  it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
+  it through a test that runs its real work, or a server through `evidence setup`'s net/http/pprof recipe), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
   `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
   of your own, `cargo build` and other cargo commands that run no code of yours, `dotnet run`, `dotnet

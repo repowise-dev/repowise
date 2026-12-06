@@ -379,8 +379,12 @@ a launcher, such as a uv virtual environment's `python` on Windows.
 ### Go example
 
 On a module with a benchmark in `work/work_test.go` and a `package main` in
-`cmd/fx`, `setup` lists `go run ./cmd/fx` (`entry_point`, with the reason "go run
-takes no profiler flag; profile this program through a benchmark or test."),
+`cmd/fx`, `setup` lists `go run ./cmd/fx` (`entry_point`: `go run` takes no profiler
+flag, so the command records a server under load through net/http/pprof,
+`go tool pprof -proto -seconds 120 -output .repowise/go-run-cmd-fx.pprof
+http://localhost:6060/debug/pprof/profile`, and the reason says how to serve pprof for the
+run when the package does not import it: a file behind `//go:build pprof`, started with
+`go run -tags pprof ./cmd/fx`; the ingest line is in the reason),
 `go bench ./work` and `go bench results ./work` (both `benchmark`) and
 `go test ./work` (`unit_test`). Its `next_call` profiles the benchmark through
 `go test -cpuprofile`:

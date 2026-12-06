@@ -257,6 +257,9 @@ _SPINE = frozenset(
         "dispatch_request",
         "get_response",
         "_get_response",
+        # Django's wrapper around each middleware: what a middleware's
+        # ``self.get_response(request)`` runs.
+        "convert_exception_to_response.<locals>.inner",
         "(*Context).Next",
         "(*Engine).ServeHTTP",
         "(*Engine).handleHTTPRequest",
@@ -1529,6 +1532,12 @@ def _names(name: str) -> set[str]:
     if len(segs) >= 2:
         out.add(".".join(segs[-2:]))
     return out
+
+
+def is_spine(name: str) -> bool:
+    """Whether the frame *name* is the framework's request chain (router and
+    middleware), as the ``spine`` family reads a callee."""
+    return bool(_names(name) & _SPINE)
 
 
 def _receiver(name: str) -> str:
