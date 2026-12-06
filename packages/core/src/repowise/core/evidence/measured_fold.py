@@ -11,6 +11,8 @@ Two pure folds over rows a host already holds, with no store or session:
 - :func:`fold_statements`: each production ``statement_stats`` workload's newest
   run and its statements into what each issuing function's statements cost in
   that window (``crud.measured_costs``'s ``statements`` group);
+- :func:`database_time`: those windows read per function, the database time a
+  profile row carries beside its self share (``database``);
 - :func:`fold_routes`: each production ``route_latency`` workload's newest run
   and its routes into what each handler's requests cost in that window
   (``crud.measured_costs``'s ``routes`` group).
@@ -279,6 +281,38 @@ def fold_statements(runs: Iterable[Any], points: Iterable[StatementPoint]) -> li
     return out
 
 
+def database_time(statement_runs: Iterable[StatementRun]) -> dict[str, dict[str, Any]]:
+    """Each function's database time, by symbol id, from the newest production
+    statement window that names it (*statement_runs* as :func:`fold_statements`
+    returns them, newest first): the window's ``run_id`` and ``workload_name``,
+    the function's ``share`` of the window's statement time, its ``calls``,
+    ``total_ms``, ``mean_ms`` per call and distinct ``statements``.
+
+    Read beside a profile row, never into it: a CPU profile never sees a wait,
+    so a function that waits on its queries can show a small self share while
+    its statements hold most of the database's time. Only a statement the join
+    put on exactly that function counts (``issuer == "function"``); a
+    relationship's row names no function and never attaches. A share of
+    statement time is no share of a profile's self time, so no reader ranks
+    or sums the two.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for found in statement_runs:
+        for cost in found.rows:
+            if cost.issuer != "function" or cost.symbol_id in out:
+                continue
+            out[cost.symbol_id] = {
+                "run_id": cost.run_id,
+                "workload_name": found.run.workload_name,
+                "share": cost.self_share,
+                "calls": int(cost.calls),
+                "total_ms": cost.total_ms,
+                "mean_ms": cost.total_ms / cost.calls if cost.calls else None,
+                "statements": cost.statements,
+            }
+    return out
+
+
 class RouteCost(NamedTuple):
     """One handler's production requests in one run: the ``measured`` row
     ``evidence.action_row.action_row`` reads, plus what the requests did.
@@ -431,6 +465,7 @@ __all__ = [
     "StatementCost",
     "StatementPoint",
     "StatementRun",
+    "database_time",
     "fold_measured",
     "fold_query_readings",
     "fold_routes",

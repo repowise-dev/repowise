@@ -3321,6 +3321,17 @@ export interface MeasuredCovering {
   reason: string;
 }
 
+/** A profile row's database time (``evidence.measured_fold.database_time``). */
+export interface MeasuredDatabase {
+  run_id: string;
+  workload_name: string;
+  share: number | null;
+  calls: number;
+  total_ms: number;
+  mean_ms: number | null;
+  statements: number;
+}
+
 /** The callers driving a caller on one path with a measured function. */
 export interface MeasuredDrivenThrough {
   drivers: Record<string, number>;
@@ -3450,6 +3461,7 @@ export interface MeasuredRow {
   slower?: MeasuredRowSlower | null;
   label?: string | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
 }
 
@@ -4841,6 +4853,7 @@ export interface RouteRow {
   slower?: MeasuredRowSlower | null;
   label?: string | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
   routes: RouteFacts;
 }
@@ -5447,6 +5460,7 @@ export interface StatementRow {
   slower?: MeasuredRowSlower | null;
   label?: string | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
   relationship?: StatementRelationship | null;

@@ -247,6 +247,11 @@ class ActionRow:
     #: load sent (:func:`relationship_facts`): ``symbol_id`` is then the
     #: relationship's key, not a function. ``None`` on every other row.
     relationship: dict[str, Any] | None = None
+    #: A profile row's database time (:func:`.measured_fold.database_time`):
+    #: what the statements the join put on this function did in the newest
+    #: production statement window that names it. Beside ``share``, never in
+    #: it: a CPU profile does not see the wait. ``None`` on every other row.
+    database: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -296,6 +301,8 @@ class ActionRow:
             out["driven_through"] = self.driven_through
         if self.constructed_by:
             out["constructed_by"] = self.constructed_by
+        if self.database is not None:
+            out["database"] = self.database
         out["sources"] = self._sources()
         return out
 
@@ -319,6 +326,7 @@ class ActionRow:
             "slower": ("compare", self.slower is not None),
             "verdict": ("run_inside", self.verdict is not None),
             "relationship": ("statement_sites", self.relationship is not None),
+            "database": ("statement_stats", self.database is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -350,6 +358,7 @@ def action_row(
     relationship: Mapping[str, Any] | None = None,
     driven_through: Mapping[str, Mapping[str, Any]] | None = None,
     constructors: Collection[str] = (),
+    database: Mapping[str, Any] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -377,7 +386,8 @@ def action_row(
     (:func:`relationship_facts`) makes a statement row a relationship's.
     *driven_through* is :func:`.covering.pass_through_drivers` over its run,
     kept for the listed callers only. *constructors* are the *callers* that
-    reach a Python ``__init__`` only by constructing its class.
+    reach a Python ``__init__`` only by constructing its class. *database*
+    (:func:`.measured_fold.database_time`) is a profile row's database time.
     """
     symbol_id = measured.symbol_id
     if not callers and template_row_line(symbol_id) is not None:
@@ -423,6 +433,7 @@ def action_row(
         routes=dict(routes) if routes is not None else None,
         verdict=verdict,
         relationship=dict(relationship) if relationship is not None else None,
+        database=dict(database) if database is not None else None,
     )
 
 
@@ -608,6 +619,22 @@ def _statement_words(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def database_words(database: Mapping[str, Any]) -> str:
+    """``its statements took 67% of the "db" window's statement time (4
+    statements, 1,302 calls, 142 ms mean)``: a profile row's database time."""
+    calls, n = database["calls"], database["statements"]
+    counts = [
+        f"{n} statement{'s' if n != 1 else ''}",
+        f"{calls:,} call{'s' if calls != 1 else ''}",
+    ]
+    if database.get("mean_ms") is not None:
+        counts.append(f"{database['mean_ms']:.3g} ms mean")
+    return (
+        f'its statements took {_pct(database.get("share"))} of the "{database["workload_name"]}" '
+        f"window's statement time ({', '.join(counts)})"
+    )
+
+
 def _relationship_words(rel: Mapping[str, Any]) -> list[str]:
     """``relationship Project.versions_obj (models.py:839)``, ``read from: f, g``:
     whose own load sent a relationship row's statements, and the code reading it."""
@@ -656,6 +683,8 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
         lines.append(driven)
     if row.get("slower"):
         lines.append(f"slower: {_slower_words(row['slower'])}")
+    if row.get("database"):
+        lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
         lines.append(f"verify: {row['verify']}")
@@ -815,6 +844,7 @@ __all__ = [
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "database_words",
     "relationship_facts",
     "route_facts",
     "row_check",
