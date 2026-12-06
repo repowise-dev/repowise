@@ -52,13 +52,17 @@ def sniff(head: bytes) -> bool:
     return text.startswith(b"{") and _SCHEMA_RE.search(text) is not None
 
 
-#: The ``exporter`` key dotnet-trace (TraceEvent) writes first in its export.
-_DOTNET_TRACE_RE = re.compile(rb'"exporter"\s*:\s*"Microsoft\.Diagnostics\.Tracing\.TraceEvent[@"]')
+#: The ``exporter`` key dotnet-trace (TraceEvent) writes first in its export:
+#: anchored there, so an exporter named inside another object does not count.
+_DOTNET_TRACE_RE = re.compile(
+    rb'\{\s*"exporter"\s*:\s*"Microsoft\.Diagnostics\.Tracing\.TraceEvent[@"]'
+)
 
 
 def dotnet_trace(head: bytes) -> bool:
     """Whether *head* opens a dotnet-trace speedscope export."""
-    return sniff(head) and _DOTNET_TRACE_RE.search(head) is not None
+    text = head.lstrip(b"\xef\xbb\xbf").lstrip()
+    return sniff(head) and _DOTNET_TRACE_RE.match(text) is not None
 
 
 def read(data: bytes) -> ProfileRun:
@@ -95,9 +99,15 @@ def read(data: bytes) -> ProfileRun:
     )
 
 
+#: A file at least this large has its events read one at a time; a smaller one
+#: is read whole, which is about 3 times faster and peaks at 5 to 7 times the file.
+STREAM_FROM_BYTES = 32 * 1024 * 1024
+
+
 def _document(data: bytes) -> dict[str, Any]:
     try:
-        doc = _parse(data.decode("utf-8-sig"))
+        text = data.decode("utf-8-sig")
+        doc = _parse(text) if len(data) >= STREAM_FROM_BYTES else json.loads(text)
     except (UnicodeDecodeError, ValueError, IndexError):
         doc = None
     shared = doc.get("shared") if isinstance(doc, dict) else None
@@ -122,7 +132,8 @@ class _Events:
 
     A dotnet-trace export of a busy server holds millions of events (174 MB
     for two minutes); decoding them all at once takes about 7 times the file
-    in memory, one at a time the text alone.
+    in memory, one at a time the text alone. Ceiling: the text is one ``str``,
+    so a file with a character outside Latin-1 takes 2 or 4 bytes a character.
     """
 
     def __init__(self, text: str, start: int) -> None:

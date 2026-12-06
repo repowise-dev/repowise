@@ -220,10 +220,13 @@ _DOTNET_TRACE_HEAD = (
         (_DOTNET_TRACE_HEAD, 10 * _MB + 1, "evidence.max_file_mb 2`"),
         # Another tool's speedscope file keeps the plain cap.
         (_DOTNET_TRACE_HEAD.replace(b"Microsoft.Diagnostics.Tracing.TraceEvent", b"py-spy"), 2 * _MB, "evidence.max_file_mb 2`"),
+        # ... and so does one that names the TraceEvent exporter only inside another object.
+        (b'{"exporter": "pyinstrument", "metadata": ' + _DOTNET_TRACE_HEAD, 2 * _MB, "evidence.max_file_mb 2`"),
     ],
     ids=[
         "other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor",
         "dotnet_trace_at_factor", "dotnet_trace_over_factor", "other_speedscope_over",
+        "nested_exporter_over",
     ],
 )
 def test_jfr_print_text_may_be_a_multiple_of_the_cap(head, size, refused_with) -> None:

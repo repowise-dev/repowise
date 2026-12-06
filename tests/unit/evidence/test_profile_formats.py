@@ -19,6 +19,7 @@ from repowise.core.evidence.profile_formats import (
     Stack,
     detect_profile_format,
     profile_formats,
+    speedscope,
 )
 from repowise.core.frame_resolver import ProfileFrame, checkout_reader
 from repowise.core.workspace.repo_index import IndexedSymbol
@@ -161,7 +162,8 @@ def test_evented_speedscope_charges_each_interval_to_the_open_stack() -> None:
     assert "self_samples" not in got["pkg.app.App.run"]
 
 
-def test_a_dotnet_trace_export_reads_its_events_one_at_a_time() -> None:
+def test_a_dotnet_trace_export_reads_its_events_one_at_a_time(monkeypatch) -> None:
+    monkeypatch.setattr(speedscope, "STREAM_FROM_BYTES", 0)
     # dotnet-trace's own spacing, an escaped key, and an events array in a profile
     # of an unknown type left alone.
     text = (
@@ -189,7 +191,8 @@ def test_a_dotnet_trace_export_reads_its_events_one_at_a_time() -> None:
         '{ "type": "O", "frame": 0, "at": 1 }',  # cut off mid-array
     ],
 )
-def test_a_broken_events_array_is_not_a_speedscope_file(tail: str) -> None:
+def test_a_broken_events_array_is_not_a_speedscope_file(tail: str, monkeypatch) -> None:
+    monkeypatch.setattr(speedscope, "STREAM_FROM_BYTES", 0)
     text = (
         '{"$schema": "https://www.speedscope.app/file-format-schema.json",'
         ' "shared": {"frames": [{"name": "f"}]},'
