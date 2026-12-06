@@ -469,9 +469,7 @@ class _Reader:
                 continue
             placed = native == "true" and not _shares_line(file, method, site.line)
             out.append(site if placed else replace(site, via="open"))
-            count = pairs.get("countQuery")
-            derived = count is None or file.text(count).strip() in ('""', '""""""')
-            if key == "value" and derived and _pageable(file, method):
+            if key == "value" and _derives_count(file, pairs, method):
                 out.append(_count_site(site))
         return out
 
@@ -993,13 +991,28 @@ def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str] | N
         return None
     pairs = _pairs(file, node)
     method = node.parent.parent if node.parent is not None else None
-    native = pairs.get("nativeQuery")
     if method is None or method.type != "method_declaration":
         return None
-    if native is None and name == "Query":
-        return None
-    flag = "true" if native is None else file.text(native)
-    return (pairs, method, flag) if flag != "false" else None
+    flag = _native_flag(file, name, pairs)
+    return (pairs, method, flag) if flag is not None else None
+
+
+def _native_flag(file: _File, name: str, pairs: dict[str, Any]) -> str | None:
+    """``nativeQuery`` as written (``true`` for ``@NativeQuery``); None when the
+    text is JPQL (absent or ``false`` on ``@Query``)."""
+    native = pairs.get("nativeQuery")
+    if native is None:
+        return "true" if name == "NativeQuery" else None
+    flag = file.text(native)
+    return None if flag == "false" else flag
+
+
+def _derives_count(file: _File, pairs: dict[str, Any], method: Any) -> bool:
+    """Whether Spring writes the count of a paged query itself: no
+    ``countQuery``, or a blank one."""
+    count = pairs.get("countQuery")
+    blank = count is None or file.text(count).strip() in ('""', '""""""')
+    return blank and _pageable(file, method)
 
 
 def _pageable(file: _File, method: Any) -> bool:
