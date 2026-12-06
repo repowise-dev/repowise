@@ -284,6 +284,22 @@ class MeasuredVerdict(_Strict):
     symbol: str | None = None
 
 
+class MeasuredDatabase(_Strict):
+    """A profile row's database time (``evidence.measured_fold.database_time``)."""
+
+    #: The production statement window it was read from.
+    run_id: str
+    workload_name: str
+    #: Of the window's stored statement time; null when the window stored none.
+    share: float | None
+    calls: int
+    total_ms: float
+    #: Mean time per call across its statements; null with no calls.
+    mean_ms: float | None
+    #: Distinct statements the function issues.
+    statements: int
+
+
 class MeasuredRow(_Strict):
     """One ranked production function of one run."""
 
@@ -347,13 +363,19 @@ class MeasuredRow(_Strict):
     #: Whether to act on it (``evidence.verdict``), on a row of a run that
     #: leads whose run recorded what is inside it; absent otherwise.
     verdict: MeasuredVerdict | None = None
+    #: On a profile row: what the statements the join put on this function did
+    #: in the newest production statement window that names it. Beside
+    #: ``share``, never in it (a CPU profile does not see the wait); absent
+    #: when no window names the function.
+    database: MeasuredDatabase | None = None
     #: Where each field that holds a value came from: ``workload_hotness``
     #: (``statement_stats`` on a production statement row, ``route_latency``
     #: on a production route row),
     #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``.
+    #: for ``verdict``; ``statement_sites`` for a statement row's ``relationship``;
+    #: ``statement_stats`` for ``database``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 

@@ -286,6 +286,9 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
     step = row.get("next_step")
     why = f"{cost} is self time here"
     facts = [FixFact("self time", cost)]
+    database = _database_time(row.get("database"))
+    if database:
+        facts.append(FixFact("database time", database))
     drivers = row.get("caller_shares") or {}
     if drivers:
         facts.append(
@@ -295,13 +298,32 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
             )
         )
     # The share is the gain's and a fact's; the why is what the time is.
+    said = [step["why"]] if step else [why]
+    if database:
+        said.append(f"its statements took {database}")
+    if not step:
+        said.append("no rule names what it repeats")
     out: dict[str, Any] = {
-        "why": f"{step['why']}." if step else f"{why}; no rule names what it repeats.",
+        "why": "; ".join(said) + ".",
         "facts": tuple(facts[:MAX_FACTS]),
     }
     if share is not None:
         out["gain"] = FixGain("performance", None, f"up to {cost}")
     return out
+
+
+def _database_time(database: Mapping[str, Any] | None) -> str | None:
+    """``67% of the "db" window's statement time``: what the statements the
+    join put on a measured hotspot took in the newest production window
+    naming it (``evidence.measured_fold.database_time``). A fact beside the
+    self share: the gain and the order stay the profile's, since a share of
+    statement time is no share of the run."""
+    if not database or database.get("share") is None:
+        return None
+    return (
+        f'{_share_text(database["share"], True)} of the "{database["workload_name"]}" '
+        "window's statement time"
+    )
 
 
 def _statement_fields(row: Mapping[str, Any]) -> dict[str, Any]:

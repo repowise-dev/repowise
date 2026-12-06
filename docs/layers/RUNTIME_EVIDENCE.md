@@ -1153,7 +1153,23 @@ measured item goes first, and these causes follow the hotspots that have a step,
 ahead of every static item); of several, the largest share leads. A function
 with no such cause, or a loop reached only through a shared helper, keeps its
 row listed. A statement row with no step never leads and mints no measured
-hotspot and no Fix first item. A store with statement
+hotspot and no Fix first item.
+
+A CPU profile never sees a wait, so a function whose queries hold most of the
+database's time can rank with a small self share. A profile row whose function
+the join named in a statement window carries `database`: the newest such
+window's `workload_name` and `run_id`, the function's `share` of its statement
+time, `calls`, `total_ms`, `mean_ms` per call and `statements`. `repowise
+health` prints it as one line under the row (`database: its statements took
+87% of the "production database" window's statement time (13 statements,
+5,005 calls, 41.8 ms mean)`), and the function's Fix first item adds it as a
+`database time` fact and to its why. It sits beside the self share, never in
+it: the row's rank, share and verdict, the item's gain and its place in Fix
+first stay the profile's. Only a statement whose `issuer` is `function`
+attaches; a relationship's row names no function. The MCP `performance_measured`
+rows leave it out (the `statements` group already lists the function's row).
+
+A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
 its `unattributed` split shows on the Performance tab, the REST route and MCP.
