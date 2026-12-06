@@ -797,11 +797,15 @@ there or not. `session.get(Model, pk)` tests the primary key. A joined load
 keeps the query's `WHERE` columns: when SQLAlchemy wraps a limited query in a
 subquery for it, the `WHERE` moves inside and the statement reads it as its
 own. `Query.get`, `with_parent`, a select over a subquery and a polymorphic or
-inheriting model say nothing about the `WHERE`, and in a repo that adds conditions of its own to every statement
+inheriting model say nothing about the `WHERE` (`__mapper_args__` that only set
+versioning or flush options, such as `version_id_col`, change no select), and in a repo that adds conditions of its own to every statement
 (`with_loader_criteria`, a `do_orm_execute` hook, a custom `Query` class) every
 filter list is a floor. Models and helper functions are found the way Python
 finds them: defined in the module or imported (at the top or inside the
-function). A helper call the module's own imports do not place (a package
+function). When several packages share the imported name (`from models import
+App` in a repo with `api/models/` and `api/core/rag/models/`), the one whose
+import root sits above the importing file (not the repo's top level) is used,
+when only one does and no other of them defines or imports that name. A helper call the module's own imports do not place (a package
 re-export: `from app.db import paginate` where `app/db/__init__.py` imports it
 from `app/db/meta.py`) is placed from the stored code graph when its call edge
 was resolved through an import, a package or an ancestor (confidence 0.85 or
@@ -858,11 +862,22 @@ so the index then reads the join as unread. A subquery-eager load (`lazy="subque
 that target whose join is that chain (association table and columns, or the
 key column), when every relationship onto the target says its join. A relationship the index cannot place (a target it cannot resolve, one assigned
 after the class, a class mapped imperatively) keeps every relationship it may
-twin from being named. A send through a method the repo itself
-defines under a send's name (a wrapper's `execute`) is not read as a send, and
-a site at a send or builder the index could not fully read never names a
+twin from being named. A relationship's load, a refresh and a `merge` select whole rows, never a call
+(`count(...)`), so an aggregate statement is never held open by them. A send
+through a method the repo itself defines under a send's name (a wrapper's
+`execute`) is not read as a send, except on a receiver named like a session
+(`session`, `db.session`): there only a method of the repo's own `Session`
+subclass counts, so a route handler named `get` does not hide every
+`session.get(Model, pk)`. A literal handed to a send name the repo defines
+stays a floor. A
+site at a send or builder the index could not fully read never names a
 function on its own. A literal SQL site carries the same form (items, a call, `*`)
-when its column list is all there.
+when its column list is all there. A literal or f-string written as the first
+argument of `text(...)`, `execute(...)` or another send is the whole statement:
+its columns and `WHERE` are all it sends (unless an interpolation follows the
+table, or a `WHERE` part is unread), also when its table is only known at run
+time. One held in a name may grow (`sql += " AND ..."`), so its columns and
+filters stay a floor.
 
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
