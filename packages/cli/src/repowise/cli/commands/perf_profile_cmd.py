@@ -52,6 +52,13 @@ _BASELINE_BUDGET_S = 900.0
 _DROPPED_SHOWN = 5
 #: The baseline name a measured row's verify line uses (``--save before``).
 BASELINE = "before"
+#: A pyinstrument run with fewer samples than this at 10 ms is profiled again
+#: every 1 ms until its runs hold this many: a function with 1% of the run then
+#: holds the 30 samples (``evidence.rank_min_samples``' default) ranking needs.
+_FINE_SAMPLES = 3000
+#: At most this many 1 ms runs, started only while they fit about this many seconds.
+_FINE_MAX_RUNS = 20
+_FINE_BUDGET_S = 30.0
 
 
 @click.command(
@@ -304,6 +311,7 @@ class _Profile:
             job.refuse_failing_base(check, self.here)
         try:
             seconds = self._profile(profiled)
+            self._sample_finely(seconds)
         finally:
             # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
             # outlives the run, converted or not.
@@ -393,6 +401,80 @@ class _Profile:
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         return run.seconds
+
+    def _sample_finely(self, seconds: float) -> None:
+        """Profile a short pyinstrument run again every 1 ms, and merge the runs.
+
+        A run of *seconds* whose profile holds under :data:`_FINE_SAMPLES` samples
+        at the recipe's 10 ms (a CLI's cold start: 0.5 s is 50 samples, fewer than
+        one function needs to rank) runs again under the plan's ``fine_run``
+        until the runs hold that many, at most :data:`_FINE_MAX_RUNS` runs and
+        about :data:`_FINE_BUDGET_S` seconds. The runs merge into the one profile
+        of the average run (:func:`merge_repeated_runs`), and a note says so. The
+        rank floor is not lowered: the samples are more, not cheaper. When no
+        repeat succeeds the first run's profile is kept, with a note.
+        """
+        import json
+
+        from repowise.core.command_runner import UnrenderableCommandError, render_command
+        from repowise.core.evidence.profile_command import merge_repeated_runs, profile_samples
+
+        path = self.root / self.plan.profile
+        if not self.plan.fine_run or seconds > _FINE_BUDGET_S or not path.is_file():
+            return
+        first = path.read_bytes()
+        held = profile_samples(json.loads(first))
+        if held >= _FINE_SAMPLES:
+            return
+        try:
+            fine = render_command(self.plan.fine_run)
+        except UnrenderableCommandError:
+            return
+        from repowise.core.git_head import read_head_commit
+
+        docs, why = self._fine_runs(fine, path)
+        if read_head_commit(self.checkout) != self.head:
+            self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
+        if not docs:
+            path.write_bytes(first)
+            self.notes.append(
+                f"The run held {held:,} samples at pyinstrument's 10 ms interval; profiling it "
+                f"again every 1 ms failed ({why}), so the 10 ms profile is stored."
+            )
+            return
+        path.write_text(json.dumps(merge_repeated_runs(docs), separators=(",", ":")), "utf-8")
+        total = sum(profile_samples(d) for d in docs)
+        self.notes.append(
+            f"The run held {held:,} samples at pyinstrument's 10 ms interval, too few to rank "
+            f"short functions, so it ran {len(docs)} more time{'s' if len(docs) != 1 else ''} "
+            f"sampled every 1 ms: the stored profile merges those runs ({total:,} samples), "
+            "its times averaged over them."
+        )
+
+    def _fine_runs(self, fine: str, path: Path) -> tuple[list[dict[str, Any]], str | None]:
+        """``(profiles, why)``: the 1 ms runs' profiles, and why the last one failed."""
+        import json
+
+        from repowise.core.command_runner import run_command
+        from repowise.core.evidence.profile_command import profile_samples
+
+        docs: list[dict[str, Any]] = []
+        samples, spent = 0, 0.0
+        while samples < _FINE_SAMPLES and len(docs) < _FINE_MAX_RUNS:
+            if docs and spent + spent / len(docs) > _FINE_BUDGET_S:
+                break
+            path.unlink(missing_ok=True)
+            run = run_command(fine, cwd=self.here, timeout=self.timeout)
+            spent += run.seconds
+            if run.timed_out:
+                return docs, "a run timed out"
+            if run.exit_code != 0:
+                return docs, f"a run exited {run.exit_code}"
+            if not path.is_file():
+                return docs, "a run wrote no profile"
+            docs.append(json.loads(path.read_bytes()))
+            samples += profile_samples(docs[-1])
+        return docs, None
 
     def _convert(self, run: Any) -> None:
         """Write the profile from the run's recording: ``jfr print`` of a JFR

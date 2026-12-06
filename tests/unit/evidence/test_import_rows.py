@@ -89,17 +89,21 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
         {"name": "(own code)", "kind": "own", "share": 0.25},
     ]
     assert db["drivers"] == [{"function": "<module>", "path": "pkg/app.py", "share": 1.0}]
-    # A module a function imports starts its own row, driven by that function.
+    # A module a function imports starts its own row, driven by that function,
+    # and the import's time is the function's: its call started it.
     other = entries[("pkg/other.py", "<module>")]
-    assert other["self"] == 3
+    assert other["self"] == 0 and other["total"] == 3
     assert other["drivers"] == [
         {"function": "pkg.app.App.run", "path": "pkg/app.py", "line": 3, "share": 1.0}
     ]
-    # A library a function imports stays that function's cost.
+    # A library a function imports stays that function's cost too; the repo
+    # module it imports is named by path.
     run = entries[("pkg/app.py", "pkg.app.App.run")]
-    assert run["self"] == 7
-    assert ("_find_and_load", "import", 0.5) in [
-        (c["name"], c["kind"], c["share"]) for c in run["inside"]
+    assert run["self"] == 10
+    assert run["inside"] == [
+        {"name": "(own code)", "kind": "own", "share": 0.5},
+        {"name": "pkg/other.py", "kind": "import", "share": 0.3},
+        {"name": "_find_and_load", "kind": "import", "share": 0.2, "leaf": {"name": "loads", "kind": "library", "share": 0.2}},
     ]
     # Import time is now charged to rows; the run split is unchanged: the
     # standard library App.run imports (json) counts as libraries, not repo code.
@@ -111,10 +115,10 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
 def test_import_rows_rank_with_functions_by_self_time() -> None:
     order = [(e["path"], e["function"]) for e in _convert().document["symbols"]]
     assert order == [
-        ("pkg/db.py", "<module>"),
         ("pkg/app.py", "pkg.app.App.run"),
-        ("pkg/other.py", "<module>"),
+        ("pkg/db.py", "<module>"),
         ("pkg/app.py", "<module>"),
+        ("pkg/other.py", "<module>"),
     ]
 
 
@@ -433,3 +437,73 @@ def test_a_module_run_as_a_script_is_not_an_import_and_never_lists_itself() -> N
     assert db["inside"] == [{"name": "sqlalchemy", "kind": "library", "share": 1.0}]
     app = entries[("pkg/app.py", "<module>")]
     assert "pkg/app.py" not in [i["name"] for i in app["inside"]]
+
+
+# -- an import a function's call started ----------------------------------------
+
+_LOAD = {"name": "App.load", "file": _f(r"pkg\app.py"), "line": 24}
+_BOOT = {"name": "_find_and_load", "file": "<frozen importlib._bootstrap>", "line": 1}
+_EXEC = {"name": "exec", "file": "<built-in>", "line": 0}
+_DB = {"name": "<module>", "file": _f(r"pkg\db.py"), "line": 1}
+_OTHER = {"name": "<module>", "file": _f(r"pkg\other.py"), "line": 1}
+_SQLA = {"name": "<module>", "file": rf"{_SITE}\sqlalchemy\__init__.py", "line": 1}
+_ENTRY_LOAD = {
+    "name": "EntryPoint.load",
+    "file": r"C:\Python\Lib\importlib\metadata\__init__.py",
+    "line": 1,
+}
+_TEST = {"name": "test_run", "file": _f(r"tests\test_app.py"), "line": 2}
+
+
+def test_an_import_a_function_starts_is_its_time_through_every_module_it_runs() -> None:
+    # App.load imports db, which imports other, which loads sqlalchemy.
+    frames = [_LOAD, _BOOT, _EXEC, _DB, _BOOT, _OTHER, _BOOT, _SQLA]
+    conv = _convert(frames, [([0, 1, 2, 3, 4, 5, 6, 7], 6), ([0, 1, 2, 3], 2), ([0], 2)])
+    entries = _entries(conv)
+    load = entries[("pkg/app.py", "pkg.app.App.load")]
+    assert load["self"] == 10 and load["self_samples"] == 3
+    # The import is named by the repo module the function imports.
+    assert load["inside"] == [
+        {"name": "pkg/db.py", "kind": "import", "share": 0.8},
+        {"name": "(own code)", "kind": "own", "share": 0.2},
+    ]
+    # The module rows keep their inclusive time and what it went to.
+    db, other = entries[("pkg/db.py", "<module>")], entries[("pkg/other.py", "<module>")]
+    assert (db["self"], db["total"], other["self"], other["total"]) == (0, 8, 0, 6)
+    assert other["inside"] == [{"name": "sqlalchemy", "kind": "library", "share": 1.0, "called": False}]
+    # The run's split is unchanged: loading sqlalchemy is library time.
+    assert conv.libraries == 6
+    assert conv.document["symbols"][0]["function"] == "pkg.app.App.load"
+
+
+def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:
+    frames = [_LOAD, _BOOT, _DB, _BOOT, _SQLA]
+    inside = _entries(_convert(frames, [([0, 1, 2, 3, 4], 9), ([0], 1)]))[
+        ("pkg/app.py", "pkg.app.App.load")
+    ]["inside"]
+    row = {
+        "symbol_id": "pkg/app.py::pkg.app.App.load",
+        "inside": inside,
+        "drivers": [],
+        "workload_name": "app status",
+        "workload_class": "entry_point",
+    }
+    assert next_step(row, "python") is None
+
+
+@pytest.mark.parametrize(
+    ("frames", "why"),
+    [
+        ([_LOAD, _ENTRY_LOAD, _BOOT, _DB, _BOOT, _SQLA], "a library loads the module"),
+        ([_TEST, _BOOT, _DB, _BOOT, _SQLA], "a test function imports it"),
+        ([FRAMES[0], _BOOT, _DB, _BOOT, _SQLA], "a module's top level imports it"),
+        ([_LOAD, _DB, _BOOT, _SQLA], "no import machinery shows"),
+    ],
+)
+def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
+    frames: list[dict], why: str
+) -> None:
+    entries = _entries(_convert(frames, [(list(range(len(frames))), 5)]))
+    db = entries[("pkg/db.py", "<module>")]
+    assert db["self"] == 5, why
+    assert all(e["self"] == 0 for k, e in entries.items() if k != ("pkg/db.py", "<module>")), why

@@ -285,3 +285,89 @@ def test_a_conversion_that_fails_stores_nothing_and_leaves_no_recording(repo, mo
     doc = json.loads(result.stdout)
     assert doc["status"] == "convert_failed" and "bad data" in doc["output_tail"]
     assert not recording.exists() and not (repo / plan.profile).exists()
+
+
+# -- a short Python run sampled again every 1 ms ---------------------------------
+
+#: Writes a pyinstrument-shaped speedscope profile of ``src/app.py::build``:
+#: ``<out> <samples> <seconds per sample> <app.py>``.
+_WRITE_SPEEDSCOPE = (
+    "import json,sys;o,n,w,f=sys.argv[1],int(sys.argv[2]),float(sys.argv[3]),sys.argv[4];"
+    "json.dump({chr(36)+'schema':'https://www.speedscope.app/file-format-schema.json',"
+    "'exporter':'pyinstrument@5.0.0','profiles':[{'type':'sampled','name':'python','unit':'seconds',"
+    "'startValue':0,'endValue':n*w,'samples':[[0,1]]*n,'weights':[w]*n}],"
+    "'shared':{'frames':[{'name':'main','file':f,'line':1},{'name':'build','file':f,'line':1}]}},"
+    "open(o,'w'))"
+)
+
+
+def _short_run(
+    monkeypatch: pytest.MonkeyPatch, root: Path, *, samples: int, fine_exit: int = 0
+) -> Path:
+    """Plan a pyinstrument-shaped run of *samples* samples at 10 ms whose 1 ms run
+    writes 1,000; return the profile's path."""
+    profile = ".repowise/app-build.speedscope.json"
+    out, app = str(root / profile), str(root / "src" / "app.py")
+    plan = ProfilePlan(
+        language="python",
+        profiler="pyinstrument",
+        run=(sys.executable, "-c", _WRITE_SPEEDSCOPE, out, str(samples), "0.01", app),
+        profile=profile,
+        input_format="speedscope",
+        value_kind=None,
+        workload="app build",
+        workload_class="entry_point",
+        timed=(sys.executable, "-c", "pass"),
+        fine_run=(
+            sys.executable, "-c", _WRITE_SPEEDSCOPE + f";sys.exit({fine_exit})",
+            out, "1000", "0.001", app,
+        ),
+    )  # fmt: skip
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: plan)
+    return root / profile
+
+
+def test_a_short_run_is_profiled_again_every_millisecond_and_merged(repo, monkeypatch) -> None:
+    path = _short_run(monkeypatch, repo, samples=40)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["status"] == "profiled", doc
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    # Three 1 ms runs reach 3,000 samples; the 10 ms run is not among them.
+    assert [len(p["samples"]) for p in stored["profiles"]] == [1000, 1000, 1000]
+    assert len(stored["shared"]["frames"]) == 2
+    # The times are one average run's: 1,000 samples of 1 ms.
+    assert sum(sum(p["weights"]) for p in stored["profiles"]) == pytest.approx(1.0)
+    assert any("40 samples" in n and "ran 3 more times" in n for n in doc["notes"]), doc["notes"]
+    (row,) = doc["measured"]["measured"]["rows"]
+    assert row["symbol_id"] == "src/app.py::build"
+
+
+def test_a_run_with_enough_samples_runs_once(repo, monkeypatch) -> None:
+    path = _short_run(monkeypatch, repo, samples=3000)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [3000]
+    assert not any("1 ms" in n for n in doc["notes"])
+
+
+def test_the_repeats_stop_at_their_cap(repo, monkeypatch) -> None:
+    monkeypatch.setattr(perf_profile_cmd, "_FINE_MAX_RUNS", 2)
+    path = _short_run(monkeypatch, repo, samples=40)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [1000, 1000]
+    assert any("ran 2 more times" in n for n in doc["notes"])
+
+
+def test_a_failing_repeat_keeps_the_first_runs_profile(repo, monkeypatch) -> None:
+    path = _short_run(monkeypatch, repo, samples=40, fine_exit=1)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["status"] == "profiled"
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [40]
+    assert any("a run exited 1" in n for n in doc["notes"]), doc["notes"]

@@ -12,7 +12,7 @@ Per symbol the run gets both views:
   when it recurses. Context only: a function that only calls things has a
   large inclusive share and costs nothing itself.
 - self, the cost a run is ranked by: stacks whose innermost maintained repo
-  frame is the symbol. Frames below it that nobody here maintains (built-ins,
+  frame is the symbol (or a module body an import it started runs, below). Frames below it that nobody here maintains (built-ins,
   the standard library, dependencies, vendored or generated files) are
   charged to it, so time spent in I/O, a C extension or a library stays with
   the code that called it. A wait is not: a stack blocked in an event loop's
@@ -47,7 +47,17 @@ that only imports others ranks by what it costs itself, never by the
 cumulative import: deferring it saves only the modules nothing else in the
 run needs, which a profile cannot tell. A module a function imports is
 driven by that function, and a library a function imports stays the
-function's (kind ``import``). The row's ``inside`` names what the import spent
+function's (kind ``import``). An import a production function's call
+started is that function's self time too, through every repo module the
+import runs (:meth:`_Tally._import_owner`): the stack shows the function, then
+nothing but import machinery and repo module bodies down to the time, so a
+lazy loader that pulls in half the program (``poetry``'s ``_load_plugins``)
+ranks with what it cost, its ``inside`` naming the repo module it imports by
+path (kind ``import``). The module bodies keep their inclusive time. When
+anything else sits on that path (a library's plugin loader, a test function, a
+module's top level with no function above it) the profile does not show
+which function asked for the import, and the module rows keep the time as
+before. The row's ``inside`` names what the import spent
 its time on, by top-level package for a library or the standard library (kind
 ``library``: ``sqlalchemy``, ``json``), by path for a repo module it imports
 (kind ``import``), by name for a repo function run at import time (kind
@@ -754,9 +764,10 @@ class _Tally:
                 key, kind = self._callee(frames, k, below[k])
             self._inside.setdefault(sid, Counter())[key] += weight
             self._inside_kinds.setdefault((sid, key), Counter())[kind] += weight
-            # A module's imports are named by package; the frame a library's
-            # import ended in says nothing about what to do.
-            if kind != "own" and not module:
+            # A module's imports are named by package, a repo module a function
+            # imports by path; the frame an import ended in says nothing about
+            # what to do.
+            if kind != "own" and not module and key[0] != "imports":
                 leaf = self._leaf_key(frames[-1])
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
@@ -779,6 +790,13 @@ class _Tally:
             return self._repo_key(frames[nxt], callee=True)
         # The unmaintained frames down to the next repo frame, or to the leaf.
         segment = frames[k + 1 : nxt]
+        if nxt < len(frames) and self._repo_module(frames[nxt]) and self._imports_through(segment):
+            # An import of a module of this checkout: named by the module, as an
+            # import row names the repo modules it imports.
+            path = self._resolved[frames[nxt]].path
+            key: tuple[Any, ...] = ("imports", path)
+            self._named.setdefault(key, {"name": path})
+            return key, "import"
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
 
     def _imported(self, frames: tuple[int, ...], k: int) -> tuple[tuple[Any, ...], str]:
@@ -995,8 +1013,10 @@ class _Tally:
         hit = self._resolved.get(innermost)
         sid = rows[at]
         if sid is not None:
-            self._own[sid] += weight
-            self._own_n[sid] += samples
+            owner = self._import_owner(frames, at)
+            charged = sid if owner is None else rows[owner]
+            self._own[charged] += weight
+            self._own_n[charged] += samples
         if hit is not None and (hit.symbol is not None or hit.template_line is not None):
             # A template line is repo code too; a module body stays out (below).
             if not in_library and self._production(hit.path):
@@ -1008,6 +1028,54 @@ class _Tally:
             # ``repo_self`` either way: the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
+
+    def _repo_module(self, index: int) -> bool:
+        """Whether the frame at *index* is a Python module body of this checkout (a
+        module row's own frame, not a module-level lambda folded into it)."""
+        hit = self._resolved.get(index)
+        return (
+            hit is not None
+            and hit.symbol is None
+            and hit.template_line is None
+            and not hit.folded
+            and self._python[index]
+        )
+
+    def _imports_through(self, segment: Sequence[int]) -> bool:
+        """Whether *segment* (the unmaintained frames between two repo frames) is an
+        import and nothing else: import machinery, and the built-ins it runs."""
+        return any(self._import[i] for i in segment) and all(
+            self._import[i] or self._native[i] for i in segment
+        )
+
+    def _import_owner(self, frames: tuple[int, ...], at: int) -> int | None:
+        """The position of the production function whose call imported the module
+        body at position *at*, through the module bodies importing one another in
+        between; ``None`` when *at* is no module body or no function shows.
+
+        Each step up must be an import and nothing else (:meth:`_imports_through`):
+        a library frame in between (a plugin loader's ``EntryPoint.load``) means the
+        profile does not show who asked for the module, and an import chain that
+        starts at a module's top level (the entry script, a test module) has no
+        function. A function of test or tooling code does not take the time either,
+        so the production module row keeps it.
+        """
+        if not self._repo_module(frames[at]):
+            return None
+        k = at
+        while True:
+            above = k - 1
+            while above >= 0 and self._unmaintained[frames[above]]:
+                above -= 1
+            if above < 0 or not self._imports_through(frames[above + 1 : k]):
+                return None
+            if self._repo_module(frames[above]):
+                k = above
+                continue
+            hit = self._resolved.get(frames[above])
+            if hit is None or hit.symbol is None or not self._production(hit.path):
+                return None
+            return above
 
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""
