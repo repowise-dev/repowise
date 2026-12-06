@@ -26,14 +26,15 @@ def load_dotenv(repo_path: Path) -> None:
 
     Keys that choose code to run (``REPOWISE_PLUGINS``, ``REPOWISE_SEAM_*``)
     are skipped: a cloned repo's file must never pick what repowise imports.
+    So are the keys that decide where the forge token goes
+    (``REPOWISE_FORGE_HOSTS``, ``REPOWISE_PLUGIN_FORGE_API_URL``): a cloned
+    repo's file must never name its own host as the token's destination.
     """
-    from repowise.core.registry.plugins import is_plugin_control_var
-
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
     for key, value in _dotenv_pairs(env_file.read_text(encoding="utf-8")):
-        if is_plugin_control_var(_env_key(key)):
+        if _process_only(key):
             _warn_plugin_key(env_file, key)
             continue
         # Don't overwrite existing env vars (explicit env takes priority)
@@ -50,11 +51,11 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
     own. This drops what ``load_dotenv`` added from another repo's ``.env``,
     then layers *repo_path*'s ``.env`` under the rest exactly as ``load_dotenv``
     would: the process environment wins, the first value of a repeated key
-    wins, and plugin selection keys are never read from the file. Raises
+    wins, and plugin selection and forge token destination keys are never
+    read from the file. Raises
     :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env`` that
     cannot be read.
     """
-    from repowise.core.registry.plugins import is_plugin_control_var
     from repowise.core.repo_config import RepoConfigError
 
     env_file = repo_path / ".repowise" / ".env"
@@ -73,9 +74,20 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
         raise RepoConfigError(f"Could not read {env_file}: {exc}") from exc
     for key, value in _dotenv_pairs(text):
         key = _env_key(key)
-        if not is_plugin_control_var(key):
+        if not _process_only(key):
             env.setdefault(key, value)
     return env
+
+
+def _process_only(key: str) -> bool:
+    """True for a key a ``.env`` file never sets: plugin selection, or where the forge token goes."""
+    from repowise.core.forges.registry import HOSTS_ENV_VAR
+    from repowise.core.registry.plugins import is_plugin_control_var
+    from repowise.core.settings.areas.plugins import FORGE_API_URL
+
+    forge = {HOSTS_ENV_VAR, FORGE_API_URL.env.name if FORGE_API_URL.env else ""}
+    # Windows folds variable names to upper case, so compare that way.
+    return is_plugin_control_var(_env_key(key)) or key.upper() in forge
 
 
 def _dotenv_pairs(text: str) -> Iterator[tuple[str, str]]:
@@ -114,8 +126,7 @@ def _warn_plugin_key(env_file: Path, key: str) -> None:
     import click
 
     click.echo(
-        f"repowise: ignoring {key} in {env_file}; plugin and seam selection "
-        "is read from the process environment only.",
+        f"repowise: ignoring {key} in {env_file}; it is read from the process environment only.",
         err=True,
     )
 

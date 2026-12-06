@@ -76,14 +76,15 @@ export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 A source that fetches from another system (an issue tracker, a metrics
 service) runs once its required settings have a value. Run it by hand, or let
 `repowise update` run it for you. `repowise init` runs the issue sources before
-its first index, so a source configured before init counts from day one:
+its first index, so with a source configured before init the first index counts
+linked bugs:
 
 ```bash
 repowise sources sync
 repowise sources sync --source linear
 ```
 
-A failing source prints one line and the init or update still succeeds. The web UI
+A failing source prints one line and the init or update carries on. The web UI
 shows the same listing on the repository's Settings > Plugins page, with a
 Sync now button for each configured source.
 
