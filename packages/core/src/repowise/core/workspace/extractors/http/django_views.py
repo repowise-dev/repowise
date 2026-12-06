@@ -601,18 +601,22 @@ def _verb_method_decorator(views: ClassViews, node: _Node) -> bool:
     if cls is None or module is None:
         return True
     methods = [s for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)]
-    for d in (d for owner in (cls, *methods) for d in owner.decorator_list):
-        if not isinstance(d, ast.Call) or not d.args:
-            continue
-        if _imported(module.imports, _dotted(d.func)) != _METHOD_DECORATOR:
-            continue
-        arg = d.args[0]
-        inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
-        for e in inner:
-            target = e.func if isinstance(e, ast.Call) else e
-            if _imported(module.imports, _dotted(target)) in _VERB_DECORATORS:
-                return True
-    return False
+    return any(
+        _limits_verbs(d, module.imports) for owner in (cls, *methods) for d in owner.decorator_list
+    )
+
+
+def _limits_verbs(deco: ast.expr, imports: dict[str, str | None]) -> bool:
+    """Whether *deco* is ``method_decorator(...)`` of a verb decorator (or of
+    a list holding one)."""
+    if not isinstance(deco, ast.Call) or not deco.args:
+        return False
+    if _imported(imports, _dotted(deco.func)) != _METHOD_DECORATOR:
+        return False
+    arg = deco.args[0]
+    inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
+    targets = (e.func if isinstance(e, ast.Call) else e for e in inner)
+    return any(_imported(imports, _dotted(t)) in _VERB_DECORATORS for t in targets)
 
 
 def _decorated_verbs(
@@ -642,12 +646,10 @@ def _listed_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
     ``api_view()`` serves GET and lower-cases its list; Django compares the
     request's upper-case verb, so a lower-case entry allows nothing.
     """
-    if call is None or len(call.args) > 1 or any(k.arg is None for k in call.keywords):
-        return None  # bare `@api_view` fails at import; `**kwargs` may hold the list
     keyword = "http_method_names" if name == _API_VIEW else "request_method_list"
-    if any(k.arg != keyword for k in call.keywords) or (call.args and call.keywords):
+    readable, node = _sole_argument(call, keyword)
+    if not readable:
         return None
-    node = call.args[0] if call.args else _keyword(call, keyword)
     if node is None:
         return frozenset({"GET"}) if name == _API_VIEW else None
     names = _strings(node)
@@ -656,6 +658,17 @@ def _listed_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
     if name == _API_VIEW:
         names = tuple(n.upper() for n in names)
     return frozenset(n for n in names if n in _VERBS)
+
+
+def _sole_argument(call: ast.Call | None, keyword: str) -> tuple[bool, ast.AST | None]:
+    """``(readable, value)`` of a decorator call's one argument, positional or
+    *keyword*: unreadable for a bare decorator (``@api_view`` fails at import),
+    ``**kwargs`` (it may hold the list) or any other argument."""
+    if call is None or len(call.args) > 1 or any(k.arg != keyword for k in call.keywords):
+        return False, None
+    if call.args and call.keywords:
+        return False, None
+    return True, call.args[0] if call.args else _keyword(call, keyword)
 
 
 def _router_class_ok(views: ClassViews, node: _Node, extra: dict[int, dict[str, str]]) -> bool:
