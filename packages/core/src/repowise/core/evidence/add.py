@@ -32,6 +32,7 @@ import math
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -1025,25 +1026,32 @@ async def _names_repo_files(
     return any(names(frame, indexed, tails) for frame in frames)
 
 
-async def _indexed_paths(session: Any, repository_id: str) -> tuple[set[str], set[str]]:
-    """The repository's indexed file paths without case, and every tail of each
-    on a segment boundary: ``a/b/c.py`` gives ``a/b/c.py``, ``b/c.py`` and ``c.py``."""
+async def _indexed_files(session: Any, repository_id: str) -> list[str]:
+    """The repository's indexed file paths, as the index spells them."""
     from sqlalchemy import select
 
     from repowise.core.persistence.models import WikiSymbol
 
-    indexed = {
-        path.casefold()
-        for path in (
+    return list(
+        (
             await session.execute(
                 select(WikiSymbol.file_path)
                 .where(WikiSymbol.repository_id == repository_id)
                 .distinct()
             )
         ).scalars()
-    }
-    tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
-    return indexed, tails
+    )
+
+
+def _tails(path: str) -> list[str]:
+    """Every tail of *path* on a segment boundary: ``a/b/c.py`` gives ``a/b/c.py``, ``b/c.py``, ``c.py``."""
+    return ["/".join(path.split("/")[i:]) for i in range(path.count("/") + 1)]
+
+
+async def _indexed_paths(session: Any, repository_id: str) -> tuple[set[str], set[str]]:
+    """The repository's indexed file paths without case, and every tail of each (:func:`_tails`)."""
+    indexed = {path.casefold() for path in await _indexed_files(session, repository_id)}
+    return indexed, {tail for p in indexed for tail in _tails(p)}
 
 
 async def _installed_copy(
@@ -1055,9 +1063,12 @@ async def _installed_copy(
     :data:`~.status.REPO_BOUND` in the checkout's code: those frames are not
     the checkout's files, so none of them joined. A frame is a copy when the
     path below ``site-packages`` is a package module (``pkg/mod.py``, not a
-    lone ``mod.py``) that ends an indexed path. Read only for such a run, so
-    the one statement runs rarely. Ceiling: an installed library that shares a
-    package and module name with one this repository holds reads as a copy."""
+    lone ``mod.py``) that ends an indexed path of the repository's own code: a
+    vendored or generated file (``code_origin``) is someone else's, so an
+    installed ``requests`` is no copy of ``src/pip/_vendor/requests``. Ceiling:
+    an installed library that shares a package and module name with one this
+    repository maintains reads as a copy."""
+    from .ingest import load_origins
     from .profile_convert import installed_module_path
     from .status import HOLDS, outside_repo_code
 
@@ -1072,13 +1083,32 @@ async def _installed_copy(
     }
     if not below:
         return None
-    _indexed, tails = await _indexed_paths(session, repository_id)
-    copies = {i for i, tail in below.items() if tail in tails}
-    weight = sum(s.weight for s in run.stacks if copies.intersection(s.frames))
+    wanted = set(below.values())
+    owners: dict[str, list[str]] = {}
+    for path in await _indexed_files(session, repository_id):
+        for tail in _tails(path.casefold()):
+            if tail in wanted:
+                owners.setdefault(tail, []).append(path)
+    if not owners:
+        return None
+    origins = await load_origins(session, repository_id, {p for ps in owners.values() for p in ps})
+    own = {
+        tail
+        for tail, paths in owners.items()
+        if any(origins.get(p) not in ("vendored", "generated") for p in paths)
+    }
+    copies = {i for i, tail in below.items() if tail in own}
+    by_package: Counter[str] = Counter()
+    weight = 0.0
+    for stack in run.stacks:
+        hit = copies.intersection(stack.frames)
+        if hit:
+            weight += stack.weight
+            by_package[below[min(hit)].split("/", 1)[0]] += stack.weight
     share = weight / conversion["total"]
     if share < HOLDS:
         return None
-    package = below[min(copies)].split("/", 1)[0]
+    package = by_package.most_common(1)[0][0]
     return {
         "code": "installed_copy",
         "installed_copy_share": round(share, 4),

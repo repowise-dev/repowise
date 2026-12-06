@@ -1495,10 +1495,10 @@ writes nothing.
   whose dotted name leads to no single indexed file as `unplaced`).
 - A converted profile joins frames only under `--checkout-root`, each checked by a second signal,
   and prints where the run's time went (production repo code itself, waits such as event-loop
-  selects, joins and sleeps, and libraries, then idle threads when there are any: threads parked
-  waiting for work with no repo frame on them, in none of the three) and the share of repo frame
-  time skipped, by reason. An installed environment inside the checkout (`.venv`, `venv`,
-  `node_modules`) is outside the repo, never skipped repo frame time. Functions are stored and
+  selects, joins and sleeps, and libraries, then idle threads when there are any: Python threads
+  parked waiting for work in a lock, queue or sleep with no repo frame on them, in none of the three) and the share of repo frame
+  time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
+  is outside the repo, never skipped repo frame time. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
   (`idle_share`).
 - When a quarter or more of a run that spent under 10% in the checkout's code ran this

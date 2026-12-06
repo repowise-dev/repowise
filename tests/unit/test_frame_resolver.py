@@ -277,19 +277,15 @@ def test_stored_origin_wins_over_the_path() -> None:
     assert len(res.resolved) == 1
 
 
-def test_an_installed_environment_inside_the_checkout_is_outside_the_repo() -> None:
-    # The app's node_modules or virtualenv holds installed dependencies, not repo code.
-    for path in (
-        "node_modules/qs/lib/parse.js",
-        ".venv/lib/python3.12/site-packages/sa/x.py",
-        "api/venv/lib/python3.13/site-packages/flask/app.py",
-    ):
-        frame = ProfileFrame(f"{ROOT}/{path}", 3, "javascript", column=1)
-        assert _resolve(frame).skipped == {"outside_root": 1}, path
+def test_an_installed_python_environment_inside_the_checkout_is_outside_the_repo() -> None:
+    # The app's virtualenv holds installed dependencies, not repo code (any case on Windows).
+    for path in (".venv/lib/python3.12/site-packages/sa/x.py",
+                 "api/venv/lib/python3.13/site-packages/flask/app.py"):
+        assert _resolve(_py(3, "f", path=path)).skipped == {"outside_root": 1}, path
 
 
-def test_a_copy_committed_inside_the_checkout_is_vendored() -> None:
-    frame = ProfileFrame(f"{ROOT}/third_party/qs/lib/parse.js", 3, "javascript", column=1)
+def test_dependency_inside_the_checkout_is_vendored() -> None:
+    frame = ProfileFrame(f"{ROOT}/node_modules/qs/lib/parse.js", 3, "javascript", column=1)
     assert _resolve(frame).skipped == {"vendored": 1}
 
 

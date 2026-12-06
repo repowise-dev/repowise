@@ -1260,26 +1260,27 @@ is counted there as `unplaced`.
   innermost repo frame somebody here maintains. Built-ins, the standard
   library and dependencies below it (outside the checkout, or vendored and
   generated files inside it) count as its own, so I/O, a C extension or a
-  library call stays with the code that made it. An installed environment
-  inside the checkout (the app's `.venv` or `venv`, a tox or nox environment,
-  `site-packages`, `node_modules`) is outside the repo's code like one
-  anywhere else, so its frames count as libraries and never as repo frame time
-  skipped. A **wait** does not: a stack
+  library call stays with the code that made it. An installed Python
+  environment inside the checkout (the app's `.venv` or `venv`, a tox or nox
+  environment, `site-packages`) is outside the repo's code like one anywhere
+  else, so its frames count as libraries and never as repo frame time skipped. A **wait** does not: a stack
   blocked below it in an event loop's select or turn, a thread or process join,
   a queue get, a future's result, a subprocess wait or a sleep charges it
   nothing. Functions are ranked by self time.
 - **Idle threads.** A Python stack with no repo frame whose innermost frame parks a
   thread waiting for work is idle, not a wait: a prefork server's master
   (gunicorn's arbiter asleep), a thread pool's workers waiting on their queue,
-  gevent's hub with nothing to run, any thread blocked in a wait with no repo
-  frame on it. No request waited on it, so it counts in none of the run's
-  buckets (repo code, waits, libraries) and `evidence add` names its share
-  (`idle threads 49%`). A stack that waits on another process stays a wait.
+  a thread blocked in a lock, queue or sleep with no repo frame on it. It
+  counts in none of the run's buckets (repo code, waits, libraries) and
+  `evidence add` names its share (`idle threads 49%`). A stack that waits on
+  another process stays a wait, and so does an event loop's select, where a
+  coroutine may be awaiting its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran this repository's own
-  modules from `site-packages` (a non-editable install), `evidence add` says so
+  modules (not a vendored or generated copy it holds) from `site-packages` (a
+  non-editable install), `evidence add` says so
   and how to fix it: install the package editable, or run it from the
   checkout.
 - **Inclusive** time (every stack a function is on, once per stack even when

@@ -595,14 +595,16 @@ IDLE = {
             {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 5
             {"name": "Popen.wait", "file": "/usr/lib/python3.12/subprocess.py", "line": 6},  # 6
             {"name": "Condition.wait", "file": "/usr/lib/python3.12/threading.py", "line": 7},  # 7
+            {"name": "Server.serve", "file": "/venv/site-packages/uvicorn/server.py", "line": 8},  # 8
+            {"name": "EpollSelector.select", "file": "/usr/lib/python3.12/selectors.py", "line": 9},
         ]
     },
     "profiles": [
         {
             "type": "sampled",
             "unit": "seconds",
-            "samples": [[0, 1], [2, 3], [2, 3, 4], [5, 4], [6], [2, 7]],
-            "weights": [4, 2, 1, 1, 1, 1],
+            "samples": [[0, 1], [2, 3], [2, 3, 4], [5, 4], [6], [2, 7], [8, 9]],
+            "weights": [4, 2, 1, 1, 1, 1, 2],
         }
     ],
 }
@@ -612,12 +614,13 @@ def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
     conv = _convert(profile_formats.get("speedscope").read(_bytes(IDLE)))
     # The master's sleep, the worker parked in its queue and the thread in
     # Condition.wait are idle; the worker running a library call is library
-    # time, and a launcher waiting on its child still waits.
-    assert (conv.idle, conv.waits, conv.libraries) == (7, 1, 2)
+    # time, a launcher waiting on its child still waits, and so does the event
+    # loop's select, where a request may be awaiting its query.
+    assert (conv.idle, conv.waits, conv.libraries) == (7, 3, 2)
     summary = conv.summary()
-    assert (summary["idle_share"], summary["wait_share"]) == (0.7, 0.1)
+    assert (summary["idle_share"], summary["wait_share"]) == (0.5833, 0.25)
     # Idle time is in the run's total, so no row's share grows.
-    assert conv.total == 10
+    assert conv.total == 12
 
 
 def test_a_wait_is_a_runtime_or_standard_library_frame_only() -> None:

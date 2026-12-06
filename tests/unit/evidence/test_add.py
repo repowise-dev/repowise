@@ -428,6 +428,25 @@ def test_a_run_of_the_repos_own_code_from_an_installed_copy_says_to_install_it_e
         assert "warnings" not in quiet
 
 
+def test_an_installed_library_the_repo_vendors_is_no_copy_of_the_repo(indexed) -> None:
+    root, head = indexed
+    # The index holds a vendored copy of the library the run spent its time in.
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    with db:
+        row = db.execute("select * from wiki_symbols limit 1").fetchone()
+        cols = [c[1] for c in db.execute("pragma table_info(wiki_symbols)")]
+        values = dict(zip(cols, row, strict=True))
+        values.update(id="vendored-1", file_path="third_party/qs/parse.py",
+                      symbol_id="third_party/qs/parse.py::parse")
+        db.execute(f"insert into wiki_symbols ({','.join(values)}) values "
+                   f"({','.join('?' * len(values))})", list(values.values()))
+    db.close()
+    copy = "/venv/lib/python3.12/site-packages/qs/parse.py"
+    payload = _ingest(root, _sampled(root, [[copy]], [4.0]), workload="app",
+                      workload_class="entry_point", commit=head)
+    assert not any(w["code"] == "installed_copy" for w in payload.get("warnings", ()))
+
+
 def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     root, head = indexed
     files = [("parent.json", _parent(root)), ("w1.json", _worker(root)), ("w2.json", _worker(root, 2.0))]

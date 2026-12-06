@@ -51,10 +51,10 @@ log = structlog.get_logger(__name__)
 
 __all__ = [
     "INDEX_BLOCKED_DIRS",
-    "INSTALLED_DIRS",
     "POLICY_BLOCKED_DIRS",
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
+    "PYTHON_ENV_DIRS",
     "WalkSnapshot",
     "iter_glob",
     "walk_repo",
@@ -75,13 +75,13 @@ __all__ = [
 # A walk that needs more (``bin`` for .NET, ``bazel-out`` for Bazel) adds its
 # own extras on top of one of these sets instead of re-listing them.
 
-# Directory basenames an installer fills with other people's code: virtualenvs
-# (uv's and venv's default names), tox and nox environments, setuptools'
-# fetched eggs, site-packages and node_modules. Code that runs from one inside
-# a checkout is an installed dependency, not the repository's (profile frames
-# read it as outside the repo). Part of :data:`PRUNED_DIRS`.
-INSTALLED_DIRS: frozenset[str] = frozenset(
-    {".venv", "venv", ".env", ".tox", ".nox", ".eggs", "site-packages", "node_modules"}
+# Directory basenames of an installed Python environment: virtualenvs (uv's
+# and venv's default names), tox and nox environments, setuptools' fetched
+# eggs and site-packages. Code that runs from one inside a checkout is an
+# installed dependency, not the repository's (profile frames read it as
+# outside the repo). Part of :data:`PRUNED_DIRS`.
+PYTHON_ENV_DIRS: frozenset[str] = frozenset(
+    {".venv", "venv", ".env", ".tox", ".nox", ".eggs", "site-packages"}
 )
 
 # Directory basenames that can NEVER hold first-party source or manifests:
@@ -93,18 +93,19 @@ INSTALLED_DIRS: frozenset[str] = frozenset(
 # and ambiguous names (``bin``, ``obj``, ``lib``, ``target``) stay out of
 # both; callers post-filter (dotnet skips ``bin``/``obj``). ``vendor`` is
 # real code the index skips by policy, so it is in POLICY_BLOCKED_DIRS.
-PRUNED_DIRS: frozenset[str] = INSTALLED_DIRS | frozenset(
+PRUNED_DIRS: frozenset[str] = PYTHON_ENV_DIRS | frozenset(
     {
         # VCS / metadata
         ".git",
         ".hg",
         ".svn",
-        # Python caches (environments: INSTALLED_DIRS)
+        # Python caches (environments: PYTHON_ENV_DIRS)
         "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
         # JS / TS
+        "node_modules",
         ".next",
         ".nuxt",
         ".turbo",

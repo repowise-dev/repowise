@@ -169,7 +169,7 @@ def test_an_app_filter_is_never_folded_into_a_constant() -> None:
         (_tpl(LIST, 3, "root", column=5), "unsupported_language"),
         (_tpl(LIST, 0, "root"), "bad_line"),
         (_tpl("app/templates/missing.html", 3, "root"), "no_source"),
-        (_tpl("third_party/pkg/t.html", 3, "root"), "vendored"),
+        (_tpl("node_modules/pkg/t.html", 3, "root"), "vendored"),
     ],
 )
 def test_frames_that_are_not_a_mapped_template_line_keep_a_reason(

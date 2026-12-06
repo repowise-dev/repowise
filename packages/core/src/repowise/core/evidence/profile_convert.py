@@ -38,8 +38,9 @@ The run's time is split four ways, each stack into exactly one:
 A Python stack with no repo frame whose innermost frame parks a thread waiting for
 work (:func:`is_idle_leaf`: a wait frame, or a frame a sampler shows above
 such a C call, :data:`IDLE_LEAVES`) and that waits on no other process is
-``idle``: a prefork server's master, a pool's idle workers, an event hub with
-nothing to run. No request waited on it, so it is not a wait; it is counted
+``idle``: a prefork server's master, a pool's idle workers waiting on their
+queue. An event loop's select stays a wait: a coroutine may be awaiting its
+query there, with no repo frame on the stack. No request waited on it, so it is not a wait; it is counted
 apart (``idle_share`` in :meth:`ProfileConversion.summary`) with the rest.
 
 Import time is a row of its own. A Python module body (``<module>``: a
@@ -196,9 +197,12 @@ WAIT_FUNCTIONS = frozenset(
 IDLE_LEAVES: dict[str, frozenset[str]] = {
     "concurrent/futures/thread.py": frozenset({"_worker"}),
     "gunicorn/arbiter.py": frozenset({"sleep", "wait_for_signals"}),
-    "gevent/hub.py": frozenset({"run"}),
     "gevent/_threading.py": frozenset({"acquire_with_timeout"}),
 }
+#: Wait frames that can be a request blocked on its own I/O with no repo frame
+#: on the stack: an event loop's select or turn (asyncio, a ``select`` or
+#: ``poll`` built-in) while a coroutine awaits a query. Never idle.
+_LOOP_WAITS = frozenset({"select", "run_forever", "_run_once", "poll", "control"})
 
 
 #: Frames that start or wait on another process, whose own work a profile of
@@ -408,11 +412,12 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
 
 def is_idle_leaf(frame: ProfileFrame) -> bool:
     """Whether *frame*, as a stack's innermost frame, is a thread parked waiting
-    for work: a wait frame (:func:`is_wait_frame`) or one of :data:`IDLE_LEAVES`."""
-    if is_wait_frame(frame):
-        return True
-    path = _rooted(frame.path)
+    for work: a wait frame (:func:`is_wait_frame`) other than an event loop's
+    (:data:`_LOOP_WAITS`), or one of :data:`IDLE_LEAVES`."""
     name = frame.function.rsplit(".", 1)[-1]
+    if is_wait_frame(frame):
+        return name not in _LOOP_WAITS
+    path = _rooted(frame.path)
     return any(
         name in names and path.endswith("/" + suffix) for suffix, names in IDLE_LEAVES.items()
     )
