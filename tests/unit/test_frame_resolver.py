@@ -816,6 +816,8 @@ def _find_body(*body: str) -> dict[str, list[str]]:
         ("  auto* p = new int[3]{", "    1,", "    2};"),
         ('  auto s = R"(x [&]{ y)";', "  int b = 0;", "  run(b);"),  # a raw string
         ("#if FAST", "  auto f = [&] {", "#else", "  auto f = [=] {", "#endif", "  };"),
+        # A // comment continued by a backslash swallows the next line.
+        ("  // note \\", "  auto fake = [] {", "  run(n);"),
     ],
 )
 def test_cpp_bare_operator_call_where_the_scan_cannot_see_a_lambda_is_a_mismatch(body) -> None:
@@ -843,6 +845,13 @@ def test_cpp_bare_operator_call_in_a_returned_or_passed_lambda_folds(body) -> No
 def test_cpp_bare_operator_call_without_source_is_a_mismatch() -> None:
     resolution = _resolve(_cpp(13, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=None)
     assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+def test_an_unsymbolized_library_the_repo_built_is_outside_its_source() -> None:
+    # pprof names only the file of an address with no symbols; a .so under the
+    # checkout is a build output, never a source row, so it charges its caller.
+    frame = ProfileFrame(f"{ROOT}/build/libfoo.so.1", 0, "unknown")
+    assert _resolve(frame, symbols_by_file=CPP_SYMBOLS).skipped == {"outside_root": 1}
 
 
 def test_checkout_reader_numbers_lines_as_git_does_past_a_form_feed(tmp_path) -> None:

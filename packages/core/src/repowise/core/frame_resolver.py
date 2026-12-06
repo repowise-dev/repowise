@@ -78,6 +78,8 @@ SkipReason = Literal[
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
+#: A shared library's file name: ``libz.so.1.2.13``, ``libfoo.dylib``, ``foo.dll``.
+SHARED_LIBRARY_RE = re.compile(r"\.so(?:\.\d+)*$|\.dylib$|\.dll$", re.IGNORECASE)
 _DRIVE_RE = re.compile(r"^[A-Za-z]:/")
 # What may stand on a JavaScript line before the function that line declares:
 # keywords, a binding or property name, ``=`` and ``:``. A bracket, a call, a
@@ -478,7 +480,9 @@ def _resolve(
     jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
 ) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
     rel = paths.relative(frame.path)
-    if rel is None:
+    if rel is None or (not frame.function and SHARED_LIBRARY_RE.search(frame.path)):
+        # An unsymbolized address in a shared library (pprof names only its
+        # file) is no source of this checkout, even one the repo built there.
         return "outside_root"
     if frame.language not in (
         "go",
@@ -2030,9 +2034,12 @@ _CPP_LAMBDA_HEAD_RE = re.compile(
 # ``new int[n]{}``), unless the name is a keyword that starts an expression.
 _CPP_SUBSCRIPTED_RE = re.compile(r"[\w\])]$")
 _CPP_EXPRESSION_KEYWORD_RE = re.compile(r"\b(?:return|co_return|co_yield|throw|else|do|case)$")
-# Source the brace count cannot read: a raw string, or ``#if`` arms that may
-# each open a brace.
-_CPP_UNSCANNABLE_RE = re.compile(r'\bR"|^[ \t]*#[ \t]*(?:if|el)', re.MULTILINE)
+# Source the brace count cannot read: a raw string (``R"(``, ``u8R"x(``), ``#if``
+# arms that may each open a brace, or a line continued with a backslash (a
+# ``//`` comment that runs on into the next line).
+_CPP_UNSCANNABLE_RE = re.compile(
+    r'R"[^\s()\\"]{0,16}\(|^[ \t]*#[ \t]*(?:if|el)|\\[ \t]*$', re.MULTILINE
+)
 # A preprocessor line, blanked with the comments (``#error don't`` holds a quote).
 _CPP_DIRECTIVE_RE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 # A comment or a string/character literal, blanked before braces are counted.
@@ -2052,12 +2059,10 @@ def _cpp_scopes(name: str) -> list[list[str]]:
     """``ns::Class::method`` split at its top-level ``::`` into bare names.
 
     Template arguments, parameters and qualifiers are cut, a leading
-    return type dropped, and a compiler clone suffix (:data:`_CPP_CLONE_RE`)
-    too. A scope that held a parameter list is a function
+    return type dropped. A scope that held a parameter list is a function
     with a lambda or local class inside it, so the names start a new group
     there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
     """
-    name = _cpp_clone_base(name)[0]
     groups: list[list[str]] = [[]]
     for piece, called in _cpp_pieces(name):
         groups[-1].append(piece.strip().rsplit(" ", 1)[-1])
@@ -2126,7 +2131,7 @@ def _cpp(
     """
     if not frame.function:
         return "no_second_signal"
-    groups = _cpp_scopes(frame.function)
+    groups = _cpp_scopes(_cpp_clone_base(frame.function)[0])
     line = frame.line if frame.line >= 1 else frame.start_line or 0
     symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
     if symbol is None:

@@ -26,7 +26,7 @@ import zlib
 from collections.abc import Collection, Iterator
 from pathlib import PurePosixPath, PureWindowsPath
 
-from repowise.core.frame_resolver import ProfileFrame
+from repowise.core.frame_resolver import SHARED_LIBRARY_RE, ProfileFrame
 
 from ..format_v1 import EvidenceFormatError
 from .model import SNIFF_BYTES, ProfileRun, StackTally, epoch_time, frame_language
@@ -48,8 +48,6 @@ _PROFILE_WIRE = {
     13: _REPEATED_INT,
 }
 _INT64_SIGN = 1 << 63
-# A shared library's file name: ``libz.so.1.2.13``, ``libfoo.dylib``, ``foo.dll``.
-_SHARED_LIBRARY_RE = re.compile(r"\.so(?:\.\d+)*$|\.dylib$|\.dll$", re.IGNORECASE)
 
 
 def sniff(head: bytes) -> bool:
@@ -149,7 +147,7 @@ class _Profile:
             return ""
         path = self._string(self.mappings.get(mapping, 0))
         absolute = path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path)
-        return path if absolute and _SHARED_LIBRARY_RE.search(path) else ""
+        return path if absolute and SHARED_LIBRARY_RE.search(path) else ""
 
     def _string(self, index: int) -> str:
         return self.strings[index] if 0 <= index < len(self.strings) else ""
