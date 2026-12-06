@@ -2966,6 +2966,10 @@ class CallResolver(
         """
         receiver_name = call.receiver_name
         match = self._receiver_pair_match(file_path, (receiver_name, call.target_name))
+        if match is None or match[1] == "global":
+            imported = self._python_imported_class_method(file_path, call, caller_id)
+            if imported is not None:
+                return True, ResolvedCall(caller_id, imported, 0.88, call.line, "receiver_import")
         if match is None:
             return False, None
         sym_id, tier = match
@@ -2976,6 +2980,63 @@ class CallResolver(
         if self._answers_for_a_foreign_type(file_path, receiver_name):
             return True, None
         return True, ResolvedCall(caller_id, sym_id, 0.75, call.line, "receiver_global")
+
+    def _python_imported_class_method(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> str | None:
+        """The method ``Class.method()`` reaches on the class a Python import binds.
+
+        The bare ``Class(...)`` follows the import through package re-exports
+        (``from pkg import Ref`` where ``pkg/__init__.py`` re-exports it), and
+        so does this: the merged-import view holds only the imported file's own
+        methods, so without it the call fell to the repo-wide pair match. The
+        class must declare or inherit the method. A name only function-body
+        imports bind is not bound here.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return None
+        local = self._import_maps.local_binding(file_path, receiver_name, call.line)
+        if local is not None and local[1]:
+            return None
+        binding = (
+            local[0]
+            if local is not None
+            else self._import_bindings.get(file_path, {}).get(receiver_name)
+        )
+        # ``import pkg.mod as Ref`` names a module, never the class ``Ref`` in it.
+        if binding is None or binding.member_of or binding.is_module_alias:
+            return None
+        if self._python_name_rebound(file_path, caller_id, receiver_name):
+            return None
+        class_id = self._imported_symbol(binding, receiver_name)
+        symbol = self._symbols_by_id.get(class_id) if class_id else None
+        if symbol is None or symbol.kind != "class":
+            return None
+        class_file = self._symbol_paths_by_id.get(class_id, "")
+        method = self._static_import_member(class_file, symbol.name, call.target_name, caller_id)
+        return self._callable_or_none(method)
+
+    def _python_name_rebound(self, file_path: str, caller_id: str, name: str) -> bool:
+        """Does the caller's own body make *name* a parameter or a local?
+
+        Then the import does not bind it there. Read off the signature and the
+        body text (``name =``, ``name: T =``, ``for name in``, ``as name``).
+        Ceiling: a nested function's own binding of the name counts too, which
+        only declines an edge.
+        """
+        symbol = self._symbols_by_id.get(caller_id)
+        span = self._spans_for(file_path).get(caller_id)
+        if symbol is None or span is None:
+            return False
+        word = re.escape(name)
+        # A parameter: the name inside the signature's parentheses, not as a
+        # dotted annotation (``x: Ref.Kind``).
+        if re.search(rf"\([^)]*(?<![\w.]){word}\b(?!\s*\.)", symbol.signature):
+            return True
+        lines = self._text_of(file_path).splitlines()[span[0] : span[1]]
+        bound = re.compile(rf"^\s*{word}\s*(?::[^=]+)?=(?!=)|\bfor\s+{word}\b|\bas\s+{word}\b")
+        return any(bound.search(line) for line in lines)
 
     def _self_scope_call(
         self,
