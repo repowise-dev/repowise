@@ -18,7 +18,7 @@ import ast
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .sqlalchemy_models import Models
@@ -422,7 +422,14 @@ class InstanceModels:
             model = self.models._of_module(mod, expr, expr.value.id)
         else:
             return None
-        return model.key if model is not None else None
+        if model is None or self._rebound_model(model):
+            return None
+        return model.key
+
+    def _rebound_model(self, model: Any) -> bool:
+        """``Shop = Offer`` in the module that defines ``Shop``."""
+        home = self.repo.modules.get(model.path)
+        return home is None or model.name in home.bound or model.name in home.rebound
 
     def _through_stars(self, mod: _Module, expr: ast.Name) -> str | None:
         """``from app.models.group import Group`` where ``group/__init__.py`` only
@@ -718,12 +725,13 @@ def _one_def(cls: _Class, name: str) -> bool:
 
 
 def _defines_by_assignment(node: ast.ClassDef, name: str) -> bool:
-    for stmt in node.body:
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-                return True
-    return False
+    """Any store of *name* in the class body (``_base, spare = other, None`` too)."""
+    return any(
+        isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+        for stmt in node.body
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        for n in ast.walk(stmt)
+    )
 
 
 def _defines(cls: _Class, names: tuple[str, ...]) -> bool:
@@ -732,14 +740,12 @@ def _defines(cls: _Class, names: tuple[str, ...]) -> bool:
     node = _class_node(cls)
     if node is None:
         return True
-    for stmt in node.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in names:
-            return True
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(isinstance(t, ast.Name) and t.id in names for t in targets):
-                return True
-    return False
+    defined = any(
+        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and stmt.name in names
+        for stmt in node.body
+    )
+    return defined or any(_defines_by_assignment(node, name) for name in names)
 
 
 def _builds_itself(cls: _Class) -> bool:

@@ -454,3 +454,37 @@ def test_a_model_name_assigned_in_the_constructing_module_is_not_read() -> None:
         )
     }
     assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
+
+
+def test_a_comprehension_variable_does_not_hide_a_call() -> None:
+    texts = {
+        "app/queries.py": QUERIES
+        + "\n\ndef again(db):\n    db.execute(base())\n    return [0 for base in ()]\n",
+        "app/views.py": (
+            "from app.queries import base\n\n\n"
+            "def prices(db):\n    return db.execute(base()).all()\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE)[0] == "ambiguous"
+
+
+def test_a_classmethod_rebound_in_its_class_body_is_not_placed() -> None:
+    rebound = CLASS_QUERIES + "\n    base = classmethod(lambda cls: None)\n"
+    texts = {
+        "app/queries.py": rebound,
+        "app/views.py": (
+            "from app.queries import Queries\n\n\n"
+            "def prices(db):\n    return db.execute(Queries.base()).all()\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE) != ("function", "app/views.py::prices")
+
+
+def test_a_model_rebound_where_it_is_defined_is_not_read() -> None:
+    texts = {
+        "app/models.py": MODELS + "\n\nShop = Offer\n",
+        "app/repos.py": REPOS,
+    }
+    sites = attach_functions(read_python_sites(texts), _spans(texts))
+    match = match_statement(statement_shape(SHOPS), sites)
+    assert (match.issuer, match.symbol_id) != ("function", "app/repos.py::page")

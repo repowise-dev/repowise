@@ -333,8 +333,9 @@ def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
     ):
         return None
     func = value.func
-    if isinstance(func, ast.Name) and (func.id in mod.bound or _defines_top_name(mod, func.id)):
-        return None  # ``partial`` bound again in the module: not functools'
+    owner = func.value if isinstance(func, ast.Attribute) else func
+    if isinstance(owner, ast.Name) and (owner.id in mod.bound or _defines_top_name(mod, owner.id)):
+        return None  # ``partial`` / ``ft`` bound again in the module: not functools'
     named = (isinstance(func, ast.Name) and mod.imports.get(func.id) in _PARTIALS) or (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Name)
@@ -425,6 +426,10 @@ def graph_calls(
     return {key: frozenset(found) for key, found in out.items()}
 
 
+#: A line that assigns a name (``name = ...``, ``name: T = ...``, ``a, name = ...``).
+_ASSIGNED_RE = re.compile(
+    r"(?m)^[ \t]*(?:[\w.]+[ \t]*,[ \t]*)*([A-Za-z_]\w*)[ \t]*(?:,[^=\n]*)?(?::[^=\n]*)?=(?!=)"
+)
 #: Calls that reach an attribute by its name in a string.
 _BY_NAME_CALLS = frozenset(
     {"getattr", "hasattr", "setattr", "delattr", "attrgetter", "methodcaller"}
@@ -442,9 +447,10 @@ def _file_references(text: str) -> frozenset[str] | None:
         return None
     called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     by_name = {
-        id(n.args[1])
+        id(arg)
         for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and len(n.args) >= 2 and _last_name(n.func) in _BY_NAME_CALLS
+        if isinstance(n, ast.Call) and _last_name(n.func) in _BY_NAME_CALLS
+        for arg in n.args[:2]
     }
     found: set[str] = set()
     for node in ast.walk(tree):
@@ -512,7 +518,7 @@ class _Repo:
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
         #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
         self._references: dict[str, frozenset[str] | None] = {}
-        self._assigned_names: dict[str, bool] = {}
+        self._assigned_names: set[str] | None = None
         #: Names a read consulted beyond its helpers and models (classes whose
         #: constructions it read, attributes and methods it looked up): a new
         #: file that names one may change the read (:func:`_record_inputs`).
@@ -568,12 +574,14 @@ class _Repo:
     def assigns(self, name: str) -> bool:
         """Whether a Python file assigns *name* (``name = ...``, ``name: T = ...``):
         then ``mod.name`` may be another callable than the function of that name."""
-        if name not in self._assigned_names:
-            pattern = re.compile(rf"(?m)^\s*{re.escape(name)}\s*(?::[^=\n]*)?=(?!=)")
-            self._assigned_names[name] = any(
-                pattern.search(text) for path, text in self.texts.items() if path.endswith(".py")
-            )
-        return self._assigned_names[name]
+        if self._assigned_names is None:
+            self._assigned_names = {
+                found
+                for path, text in self.texts.items()
+                if path.endswith(".py")
+                for found in _ASSIGNED_RE.findall(text)
+            }
+        return name in self._assigned_names
 
     def naming(self, name: str) -> list[_Module] | None:
         """Every module whose code names *name*, parsed; None when one that may
@@ -735,8 +743,12 @@ def _scoped_value(repo: _Repo, mod: _Module, fn: _Function | None, name: str) ->
     return _Value("constant", (constant,)) if constant is not None else None
 
 
-def _assigned(fn: _Function, name: str) -> bool:
+def _assigned(fn: _Function, name: str, *, comprehensions: bool = True) -> bool:
+    """Whether *fn* assigns *name*; *comprehensions*: a comprehension's own
+    target counts too (it binds only inside the comprehension)."""
     for node in _own_nodes(fn):
+        if not comprehensions and isinstance(node, ast.comprehension):
+            continue
         targets: list[ast.expr] = []
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -1938,7 +1950,8 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     on_module = func.attr == target.name and (
         repo.module_named(alias, mod.path, target.name) is target.module
     )
-    return on_module or repo.graph_calls(mod, func, target)
+    placed = on_module or repo.graph_calls(mod, func, target)
+    return placed and not _bound_locally(mod, func, owner)  # ``def run(m): m.helper()``
 
 
 def _same_class_call(mod: _Module, func: ast.Attribute, target: _Function) -> bool:
@@ -1972,10 +1985,35 @@ def _class_name(target: _Function) -> str | None:
 def _class_bound(target: _Function) -> bool:
     """Whether *target* is a classmethod or staticmethod of a top-level class:
     called through its class, its arguments bind as on an instance."""
-    return _class_name(target) is not None and any(
-        isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod")
-        for d in target.node.decorator_list
+    owner = target.module.parents.get(target.node)
+    return (
+        _class_name(target) is not None
+        and any(
+            isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod")
+            for d in target.node.decorator_list
+        )
+        and isinstance(owner, ast.ClassDef)
+        and _binds_once(owner, target.name)
     )
+
+
+def _binds_once(cls: ast.ClassDef, name: str) -> bool:
+    """Whether the class body binds *name* only with its one ``def``
+    (``read = classmethod(other)`` after it rebinds it)."""
+    defs = [
+        s
+        for s in cls.body
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == name
+    ]
+    assigned = any(
+        isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+        for s in cls.body
+        if isinstance(
+            s, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With, ast.If, ast.Try)
+        )
+        for n in ast.walk(s)
+    )
+    return len(defs) == 1 and not assigned
 
 
 def _named_class(
@@ -1991,7 +2029,7 @@ def _named_class(
     other, cls = home
     if other is None or other.top_classes()[cls] != 1:
         return None
-    if cls in other.bound or cls in other.imports:
+    if cls in other.bound or cls in other.rebound or cls in other.imports:
         return None  # ``Repo = Other``: the name holds something else too
     if isinstance(expr, ast.Name) and other is not mod and expr.id in mod.bound:
         return None  # imported, then bound again here
@@ -2055,8 +2093,8 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         isinstance(call, ast.Call)
         and call.func is func
         and _last_name(func) == name  # an alias may add arguments (a ``partial``)
-        and not repo.assigns(name)  # ``listing = partial(raw, ...)`` somewhere
         and _cannot_bind(call, target)
+        and not repo.assigns(name)  # ``listing = partial(raw, ...)`` somewhere
     ):
         return False
 
@@ -2069,11 +2107,12 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         return (
             other is not None
             and other is not target.module
+            and name not in other.bound  # ``listing = partial(raw, ...)`` after its def
             and any(f.name == name and "." not in f.qualname for f in other.functions)
         )
 
     if isinstance(func, ast.Name):
-        if mod is not target.module and _defines(mod, func, func.id):
+        if mod is not target.module and func.id not in mod.bound and _defines(mod, func, func.id):
             return False
         source = _import_of(mod, func, func.id)
         if source is not None:
@@ -2165,7 +2204,11 @@ def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
     """Whether a function around *at* binds *name* (an assignment or a parameter)."""
     holder = mod.enclosing(at)
     while holder is not None:
-        if _assigned(holder, name) or name in holder.node_params() or _binds_local(holder, name):
+        if (
+            _assigned(holder, name, comprehensions=False)
+            or name in holder.node_params()
+            or _binds_local(holder, name)
+        ):
             return True
         holder = mod.enclosing(holder.node)
     return False
