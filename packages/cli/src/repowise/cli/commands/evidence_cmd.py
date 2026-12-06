@@ -607,14 +607,48 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
     if idle and round(idle, 2) > 0:
         # Threads parked waiting for work, no repo frame on them: out of the run's total.
         of_run += f" (idle threads left out: {idle:.0%} of the time recorded)"
-    skipped = "no repo frames" if rate is None else f"{rate:.0%} of repo frame time skipped"
-    reasons = ", ".join(
-        f"{reason} {part:.0%}" for reason, part in summary["skipped_share_by_reason"].items()
-    )
+    unowned = summary.get("unowned_libraries") or {}
+    if unowned:
+        # Library time no row holds: no repo frame is on its stacks.
+        named = ", ".join(f"{name} {share:.0%}" for name, share in unowned.items())
+        their = "its stacks" if len(unowned) == 1 else "their stacks"
+        of_run += escape(f"; {named} of the run, with no repo function on {their}")
     merged = f" ({profiles} profiles merged into one run)" if profiles > 1 else ""
     notices.print(
-        f"Converted {escape(name)}{merged}: {split} of {of_run}; {skipped}"
-        + (f" ({escape(reasons)})." if reasons else ".")
+        f"Converted {escape(name)}{merged}: {split} of {of_run}; "
+        f"{escape(_skipped_words(rate, summary['skipped_share_by_reason']))}."
+    )
+
+
+#: Skip reasons of files under the checkout that nobody here maintains: their
+#: frames are charged to the repo function that called them, never repo frames.
+_LEFT_OUT = ("vendored", "generated")
+
+
+def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
+    """How much repo frame time did not join, by reason. Vendored and generated
+    files under the checkout (a ``node_modules`` beside the code) are no repo
+    frames, so the share is over the rest and they are named apart."""
+    if rate is None:
+        return "no repo frames"
+    left_out = [r for r in _LEFT_OUT if r in by_reason]
+    if not left_out:
+        reasons = ", ".join(f"{reason} {part:.0%}" for reason, part in by_reason.items())
+        return f"{rate:.0%} of repo frame time skipped" + (f" ({reasons})" if reasons else "")
+    files = f"{' and '.join(left_out)} files"
+    own = 1.0 - sum(by_reason[r] for r in left_out)
+    if own < 0.005:  # under the rounding of the shares: nothing left to read over
+        return f"almost all frame time under the checkout is in {files} (charged to their callers)"
+    reasons = ", ".join(
+        f"{reason} {part / own:.0%}"
+        for reason, part in by_reason.items()
+        if reason not in _LEFT_OUT
+    )
+    skipped = max(rate - (1.0 - own), 0.0) / own
+    return (
+        f"{skipped:.0%} of repo frame time skipped"
+        + (f" ({reasons})" if reasons else "")
+        + f", {files} under the checkout left out (charged to their callers)"
     )
 
 

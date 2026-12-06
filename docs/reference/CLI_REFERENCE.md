@@ -1502,9 +1502,15 @@ writes nothing.
   wait, with no repo frame on them, in none of the three and named as a share of all the time
   recorded) and the share of repo frame
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
-  is outside the repo, never skipped repo frame time. Functions are stored and
+  is outside the repo, never skipped repo frame time; vendored and generated files under the
+  checkout (a `node_modules` beside the code) are named apart, left out of the printed skip rate
+  and charged to their callers (the JSON `skip_rate` and `skipped_share_by_reason` still count
+  them, as `vendored` and `generated`). A library holding 10% or more of the run on stacks with no repo frame
+  at all (work it resumes after an `await`) is named by package, up to three: `prettier 46% of
+  the run, with no repo function on its stacks`. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
-  (`idle_share` only when some thread idled, `managed_share` only for a `dotnet-trace` export).
+  (`idle_share` only when some thread idled, `managed_share` only for a `dotnet-trace` export,
+  `unowned_libraries` only when a library is named).
 - When a quarter or more of a run that spent under 10% in the checkout's code ran two or more of
   this repository's production modules from `site-packages` (a non-editable install), a warning says to
   install it editable or run it from the checkout (`code: installed_copy` under `warnings`).
