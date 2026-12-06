@@ -37,6 +37,26 @@ export function constructedClass(row: Pick<MeasuredRow, "symbol_id" | "construct
   return owner || null;
 }
 
+/**
+ * A profile row's database time, as the CLI's `database:` line words it (core
+ * `database_words`): `its statements took 87% of the "db" window's statement
+ * time (2 statements, 1,302 calls, 142 ms mean)`. Beside the CPU share, never
+ * in it: a CPU profile does not see the wait. A window that stored no
+ * statement time gives the milliseconds instead of a share.
+ */
+export function databaseText(db: NonNullable<MeasuredRow["database"]>): string {
+  const counts = [
+    plural(db.statements, "statement"),
+    plural(db.calls, "call"),
+    db.mean_ms != null ? `${Number(db.mean_ms.toPrecision(3))} ms mean` : null,
+  ].filter(Boolean);
+  const took =
+    db.share != null
+      ? `${formatPercent(db.share)} of the "${db.workload_name}" window's statement time`
+      : `${formatNumber(Math.round(db.total_ms))} ms in the "${db.workload_name}" window`;
+  return `its statements took ${took} (${counts.join(", ")})`;
+}
+
 /** What a verdict's kind says first: "Covered", "Waits", ... */
 const VERDICT_LEAD: Record<string, string> = {
   act: "Act",

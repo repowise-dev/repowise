@@ -2,6 +2,7 @@ import type { MeasuredRow, MeasuredRun } from "@repowise-dev/types/runtime-evide
 
 import {
   constructedClass,
+  databaseText,
   intervalText,
   rowLocation,
   shareText,
@@ -86,6 +87,10 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (!orderingOnly && row.inclusive != null) {
     lines.push(`   - Total time, with what it calls: ${shareText(row.inclusive)} of the run`);
+  }
+  if (row.database) {
+    // Beside the share, never in it: the profile does not see the wait.
+    lines.push(`   - Database, beside its CPU share: ${databaseText(row.database)}`);
   }
   if (row.callers.length > 0) lines.push(`   - Production callers: ${callersText(row)}`);
   if (row.tests && row.tests.length > 0) {

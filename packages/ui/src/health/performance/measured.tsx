@@ -27,6 +27,7 @@ import { MICRO } from "../tokens";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
   constructedClass,
+  databaseText,
   intervalText,
   perOpText,
   plural,
@@ -301,6 +302,11 @@ function MeasuredRowItem({
         </a>
         {verdict ? (
           <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+        ) : null}
+        {row.database ? (
+          <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">
+            Database: {databaseText(row.database)}
+          </p>
         ) : null}
         <RowMeta row={row} run={run} />
         <p className="mt-1.5">

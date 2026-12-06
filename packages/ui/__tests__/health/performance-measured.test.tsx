@@ -362,6 +362,37 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[1]!).queryByText(/construct/)).toBeNull();
   });
 
+  it("shows a profile row's database time under it", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              database: {
+                run_id: "w1",
+                workload_name: "db",
+                share: 0.87,
+                calls: 1302,
+                total_ms: 184800,
+                mean_ms: 141.94,
+                statements: 2,
+              },
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(
+      within(rows[0]!).getByText(
+        `Database: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
+      ),
+    ).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/^Database:/)).toBeNull();
+  });
+
   it("opens the static cause a measured function carries", async () => {
     const getPerformanceOpportunity = vi.fn(async () => resolvedDetail());
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getPerformanceOpportunity })} />);
@@ -669,6 +700,28 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain(
       "Production callers: `src/cli.py::build` (drove 82.0% of its time, constructs `OutputStreamFactory`), `src/render/page.py::render_page`",
     );
+  });
+
+  it("puts a row's database time beside its share, never in it", () => {
+    const database = {
+      run_id: "w1",
+      workload_name: "db",
+      share: 0.87,
+      calls: 1302,
+      total_ms: 184800,
+      mean_ms: 141.94,
+      statements: 2,
+    };
+    const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ database })] });
+    expect(prompt).toContain(
+      `- Database, beside its CPU share: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
+    );
+    const unshared = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [measuredRow({ database: { ...database, share: null, calls: 1, statements: 1, mean_ms: null, total_ms: 12.4 } })],
+    });
+    expect(unshared).toContain(`its statements took 12 ms in the "db" window (1 statement, 1 call)`);
+    expect(buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow()] })).not.toContain("Database");
   });
 
   it("passes on the run's note and the functions that changed since", () => {
