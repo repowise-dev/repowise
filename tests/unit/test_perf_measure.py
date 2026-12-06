@@ -588,6 +588,8 @@ def test_a_missing_baseline_says_how_to_save_one(tmp_path: Path) -> None:
     "mutate",
     [
         lambda raw: raw.update(version=99),
+        # Version 1 run times ended at a sleep-poll's next wake on POSIX.
+        lambda raw: raw.update(version=1),
         lambda raw: raw.update(samples=[1.0, 0.0, 1.0, 1.0]),
         lambda raw: raw.update(samples=[1.0]),
         lambda raw: raw.pop("command"),

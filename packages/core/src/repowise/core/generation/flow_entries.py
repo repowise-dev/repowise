@@ -374,7 +374,7 @@ def python_scripts(repo_root: Path | str | None) -> dict[str, str]:
 
 def _python_script(root: Path) -> str:
     """The script named after the project, else the first by name."""
-    scripts = sorted(_declared_scripts(root))
+    scripts = sorted(_pyproject(root).get("scripts") or console_scripts(root))
     project = str(_pyproject(root).get("name") or "")
     return project if project in scripts else (scripts[0] if scripts else "")
 

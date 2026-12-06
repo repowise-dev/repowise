@@ -249,7 +249,8 @@ def _wait(
     fired = threading.Event()
 
     def watchdog() -> None:
-        if not done.wait(timeout):
+        # Event.wait overflows past TIMEOUT_MAX; a timeout that long never fires anyway.
+        if not done.wait(min(timeout, threading.TIMEOUT_MAX)):
             fired.set()
             _kill_tree(proc)
 

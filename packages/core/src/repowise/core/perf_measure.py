@@ -113,7 +113,10 @@ HARDWARE_KEYS = ("os", "arch", "cpu_model", "logical_cpus")
 #: ``.repowise/perf/<name>.json``; the format version is bumped on a breaking
 #: change so an old baseline is refused rather than misread.
 BASELINE_DIR = "perf"
-BASELINE_VERSION = 1
+#: 2: run times end when the process is reaped; version 1 runs on POSIX ended at
+#: the next poll of a sleep-poll wait (up to 50 ms late), so they are not
+#: comparable with today's.
+BASELINE_VERSION = 2
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 #: What the verdict compares, in the words a plan's ``verify.measure`` uses.

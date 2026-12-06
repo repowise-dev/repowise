@@ -1798,6 +1798,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 - Wall time runs from spawn until the process is reaped, on a monotonic clock. On POSIX the run
   blocks in `wait()` and a watchdog thread enforces `--timeout`, so the end of a run is seen when
   it happens rather than at the next poll (`Popen.wait(timeout=)` polls in steps of up to 50 ms).
+  A baseline saved before this (format version 1) is refused with "save it again": its POSIX
+  run times ended at a poll and would read as a speedup next to today's.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
 - Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when
