@@ -2928,6 +2928,10 @@ class CallResolver(
         """
         receiver_name = call.receiver_name
         match = self._receiver_pair_match(file_path, (receiver_name, call.target_name))
+        if match is None or match[1] == "global":
+            imported = self._python_imported_class_method(file_path, call, caller_id)
+            if imported is not None:
+                return True, ResolvedCall(caller_id, imported, 0.88, call.line, "receiver_import")
         if match is None:
             return False, None
         sym_id, tier = match
@@ -2938,6 +2942,39 @@ class CallResolver(
         if self._answers_for_a_foreign_type(file_path, receiver_name):
             return True, None
         return True, ResolvedCall(caller_id, sym_id, 0.75, call.line, "receiver_global")
+
+    def _python_imported_class_method(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> str | None:
+        """The method ``Class.method()`` reaches on the class a Python import binds.
+
+        The bare ``Class(...)`` follows the import through package re-exports
+        (``from pkg import Ref`` where ``pkg/__init__.py`` re-exports it), and
+        so does this: the merged-import view holds only the imported file's own
+        methods, so without it the call fell to the repo-wide pair match. The
+        class must declare or inherit the method. A name only function-body
+        imports bind is not bound here.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return None
+        local = self._import_maps.local_binding(file_path, receiver_name, call.line)
+        if local is not None and local[1]:
+            return None
+        binding = (
+            local[0]
+            if local is not None
+            else self._import_bindings.get(file_path, {}).get(receiver_name)
+        )
+        if binding is None or binding.member_of:
+            return None
+        class_id = self._imported_symbol(binding, receiver_name)
+        symbol = self._symbols_by_id.get(class_id) if class_id else None
+        if symbol is None or symbol.kind != "class":
+            return None
+        class_file = self._symbol_paths_by_id.get(class_id, "")
+        method = self._static_import_member(class_file, symbol.name, call.target_name, caller_id)
+        return self._callable_or_none(method)
 
     def _self_scope_call(
         self,
