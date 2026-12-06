@@ -46,8 +46,8 @@ export function RepoBreadcrumb({
     currentPath += `/${seg}`;
     const messageKey = getRepoBreadcrumbSegmentMessageKey(seg, rest[index - 1]);
     segments.push({
-      // A configured segment is translated; anything else (a dynamic id, a
-      // path we do not know) keeps the decoded value it always had.
+      // A configured segment, or a decision id, is translated; anything else
+      // (another dynamic id, a path we do not know) keeps its decoded value.
       label: messageKey ? tb(messageKey) : getRepoBreadcrumbSegmentLabel(seg),
       // `/changes` has no page of its own: the change list is a Commits view.
       href: currentPath === `/repos/${repoId}/changes` ? commitsViewHref(repoId, "changes") : currentPath,
