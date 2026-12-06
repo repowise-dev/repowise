@@ -70,6 +70,7 @@ _LANGUAGE_FAMILY: dict[str, str] = {
     "vue": "typescript",
     "svelte": "typescript",
     "astro": "typescript",
+    "arkts": "typescript",
 }
 
 

@@ -1887,6 +1887,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "svelte": _TS,
     "vue": _TS,
     "astro": _TS,
+    "arkts": _TS,
     # Razor reaches the walker as a C# buffer (its ``@code`` / ``@{ }``
     # regions projected by the same sfc_source seam), so the C# node map
     # applies verbatim.

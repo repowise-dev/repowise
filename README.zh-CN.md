@@ -27,7 +27,7 @@ Repowise 在你自己的机器上，把代码、依赖图、git 历史、测试�
 ### 看懂代码
 
 - 这个模块怎么工作：一次调用就能拿到带来源的回答，依据是依赖图和生成的文档。[搜索与文档](docs/layers/WIKI.md)
-- 谁调用了这个函数，它又调用了谁：29 种语言解析到 AST。每条边标明怎么解析的、可以信到什么程度，也能从入口追执行路径。[依赖图](docs/layers/GRAPH.md)
+- 谁调用了这个函数，它又调用了谁：31 种语言解析到 AST。每条边标明怎么解析的、可以信到什么程度，也能从入口追执行路径。[依赖图](docs/layers/GRAPH.md)
 - 为什么当初这样写：从 ADR、`# WHY:` 注释、提交、PR 和智能体会话里挖出决策，连到它所约束的代码，过期了会标出来。[决策](docs/layers/DECISIONS.md)
 - 文档有没有写错：Markdown 里指向已经不存在的文件或符号会被标出，并给出要改的那一行。[文档漂移](docs/layers/DOC_DRIFT.md)
 
@@ -94,7 +94,7 @@ repowise agents print-config claude-code
 - [快速开始](docs/start/QUICKSTART.md)
 - [仪表盘](docs/start/DASHBOARD.md)
 - [五层索引](docs/layers/INTELLIGENCE_LAYERS.md)
-- [语言支持](docs/layers/LANGUAGE_SUPPORT.md)（29 种语言解析到 AST，五级阶梯一共 43 种，开源版本全部包含）
+- [语言支持](docs/layers/LANGUAGE_SUPPORT.md)（31 种语言解析到 AST，五级阶梯一共 45 种，开源版本全部包含）
 - [CLI 参考](docs/reference/CLI_REFERENCE.md)
 - [英文 README](README.md)
 - 许可证：[AGPL-3.0](LICENSE)
