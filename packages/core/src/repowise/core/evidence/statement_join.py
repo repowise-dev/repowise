@@ -17,8 +17,9 @@ an evidence source's batches alike. Never a wrong function before recall:
   cannot name), so it names none;
 * ``relationship``: only one ORM relationship's own load (a lazy or
   subquery-eager load, no code line) could send it, and that load's text is
-  read whole (its columns and key filter, or its join chain): the row names
-  the relationship, never a function;
+  read whole (its columns and key filter or association table, its
+  ``order_by``, or its join chain): the row names the relationship, never a
+  function;
 * ``database_schedule``: only a database schedule (``cron.schedule``) runs
   it, no code does;
 * ``None``: no site matches; the row stays unjoined.
@@ -302,6 +303,12 @@ class StatementShape:
     lazy_key: str | None = None
     #: A subquery-eager load (:func:`eager_join`): how it joins the rows it loads.
     eager: tuple[str, ...] | None = None
+    #: A lazy load's trailing ``ORDER BY`` (:func:`lazy_order`), with
+    #: :attr:`lazy_key` or :attr:`lazy_through`; empty when it has none.
+    lazy_order: tuple[str, ...] = ()
+    #: A many-to-many's lazy load (:func:`lazy_through`): ``(target,
+    #: association table, its owner column, its target column)``.
+    lazy_through: tuple[str, str, str, str] | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -488,8 +495,15 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
     clauses = Clauses()
     if channel == "sql":
         clauses = _form(text, source.start(), columns, derived=False)
-    key = lazy_key(text) if channel == "sql" else None
-    return StatementShape(channel, "select", name, schema, columns, filters, clauses, key)
+    if channel != "sql":
+        return StatementShape(channel, "select", name, schema, columns, filters, clauses)
+    order = lazy_order(text)
+    key = lazy_key(text) if order is not None else None
+    through = lazy_through(text) if order is not None else None
+    return StatementShape(
+        channel, "select", name, schema, columns, filters, clauses, key,
+        lazy_order=order or (), lazy_through=through,
+    )  # fmt: skip
 
 
 def select_list(text: str) -> str | None:
@@ -683,20 +697,113 @@ def _bool_parts(clause: str) -> list[str]:
     return parts
 
 
+#: The ``ORDER BY`` a relationship's ``order_by=`` adds to its lazy load, last
+#: in the statement: qualified columns, each optionally ``ASC`` / ``DESC``.
+_LAZY_ORDER_RE = re.compile(
+    rf"\s+ORDER\s+BY\s+((?:{_NAME}\s*\.\s*{_NAME}(?:\s+(?:ASC|DESC))?\s*,\s*)*"
+    rf"{_NAME}\s*\.\s*{_NAME}(?:\s+(?:ASC|DESC))?)\s*$",
+    re.I,
+)
+_ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.I)
+
+#: A parameter, written first, as a lazy load's ``WHERE`` compares it.
+_PARAM = r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*"
+
 #: The whole ``WHERE`` of a lazy load SQLAlchemy writes for a one-to-many
 #: relationship: one parameter, first, equal to one column, and nothing after
-#: (``WHERE $1::INTEGER = versions.project_id``).
+#: but its ``order_by=`` (``WHERE $1::INTEGER = versions.project_id``).
 _LAZY_KEY_RE = re.compile(
-    rf"\bWHERE\s+\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*$",
+    rf"\bWHERE\s+{_PARAM}({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*$",
+    re.I,
+)
+
+#: The whole ``WHERE`` of a many-to-many's lazy load (SQLAlchemy 1.4 and 2.0):
+#: ``WHERE $1 = s.owner_col AND t.key = s.target_col``.
+_LAZY_THROUGH_RE = re.compile(
+    rf"\bWHERE\s+{_PARAM}({_NAME})\s*\.\s*({_NAME})\s+AND\s+"
+    rf"({_NAME})\s*\.\s*({_NAME})\s*=\s*({_NAME})\s*\.\s*({_NAME})\s*$",
+    re.I,
+)
+#: A lazy load's ``FROM`` when its target joins its own joined loads (aliased).
+_JOINED_LOAD_RE = re.compile(
+    rf"\s+LEFT\s+OUTER\s+JOIN\s+{_NAME}\s+AS\s+({_NAME})\s+ON\s+"
+    rf"{_NAME}\s*\.\s*{_NAME}\s*=\s*{_NAME}\s*\.\s*{_NAME}",
     re.I,
 )
 
 
+def lazy_order(text: str) -> tuple[str, ...] | None:
+    """The ``ORDER BY`` a statement ends with, as a relationship's ``order_by=``
+    writes it on its lazy load: each item ``table.column``, `` desc`` when
+    descending (``ASC`` is the default, so it is dropped), lower case. Empty
+    when the statement has no ``ORDER BY`` of its own; None when it has one in
+    any other form (an expression, ``NULLS LAST``, a ``LIMIT`` after it)."""
+    text = " ".join(text.split())
+    found = _LAZY_ORDER_RE.search(text)
+    if found is None or _depth(text, found.start()) != 0:
+        tops = [m for m in _ORDER_BY_RE.finditer(text) if _depth(text, m.start()) == 0]
+        return None if tops else ()
+    items = []
+    for item in found.group(1).split(","):
+        words = item.split()
+        column = ".".join(_unquote(p.strip()) for p in words[0].split("."))
+        descending = len(words) > 1 and words[1].lower() == "desc"
+        items.append(f"{column}{' desc' if descending else ''}".lower())
+    return tuple(items)
+
+
+def _without_order(text: str) -> str:
+    """*text* without the trailing ``ORDER BY`` :func:`lazy_order` reads."""
+    text = " ".join(text.split())
+    found = _LAZY_ORDER_RE.search(text)
+    return text[: found.start()] if found is not None else text
+
+
 def lazy_key(text: str) -> str | None:
     """The column a statement's whole ``WHERE`` compares one parameter (written
-    first) with, as a lazy load writes it; None for any other ``WHERE``."""
-    found = _LAZY_KEY_RE.search(" ".join(text.split()))
+    first) with, as a lazy load writes it (an ``order_by=``'s ``ORDER BY`` may
+    follow); None for any other ``WHERE``."""
+    found = _LAZY_KEY_RE.search(_without_order(text))
     return _split_qualified(found.group(1))[1] if found else None
+
+
+def lazy_through(text: str) -> tuple[str, str, str, str] | None:
+    """A many-to-many's lazy load, as SQLAlchemy (1.4 and 2.0) writes it:
+    ``FROM t, s WHERE $1 = s.owner_col AND t.key = s.target_col``, the two
+    tables either way round, the target followed by its joined loads
+    (``LEFT OUTER JOIN x AS x_1 ON ...``), an ``order_by=``'s ``ORDER BY`` last.
+    ``(t, s, owner_col, target_col)`` in lower case; None for anything else.
+    The parameter written first is the loader's: a query the code builds
+    compares a column with a value (``s.owner_col = $1``)."""
+    text = _without_order(text)
+    where = _LAZY_THROUGH_RE.search(text)
+    source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
+    if where is None or source is None or source.group(1) is None or source.group(2):
+        return None
+    through, owner_col, table, _key, through_again, target_col = (
+        _unquote(g).lower() for g in where.groups()
+    )
+    if through_again != through or table == through:
+        return None
+    items = [i.strip() for i in _split_top(text[source.start(1) : where.start()])]
+    if len(items) != 2:
+        return None
+    names = []
+    for item in items:
+        head = re.match(rf"({_NAME})", item)
+        if head is None:
+            return None
+        rest = item[head.end() :]
+        while (joined := _JOINED_LOAD_RE.match(rest)) is not None:
+            rest = rest[joined.end() :]
+        if rest.strip():
+            return None
+        names.append((_unquote(head.group(1)).lower(), head.end() != len(item)))
+    # The association table is never aliased nor joined: only the target's
+    # joined loads ride along.
+    if sorted(n for n, _ in names) != sorted((through, table)) or (through, True) in names:
+        return None
+    return (table, through, owner_col, target_col)
 
 
 #: One join of a subquery-eager load's outer ``FROM``: ``[LEFT OUTER] JOIN t
@@ -809,6 +916,10 @@ class SiteRelationship:
     #: A many-to-one the reader read: its loads go by the target's own key
     #: (``WHERE t.id = $1``), the text of the target's refresh.
     to_one: bool = False
+    #: The ``ORDER BY`` its ``order_by=`` adds to its lazy load, as
+    #: :func:`lazy_order` reads a statement's; empty with none, None when the
+    #: reader could not read it (then its lazy load is never named).
+    order: tuple[str, ...] | None = ()
 
     @property
     def name(self) -> str:
@@ -834,6 +945,8 @@ class SiteRelationship:
             out["through"] = list(self.through)
         if self.to_one:
             out["to_one"] = True
+        if self.order != ():
+            out["order"] = list(self.order) if self.order is not None else None
         return out
 
     @classmethod
@@ -841,6 +954,7 @@ class SiteRelationship:
         if not isinstance(raw, dict) or not isinstance(raw.get("key"), str):
             return None
         reads, read_from, through = raw.get("reads"), raw.get("read_from"), raw.get("through")
+        order = raw.get("order", [])
         return cls(
             raw["key"],
             tuple((str(p), int(n)) for p, n in reads) if isinstance(reads, list) else None,
@@ -851,6 +965,7 @@ class SiteRelationship:
             if isinstance(through, list) and len(through) == 3
             else None,
             raw.get("to_one") is True,
+            tuple(str(c) for c in order) if isinstance(order, list) else None,
         )
 
 
@@ -965,7 +1080,7 @@ def match_statement(shape: StatementShape | None, sites: Sequence[StatementSite]
     if shape is None:
         return StatementMatch(None)
     found = tuple(s for s in sites if _agrees(s, shape))
-    eager = _eager_relationship(sites, shape, found)
+    eager = _eager_relationship(sites, shape, found) or _through_relationship(sites, shape)
     if eager is not None:
         return StatementMatch("relationship", eager[0], eager[1])
     code = [s for s in found if not s.scheduled]
@@ -1018,9 +1133,49 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
 
 def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
     """Whether *rel*'s own load says what *shape* says: its key filter (the whole
-    ``WHERE``), its target's columns."""
+    ``WHERE``), its ``order_by=``, its target's columns."""
     assert rel.key_filter is not None and shape.columns is not None
-    return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
+    return (
+        rel.key_filter.agrees(frozenset({shape.lazy_key}))
+        and rel.order == shape.lazy_order
+        and rel.loads <= shape.columns
+    )
+
+
+def _through_relationship(
+    sites: Sequence[StatementSite], shape: StatementShape
+) -> tuple[str, tuple[StatementSite, ...]] | None:
+    """The one many-to-many whose own lazy load sends *shape*
+    (:func:`lazy_through`), with its sites. The candidates are the
+    relationship sites on the target: each must say how it joins (a load the
+    reader could not read may be the one), and exactly one must go through
+    the statement's association table and columns, with its ``order_by=``
+    and its columns. Only an ORM query the code builds (``model``, ``open``)
+    may also select either table: it compares a column with a value
+    (``s.owner_col = $1``), never the parameter first. Any other select
+    site that may name either table (literal SQL, a name known only at run
+    time) may spell any text, so it leaves the statement open."""
+    found = shape.lazy_through
+    if found is None or shape.columns is None:
+        return None
+    table, through = found[0], found[1]
+    if any(_spells_any(s, (table, through)) for s in sites):
+        return None
+    on_target = [s for s in sites if s.via == "lazy" and s.name == table]
+    if any(_unread_load(s) for s in on_target):
+        return None
+    columns = frozenset(c.lower() for c in shape.columns)
+    matched = [
+        s
+        for s in on_target
+        if s.relationship is not None
+        and s.relationship.through is not None
+        and tuple(c.lower() for c in s.relationship.through) == found[1:]
+        and s.relationship.order == shape.lazy_order
+        and frozenset(c.lower() for c in s.relationship.loads) <= columns
+    ]
+    keys = {s.relationship.key for s in matched if s.relationship}
+    return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
 
 
 def _eager_relationship(
@@ -1042,6 +1197,22 @@ def _eager_relationship(
     matched = [s for s in on_target if s.relationship and _eager_loads_it(s.relationship, shape)]
     keys = {s.relationship.key for s in matched if s.relationship}
     return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
+
+
+#: Sites whose text an ORM writes: a relationship's load, a query the code builds.
+_ORM_VIA = frozenset({"lazy", "model", "open"})
+
+
+def _spells_any(site: StatementSite, tables: tuple[str, ...]) -> bool:
+    """Whether *site* may send a select on one of *tables* in a text of its own."""
+    return (
+        site.channel == "sql"
+        and site.target == "table"
+        and site.verb in ("select", None)
+        and site.via not in _ORM_VIA
+        and not site.scheduled
+        and site.name in (*tables, None)
+    )
 
 
 def _unread_load(site: StatementSite) -> bool:

@@ -831,10 +831,21 @@ that read the attribute (`.versions` on anything) are listed with it when no
 other class declares that name (a column, a field, a property, `self.name =`);
 a read off the class (`selectinload(Project.versions)`) is not one. A
 statement is read as such a load only when its whole `WHERE` is that one
-comparison, parameter first; a `selectinload` (`IN`, `= ANY`), an `ORDER BY` or
-any other condition is not. A many-to-many or many-to-one candidate never
+comparison, parameter first, followed by nothing or by the relationship's own
+`order_by=` (`ORDER BY salaries.year DESC`: the same columns, in the same
+order and direction); a `selectinload` (`IN`, `= ANY`), another `ORDER BY`, a
+`LIMIT` or any other condition is not. An `order_by=` the index cannot read
+(a variable, an expression, another class's column) leaves that
+relationship's loads unnamed. A many-to-many or many-to-one candidate never
 writes that text, so it does not stop the one-to-many whose key it is from
-being named. A subquery-eager load (`lazy="subquery"` or `subqueryload`:
+being named. A many-to-many's own lazy load (`FROM t, s WHERE $1 =
+s.owner_col AND t.id = s.target_col`, either table first, the target's
+joined loads and the relationship's `order_by=` included) names the one
+relationship through that association table and columns, when every
+relationship onto the target says its join and no select site other than an
+ORM query (literal SQL, a table known only at run time) may name either
+table: a query the code builds compares a column with a value, never the
+parameter first. A subquery-eager load (`lazy="subquery"` or `subqueryload`:
 `SELECT ... FROM (SELECT <owner ids> ...) AS anon_1 JOIN <association> AS
 <association>_1 ON ... JOIN <target> ON ...`) names the one relationship onto
 that target whose join is that chain (association table and columns, or the
@@ -872,7 +883,7 @@ know rules nothing out. The row's `issuer` says what it found:
 | `issuer` | Meaning |
 |---|---|
 | `function` | Every matching site sits in one function; `symbol_id` names it |
-| `relationship` | Every matching site is an ORM relationship's own load, and exactly one relationship's key filter and columns are the statement's: a lazy load no line of code shows (the N+1 shape), or the subquery-eager load of exactly one relationship. `symbol_id` is the relationship's key, `<owner's file>::<Owner>::<attr>`, never a function |
+| `relationship` | Every matching site is an ORM relationship's own load, and exactly one relationship's key filter and columns are the statement's: a lazy load no line of code shows (the N+1 shape, a many-to-many's included), or the subquery-eager load of exactly one relationship. `symbol_id` is the relationship's key, `<owner's file>::<Owner>::<attr>`, never a function |
 | `ambiguous` | Sites in more than one function could issue it, or one whose table is only known at run time; no function is named |
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |

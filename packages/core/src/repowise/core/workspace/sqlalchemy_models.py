@@ -87,6 +87,10 @@ class Relationship:
     #: (``(class, attribute)``; class ``""``: the declaring class) and nothing
     #: else, on either side.
     foreign_key: tuple[str, str] | None = None
+    #: Its ``order_by=``, each item ``(class, attribute, descending)`` in order
+    #: (:func:`_order_by`): empty when it has none, None when one is written
+    #: that the reader cannot read (a ``Table``'s ``c``, a call, a variable).
+    order_by: tuple[tuple[str, str, bool], ...] | None = ()
 
 
 @dataclass
@@ -561,6 +565,7 @@ class Models:
             attr, target, lazy, model.path, _scalar(call, annotation),
             at=(model.path, call.lineno), plain=plain, secondary=secondary,
             secondary_table=secondary_table, foreign_key=foreign_key,
+            order_by=_order_by(call),
         )  # fmt: skip
         if backref is None:
             return
@@ -570,6 +575,7 @@ class Models:
             name or "?", model.name, back_lazy, model.path,
             at=(model.path, backref.lineno), plain=plain, secondary=secondary,
             secondary_table=secondary_table, foreign_key=foreign_key,
+            order_by=_order_by(backref) if isinstance(backref, ast.Call) else (),
         )  # fmt: skip
         backrefs.append((target, back))
 
@@ -645,6 +651,49 @@ def _scalar(call: ast.Call, annotation: ast.expr | None) -> bool:
     return not names & collection and not any(
         isinstance(t, str) and t.split("[")[0].strip() in collection for t in texts
     )
+
+
+def _order_by(call: ast.Call) -> tuple[tuple[str, str, bool], ...] | None:
+    """A ``relationship(...)`` or ``backref(...)``'s ``order_by=``, each item
+    ``(class, attribute, descending)``: ``B.col``, ``B.col.desc()`` /
+    ``.asc()``, ``desc(B.col)`` / ``asc(...)`` (any module's), a list or
+    tuple of those, the same as a string (SQLAlchemy evaluates it) or a
+    lambda returning it. Empty with none (or ``order_by=False`` / ``None``);
+    None for anything else, so a load whose order is unread is never named."""
+    node = _keyword(call, "order_by")
+    if node is None or (isinstance(node, ast.Constant) and node.value in (False, None)):
+        return ()
+    spelled = _string(node)
+    if spelled is not None:
+        try:
+            node = ast.parse(spelled.strip(), mode="eval").body
+        except SyntaxError:
+            return None
+    if isinstance(node, ast.Lambda) and not node.args.args:
+        node = node.body
+    items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
+    out = [_order_item(item) for item in items]
+    return tuple(i for i in out if i is not None) if items and None not in out else None
+
+
+def _order_item(node: ast.expr) -> tuple[str, str, bool] | None:
+    """One ``order_by`` item as ``(class, attribute, descending)``; None when unread."""
+    descending = False
+    if isinstance(node, ast.Call) and not node.keywords:
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name not in ("asc", "desc"):
+            return None
+        if isinstance(func, ast.Attribute) and not node.args:
+            node = func.value  # ``B.col.desc()``
+        elif len(node.args) == 1:
+            node = node.args[0]  # ``desc(B.col)``
+        else:
+            return None
+        descending = name == "desc"
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return (node.value.id, node.attr, descending)
+    return None
 
 
 def _lazy(node: ast.expr | None) -> object:

@@ -663,12 +663,30 @@ def _lazy_site(
             loads=frozenset(target.loaded()),
             through=_through(model, rel, target, secondary) if keyed else None,
             to_one=keyed and _to_one(model, rel, target),
+            order=_order(rel, target),
         )
     return StatementSite(
         path, line, "sql", "table", target.table, "select", "lazy",
         columns=columns, clauses=Clauses(derived=False) if plain else None,
         relationship=relationship,
     )  # fmt: skip
+
+
+def _order(rel: Relationship, target: Model) -> tuple[str, ...] | None:
+    """The ``ORDER BY`` a lazy load of *rel* ends with, as the join reads a
+    statement's (``evidence.statement_join.lazy_order``): ``table.column``,
+    `` desc`` when descending. Empty with no ``order_by=``; None when an item
+    is not a column of the target the reader read (another class, an
+    attribute it did not read as a column), so such a load is never named."""
+    if rel.order_by is None:
+        return None
+    out = []
+    for owner, attr, descending in rel.order_by:
+        column = target.columns.get(attr) if owner == target.name else None
+        if column is None:
+            return None
+        out.append(f"{target.table}.{column}{' desc' if descending else ''}".lower())
+    return tuple(out)
 
 
 #: ``lazy=`` modes whose own statements a relationship's key filter is read for:
