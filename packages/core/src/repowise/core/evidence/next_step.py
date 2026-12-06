@@ -399,6 +399,13 @@ _STREAM_DECODE = frozenset({"(*Decoder).Decode"})
 _DEEP_COPY = frozenset(
     {"deepcopy", "_deepcopy_dict", "_deepcopy_list", "cloneDeep", "structuredClone"}
 )
+#: Library calls that deep-copy a whole value, by last name segment: Python's
+#: ``copy.deepcopy``, lodash's ``cloneDeep`` and ``cloneDeepWith``, the platform's
+#: ``structuredClone``, and ``deepClone`` (arktype, among others). A closed list:
+#: a bare ``clone`` or a library's private helper (arktype's ``_clone``) may copy
+#: one level. ``profile_convert`` names a callee's leaf by the outermost of these
+#: on its stacks, so a recursive copy reads as the copy, not its last recursion.
+LIBRARY_COPIES = frozenset({"deepcopy", "deepClone", "cloneDeep", "cloneDeepWith", "structuredClone"})
 _PATH_PARSE = frozenset(
     {
         "suffix",
@@ -1737,6 +1744,11 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     ("input_decode", lambda c: bool(c.names & _STREAM_DECODE)),
     ("parse", lambda c: bool(c.names & _PARSE)),
     ("deep_copy", lambda c: bool(c.names & _DEEP_COPY)),
+    # A library call whose own time is mostly a deep copy of a whole value.
+    (
+        "library_copy",
+        lambda c: c.kind == "library" and c.leaf_leads and _last(c.leaf) in LIBRARY_COPIES,
+    ),
     ("map_build", lambda c: c.lang == "go" and bool(_GO_MAP.match(c.name))),
     ("reflection", _reflection_callee),
     ("path_parse", _path_callee),
@@ -2225,6 +2237,17 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
     )
 
 
+def _library_copy(ctx: _Ctx) -> tuple[str, str]:
+    leaf = ctx.lead["leaf"]
+    return (
+        f"{_pct(float(leaf.get('share') or 0.0))} of it is {ctx.leaf} deep-copying data "
+        f"inside {ctx.callee}",
+        f"{ctx.callee} copies its whole input ({ctx.leaf}) on every call: find the option or "
+        "default that makes it copy (a clone setting, a default value or a transform it applies) "
+        "and avoid it, or copy only the part that changes",
+    )
+
+
 def _simple(why: str, step: str):
     def words(ctx: _Ctx) -> tuple[str, str]:
         return why.format(pct=ctx.pct, split=ctx.split, callee=ctx.callee), step
@@ -2258,6 +2281,7 @@ _WORDS = {
         "{pct} of it deep-copies data ({split})",
         "copy only what changes, or share an immutable value instead of a deep copy per call",
     ),
+    "library_copy": _library_copy,
     "reflection": _simple(
         "{pct} of it is reflection ({split})",
         "resolve the reflected types or methods once and cache them",
@@ -2273,7 +2297,9 @@ _WORDS = {
 }
 
 #: Rules whose callee's leaf is part of what the row says.
-_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read", CACHE_ROUND_TRIP})
+_LEAF_RULES = frozenset(
+    {"filesystem", "template_reread", "etag", "db_read", CACHE_ROUND_TRIP, "library_copy"}
+)
 
 
 __all__ = [
@@ -2285,6 +2311,7 @@ __all__ = [
     "GROUPED_READ",
     "IMPORT_LEADS",
     "IMPORT_TIME",
+    "LIBRARY_COPIES",
     "NO_INSIDE",
     "NO_LEXICON",
     "OWN",

@@ -1543,3 +1543,39 @@ def test_the_conversion_line_names_idle_threads_only_when_some_idled() -> None:
         console = Console(record=True, width=200)
         _report_conversion(console, "speedscope", summary, 1)
         assert ("idle threads 75%" in console.export_text()) is shown
+
+
+def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_out() -> None:
+    from rich.console import Console
+
+    from repowise.cli.commands.evidence_cmd import _report_conversion
+
+    def line(**summary) -> str:
+        base = {"total": 4_872_021.0, "unit": "us", "repo_self_share": 0.17,
+                "wait_share": 0.0, "library_share": 0.73}
+        console = Console(record=True, width=400)
+        _report_conversion(console, "cpuprofile", {**base, **summary}, 1)
+        return console.export_text().strip()
+
+    # Prisma's `contract emit`: prettier resumed after an await, node_modules in the checkout.
+    assert line(
+        skip_rate=0.96,
+        skipped_share_by_reason={"vendored": 0.95, "not_indexed": 0.006, "no_span": 0.004},
+        unowned_libraries={"prettier": 0.48},
+    ) == (
+        "Converted cpuprofile: repo code itself 17%, waits 0%, libraries 73% of 4,872,021 us; "
+        "prettier 48% of the run, with no repo function on its stacks; 20% of repo frame time "
+        "skipped (not_indexed 12%, no_span 8%), vendored files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(
+        skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9, "generated": 0.1},
+        unowned_libraries={"prettier": 0.48, "typescript": 0.12},
+    ).endswith(
+        "prettier 48%, typescript 12% of the run, with no repo function on their stacks; no repo "
+        "frames, only vendored and generated files under the checkout (charged to their callers)."
+    )
+    # A run with neither reads as before.
+    assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(
+        "libraries 73% of 4,872,021 us; 25% of repo frame time skipped (no_span 25%)."
+    )

@@ -128,6 +128,31 @@ def test_import_rows_rank_with_functions_by_self_time() -> None:
     ]
 
 
+_PNPM = "/w/node_modules/.pnpm"
+
+
+@pytest.mark.parametrize(
+    ("path", "function", "language", "package"),
+    [
+        (f"{_PNPM}/prettier@3.1.0/node_modules/prettier/index.mjs", "format", "javascript", "prettier"),
+        (f"{_PNPM}/@ark+util@0.56.9/node_modules/@ark/util/out/clone.js", "_clone", "javascript", "@ark/util"),
+        ("C:\\app\\node_modules\\express\\node_modules\\qs\\lib\\parse.js", "parse", "javascript", "qs"),
+        (f"{_SITE}\\sqlalchemy\\orm\\mapper.py", "Mapper.configure", "python", "sqlalchemy"),
+        ("Gson.java", "com/google/gson/Gson.fromJson", "java", "com.google.gson"),
+        ("", "java/util/HashMap.get", "java", None),
+        ("", "kotlin.collections.CollectionsKt.sorted", "kotlin", None),
+        ("C:\\Python\\Lib\\json\\decoder.py", "decode", "python", None),
+        ("node:internal/process/task_queues", "processTicksAndRejections", "javascript", None),
+    ],
+)
+def test_a_library_frame_names_its_installed_package(path, function, language, package) -> None:
+    from repowise.core.evidence.profile_convert import library_package
+    from repowise.core.frame_resolver import ProfileFrame
+
+    frame = ProfileFrame(path=path, line=1, language=language, function=function)
+    assert library_package(frame) == package
+
+
 def test_the_rest_of_an_import_is_the_machinery_and_own_code() -> None:
     conv = _convert(samples=[([0, 1], 1), ([0, 1, 2, 6], 3), ([0, 1, 2, 7], 1)])
     inside = _entries(conv)[("pkg/app.py", "<module>")]["inside"]

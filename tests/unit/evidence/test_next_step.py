@@ -470,6 +470,29 @@ def test_lexicon_entries(
     assert step is not None and step.rule == rule
 
 
+def test_a_library_call_spent_deep_copying_names_the_copy() -> None:
+    from repowise.core.evidence.next_step import Silence
+
+    # Prisma's contract validation (F-PH-4): arktype's attach clones the whole input
+    # (deepClone) because one schema default queues a morph.
+    attach = _c("BaseNode.attach", "library", 0.96, ("deepClone", "library", 0.53))
+    row = _row("validators.ts::validateSqlContractStructure", [attach], klass="entry_point")
+    step = next_step(row, "typescript")
+    assert step is not None and (step.rule, step.leaf) == ("library_copy", "deepClone")
+    assert step.why == "53% of it is deepClone deep-copying data inside BaseNode.attach"
+    assert step.next.startswith("BaseNode.attach copies its whole input (deepClone) on every call")
+    # Silent when the copy holds under half the callee's time, or the leaf is a
+    # helper outside the closed list (a bare or private clone may copy one level).
+    for leaf in (("deepClone", "library", 0.4), ("_clone", "library", 0.53), ("clone", "library", 0.9)):
+        quiet = _c("BaseNode.attach", "library", 0.96, leaf)
+        found = explain(_row("v.ts::validate", [quiet], klass="entry_point"), "typescript")
+        assert isinstance(found, Silence) and found.reason == "unnamed"
+    # Python's copy.deepcopy under a library call reads the same.
+    py = _c("BaseModel.model_copy", "library", 0.9, ("deepcopy", "library", 0.8))
+    step = next_step(_row("svc.py::snapshot", [py], klass="entry_point"), "python")
+    assert step is not None and step.rule == "library_copy"
+
+
 # Irreducible work (F-NS-2, F-NS-4): decoding the run's input, plugin discovery.
 
 

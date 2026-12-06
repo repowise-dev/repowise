@@ -172,6 +172,57 @@ def test_node_internals_and_node_modules_are_charged_to_the_repo_caller() -> Non
     assert (conv.libraries, conv.repo_self) == (conv.total, 0)
 
 
+def test_library_time_no_repo_frame_holds_is_named_by_its_package() -> None:
+    # Work resumed after an await: a microtask runs prettier with no repo frame above it.
+    store = "/work/node_modules/.pnpm/prettier@3.1.0/node_modules/prettier"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2, 5, 7]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "digest", "node:internal/crypto/hash", 149, 39, []),
+            (5, "processTicksAndRejections", "node:internal/process/task_queues", 1, 1, [6]),
+            (6, "format", f"file://{store}/index.mjs", 10, 1, [8]),
+            (8, "parse", f"file://{store}/plugins/typescript.mjs", 3, 1, []),
+            (7, "clone", "file:///work/node_modules/@ark/util/out/clone.js", 5, 1, []),
+        ],
+        [3, 3, 8, 8, 8, 8, 8, 6, 7],
+    )
+    conv = _convert(read(data))
+    assert conv.unowned_libraries == {"prettier": 6000.0, "@ark/util": 1000.0}
+    # Named only when it holds a tenth of the run: @ark/util's 11% is, a smaller one not.
+    assert conv.summary()["unowned_libraries"] == {"prettier": 0.6667, "@ark/util": 0.1111}
+    # A run whose library time all sits under repo code says nothing more.
+    plain = _convert(read(_profile(
+        [(1, "(root)", "", -1, -1, [2]), (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+         (3, "mapAll", f"{URL}node_modules/tinydep/index.js", 2, 15, [])],
+        [3, 3],
+    )))
+    assert plain.unowned_libraries == {} and "unowned_libraries" not in plain.summary()
+
+
+def test_a_deep_copy_below_a_library_call_names_its_leaf() -> None:
+    schema = "file:///work/node_modules/@ark/schema/out/node.js"
+    util = "file:///work/node_modules/@ark/util/out/clone.js"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4, 7]),
+            (4, "deepClone", util, 2, 1, [5]),
+            (5, "_clone", util, 5, 1, [6]),
+            (6, "_clone", util, 5, 1, []),
+            (7, "traverse", schema, 40, 1, []),
+        ],
+        [6, 6, 5, 7],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    # The stacks end in _clone, the copy's recursion; the copy names the leaf.
+    assert entry["inside"] == [
+        {"name": "attach", "kind": "library", "share": 1.0,
+         "leaf": {"name": "deepClone", "kind": "library", "share": 0.75}},
+    ]
+
+
 def test_typescript_frames_of_the_checkout_are_refused() -> None:
     data = _profile(
         [(1, "(root)", "", -1, -1, [2]), (2, "main", f"{URL}src/app.ts", 4, 9, [])], [2]
