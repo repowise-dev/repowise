@@ -1477,7 +1477,9 @@ is counted there as `unplaced`.
   stack with no repo frame: a dependency, including Go's module cache, or the
   standard library: GOROOT, CPython's `Lib`, the JDK (by name in a stack with
   no files), Node's `node:` modules;
-  the frames `inside` calls `library`), `repo_self` (neither, and that frame is
+  the frames `inside` calls `library`; in a pprof profile, an address in a
+  shared library that has no symbols, such as `libz.so` or libc's `malloc`,
+  is that library's), `repo_self` (neither, and that frame is
   a production function by `code_origin`: time in production repo code itself,
   the built-ins and runtime it called included; an import a production
   function's call started counts here too, the libraries it loads included,
@@ -1699,7 +1701,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   name, with the class checked for a method; template instantiations share
   their template's one symbol, a lambda or a local class's method charges the
   function around it, and a frame on line 0 (optimised code) is placed by its
-  function's declaration line. A C++ frame that names no file (collapsed
+  function's declaration line. A function GCC or Clang cloned or split
+  (`f.isra.0`, `f.constprop.0`, `f.part.0`, `f.cold`, `[clone .isra.0]`) is
+  `f`, and an OpenMP region's outlined body (`f._omp_fn.1`) charges `f`. An
+  inlined lambda named only `operator()` charges the function around it when
+  the source puts its line inside a lambda's body written in that function. A
+  constructor, destructor or assignment the compiler wrote, named at the line
+  its class starts on (`Value::Value` at `class Value {`), charges the class. A C++ frame that names no file (collapsed
   stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
   Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
   `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
