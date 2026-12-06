@@ -142,3 +142,42 @@ def test_a_statement_loop_call_of_the_same_name_keeps_its_line():
     facts = {f.function: f for f in _walk(src).perf_fn_facts}
     assert dict(facts["run"].loop_call_targets) == {"helper": 4}
     assert dict(facts["run"].loop_call_lines) == {4: 3}
+
+
+def test_a_method_of_a_builtin_name_does_not_consume_a_generator():
+    src = _HEAD + (
+        "def store(cache, session, xs):\n"
+        "    cache.set('k', (session.scalar(select(M)) for x in xs))\n"
+        "def joined(session, xs):\n"
+        "    return ', '.join(session.scalar(select(M).where(M.id == x)) for x in xs)\n"
+    )
+    assert [line for line, _loop, _sink in _io_lines(src)] == [5]
+
+
+def test_calls_gather_runs_concurrently_are_not_a_loop_but_awaited_ones_are():
+    src = _HEAD + (
+        "async def fan(session, us):\n"
+        "    return await asyncio.gather(*[session.scalar(select(M).where(M.id == u)) for u in us])\n"
+        "async def serial(session, us):\n"
+        "    return [await session.scalar(select(M).where(M.id == u)) for u in us]\n"
+    )
+    assert [line for line, _loop, _sink in _io_lines(src)] == [5]
+
+
+def test_filter_and_inner_clauses_run_per_item_and_a_lambda_does_not():
+    src = _HEAD + (
+        "def rows(session, xs):\n"
+        "    a = [x for x in xs if session.scalar(select(M).where(M.id == x))]\n"
+        "    b = [y for x in xs for y in session.scalars(select(M).where(M.p == x))]\n"
+        "    c = [lambda: session.scalar(select(M)) for x in xs]\n"
+        "    return a, b, c\n"
+    )
+    assert [line for line, _loop, _sink in _io_lines(src)] == [3, 4]
+
+
+def test_a_nested_comprehension_runs_per_item_of_the_outer_one():
+    src = _HEAD + (
+        "def grid(session, xs):\n"
+        "    return [[session.scalar(select(M).where(M.id == y)) for y in x.ys] for x in xs]\n"
+    )
+    assert _io_lines(src) == [(3, 3, "session.scalar")]

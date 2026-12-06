@@ -101,15 +101,17 @@ _CHUNKING_CALLS: frozenset[str] = frozenset(
 _COMPREHENSION_KINDS: frozenset[str] = frozenset(
     {"list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"}
 )
-# Calls that iterate a generator argument to its end where they are written.
+# Builtins that iterate a generator argument to its end where they are written.
 # ``any`` / ``all`` stop at the first deciding item, like a ``for`` with a
 # ``break``, which a statement loop counts too.
 _GENERATOR_CONSUMERS: frozenset[str] = frozenset(
-    {
-        "list", "tuple", "set", "frozenset", "dict", "sorted", "sum", "min", "max",
-        "any", "all", "join", "extend",
-    }
+    {"list", "tuple", "set", "frozenset", "dict", "sorted", "sum", "min", "max", "any", "all"}
 )
+# Methods that do the same on any receiver (``", ".join``, ``rows.extend``); other
+# methods of those builtin names (``cache.set(k, gen)``) may store the generator.
+_GENERATOR_CONSUMER_METHODS: frozenset[str] = frozenset({"join", "extend"})
+# Calls that run the awaitables a comprehension builds concurrently, not one by one.
+_FAN_OUT_CALLS: frozenset[str] = frozenset({"gather", "wait", "as_completed"})
 
 
 def _constant_iterable(right: Node) -> bool:
@@ -141,17 +143,35 @@ def _chunked_iterable(right: Node) -> bool:
     return len(named) == 3 and named[2].text not in (b"1", b"-1")
 
 
-def _consumed_here(genexp: Node, dialect: BasePerfDialect) -> bool:
-    """*genexp* is an argument of a call in :data:`_GENERATOR_CONSUMERS`: the
-    call's whole argument list (``tuple(f(x) for x in xs)``) or one argument."""
-    call = genexp.parent
+def _consumed_here(genexp: Node) -> bool:
+    """*genexp* is an argument of a builtin in :data:`_GENERATOR_CONSUMERS` or a
+    method in :data:`_GENERATOR_CONSUMER_METHODS`: the call's whole argument list
+    (``tuple(f(x) for x in xs)``) or one argument."""
+    call = _call_taking(genexp)
+    fn = call.child_by_field_name("function") if call is not None else None
+    if fn is None:
+        return False
+    if fn.type == "identifier":
+        return _text(fn) in _GENERATOR_CONSUMERS
+    return fn.type == "attribute" and _field_text(fn, "attribute") in _GENERATOR_CONSUMER_METHODS
+
+
+def _fanned_out(comp: Node) -> bool:
+    """*comp* is an argument, or a ``*`` splat argument, of ``gather`` / ``wait`` /
+    ``as_completed``: the calls it builds run concurrently there."""
+    node = comp.parent if comp.parent is not None and comp.parent.type == "list_splat" else comp
+    call = _call_taking(node)
+    fn = call.child_by_field_name("function") if call is not None else None
+    name = _text(fn).rsplit(".", 1)[-1] if fn is not None else ""
+    return name in _FAN_OUT_CALLS
+
+
+def _call_taking(arg: Node) -> Node | None:
+    """The call *arg* is an argument of (or the whole argument list of), else ``None``."""
+    call = arg.parent
     if call is not None and call.type == "argument_list":
         call = call.parent
-    return (
-        call is not None
-        and call.type == "call"
-        and (dialect.callee_method_name(call) or "") in _GENERATOR_CONSUMERS
-    )
+    return call if call is not None and call.type == "call" else None
 
 
 def _db_sink(method: str, is_attribute: bool, evidence: bool) -> str | None:
@@ -362,13 +382,16 @@ class PythonPerfDialect(
         """The first ``for`` clause of a comprehension that runs its element per
         item here: a list, set or dict comprehension, or a generator expression a
         consumer iterates in place (``tuple(f(x) for x in xs)``). ``None`` for a
-        generator handed on or read once (``next(...)``), and for an iterable
+        generator handed on or read once (``next(...)``), for one whose calls
+        ``asyncio.gather`` runs concurrently, and for an iterable
         that is constant or already chunked, as on a ``for`` statement. Its
         other children (element, ``if`` and later ``for`` clauses) run per item.
         Ceiling: a generator a ``for`` statement iterates, or one bound to a name
         and iterated later, is not followed (recall, never precision)."""
         header = next((c for c in node.named_children if c.type == "for_in_clause"), None)
-        if header is None or (node.type == "generator_expression" and not _consumed_here(node, self)):
+        if header is None or _fanned_out(node):
+            return None
+        if node.type == "generator_expression" and not _consumed_here(node):
             return None
         right = header.child_by_field_name("right")
         if right is None or _constant_iterable(right) or _chunked_iterable(right):
