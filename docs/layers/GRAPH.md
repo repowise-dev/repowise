@@ -232,7 +232,8 @@ and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compil
   that `get_context`, `get_answer` and measured perf rows list add the calls
   constructing `Foo` after its direct ones, marked `via: "constructs Foo"`.
   A subclass with no `__init__` of its own runs `Foo.__init__` too, and its
-  constructions are not added.
+  constructions are not added. A call that never runs `__init__` (an Enum
+  value lookup, a `__new__` returning a cached instance) is listed all the same.
 - `dispatches_to` compares no signature: a possible target, not a proven override.
 - `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
   the method names of a language's built-in types where its spec lists them

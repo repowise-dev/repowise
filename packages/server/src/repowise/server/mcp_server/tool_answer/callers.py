@@ -336,11 +336,17 @@ async def _direct_edges(
 
 
 async def _construction_edges(
-    session: AsyncSession, repo_id: str, targets: list[GraphNode], *, cross_file: bool
+    session: AsyncSession,
+    repo_id: str,
+    targets: list[GraphNode],
+    *,
+    cross_file: bool,
+    exclude_spec: Any = None,
 ) -> dict[str, list[GraphEdge]]:
-    """Per Python ``__init__`` target, the calls constructing its class, on the direct rows' floor.
+    """Per Python ``__init__`` target, the calls constructing its class, as its direct rows are read.
 
-    A retrieved target keeps only callers in other files, as its direct rows do.
+    The same floor, cap and exclusions; a retrieved target keeps only callers
+    in other files.
     """
     found = await construction_edges(session, repo_id, [t.node_id for t in targets])
     files = {t.node_id: t.file_path for t in targets}
@@ -349,8 +355,9 @@ async def _construction_edges(
             e
             for e in edges
             if (e.confidence or 0) >= MIN_CALL_CONFIDENCE
+            and not node_is_excluded(e.source_node_id, exclude_spec)
             and not (cross_file and file_of_symbol(e.source_node_id) == files[init])
-        ]
+        ][:_MAX_DIRECT]
         for init, edges in found.items()
     }
 
@@ -391,7 +398,9 @@ async def caller_evidence(
         )
         for t in targets
     }
-    built = await _construction_edges(session, repo_id, targets, cross_file=cross_file)
+    built = await _construction_edges(
+        session, repo_id, targets, cross_file=cross_file, exclude_spec=exclude_spec
+    )
     nodes = await get_graph_nodes_by_ids(
         session,
         repo_id,
@@ -417,21 +426,6 @@ async def caller_evidence(
                     first_call_line(e.call_lines_json),
                 )
             )
-        for e in built.get(target.node_id, ()):
-            if e.source_node_id in seen:
-                continue
-            seen.add(e.source_node_id)
-            src = nodes.get(e.source_node_id)
-            row = caller_row(
-                e.source_node_id,
-                src.file_path if src else file_of_symbol(e.source_node_id),
-                src.start_line if src else None,
-                e.target_node_id,
-                "calls",
-                first_call_line(e.call_lines_json),
-            )
-            row["via"] = constructs_label(e.target_node_id)
-            rows.append(row)
         hop = await forwarding_wrapper_callers(
             session,
             repo_id,
@@ -456,6 +450,24 @@ async def caller_evidence(
             if h.get("wholesale"):
                 row["wholesale"] = True
             row["via_wrapper"] = h["via_wrapper"]
+            rows.append(row)
+    # After every target's own rows, so a constructing caller never takes the
+    # place of a direct row another target has.
+    for target in targets:
+        for e in built.get(target.node_id, ()):
+            if e.source_node_id in seen:
+                continue
+            seen.add(e.source_node_id)
+            src = nodes.get(e.source_node_id)
+            row = caller_row(
+                e.source_node_id,
+                src.file_path if src else file_of_symbol(e.source_node_id),
+                src.start_line if src else None,
+                e.target_node_id,
+                "calls",
+                first_call_line(e.call_lines_json),
+            )
+            row["via"] = constructs_label(e.target_node_id)
             rows.append(row)
 
     rows.extend(await _registering_files(session, repo_id, rows, nodes, exclude_spec))

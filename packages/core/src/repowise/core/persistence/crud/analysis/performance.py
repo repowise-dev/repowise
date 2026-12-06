@@ -1790,7 +1790,11 @@ async def _function_context(
         sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
         for sid, found in sources.items()
     }
-    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, sources)
+    # A benchmark reaches a function by its direct calls, as before constructions were listed.
+    direct = {
+        sid: [s for s in found if s not in constructs.get(sid, ())] for sid, found in sources.items()
+    }
+    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, direct)
     near = await tests_for_functions(session, repository_id, symbol_ids)
     # The nearest tests are asked too, so a stored benchmark there is never listed as a test.
     listed = {t.selector for found in near.values() for t in found}
@@ -2003,9 +2007,9 @@ async def _callers_of(
 
     One statement per chunk of ids for all of them, reading two columns, so
     the cost is the callers the shown functions have, not one query each.
-    A Python ``__init__`` is also called by whatever constructs its class
-    (``crud.construction_edges``), listed after its direct callers; those
-    reaching it only that way go into *constructs* when given.
+    Given *constructs*, a Python ``__init__`` is also called by whatever
+    constructs its class (``crud.construction_edges``), listed after its
+    direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
     from ...models import GraphEdge
@@ -2029,11 +2033,12 @@ async def _callers_of(
         )
         for target, source in result:
             out.setdefault(target, []).append(source)
-    for target, edges in (await construction_edges(session, repository_id, symbol_ids)).items():
+    built = await construction_edges(session, repository_id, symbol_ids) if constructs is not None else {}
+    for target, edges in built.items():
         direct = set(out.get(target, ()))
         added = [e.source_node_id for e in edges if e.source_node_id not in direct]
         out.setdefault(target, []).extend(added)
-        if constructs is not None and added:
+        if added:
             constructs[target] = set(added)
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}

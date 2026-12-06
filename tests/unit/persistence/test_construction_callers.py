@@ -40,6 +40,8 @@ def _seed(session, repo_id: str) -> None:
             edge(MAKER, CLS, conf=0.95),
             edge(SUB, CLS),
             edge(INIT, CLS),
+            # A name-only guess below the floor constructs nothing.
+            edge("pkg/n.py::guess", CLS, conf=0.5),
             edge("pkg/t.py::hint", CLS, "references"),
             edge("pkg/x.py::g", "pkg/f.py::make"),
         ]
@@ -63,4 +65,4 @@ async def test_constructions_fold_into_an_init_and_say_which(async_session) -> N
     assert callers[INIT] == [SUB, MAKER]
     assert constructs == {INIT: {MAKER}}
     # The class keeps its own in-edges, nothing folded.
-    assert set(callers[CLS]) == {MAKER, INIT, SUB, "pkg/t.py::hint"}
+    assert set(callers[CLS]) == {MAKER, INIT, SUB, "pkg/t.py::hint", "pkg/n.py::guess"}

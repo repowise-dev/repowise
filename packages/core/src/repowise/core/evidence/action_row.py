@@ -669,8 +669,7 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
 
     def words(caller: str, share: float) -> str:
         text = f"{name(caller)} {_pct(share)}"
-        if caller in constructs:
-            text += f" ({built})"
+        notes = [built] if caller in constructs else []
         held = through.get(caller) or {}
         if held.get("drivers"):
             via = held.get("via") or {}
@@ -679,8 +678,8 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
                 + (f" through {' and '.join(map(name, via[c]))}" if via.get(c) else "")
                 for c, s in held["drivers"].items()
             )
-            text += f" (in turn driven by {by})"
-        return text
+            notes.append(f"in turn driven by {by}")
+        return text + (f" ({'; '.join(notes)})" if notes else "")
 
     return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())
 

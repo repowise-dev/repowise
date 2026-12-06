@@ -459,9 +459,18 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
         return
     if total > len(visible):
         order = (
-            f"{len(visible)} of {total} callers: direct callers by confidence, then up "
-            f"to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
-            if "callers_via_interface" in result_data
+            f"{len(visible)} of {total} callers: direct callers by confidence"
+            + (
+                f", then those constructing its class (via: {run.construction_rows[0]['via']})"
+                if run.construction_rows
+                else ""
+            )
+            + (
+                f", then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
+                if "callers_via_interface" in result_data
+                else ""
+            )
+            if run.construction_rows or "callers_via_interface" in result_data
             else f"top {len(visible)} of {total} callers by confidence"
         )
         result_data["_callers_note"] = (

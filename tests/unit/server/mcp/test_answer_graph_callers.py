@@ -218,6 +218,12 @@ async def test_python_constructor_callers_include_who_constructs_its_class(sessi
         ("app/cli.py::Caller::__init__", "constructs Factory"),
     ]
     assert ev.rows[1]["target"] == "app/fmt.py::Factory"
+    # An excluded constructing caller is dropped before anything reads it.
+    spec = SimpleNamespace(match_file=lambda p: p.startswith("app/cli.py"))
+    kept = await callers.caller_evidence(
+        session, rid, "Who calls Factory.__init__?", {"Factory.__init__"}, [], exclude_spec=spec
+    )
+    assert [r["caller"] for r in kept.rows] == ["app/sub.py::Sub::__init__"]
     assert "__init__ (app/cli.py:5) constructs Factory." in callers.caller_sentence(ev.rows)
 
 

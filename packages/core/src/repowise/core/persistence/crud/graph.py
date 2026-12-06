@@ -825,6 +825,10 @@ async def get_graph_nodes_by_ids(
     return out
 
 
+#: Below this a call into a class is a name-only guess, never listed as constructing it.
+CONSTRUCTION_MIN_CONFIDENCE = 0.7
+
+
 async def construction_edges(
     session: AsyncSession, repository_id: str, symbol_ids: Sequence[str]
 ) -> dict[str, list[GraphEdge]]:
@@ -833,9 +837,11 @@ async def construction_edges(
     ``Foo(...)`` binds its edge to the class node by design, the way jedi
     names it, so a constructor's own in-edges hold only ``super().__init__``.
     The calls into the class are the ones that run it. Most confident first;
-    a constructor constructing its own class is left out. Ceiling: a subclass
-    without its own ``__init__`` runs this one too, and its constructions are
-    not folded in.
+    a constructor constructing its own class is left out. Ceilings: a
+    subclass without its own ``__init__`` runs this one too, and its
+    constructions are not folded in; a call that never runs ``__init__``
+    (an Enum value lookup ``Color("red")``, a ``__new__`` or metaclass
+    returning a cached instance) is folded in all the same.
     """
     owners = {init: cls for init in symbol_ids if (cls := constructed_class(init))}
     if not owners:
@@ -856,6 +862,7 @@ async def construction_edges(
                 GraphEdge.repository_id == repository_id,
                 GraphEdge.target_node_id.in_(classes[i : i + _BATCH_SIZE]),
                 GraphEdge.edge_type == "calls",
+                GraphEdge.confidence >= CONSTRUCTION_MIN_CONFIDENCE,
                 GraphNode.kind == "class",
             )
             .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id)

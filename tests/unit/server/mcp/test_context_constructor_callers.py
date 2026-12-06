@@ -101,6 +101,24 @@ async def test_constructor_callers_alone_still_fill_callers(setup_mcp, session):
 
 
 @pytest.mark.asyncio
+async def test_a_cut_list_says_construction_rows_follow_the_direct_ones(
+    setup_mcp, session, monkeypatch
+):
+    from repowise.server.mcp_server.tool_context import call_graph
+
+    await _seed(session)
+    monkeypatch.setattr(call_graph, "_SYMBOL_NEIGHBOR_LIMIT", 1)
+
+    t = await _ctx(INIT)
+
+    assert [c["symbol_id"] for c in t["callers"]] == [SUB]
+    assert (
+        "1 of 2 callers: direct callers by confidence, then those constructing its class "
+        "(via: constructs OutputStreamFactory)" in t["_callers_note"]
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_class_itself_keeps_its_own_callers(setup_mcp, session):
     await _seed(session)
 
