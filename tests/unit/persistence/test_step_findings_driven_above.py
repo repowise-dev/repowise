@@ -34,7 +34,7 @@ def _cost(repo_id: str, symbol: str, total: float, drivers=()) -> EvidenceSymbol
     )
 
 
-async def _seed(session, record_share: float = 0.95) -> str:
+async def _seed(session, record_share: float = 0.95, page_share: float = 1.0) -> str:
     repo = await insert_repo(session)
     session.add_all(
         [
@@ -42,6 +42,7 @@ async def _seed(session, record_share: float = 0.95) -> str:
             # Each wrapper only calls the row: all its time is the row's.
             _cost(repo.id, USER, 5.0, [(RECORD, record_share), ("x.py::detail", 0.05)]),
             _cost(repo.id, ADMIN, 5.0, [(RECORD, record_share), ("x.py::detail", 0.05)]),
+            _cost(repo.id, RECORD, 20.0, [(PAGE, page_share), ("x.py::other", 1 - page_share)]),
             _cost(repo.id, PAGE, 30.0),
             HealthFinding(
                 repository_id=repo.id,
@@ -80,7 +81,13 @@ async def test_a_loop_above_two_wrappers_makes_the_read_an_n_plus_one(async_sess
     repo_id = await _seed(async_session)
     facts = await step_findings(async_session, repo_id, [_row()])
     assert [f for f in facts if f.get("kind") == "driven_above"] == [
-        {"kind": "driven_above", "symbol": ROW, "run_id": "r1", "drivers": {RECORD: 0.95}}
+        {
+            "kind": "driven_above",
+            "symbol": ROW,
+            "run_id": "r1",
+            "drivers": {RECORD: 0.9498},
+            "driven_by": {RECORD: [PAGE]},
+        }
     ]
     # The loop names neither the row nor its callers: it is read for the function above them.
     assert any(f.get("kind") == "io_in_loop" for f in facts)
@@ -107,3 +114,31 @@ async def test_a_row_with_no_run_reads_no_costs(async_session) -> None:
     repo_id = await _seed(async_session)
     facts = await step_findings(async_session, repo_id, [_row(run_id=None)])
     assert not [f for f in facts if f.get("kind") in ("driven_above", "io_in_loop")]
+
+
+async def test_a_loop_whose_function_did_not_drive_the_caller_names_nothing(async_session) -> None:
+    # ``_record`` ran mostly from elsewhere: its call in the loop is not what was measured.
+    repo_id = await _seed(async_session, page_share=0.3)
+    facts = await step_findings(async_session, repo_id, [_row()])
+    assert _explain(facts).reason == "db_read"
+
+
+def test_a_loop_on_a_main_driver_keeps_its_owner_beside_one_above() -> None:
+    from repowise.core.evidence.next_step import static_finding
+
+    def loop(path: list[str]) -> dict:
+        return static_finding(
+            path[0].split("::")[0],
+            path[0].rsplit("::", 1)[-1],
+            "io_in_loop",
+            "a database call per item",
+            {"boundary_kind": "db", "cross_function": True, "path": path},
+        )
+
+    drivers = [{"symbol": USER, "name": "Conversation.user_stats", "share": 0.6}]
+    above = {"kind": "driven_above", "symbol": ROW, "run_id": "r1"}
+    above |= {"drivers": {RECORD: 0.9}, "driven_by": {RECORD: [PAGE]}}
+    # Sorted first, the loop past the wrappers never displaces the one on the driver.
+    findings = [loop([PAGE, RECORD, ROW]), loop(["z.py::Z::each", USER, ROW]), above]
+    step = row_explain(ROW, INSIDE, drivers, "api", "load_test", findings, run_id="r1")
+    assert "loop in Z.each (N+1)" in step.next

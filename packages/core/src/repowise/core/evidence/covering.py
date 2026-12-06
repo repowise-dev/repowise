@@ -397,7 +397,8 @@ def driven_from_above(
     Each share is the least the stored shares allow, as in
     :func:`pass_through_drivers`: of a caller's time, all but the part spent
     on *symbol_id* could have come from the caller's driver, so only what is
-    left over counts. The parts through different callers are separate time
+    left over counts, each stored share taken at the least its rounding
+    allows. The parts through different callers are separate time
     of *symbol_id* and add up. One hop only: a driver of a driver of a
     caller is not read. A caller with no stored row, the function itself and
     its own callers are not named."""
@@ -410,10 +411,15 @@ def driven_from_above(
         caller = str(driver.get("symbol") or "")
         held = by_id.get(caller)
         if caller != symbol_id and held is not None and held.inclusive > 0:
-            amount = _num(driver.get("share")) * row.inclusive
+            amount = max(_num(driver.get("share")) - _ROUNDED, 0.0) * row.inclusive
             _add_least_above(held, amount, listed, found)
     shares = {name: min(amount / row.inclusive, 1.0) for name, amount in found.items()}
     return {name: round(share, 4) for name, share in sorted(shares.items()) if share >= floor}
+
+
+#: Most a stored driver share (rounded to four places) may read above its
+#: true value: :func:`driven_from_above` takes each share this much lower.
+_ROUNDED = 0.00005
 
 
 def _add_least_above(
@@ -424,7 +430,7 @@ def _add_least_above(
     off_path = max(held.inclusive - amount, 0.0)
     for above in held.drivers:
         name = str(above.get("symbol") or "")
-        least = _num(above.get("share")) * held.inclusive - off_path
+        least = (_num(above.get("share")) - _ROUNDED) * held.inclusive - off_path
         if name and name not in listed and least > 0:
             found[name] = found.get(name, 0.0) + least
 

@@ -144,7 +144,9 @@ GROUPED_READ = "grouped_read"
 TEMPLATE_COUNT = "template_count"
 #: The :func:`next_step` *findings* kind of the callers above a row's measured
 #: callers that drive :data:`DOMINANT` of its time in one run
-#: (``covering.driven_from_above``): ``symbol``, ``run_id`` and ``drivers``.
+#: (``covering.driven_from_above``): ``symbol``, ``run_id``, ``drivers``
+#: (``{caller: share of the row}``) and ``driven_by`` (``{caller: the callers
+#: driving DOMINANT of that caller's own time in the run}``).
 DRIVEN_ABOVE = "driven_above"
 COUNT_PER_ITEM = "count_per_item"
 #: The rule of a cache lookup that is a network round trip on every call.
@@ -1511,7 +1513,7 @@ def _refine(
     drivers: Sequence[Mapping[str, Any]],
     findings: Sequence[Mapping[str, Any]],
     workload_class: Any,
-    above: Collection[str] = (),
+    above: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[str, str | None]:
     """A database family split into read and write, with the loop that repeats it:
     a write a loop repeats in one entry point run is ``db_write_loop``; one
@@ -1975,37 +1977,47 @@ def _loop_owner(
     symbol: str,
     drivers: Sequence[Mapping[str, Any]],
     findings: Sequence[Mapping[str, Any]],
-    above: Collection[str] = (),
+    above: Mapping[str, Collection[str]] | None = None,
 ) -> str | None:
     """The function whose loop repeats *symbol*, from static ``io_in_loop`` findings:
-    a loop that calls it, or calls the driver holding most of its time, or
-    calls one of *above*, a caller past the drivers holding most of it."""
+    a loop that calls it, or calls the driver holding most of its time. Only
+    when none does, a loop in a function that drove most of a caller of
+    *above* (a caller past the drivers holding most of the row) calling it."""
     if not symbol:
         return None
     lead = {d["symbol"] for d in drivers if d.get("symbol") and (d.get("share") or 0) >= DOMINANT}
-    lead |= set(above)
     callers = {d["symbol"] for d in drivers if d.get("symbol")}
-    loops = (f for f in findings if f.get("kind") == "io_in_loop")
+    loops = [f for f in findings if f.get("kind") == "io_in_loop"]
     owners = (
         _loop_in_path(f, symbol, callers, lead) or _loop_around_call(f, symbol, callers)
         for f in loops
     )
-    return next((owner for owner in owners if owner), None)
+    found = next((owner for owner in owners if owner), None)
+    if found or not above:
+        return found
+    paths = (f.get("path") or [] for f in loops)
+    return next((p[0] for p in paths if len(p) >= 2 and p[0] in above.get(p[1], ())), None)
 
 
 def _driven_above(
     row: Mapping[str, Any], symbol: str, findings: Sequence[Mapping[str, Any]]
-) -> list[str]:
-    """The callers past *row*'s drivers that drive :data:`DOMINANT` of its time
-    in its own run (a :data:`DRIVEN_ABOVE` fact); none without the row's run."""
+) -> dict[str, list[str]]:
+    """``{caller: its own main drivers}`` for the callers past *row*'s drivers
+    that drive :data:`DOMINANT` of its time in its own run (a
+    :data:`DRIVEN_ABOVE` fact); none without the row's run."""
     run = row.get("run_id")
     for fact in findings if run else ():
         if fact.get("kind") == DRIVEN_ABOVE and (fact.get("symbol"), fact.get("run_id")) == (
             symbol,
             run,
         ):
-            return [s for s, share in (fact.get("drivers") or {}).items() if share >= DOMINANT]
-    return []
+            by = fact.get("driven_by") or {}
+            return {
+                s: list(by.get(s) or ())
+                for s, share in (fact.get("drivers") or {}).items()
+                if share >= DOMINANT
+            }
+    return {}
 
 
 def _loop_in_path(

@@ -765,14 +765,38 @@ async def _driven_above(
     by_run: dict[str, dict[str, Any]] = {}
     for (run, sid), cost in known.items():
         by_run.setdefault(run, {})[sid] = cost
-    out = []
+    found = {}
     for run, sid in sorted(
         {(r.run_id, r.symbol_id) for r in rows if (r.run_id, r.symbol_id) in known}
     ):
         held = driven_from_above(sid, by_run[run], DOMINANT)
         if held:
-            out.append({"kind": DRIVEN_ABOVE, "symbol": sid, "run_id": run, "drivers": held})
-    return out
+            found[(run, sid)] = held
+    # Who drove each caller above: a loop must own most of its caller's time too.
+    await _read_cost_rows(
+        session, repository_id, {(run, s) for (run, _), held in found.items() for s in held}, known
+    )
+    return [
+        {
+            "kind": DRIVEN_ABOVE,
+            "symbol": sid,
+            "run_id": run,
+            "drivers": held,
+            "driven_by": {s: _main_drivers(known.get((run, s)), DOMINANT) for s in held},
+        }
+        for (run, sid), held in found.items()
+    ]
+
+
+def _main_drivers(cost: Any, floor: float) -> list[str]:
+    """The measured callers of *cost* (a ``CostRow``, or None) driving *floor*
+    of its time or more."""
+    drivers = cost.drivers if cost is not None else ()
+    return sorted(
+        str(d["symbol"])
+        for d in drivers
+        if isinstance(d, dict) and d.get("symbol") and float(d.get("share") or 0) >= floor
+    )
 
 
 def _row_and_driver_pairs(row: SymbolHotness) -> set[tuple[str, str]]:
