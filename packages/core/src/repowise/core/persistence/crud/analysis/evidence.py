@@ -1364,6 +1364,47 @@ async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRu
     return fold_routes(runs, [tuple(p) for p in points])
 
 
+async def route_join_status(
+    session: AsyncSession, repository_id: str, keys: Collection[str]
+) -> dict[str, str]:
+    """Why each route of *keys* (``METHOD template``, ``route_join.route_template``
+    form) is on no handler's row in the newest production route windows: the
+    route join's reason against the routes the index holds now
+    (``unknown_route``, ``ambiguous_route``, ``no_handler``), ``not_stored``
+    when no window holds the route, ``not_joined`` when the index now joins
+    it but its window was stored before. A route a window put on a handler is
+    left out. Two reads, a third for the stored routes when one did not join."""
+    from ....evidence.measured_fold import query_runs_to_read
+    from ....evidence.route_join import match_route, route_index, route_template
+    from ..http_routes import list_http_routes
+
+    def key(method: str, route: str) -> str:
+        return f"{method.upper()} {route_template(route)}"
+
+    wanted = set(keys)
+    keep = query_runs_to_read(await _production_runs(session, repository_id, "route_latency"))
+    stored: dict[str, list[tuple[str, str, str | None]]] = {}
+    if keep:
+        rows = await session.execute(
+            select(
+                EvidenceRouteLatency.method,
+                EvidenceRouteLatency.route,
+                EvidenceRouteLatency.handler_symbol_id,
+            ).where(EvidenceRouteLatency.run_id.in_(keep))
+        )
+        for method, route, handler in rows:
+            if key(method, route) in wanted:
+                stored.setdefault(key(method, route), []).append((method, route, handler))
+    out = {k: "not_stored" for k in wanted if k not in stored}
+    unjoined = {k: v for k, v in stored.items() if not any(h for _, _, h in v)}
+    if unjoined:
+        index = route_index(await list_http_routes(session, repository_id))
+        for k, found in unjoined.items():
+            method, route, _ = found[0]
+            out[k] = match_route(method, route, index).reason or "not_joined"
+    return out
+
+
 async def _production_runs(
     session: AsyncSession, repository_id: str, kind: str
 ) -> list[EvidenceRun]:

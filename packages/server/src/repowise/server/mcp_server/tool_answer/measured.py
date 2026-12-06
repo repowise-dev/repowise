@@ -87,6 +87,13 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 #: so each counts only where it profiles code: the verb with its object (``how
 #: do I profile the indexer``, ``when profiling the export``, ``code paths
 #: for profiling.``), ``the profiled run``, or a profiler's output (``CPU profile``).
+#: ``expensive`` and ``costly`` also price things (an LLM call, a cloud bill),
+#: so each counts only of statements, queries, loops or functions: ``expensive
+#: queries``, ``statements are expensive``, ``queries take the most time``
+#: (``query parameters`` or a ``search query`` alone is not a speed word).
+_WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
+#: What else ``expensive`` prices: work on the code, not its run.
+_NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -112,7 +119,13 @@ _SPEED_INTENT = re.compile(
           (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
       | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
           (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
-    )\b""",
+      | (?<!least\s)(?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
+      | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?
+          (?:expensive|costly)_NOT_RUN_COST
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|spends?|eats?|uses?|used)
+          \s+(?:the\s+)?most\s+(?:time|cpu|wall)
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took)\s+(?:the\s+)?longest
+    )\b""".replace("_WORK", _WORK).replace("_NOT_RUN_COST", _NOT_RUN_COST),
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -242,7 +255,7 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes, hint, in_scope, driven, workloads = await _measured_view(
+        view, prefixes, hint, in_scope, driven, workloads, unjoined = await _measured_view(
             repo, scope, question
         )
     except Exception:
@@ -251,14 +264,20 @@ async def attach_measured(
     block = measured_block(view, prefixes, question, driven, workloads)
     if block is not None:
         _short_run_ids(block, _listed_run_ids(view))
+        if unjoined:
+            block = {"asked_route": unjoined, **block}
         _lead_with(payload, block)
     elif hint is not None:
         _place_hint(payload, hint, lead=in_scope)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
-    """Open ``answer`` with the rows and place the block right after it."""
-    _lead_answer(payload, _lead_sentence(block))
+    """Open ``answer`` with the rows and place the block right after it; a
+    route the question asks that no row is for says so first (``asked_route``)."""
+    lead = _lead_sentence(block)
+    if block.get("asked_route"):
+        lead = f"{block['asked_route']}. {lead}"
+    _lead_answer(payload, lead)
     _verify_the_lead(payload, block["rows"][0]["symbol_id"])
     _place_after_answer(payload, block)
 
@@ -374,14 +393,16 @@ async def _measured_view(
     bool,
     set[tuple[str, str]],
     frozenset[str],
+    str | None,
 ]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
     it, when the repository has no row a speed answer may lead with
     (whatever the scope) why (:func:`_no_lead_hint`), whether the index
     holds the scope (one it does not hold answers nothing), the profile
-    rows a route *question* writes drives (:func:`_driven_rows`) and the
+    rows a route *question* writes drives (:func:`_driven_rows`), the
     stored workloads it names (:func:`_asked_workloads`; none beside a
-    route, which names its own rows). With workloads named, the hint is why
+    route, which names its own rows) and why no row is for a route it
+    writes (:func:`_unjoined_routes`). With workloads named, the hint is why
     they rank nothing (:func:`_workload_hint`) and no other workload's."""
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
@@ -396,15 +417,52 @@ async def _measured_view(
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         workloads, hint = await _asked_and_hint(session, repo_id, view, question)
         driven = await _driven_rows(session, view, question)
+        unjoined = await _unjoined_routes(session, repo_id, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.
         if not scope or (view is None and not (hint or {}).get("note")):
-            return view, (), hint, True, driven, workloads
+            return view, (), hint, True, driven, workloads, unjoined
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True, driven, workloads
+        prefixes = tuple(scoped.scope.split(SCOPE_SEPARATOR))
+        return view, prefixes, hint, True, driven, workloads, unjoined
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), (), hint, not scoped.missing, driven, workloads
+    view = None if scoped.missing else view
+    return view, (), hint, not scoped.missing, driven, workloads, unjoined
+
+
+#: Why a route the question writes is on no row, by ``crud.route_join_status``.
+_UNJOINED_WHY = {
+    "unknown_route": "joined no handler (no route the index read matches it)",
+    "ambiguous_route": "joined no handler (several handlers serve it)",
+    "no_handler": "joined no handler (its handler is inline, with no function to name)",
+    "not_joined": "joined no handler when its window was stored",
+    "not_stored": "is in no stored route window",
+}
+
+
+async def _unjoined_routes(
+    session: Any, repo_id: str, view: dict[str, Any] | None, question: str
+) -> str | None:
+    """One clause saying which routes the question writes joined no handler,
+    and why, when no ranked row is for any of them (the rows are then the
+    whole run's); None otherwise, with no read."""
+    asked = _asked_routes(question)
+    if (
+        not asked
+        or not view
+        or any(_names_route(row, asked) for row, _ in _rows_in_scope(view, ()))
+    ):
+        return None
+    from repowise.core.persistence.crud import route_join_status
+
+    status = await route_join_status(session, repo_id, asked)
+    if not status:
+        return None
+    # Two routes at most: the clause says why the rows are the run's, no more.
+    parts = [f"`{route}` {_UNJOINED_WHY[why]}" for route, why in sorted(status.items())[:2]]
+    more = f" (and {len(status) - 2} more routes)" if len(status) > 2 else ""
+    return f"{'; '.join(parts)}{more}, so the rows are the whole run's"
 
 
 async def _asked_and_hint(

@@ -312,6 +312,10 @@ class StatementShape:
     #: A select from one table whose whole ``WHERE`` is ``t.col = $n``
     #: (:func:`column_key`, Django's per-row load): ``col``.
     column_key: str | None = None
+    #: A subquery-eager load (:attr:`eager`) whose subquery is a one-to-many's
+    #: own lazy load (:func:`parent_load`): ``(table, col)`` of that load, the
+    #: one that set it off.
+    eager_parent: tuple[str, str] | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -573,6 +577,7 @@ def _derived_shape(
     form = _form(text, source.start(), _selected(text, source.start()), derived=True)
     inner_columns = tuple(sorted(shape.columns)) if shape.columns is not None else None
     tail = text[source.end() + len(inner) + 1 :]
+    eager = eager_join(tail) if outer == frozenset() else None
     return StatementShape(
         channel,
         "select",
@@ -581,8 +586,22 @@ def _derived_shape(
         _selected(text, source.start()),
         shape.filters if outer == frozenset() else None,
         replace(form, inner=inner_columns),
-        eager=eager_join(tail) if outer == frozenset() else None,
+        eager=eager,
+        eager_parent=parent_load(inner) if eager is not None else None,
     )
+
+
+def parent_load(inner: str) -> tuple[str, str] | None:
+    """``(table, col)`` when a subquery-eager load's subquery *inner* is a
+    one-to-many's own lazy load (:data:`_PARENT_LOAD_RE`), lower case; None for
+    any other subquery (a query the code builds, a many-to-many's load).
+    Ceiling: a parent that is a many-to-many's lazy load is not read."""
+    text = " ".join(inner.split()).strip("( ")
+    found = _PARENT_LOAD_RE.search(text)
+    if found is None or _depth(text, found.start()) != 0 or not text.lower().startswith("select "):
+        return None
+    table, owner, column = (_unquote(g).lower() for g in found.groups())
+    return (table, column) if owner == table else None
 
 
 def _depth(text: str, at: int) -> int:
@@ -720,6 +739,14 @@ _ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.I)
 
 #: A parameter, written first, as a lazy load's ``WHERE`` compares it.
 _PARAM = r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*"
+
+#: A one-to-many's own lazy load as a subquery-eager load wraps it: one table,
+#: its whole ``WHERE`` the parameter first (``FROM t WHERE $1 = t.col``), as
+#: only SQLAlchemy's lazy loader writes it (a query the code builds compares
+#: the column first).
+_PARENT_LOAD_RE = re.compile(
+    rf"\bFROM\s+({_NAME})\s+WHERE\s+{_PARAM}({_NAME})\s*\.\s*({_NAME})\s*$", re.I
+)
 
 #: The whole ``WHERE`` of a lazy load SQLAlchemy writes for a one-to-many
 #: relationship: one parameter, first, equal to one column, and nothing after
@@ -1378,6 +1405,7 @@ __all__ = [
     "eager_join",
     "match_statement",
     "match_statements",
+    "parent_load",
     "select_list",
     "statement_shape",
 ]

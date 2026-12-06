@@ -1108,7 +1108,9 @@ and its rows never rank against code changed since.
   the summed calls. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
-- The text is stored short (200 characters) with comments dropped and every
+- The text is stored up to 4 KB (4,096 characters, enough to read a
+  subquery-eager load's subquery past an ORM's long column list; longer text
+  is cut, the statement id stays whole) with comments dropped and every
   quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
   value reaches the index, whatever wrote the file.
 
@@ -1286,8 +1288,15 @@ is counted there as `unplaced`.
   class in snake case (`department` for `Department`): its verdict names the
   load (`investigate: 100% of its time is in Environment.getattr reading
   `department.incidents`: the lazy load of relationship `Department.incidents`
-  (199 loads, 7% of `production database` statement time)`) and `via` the
-  relationship. Each function the run measured rendering the line must render
+  (199 loads, 7% of `production database` statement time; 36% with the
+  subquery-eager loads of `Incident.officers`, `Incident.links`,
+  `Incident.license_plates` they set off)`) and `via` the relationship. A
+  subquery-eager load counts toward the lazy load that set it off when its
+  subquery is that load's own text (`FROM incidents WHERE $1 =
+  incidents.department_id`, the parameter first, as only SQLAlchemy's lazy
+  loader writes it), exactly one relationship's lazy load is that text, and
+  both sit in one window. Ceiling: a parent that is a many-to-many's lazy
+  load, or a subquery with an `ORDER BY`, is not read. Each function the run measured rendering the line must render
   that template itself, passing `receiver=` a name every assignment in it sets
   from a query on the owner (`Department.query...`, `session.get(Department,
   ...)`), and the template must not rebind the name (`{% for %}`, `{% set %}`,
@@ -1919,11 +1928,17 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     and `get_health` adds it as `verdict`, with `via` naming the other row.
 - **Answers** (`get_answer`): a question with clear speed intent (slow, faster,
   hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
-  long, optimize) leads with a `measured` block of up to 3 rows from the
+  long, optimize, expensive or costly statements, queries, loops or functions,
+  queries that take the most time) leads with a `measured` block of up to 3 rows from the
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first, then the rows that route's handler drives (at least half of a
+  first (when no row is for it, `asked_route` says so in one clause before
+  the run's rows, and `answer` opens with it: `` `GET /api/recipes` joined no
+  handler (no route the index read matches it), so the rows are the whole
+  run's``, or that several handlers serve it, its handler is inline, it
+  joined none when its window was stored, or no stored route window holds
+  it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
   row's time over the run's stored caller paths: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a

@@ -219,7 +219,7 @@ def test_statement_text_masks_every_value(text, stored) -> None:
 
 
 def test_statement_text_is_cut_short() -> None:
-    text = statement_text("select " + "a, " * 500 + "b from t")
+    text = statement_text("select " + "a, " * 2000 + "b from t")
     assert len(text) == STATEMENT_TEXT_MAX and text.endswith("...")
 
 
