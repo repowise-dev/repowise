@@ -1755,8 +1755,12 @@ is counted there as `unplaced`.
   run only the runtime). A library such a Python module body imports itself
   (the import machinery right below it) is in none of them either, not
   `libraries`: that time loads the library, so calling it less moves none of
-  it. A library the module body calls (`re.compile` at its top level) stays
-  in `libraries`. On aws-cli v2, `aws --version` read "libraries 76%" with a
+  it. The same holds for a class body (it runs while its module is imported)
+  and for a library's lazy module `__getattr__` that imports on first use
+  (`lib.x` loading `lib.x`): reached from a module or class body it is import
+  time, reached from a production function's call it is that function's
+  `repo_self`, like an import the function runs itself. A library the module
+  body calls (`re.compile` at its top level) stays in `libraries`. On aws-cli v2, `aws --version` read "libraries 76%" with a
   note to call them less, where top-level imports of `urllib3`, `awscrt` and
   `docutils` held the time; it reads "libraries 13%" and names start-up and
   imports. A run stored by 0.62 or earlier counts the standard
