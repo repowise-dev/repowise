@@ -255,6 +255,7 @@ def _parse(path: str, text: str) -> _Module | None:
     for name in mod.rebound:
         mod.constants.pop(name, None)
         mod.tables.pop(name, None)
+    _drop_bound_heads(mod)
     _collect_functions(mod, tree, (), False)
     return mod
 
@@ -309,12 +310,18 @@ _PARTIALS = frozenset({("functools", "partial"), ("funcy", "partial")})
 
 
 def _read_partial(mod: _Module, name: str, value: ast.expr) -> None:
-    """``name = partial(f, ...)``: kept, never through another alias (or
-    itself), so there is no cycle to follow."""
+    """``name = partial(f, ...)``: kept until the module is read (see
+    :func:`_drop_bound_heads`)."""
     wrapped = _partial_call(mod, value)
-    head = wrapped.args[0] if wrapped is not None else None
-    if wrapped is not None and isinstance(head, ast.Name) and head.id not in (name, *mod.partials):
+    if wrapped is not None:
         mod.partials[name] = wrapped
+
+
+def _drop_bound_heads(mod: _Module) -> None:
+    """A partial whose function name the module also assigns (another
+    partial, wherever it sits, or any value) wraps who knows what: dropped."""
+    for name in [n for n, w in mod.partials.items() if w.args[0].id in mod.bound]:  # type: ignore[attr-defined]
+        del mod.partials[name]
 
 
 def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
@@ -408,29 +415,46 @@ def graph_calls(
     return {key: frozenset(found) for key, found in out.items()}
 
 
-def _name_tokens(text: str) -> tuple[Counter[str], Counter[str]] | None:
-    """The names *text*'s code holds, and those right before ``(``; None when
-    it does not tokenize. An f-string's words count as names (before Python
-    3.12 the tokenizer keeps an f-string whole)."""
-    import io
-    import tokenize
+#: Calls that reach an attribute by its name in a string.
+_BY_NAME_CALLS = frozenset(
+    {"getattr", "hasattr", "setattr", "delattr", "attrgetter", "methodcaller"}
+)
 
-    names: Counter[str] = Counter()
-    called: Counter[str] = Counter()
-    last: str | None = None
+
+def _file_references(text: str) -> frozenset[str] | None:
+    """The names *text*'s code may reach other than by calling them: read or
+    replaced (``x.name = f``), imported under another name, or named in a
+    string (``getattr(m, "name")``, ``"app.tasks.name"``). Comments and prose
+    say nothing. None when it does not parse."""
     try:
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-            if tok.type == tokenize.NAME:
-                names[tok.string] += 1
-            elif tok.type == tokenize.STRING and re.match(r"[A-Za-z]*[fF]", tok.string):
-                names.update(_WORD_RE.findall(tok.string))
-            elif tok.type == tokenize.OP and tok.string == "(" and last is not None:
-                called[last] += 1
-            if tok.type not in (tokenize.NL, tokenize.COMMENT):
-                last = tok.string if tok.type == tokenize.NAME else None
-    except (tokenize.TokenError, SyntaxError, ValueError):
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
         return None
-    return names, called
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    by_name = {
+        id(n.args[1])
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and len(n.args) >= 2 and _last_name(n.func) in _BY_NAME_CALLS
+    }
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called:
+            found.add(node.id if isinstance(node, ast.Name) else node.attr)
+        elif isinstance(node, ast.alias) and node.asname and node.asname != node.name:
+            found.add(node.name.rpartition(".")[2])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.update(_string_names(node.value, id(node) in by_name))
+    return frozenset(found)
+
+
+def _string_names(value: str, by_name: bool) -> list[str]:
+    """The names a string reaches code by: the whole string handed to
+    ``getattr`` and the like, or the last part of a dotted path."""
+    if by_name:
+        return [value]
+    if re.fullmatch(r"[A-Za-z_][\w.]*[.:][A-Za-z_]\w*", value):
+        return [re.split(r"[.:]", value)[-1]]
+    return []
 
 
 def _same_line_calls(mod: _Module, call: ast.Call, name: str | None) -> int:
@@ -476,8 +500,8 @@ class _Repo:
         self._defined_sends: frozenset[str] | None = None
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
-        #: Per Python file, its code's names and called names (:meth:`_code_uncalled`).
-        self._tokens: dict[str, tuple[Counter[str], Counter[str]] | None] = {}
+        #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
+        self._references: dict[str, frozenset[str] | None] = {}
 
     def origin(self, path: str) -> str:
         """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
@@ -518,10 +542,10 @@ class _Repo:
 
     def named_uncalled(self, name: str) -> bool:
         """Whether a file not parsed names *name* other than to call it (a
-        reference). The word count is a floor (a comment or a string says
-        ``all`` too); a file over it is read token by token, where only code counts."""
+        reference). The word count is a floor (a comment or a docstring says
+        ``all`` too); a file over it is read for what its code reaches by name."""
         return any(
-            words[name] > calls[name] and self._code_uncalled(path, name)
+            words[name] > calls[name] and self._reaches(path, name)
             for path, (words, calls) in self._counts().items()
             if path not in self.modules
         )
@@ -534,25 +558,18 @@ class _Repo:
             if not words[name]:
                 continue
             mod = self.module(path)
-            if mod is not None:
-                out.append(mod)
-            elif self._code_names(path, name):
+            if mod is None:
                 return None
+            out.append(mod)
         return out
 
-    def _code_names(self, path: str, name: str) -> bool:
-        if path not in self._tokens:
-            self._tokens[path] = _name_tokens(self.texts.get(path, ""))
-        counts = self._tokens[path]
-        return counts is None or counts[0][name] > 0
-
-    def _code_uncalled(self, path: str, name: str) -> bool:
-        """Whether *path*'s code (no comment, no string) names *name* other than
-        right before ``(``; a file the tokenizer cannot read may."""
-        if path not in self._tokens:
-            self._tokens[path] = _name_tokens(self.texts.get(path, ""))
-        counts = self._tokens[path]
-        return counts is None or counts[0][name] > counts[1][name]
+    def _reaches(self, path: str, name: str) -> bool:
+        """Whether *path*'s code may reach *name* other than by calling it; a
+        file that does not parse may."""
+        if path not in self._references:
+            self._references[path] = _file_references(self.texts.get(path, ""))
+        found = self._references[path]
+        return found is None or name in found
 
     def defined_sends(self) -> frozenset[str]:
         """The names of :data:`_WHOLE_TEXT_CALLS` a production function of the repo defines."""
@@ -1728,11 +1745,9 @@ class _Calls:
                 )
                 if name:
                     self.by_name.setdefault(name, []).append((mod, node))
-            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                parent = mod.parents.get(node)
-                if not (isinstance(parent, ast.Call) and parent.func is node):
-                    name = node.id if isinstance(node, ast.Name) else node.attr
-                    self.references.setdefault(name, []).append((mod, node))
+            elif isinstance(node, (ast.Name, ast.Attribute)) and _named_not_called(mod, node):
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                self.references.setdefault(name, []).append((mod, node))
 
     def of(self, repo: _Repo, target: _Function) -> tuple[list[tuple[_Module, ast.Call]], bool]:
         """Calls that reach *target*, and whether every call by its name, or by
@@ -1811,6 +1826,16 @@ class _Calls:
                 self._index(mod)
 
 
+def _named_not_called(mod: _Module, node: ast.Name | ast.Attribute) -> bool:
+    """A name read other than as a call's callee, or ``x.name = ...`` (a
+    function replaced on its module or object); a plain local ``name = ...``
+    elsewhere binds a variable, not the function."""
+    if isinstance(node.ctx, ast.Load):
+        parent = mod.parents.get(node)
+        return not (isinstance(parent, ast.Call) and parent.func is node)
+    return isinstance(node, ast.Attribute)
+
+
 def _alias_names(repo: _Repo, mod: _Module, target: _Function, heads: set[ast.AST]) -> list[str]:
     """The names *mod* binds *target* to: ``from x import target as other``
     and a module-level ``other = partial(target, ...)`` (whose wrapped
@@ -1885,9 +1910,10 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     )
     if not _module_level(target) or alias is None:
         return False
-    return repo.module_named(alias, mod.path, target.name) is target.module or repo.graph_calls(
-        mod, func, target
+    on_module = func.attr == target.name and (
+        repo.module_named(alias, mod.path, target.name) is target.module
     )
+    return on_module or repo.graph_calls(mod, func, target)
 
 
 def _same_class_call(mod: _Module, func: ast.Attribute, target: _Function) -> bool:
@@ -1938,8 +1964,10 @@ def _named_class(
     if home is None:
         return None
     other, cls = home
-    if other is None or cls in other.rebound or other.top_classes()[cls] != 1:
+    if other is None or other.top_classes()[cls] != 1:
         return None
+    if cls in other.bound or cls in other.imports:
+        return None  # ``Repo = Other``: the name holds something else too
     # A local of that name (checked last: it reads the enclosing functions).
     if isinstance(expr, ast.Name) and _bound_locally(mod, at, expr.id):
         return None
@@ -2106,10 +2134,32 @@ def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
     """Whether a function around *at* binds *name* (an assignment or a parameter)."""
     holder = mod.enclosing(at)
     while holder is not None:
-        if _assigned(holder, name) or name in holder.node_params():
+        if _assigned(holder, name) or name in holder.node_params() or _binds_local(holder, name):
             return True
         holder = mod.enclosing(holder.node)
     return False
+
+
+def _binds_local(fn: _Function, name: str) -> bool:
+    """A nested ``def`` / ``class``, ``with ... as name`` or ``except ... as name`` in *fn*."""
+    for node in _own_nodes(fn):
+        for inner in [node, *ast.iter_child_nodes(node)]:
+            if _local_binding(inner) == name or (
+                isinstance(inner, ast.withitem)
+                and inner.optional_vars is not None
+                and any(
+                    isinstance(n, ast.Name) and n.id == name for n in ast.walk(inner.optional_vars)
+                )
+            ):
+                return True
+    return False
+
+
+def _local_binding(node: ast.AST) -> str | None:
+    """The name a nested ``def`` / ``class`` or an ``except ... as`` binds."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    return node.name if isinstance(node, ast.ExceptHandler) else None
 
 
 def _partial_wrap(mod: _Module, name: str, at: ast.AST) -> ast.Call | None:

@@ -12,7 +12,7 @@ from __future__ import annotations
 from repowise.core.evidence.statement_join import match_statement, statement_shape
 from repowise.core.workspace.statement_sites import (
     StatementSite,
-    _name_tokens,
+    _file_references,
     attach_functions,
     read_python_sites,
 )
@@ -129,9 +129,33 @@ def test_code_that_names_a_helper_without_calling_it_still_does() -> None:
     assert _issuer(texts, OFFER_ID_PRICE)[0] == "ambiguous"
 
 
-def test_name_tokens_count_code_not_comments_or_plain_strings() -> None:
-    names, called = _name_tokens('x = all(y)  # all\ns = "all"\nf = f"{all}"\n')
-    assert (names["all"], called["all"]) == (2, 1)
+def test_file_references_read_code_and_names_in_strings_not_prose() -> None:
+    text = (
+        '"""All rows."""\n'
+        "import operator\n"
+        "from app.rows import rows as r\n"
+        "x = all(y)  # all of them\n"
+        "fn = getattr(m, 'fetch')\n"
+        "task = 'app.jobs.nightly'\n"
+        "m.replace = handler\n"
+        "label = 'all'\n"
+    )
+    found = _file_references(text)
+    assert found is not None
+    assert {"rows", "fetch", "nightly", "replace"} <= found
+    assert "all" not in found  # called, in a comment, a docstring and a plain label
+
+
+def test_a_string_that_names_a_helper_keeps_its_callers_open() -> None:
+    texts = {
+        "app/queries.py": QUERIES,
+        "app/views.py": (
+            "from app.queries import base\n\n\n"
+            "def prices(db):\n    return db.execute(base()).all()\n"
+        ),
+        "app/dispatch.py": "import app.queries as q\n\nRUN = getattr(q, 'base')\n",
+    }
+    assert _issuer(texts, OFFER_ID_PRICE)[0] == "ambiguous"
 
 
 # --- a call whose arguments cannot bind -------------------------------------
@@ -305,3 +329,65 @@ def test_a_subclass_method_reads_the_models_its_own_constructions_pass() -> None
     line = max(i for i, text in enumerate(lines, 1) if "execute(self._base())" in text)
     # ``cheap`` runs on CheapOffers only, whose construction passes Offer.
     assert {s.name for s in sites if s.line == line} == {"offers"}
+
+
+ROWS = (
+    "def rows(client, table='alpha', schema='x'):\n"
+    "    return client.table(table).select('*').execute()\n"
+)
+
+
+def test_a_partial_of_another_partial_is_not_followed() -> None:
+    texts = {
+        "app/rows.py": (
+            "from functools import partial\n\n\n" + ROWS + "\n\n"
+            "b = partial(a, schema='y')\n"
+            "a = partial(rows, table='beta')\n\n\n"
+            "def load(client):\n    return b(client)\n"
+        ),
+    }
+    names = {s.name for s in read_python_sites(texts) if s.verb == "select"}
+    assert "alpha" not in names
+
+
+def test_a_partial_called_through_its_module_is_not_read_with_defaults() -> None:
+    texts = {
+        "app/rows.py": "from functools import partial\n\n\n"
+        + ROWS
+        + "\n\nbeta_rows = partial(rows, table='beta')\n",
+        "app/jobs.py": (
+            "import app.rows as rowmod\n\n\n"
+            "def load(client):\n"
+            "    client.table('other').select('*').execute()\n"
+            "    return rowmod.beta_rows(client)\n"
+        ),
+    }
+    names = {s.name for s in read_python_sites(texts) if s.verb == "select"}
+    assert "alpha" not in names
+
+
+def test_a_class_name_bound_again_is_not_placed() -> None:
+    texts = {
+        "app/queries.py": CLASS_QUERIES + "\n\nclass Other:\n    pass\n\n\nQueries = Other\n",
+        "app/views.py": (
+            "from app.queries import Queries\n\n\n"
+            "def prices(db):\n    return db.execute(Queries.base()).all()\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE)[0] == "ambiguous"
+
+
+def test_a_repository_method_run_on_another_object_leaves_the_model_unread() -> None:
+    texts = {"app/repos.py": REPOS + "\n\ndef borrowed(thing):\n    return Repo.page(thing)\n"}
+    assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
+
+
+def test_a_subclass_mixin_with_an_attribute_hook_leaves_the_model_unread() -> None:
+    mixin = (
+        "\n\nclass Hooked:\n"
+        "    def __setattr__(self, name, value):\n        object.__setattr__(self, name, value)\n"
+        "\n\nclass HookedRepo(Hooked, Repo):\n    pass\n"
+        "\n\ndef hooked(session):\n    return HookedRepo(session, Offer)\n"
+    )
+    texts = {"app/repos.py": REPOS + mixin}
+    assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")

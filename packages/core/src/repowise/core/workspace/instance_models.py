@@ -67,6 +67,7 @@ class InstanceModels:
         self._dotted: dict[str, list[str]] | None = None
         self._per_file: dict[str, tuple[Counter[str], set[str]] | None] = {}
         self._own: dict[tuple[int, str], _Function | None] = {}
+        self._unbound_seen: dict[tuple[str, str], bool] = {}
 
     def bindings(self, fn: _Function) -> list[dict[str, str]] | None:
         """For a method *fn* that reads ``self``, one ``{"self.<attr>": model key}``
@@ -120,8 +121,11 @@ class InstanceModels:
         if not everyone or not below:
             return set()
         # Nothing in the way of the attribute: no property or hook of that
-        # name in any class the instances may be, nor a store anywhere else.
-        if any(_defines(c, (attr, *_HOOKS)) for c in [*everyone, *mro]):
+        # name in any class an instance's MRO holds, nor a store anywhere else.
+        mros = [self.mro(member) for member in everyone]
+        if any(m is None for m in mros):
+            return set()
+        if any(_defines(c, (attr, *_HOOKS)) for m in mros for c in m):  # type: ignore[union-attr]
             return set()
         if self._stored_elsewhere(attr):
             return set()
@@ -138,8 +142,8 @@ class InstanceModels:
         from .statement_sites import _named_class
 
         node = _class_node(cls)
-        if node is None or node.keywords or depth >= 16:
-            return None
+        if node is None or node.keywords or node.decorator_list or depth >= 16:
+            return None  # a metaclass or a class decorator may change any of it
         parents: list[list[_Class]] = []
         heads: list[_Class] = []
         for base in node.bases:
@@ -293,11 +297,52 @@ class InstanceModels:
         if family is None:
             return None
         owners = {self._owner(member, name) for member in family}
-        if len(owners) != 1 or None in owners:
+        if len(owners) != 1 or None in owners or any(self._unbound(m) for m in family):
             return None
         path, owner_name = owners.pop()  # type: ignore[misc]
         target = _method((self.repo.modules[path], owner_name), name)
         return target if target is not None and _plain_method(target) else None
+
+    def instance_methods(self, cls: _Class) -> set[str]:
+        """The plain methods (no ``classmethod`` / ``staticmethod``) of *cls*'s MRO."""
+        out: set[str] = set()
+        for c in self.mro(cls) or [cls]:
+            node = _class_node(c)
+            for stmt in node.body if node is not None else []:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and not any(
+                    isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod")
+                    for d in stmt.decorator_list
+                ):
+                    out.add(stmt.name)
+        return out
+
+    def _unbound(self, cls: _Class) -> bool:
+        """Whether code may run *cls*'s methods on another object
+        (``Repo.m(obj)``), or names the class where this cannot tell."""
+        key = (cls[0].path, cls[1])
+        if key not in self._unbound_seen:
+            self._unbound_seen[key] = self._scan_unbound(cls)
+        return self._unbound_seen[key]
+
+    def _scan_unbound(self, cls: _Class) -> bool:
+        mods = self.repo.naming(cls[1])
+        if mods is None:
+            return True
+        methods = self.instance_methods(cls)
+        for mod in mods:
+            for node in mod.nodes:
+                if not isinstance(node, (ast.Name, ast.Attribute)) or not _reference(node, cls[1]):
+                    continue
+                named = self._is(mod, node, node, cls)
+                parent = mod.parents.get(node)
+                if named is None or (
+                    named
+                    and isinstance(parent, ast.Attribute)
+                    and parent.value is node
+                    and parent.attr in methods
+                ):
+                    return True
+        return False
 
     def _owner(self, cls: _Class, name: str) -> tuple[str, str] | None:
         """The class of *cls*'s MRO that binds *name* first; None when none
@@ -340,7 +385,7 @@ class InstanceModels:
             named = self._is(mod, node, node, cls)
             if named is None:
                 return None
-            use = _context(mod, node) if named else None
+            use = _context(mod, node, self.instance_methods(cls)) if named else None
             if use is False:
                 return None  # handed around
             if isinstance(use, ast.Call):
@@ -589,7 +634,9 @@ def _plain_method(fn: _Function) -> bool:
 def _class_node(cls: _Class) -> ast.ClassDef | None:
     mod, name = cls
     found = [c for c in mod.tree.body if isinstance(c, ast.ClassDef) and c.name == name]
-    return found[0] if len(found) == 1 and name not in mod.rebound else None
+    if len(found) != 1 or name in mod.bound or name in mod.imports:
+        return None  # ``Repo = Other``: the name holds something else too
+    return found[0]
 
 
 def _bases(cls: _Class) -> list[ast.expr]:
@@ -806,10 +853,14 @@ def _reference(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == name and isinstance(node.ctx, ast.Load)
 
 
-def _context(mod: _Module, node: ast.expr) -> ast.Call | bool | None:
+def _context(mod: _Module, node: ast.expr, methods: set[str]) -> ast.Call | bool | None:
     """How a reference to the class is used: constructed (the call); a base,
-    an attribute read, an annotation or an ``isinstance`` / ``issubclass``
-    test (None); or anything else (False: it is handed around)."""
+    a class attribute read, an annotation or an ``isinstance`` / ``issubclass``
+    test (None); or anything else (False: it is handed around), ``Repo.m`` on
+    one of its instance *methods* included (``Repo.m(obj)`` runs it on any object)."""
+    parent = mod.parents.get(node)
+    if isinstance(parent, ast.Attribute) and parent.value is node and parent.attr in methods:
+        return False
     child: ast.AST = node
     parent = mod.parents.get(child)
     if isinstance(parent, ast.Subscript) and parent.value is child:

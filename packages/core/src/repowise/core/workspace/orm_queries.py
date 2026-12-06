@@ -69,7 +69,7 @@ from repowise.core.evidence.statement_join import (
 )
 from repowise.core.pyparse import parse_python
 
-from .instance_models import InstanceModels
+from .instance_models import InstanceModels, _rebinds_self
 from .sqlalchemy_models import (
     _RELATIONSHIP_CALLS,
     Model,
@@ -2484,7 +2484,7 @@ class _Walker:
             if model is not None:
                 read[inner] = _Value("model", model=model.key)  # ``run(db, Offer)``
         binding, placed = _bind_arguments(node, target, read)
-        if _self_call(node):
+        if _self_call(node) and not _rebinds_self(target):
             # ``self.helper()``: the same instance, so the same held models.
             binding.update({k: v for k, v in self.env.items() if k.startswith("self.")})
         for arg, value in read.items():
