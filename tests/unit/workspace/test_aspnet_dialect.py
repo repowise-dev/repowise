@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.aspnet import AspNetDialect
 
 
@@ -118,8 +121,7 @@ public class UsersController : ControllerBase
 }
 """
     contracts = _extract(content)
-    assert "http::GET::/api/{param}/{param}" in contracts
-    assert contracts["http::GET::/api/{param}/{param}"] == "aspnet:GET api/[controller]/{id}"
+    assert contracts == {"http::GET::/api/users/{param}": "aspnet:GET api/Users/{id}"}
 
 
 def test_unrouted_controller_bare_verb_dropped():
@@ -194,8 +196,7 @@ public class UsersController : ControllerBase
 }
 """
     contracts = _extract(content)
-    assert "http::GET::/api/{param}" in contracts
-    assert contracts["http::GET::/api/{param}"] == "aspnet:GET api/[controller]"
+    assert contracts == {"http::GET::/api/users": "aspnet:GET api/Users"}
 
 
 def test_action_route_template_with_bracket_token():
@@ -280,3 +281,242 @@ public record BController
 }
 """
     assert set(_extract(content)) == {"http::GET::/api/a/x", "http::GET::/api/b/y"}
+
+
+def test_action_and_area_tokens_are_replaced_per_action():
+    content = """[Area("Admin")]
+[Route("[area]/[controller]/[action]")]
+public class ReportsController : Controller
+{
+    [HttpGet]
+    public async Task<ActionResult<IEnumerable<Row>>> DailyAsync() { return null; }
+
+    [HttpGet]
+    [ActionName("Weekly")]
+    public X ByWeek() => null;
+}
+"""
+    assert _extract(content) == {
+        "http::GET::/admin/reports/daily": "aspnet:GET Admin/Reports/Daily",
+        "http::GET::/admin/reports/weekly": "aspnet:GET Admin/Reports/Weekly",
+    }
+
+
+def test_a_token_with_no_value_drops_the_route():
+    content = """[Route("[area]/[controller]")]
+public class ReportsController : Controller
+{
+    [HttpGet("x")]
+    public X G() { return null; }
+}
+"""
+    assert _extract(content) == {}
+
+
+def test_a_local_named_record_is_no_class():
+    content = """[Route("api/orders")]
+public class OrdersController : ControllerBase
+{
+    public void Load() { foreach (var record in rows) { } }
+
+    [HttpGet("{id}")]
+    public X G(int id) { return null; }
+}
+"""
+    assert set(_extract(content)) == {"http::GET::/api/orders/{param}"}
+
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> dict[str, str]:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    return {
+        c.contract_id: c.symbol_name
+        for c in HttpExtractor().extract(tmp_path, "api")
+        if c.role == "provider"
+    }
+
+
+_BASE = """using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("[controller]")]
+public class BaseApiController : ControllerBase
+{
+}
+"""
+
+
+def test_a_controller_inherits_its_base_class_route_from_another_file(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "Api/BaseApiController.cs": _BASE,
+            "Api/Controllers/GenresController.cs": """public class GenresController : BaseApiController
+{
+    [HttpGet]
+    public X GetGenres() { return null; }
+
+    [HttpGet("{genreName}")]
+    public X GetGenre(string genreName) { return null; }
+}
+""",
+            "Api/Controllers/ItemsController.cs": """[Route("")]
+public class ItemsController : BaseApiController
+{
+    [HttpGet("Items/Latest")]
+    public X Latest() { return null; }
+}
+""",
+        },
+    )
+    assert found == {
+        "http::GET::/genres": "aspnet:GET Genres",
+        "http::GET::/genres/{param}": "aspnet:GET Genres/{genreName}",
+        # A class route of its own replaces the inherited one, as in ASP.NET Core.
+        "http::GET::/items/latest": "aspnet:GET Items/Latest",
+    }
+
+
+def test_a_route_is_inherited_through_a_base_with_none_of_its_own(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "Api/BaseApiController.cs": _BASE,
+            "Api/Middle.cs": "public abstract class SecuredController<T> : BaseApiController { }\n",
+            "Api/ChannelsController.cs": """public class ChannelsController : SecuredController<Channel>
+{
+    [HttpGet("Items/Latest")]
+    public X Latest() { return null; }
+}
+""",
+        },
+    )
+    assert found == {"http::GET::/channels/items/latest": "aspnet:GET Channels/Items/Latest"}
+
+
+def test_a_base_declared_twice_with_different_routes_refuses(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "A/BaseApiController.cs": _BASE,
+            "B/BaseApiController.cs": _BASE.replace('[Route("[controller]")]', '[Route("v2")]'),
+            "A/GenresController.cs": """public class GenresController : BaseApiController
+{
+    [HttpGet]
+    public X GetGenres() { return null; }
+}
+""",
+        },
+    )
+    assert found == {}
+
+
+def test_a_framework_base_leaves_the_action_path_alone(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "Api/HealthController.cs": """public class HealthController : ControllerBase
+{
+    [HttpGet("healthz")]
+    public X Get() { return null; }
+}
+""",
+        },
+    )
+    assert found == {"http::GET::/healthz": "aspnet:GET healthz"}
+
+
+def test_a_class_nested_before_an_action_does_not_take_it():
+    content = """\
+[Route("api/orders")]
+public class OrdersController : ControllerBase
+{
+    public class Filter { public int Page { get; set; } }
+
+    [HttpGet("{id}")]
+    public X Get(int id)
+    {
+        Record record = Load();
+        return null;
+    }
+
+    [HttpGet("[action]")]
+    public X Open() { return null; }
+}
+"""
+    assert _extract(content) == {
+        "http::GET::/api/orders/{param}": "aspnet:GET api/orders/{id}",
+        "http::GET::/api/orders/open": "aspnet:GET api/orders/Open",
+    }
+
+
+def test_a_base_in_a_file_naming_no_route_or_controller_passes_the_route_on(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "Api/BaseApiController.cs": _BASE,
+            "Api/Secured.cs": "public abstract class Secured : BaseApiController { }\n",
+            "Api/MoviesController.cs": """\
+public class MoviesController : Secured
+{
+    [HttpGet]
+    public X List() { return null; }
+}
+""",
+        },
+    )
+    assert found == {"http::GET::/movies": "aspnet:GET Movies"}
+
+
+def test_routes_this_cannot_read_refuse_instead_of_guessing(tmp_path):
+    found = _repo(
+        tmp_path,
+        {
+            "Api/BaseApiController.cs": _BASE,
+            # One file, two namespaces' BaseApi with different routes.
+            "Api/Bases.cs": """\
+namespace V1 { [Route("v1")] public class BaseApi : ControllerBase { } }
+namespace V2 { [Route("v2")] public class BaseApi : ControllerBase { } }
+""",
+            "Api/OrdersController.cs": """\
+public class OrdersController : V1.BaseApi
+{
+    [HttpGet("list")]
+    public X List() { return null; }
+
+    [HttpGet("~/healthz")]
+    public X Health() { return null; }
+}
+""",
+            # A route from a constant still replaces the base's.
+            "Api/ItemsController.cs": """\
+[Route(Routes.Items)]
+public class ItemsController : BaseApiController
+{
+    [HttpGet("list")]
+    public X List() { return null; }
+
+    [HttpGet("api/[[controller]]")]
+    public X Literal() { return null; }
+
+    [HttpGet("[action]")]
+    [ActionName(Names.Weekly)]
+    public X ByWeek() { return null; }
+}
+""",
+            "Api/Statscontroller.cs": """\
+[Route("[controller]")]
+public class Statscontroller : ControllerBase
+{
+    [HttpGet]
+    public X Get() { return null; }
+}
+""",
+        },
+    )
+    # The absolute route needs no class route; every relative one is refused.
+    assert found == {
+        "http::GET::/healthz": "aspnet:GET healthz",
+        "http::GET::/stats": "aspnet:GET Stats",
+    }
