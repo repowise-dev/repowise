@@ -666,3 +666,52 @@ def test_a_pytest_ini_comes_before_pyproject_as_pytest_reads_them(tmp_path: Path
     _config(tmp_path, "pyproject.toml", _AUTO)
     plan = _pyplan(tmp_path, "tests")
     assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
+
+
+def _native(tmp_path: Path, content: bytes, on_path: tuple[str, ...], monkeypatch, lib: bool = True):
+    import repowise.core.evidence.profile_command as pc
+
+    binary = tmp_path / "build" / "magick"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(content)
+    monkeypatch.setattr(pc, "_libprofiler", lambda _p: Path("/usr/lib/libprofiler.so.0") if lib else None)
+    return plan_profile(
+        ("./build/magick", "convert", "in.png", "-blur", "0x3", "out.png"),
+        repo_root=tmp_path,
+        which=lambda name: str(binary) if name.endswith("magick") else (f"/usr/bin/{name}" if name in on_path else None),
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+
+def test_a_c_or_cpp_binary_built_in_the_checkout_runs_under_gperftools(tmp_path: Path, monkeypatch) -> None:
+    plan = _native(tmp_path, b"\x7fELF\x02\x01\x01" + b"\0" * 64, ("pprof",), monkeypatch)
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format, plan.value_kind) == (
+        "native", "gperftools", "pprof", "cpu",
+    )
+    assert plan.workload == "magick convert" and plan.workload_class == "entry_point"
+    data = str(tmp_path / plan.scratch[0])
+    # Preloaded into the program only, through env.
+    assert plan.run[:4] == ("env", "LD_PRELOAD=/usr/lib/libprofiler.so.0", f"CPUPROFILE={data}", "CPUPROFILE_FREQUENCY=100")
+    assert plan.run[4:] == plan.timed
+    assert plan.convert == ("/usr/bin/pprof", "-proto", "-symbolize=local", str(tmp_path / "build" / "magick"), data)
+    assert plan.profile.endswith(".pb.gz") and not plan.fold_perf_script
+
+
+@pytest.mark.parametrize("marker", [b"\xff Go buildinf:", b"/rustc/1.80/library/std"])
+def test_a_go_or_rust_binary_is_not_read_as_c(tmp_path: Path, monkeypatch, marker: bytes) -> None:
+    plan = _native(tmp_path, b"\x7fELF\x02\x01" + b"\0" * 32 + marker, ("pprof",), monkeypatch)
+    assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
+
+
+def test_a_c_binary_without_gperftools_or_pprof_names_the_install_lines(tmp_path: Path, monkeypatch) -> None:
+    no_pprof = _native(tmp_path, b"\x7fELF" + b"\0" * 64, (), monkeypatch)
+    no_lib = _native(tmp_path, b"\x7fELF" + b"\0" * 64, ("pprof",), monkeypatch, lib=False)
+
+    assert isinstance(no_pprof, ProfileRefusal) and no_pprof.status == "profiler_missing"
+    assert no_pprof.message.startswith("pprof not found")
+    assert any("libgoogle-perftools-dev" in line for line in no_pprof.install)
+    assert any("google/pprof" in line for line in no_pprof.install)
+    assert isinstance(no_lib, ProfileRefusal) and no_lib.message.startswith("libprofiler.so not found")

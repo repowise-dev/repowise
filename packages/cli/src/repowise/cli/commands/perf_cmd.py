@@ -756,10 +756,15 @@ def _comparison_lines(result: Comparison) -> list[str]:
         how = f"interleaved: {used} paired rounds{grown} with an A/A control"
     else:
         how = "unpaired: runs from two different sessions, the baseline's and this one"
-    lines = [f"{_VERDICT_LABEL[result.verdict]} ({how})", _side_line("base", result.base)]
-    if result.control is not None:
-        lines.append(_side_line("control", result.control))
-    lines += [_side_line("head", result.head), _speed_line(result), _band_line(result)]
+    # The A/A control runs base and head in turn, so its times are no side of
+    # their own: only its ratios mean something, and the band line gives them.
+    lines = [
+        f"{_VERDICT_LABEL[result.verdict]} ({how})",
+        _side_line("base", result.base),
+        _side_line("head", result.head),
+        _speed_line(result),
+        _band_line(result),
+    ]
     if result.verdict == "too_cheap" and result.spawn_s is not None:
         lines.append(_too_cheap_line(result.base.median, result.spawn_s))
     elif result.apart:
