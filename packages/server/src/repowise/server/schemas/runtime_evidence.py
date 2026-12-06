@@ -284,8 +284,11 @@ class MeasuredVerdict(_Strict):
     symbol: str | None = None
 
 
-class MeasuredRow(_Strict):
+class MeasuredRow(_OmitAbsentWindow):
     """One ranked production function of one run."""
+
+    #: Sent only when it holds a value, so rows without it keep their bytes.
+    _omit_absent: ClassVar[tuple[str, ...]] = ("constructed_by",)
 
     symbol_id: str
     file_path: str

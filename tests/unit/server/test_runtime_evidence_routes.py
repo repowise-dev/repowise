@@ -205,6 +205,8 @@ async def test_measured_groups_by_class_and_filters_one_run(
     row = lead["rows"][0]
     assert (row["share"], row["share_low"], row["share_high"]) == (0.1, 0.08, 0.12)
     assert row["on_static_findings"] == []
+    # Only a constructor row sends ``constructed_by``; other rows keep their bytes.
+    assert "constructed_by" not in row
     assert [r["symbol_id"] for r in body["measured_in_tests"]["rows"]] == ["src/app.py::t"]
 
     one = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured?run_id=r2")).json()
@@ -576,7 +578,16 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "last_change": {"sha": "c" * 40, "date": None, "subject": None, "pr": None},
         "tests": ["tests/test_app.py::test_scan"],
         "tests_basis": "per_test_map",
-        "step": NextStep("filesystem", "why", "next", None, "is_file", 0.8),
+        "step": NextStep(
+            rule="filesystem",
+            why="why",
+            next="next",
+            verify=None,
+            callee="is_file",
+            share=0.8,
+            leaf="stat",
+            static="perf3_x",
+        ),
         "verify": "python -m app",
         "verify_basis": "workload",
         "on_static_findings": ["perf3_x"],
@@ -584,16 +595,25 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "label": "import time",
         "statements": {"calls": 1, "total_ms": 1.0, "mean_ms": 1.0, "statements": 1},
         "routes": {"requests": 1},
-        "verdict": Verdict("act"),
+        "verdict": Verdict(kind="covered", reason="why", symbol="src/cli.py::main"),
         "relationship": {"name": "User.posts", "defined": None, "read_from": None},
     }
     assert set(held) == {f.name for f in fields(ActionRow)}, "give the new field a value"
 
     written = ActionRow(**held).as_dict().keys()
     base = set(MeasuredRow.model_fields)
-    owned = (set(StatementRow.model_fields) | set(RouteRow.model_fields)) - base
-    assert written - base - owned == set()
+    owned = {
+        "statements": StatementRow,
+        "relationship": StatementRow,
+        "routes": RouteRow,
+    }
+    assert all(key in model.model_fields for key, model in owned.items())
+    assert written - base - set(owned) == set()
     assert {"next_step", "constructed_by", "sources"} <= written
+    # The same row without the window keys validates as a plain row, nested
+    # forms included (``next_step``, ``verdict``, ``slower``, ``driven_through``).
+    plain = ActionRow(**{**held, **dict.fromkeys(owned)}).as_dict()
+    assert MeasuredRow.model_validate(plain).model_dump(exclude_unset=True).keys() == plain.keys()
 
 
 @pytest.mark.asyncio
