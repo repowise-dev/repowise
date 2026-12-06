@@ -1434,7 +1434,7 @@ class _Tally:
         """
         if owner is not None or (at is not None and self._imports_from(frames, at)):
             return "repo_self"
-        if at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at):
+        if self._module_imports(frames, at):
             return None
         tail = frames if at is None else frames[at + 1 :]
         if any(self._library[i] for i in tail):
@@ -1457,6 +1457,11 @@ class _Tally:
         interpreter's import machinery (:meth:`_interpreter_import`): an import its
         call started."""
         return self._imports_below(frames, at) and self._calls_imports(frames[at])
+
+    def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
+        """Whether the frame at *at* is a module body of this checkout whose stack
+        goes on straight into the import machinery: an import it runs itself."""
+        return at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at)
 
     def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
         """Whether the stack goes on from position *at*, past any built-ins
