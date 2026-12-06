@@ -61,6 +61,7 @@ from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .orm_queries import _string, read_orm_sites
+from .sqlalchemy_models import DECLARES_RE, declared_tables
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
@@ -71,7 +72,7 @@ _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
 #: A file worth parsing: it names a client call, a model, SQL or a schedule.
 _PREFILTER_RE = re.compile(
-    r"\.(?:rpc|table|from_|query)\s*\(|__tablename__|\bTable\s*\(|cron\.schedule"
+    rf"\.(?:rpc|table|from_|query)\s*\(|{DECLARES_RE.pattern}|cron\.schedule"
     r"|\b(?:sqlalchemy|sqlmodel|flask_sqlalchemy)\b"
     r"|(?<![.\w])(?:select|insert|update|delete)\s*\("
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
@@ -1329,34 +1330,6 @@ def _is_docstring(mod: _Module, node: ast.Constant) -> bool:
     return isinstance(mod.parents.get(node), ast.Expr)
 
 
-def _read_models(repo: _Repo, mod: _Module) -> None:
-    for cls in mod.classes:
-        for stmt in cls.body:
-            if isinstance(stmt, ast.Assign) and _binds(stmt, "__tablename__"):
-                table = _string(stmt.value)
-                if table is not None:
-                    _add_model(repo, cls.name, table)
-    for node in mod.nodes:
-        table = _table_call_name(node.value) if isinstance(node, ast.Assign) else None
-        if table is not None:
-            for target in node.targets:  # type: ignore[attr-defined]
-                if isinstance(target, ast.Name):
-                    _add_model(repo, target.id, table)
-
-
-def _binds(stmt: ast.Assign, name: str) -> bool:
-    return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
-
-
-def _table_call_name(value: ast.expr) -> str | None:
-    """``Table("users", metadata, ...)``: ``users``."""
-    if not isinstance(value, ast.Call) or not value.args:
-        return None
-    func = value.func
-    called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-    return _string(value.args[0]) if called == "Table" else None
-
-
 def _add_model(repo: _Repo, name: str, table: str) -> None:
     # Two models of one name are no answer: the call cannot say which.
     repo.models[name] = None if name in repo.models and repo.models[name] != table else table
@@ -1841,7 +1814,8 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     for path in wanted:
         repo.module(path)
     for mod in list(repo.modules.values()):
-        _read_models(repo, mod)
+        for name, table in declared_tables(mod):
+            _add_model(repo, name, table)
     # ``session.get(User, ...)``, ``session.add(User(...))``: a file that names a
     # model and nothing else the prefilter reads.
     models = [name for name, table in repo.models.items() if table]
