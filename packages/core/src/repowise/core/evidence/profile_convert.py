@@ -1181,13 +1181,17 @@ class _Tally:
         )
         for path, keys in merged.items():
             ranked = sorted(keys, key=lambda k: (-weights[k], k[2]))
-            shown = ",".join(str(k[2]) for k in sorted(ranked[:TOP_SPLIT], key=lambda k: k[2]))
-            rest = len(ranked) - TOP_SPLIT
-            name = f"{path}:{shown}" + (f" (+{rest} lines)" if rest > 0 else "")
-            key = ("templates", path, name, ranked[0][2])
-            self._named.setdefault(key, {"name": name, "path": path, "line": ranked[0][2]})
-            out[key] = sum(weights[k] for k in keys)
+            out[self._template_key(path, [k[2] for k in ranked])] = sum(weights[k] for k in keys)
         return out
+
+    def _template_key(self, path: str, lines: list[int]) -> tuple[Any, ...]:
+        """The caller key of *path*'s *lines* (heaviest first) driving as one."""
+        shown = ",".join(str(line) for line in sorted(lines[:TOP_SPLIT]))
+        rest = len(lines) - TOP_SPLIT
+        name = f"{path}:{shown}" + (f" (+{rest} lines)" if rest > 0 else "")
+        key = ("templates", path, name, lines[0])
+        self._named.setdefault(key, {"name": name, "path": path, "line": lines[0]})
+        return key
 
     def _charge(
         self, frames: tuple[int, ...], rows: list[str | None], weight: float, samples: int
