@@ -1368,8 +1368,12 @@ class _Tally:
         if not self._python[frames[k]] or not self._thread_start[frames[k - 1]]:
             return False
         tail = frames[k + 1 :]
-        if not tail:
-            return frames[k] in self._sleeps
+        return self._waits_for_work(tail) if tail else frames[k] in self._sleeps
+
+    def _waits_for_work(self, tail: Sequence[int]) -> bool:
+        """Whether the frames below a thread's loop wait for work: an idle leaf
+        reached through wait frames only, none a ``put``, a child process or a
+        result in flight (:meth:`_parked_loop`)."""
         return (
             self._idle_leaf[tail[-1]]
             and all(self._wait[i] and not self._puts[i] for i in tail)
