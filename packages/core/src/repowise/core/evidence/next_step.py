@@ -2146,11 +2146,12 @@ def _db_write_loop(ctx: _Ctx) -> tuple[str, str]:
 
 
 def _cache_round_trip(ctx: _Ctx) -> tuple[str, str]:
-    callers = len(_cache_callers(ctx.drivers))
+    # No count: the row's ``driven by`` lists the callers the call graph also
+    # holds, so a count of the run's own drivers could disagree with it.
     return (
         f"{ctx.pct} of it is a cache lookup ({ctx.callee}) that asks the cache server over the "
-        f"network ({ctx.leaf}) on every call, a cache hit included; the run measured "
-        f"{callers} callers of it",
+        f"network ({ctx.leaf}) on every call, a cache hit included, and two or more callers "
+        f"each drive {ALSO:.0%} or more of it",
         "read each value once per request and reuse it (pass it down or keep it on the "
         "request) instead of a round trip per call",
     )

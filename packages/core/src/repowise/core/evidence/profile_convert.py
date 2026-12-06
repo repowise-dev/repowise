@@ -46,6 +46,12 @@ such a C call, :data:`IDLE_LEAVES`) and that waits on no other process is
 queue. An event loop's select stays a wait: a coroutine may be awaiting its
 query there, with no repo frame on the stack. No request waited on it, so it is not a wait; it is counted
 apart (``idle_share`` in :meth:`ProfileConversion.summary`) with the rest.
+So is a Python thread's own loop parked the same way (:meth:`_Tally._parked_loop`):
+a stack whose one maintained repo frame is the function a thread or greenlet
+start runs (:data:`THREAD_STARTS`), waiting below it as above, or the stack's
+leaf on a line that calls ``time.sleep`` (:func:`_sleeping_frames`). A poll loop such as ``queue.get(timeout=1)``
+then ``time.sleep(1)`` costs nothing; any work it runs has a frame below it and
+counts as before. The stack adds to no row, its function's included.
 
 Import time is a row of its own. A Python module body (``<module>``: a
 file's top level, run when it is imported) is the row ``<path>::<module>``
@@ -89,7 +95,10 @@ template line, ``<path>::<template>:<line>``, ranked by self time like a
 function: a template line that lazy-loads a relationship holds that load's
 time. Its ``drivers`` skip the templates around it (a base layout, an
 include) to the code that rendered it; a repo function a template line calls
-is driven by that line (``<path>:<line>``).
+is driven by that line (``<path>:<line>``). Two or more lines of one template
+driving the same function are one driver, ``<path>:<line>,<line>`` at the
+template's summed share, so a template that calls it from several lines is
+not cut from the list by a lighter function.
 
 ``explained`` (weight on stacks with a production frame anywhere) is still
 written for older readers; it says nothing about cost, since a CLI's entry
@@ -202,6 +211,13 @@ IDLE_LEAVES: dict[str, frozenset[str]] = {
     "concurrent/futures/thread.py": frozenset({"_worker"}),
     "gunicorn/arbiter.py": frozenset({"sleep", "wait_for_signals"}),
     "gevent/_threading.py": frozenset({"acquire_with_timeout"}),
+}
+#: Frames that start a thread or a greenlet and call its function, by path
+#: suffix and last name segment: ``Thread.run`` calls a target, and
+#: ``_bootstrap_inner`` a subclass's own ``run``.
+THREAD_STARTS: dict[str, frozenset[str]] = {
+    "threading.py": frozenset({"run", "_bootstrap_inner"}),
+    "gevent/greenlet.py": frozenset({"run"}),
 }
 #: Wait frames that can be a request blocked on its own I/O with no repo frame
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
@@ -546,6 +562,13 @@ def awaits_result(frame: ProfileFrame) -> bool:
     return any(name in names and path.endswith("/" + s) for s, names in _RESULT_WAITS.items())
 
 
+def _named_in(frame: ProfileFrame, table: Mapping[str, frozenset[str]]) -> bool:
+    """Whether *frame*'s path ends in a key of *table* whose names hold its last name segment."""
+    path = _rooted(frame.path)
+    name = frame.function.rsplit(".", 1)[-1]
+    return any(name in names and path.endswith("/" + suffix) for suffix, names in table.items())
+
+
 def is_idle_leaf(frame: ProfileFrame) -> bool:
     """Whether *frame*, as a stack's innermost frame, is a thread parked waiting
     for work: a wait frame (:func:`is_wait_frame`) other than an event loop's
@@ -830,6 +853,8 @@ class _Tally:
         self._reasons = resolution.reasons
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
+        self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
+        self._puts = [f.function.rsplit(".", 1)[-1] == "put" for f in frames]
         # Per frame, once: nobody here maintains it, it is a library, it blocks.
         self._unmaintained = [r in _UNMAINTAINED for r in self._reasons]
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
@@ -945,10 +970,11 @@ class _Tally:
 
     def _counted(self, stack: Stack) -> bool:
         """Add *stack* to the run's total, or to ``idle`` when it is an idle thread
-        (:meth:`_idle_stack`): a thread parked waiting for work ran nothing
-        anybody asked for, so it is out of the total and dilutes no share."""
+        (:meth:`_idle_stack`) or a thread's own loop parked waiting for work
+        (:meth:`_parked_loop`): it ran nothing anybody asked for, so it is out
+        of the total and dilutes no share, and adds to no row."""
         frames, weight = stack.frames, stack.weight
-        if self._idle_stack(frames):
+        if self._idle_stack(frames) or self._parked_loop(frames):
             self.idle += weight
             return False
         self.total += weight
@@ -1308,7 +1334,7 @@ class _Tally:
     def drivers(self, sid: str) -> list[dict[str, Any]]:
         """*sid*'s ``drivers``: ``function`` (with ``path`` and ``line`` in the repo) and ``share``."""
         out = []
-        for key, share in self._top(self._drivers.get(sid), sid):
+        for key, share in self._top(self._by_template(self._drivers.get(sid)), sid):
             named = self._named[key]
             driver: dict[str, Any] = {"function": named["name"], "share": share}
             for name in ("path", "line"):
@@ -1316,6 +1342,43 @@ class _Tally:
                     driver[name] = named[name]
             out.append(driver)
         return out
+
+    def _by_template(
+        self, weights: Counter[tuple[Any, ...]] | None
+    ) -> Counter[tuple[Any, ...]] | None:
+        """*weights* (a row's callers) with the lines of each template that holds
+        two or more of them merged into one caller, so the template competes for
+        :data:`TOP_SPLIT` with its summed weight. Each stack drives a row through
+        one caller, so the sum is the share of the row's time that template drove.
+
+        The merged caller is named ``<path>:<line>,<line>`` by its heaviest
+        :data:`TOP_SPLIT` lines (ascending, ``(+N lines)`` past them) and placed at
+        its heaviest line. A template that drives through one line keeps that
+        line's own caller, and *weights* with no such template come back as given.
+        """
+        lines: defaultdict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        for key in weights or ():
+            if key[0] == "template":
+                lines[key[1]].append(key)
+        merged = {path: keys for path, keys in lines.items() if len(keys) > 1}
+        if weights is None or not merged:
+            return weights
+        out = Counter(
+            {k: w for k, w in weights.items() if k[0] != "template" or k[1] not in merged}
+        )
+        for path, keys in merged.items():
+            ranked = sorted(keys, key=lambda k: (-weights[k], k[2]))
+            out[self._template_key(path, [k[2] for k in ranked])] = sum(weights[k] for k in keys)
+        return out
+
+    def _template_key(self, path: str, lines: list[int]) -> tuple[Any, ...]:
+        """The caller key of *path*'s *lines* (heaviest first) driving as one."""
+        shown = ",".join(str(line) for line in sorted(lines[:TOP_SPLIT]))
+        rest = len(lines) - TOP_SPLIT
+        name = f"{path}:{shown}" + (f" (+{rest} lines)" if rest > 0 else "")
+        key = ("templates", path, name, lines[0])
+        self._named.setdefault(key, {"name": name, "path": path, "line": lines[0]})
+        return key
 
     def _charge(
         self, frames: tuple[int, ...], rows: list[str | None], weight: float, samples: int
@@ -1508,6 +1571,36 @@ class _Tally:
         """Whether *frames* ends in ``dotnet-trace``'s ``CPU_TIME`` leaf."""
         return self._time_leaf[frames[-1]] and self._frames[frames[-1]].function == CLR_CPU_LEAF
 
+    def _parked_loop(self, frames: tuple[int, ...]) -> bool:
+        """Whether a Python stack is a thread's own loop parked waiting for work
+        (module docstring): its one maintained repo frame sits directly below a
+        thread or greenlet start, and either a wait for work ends the stack below
+        it (as :meth:`_is_idle` reads one) through wait frames only, or it is
+        the leaf on a line calling a sleep (:func:`_sleeping_frames`). Work
+        under the loop has another repo frame, a library frame or a non-wait
+        leaf, and a ``put`` blocked on a full queue is backpressure, so neither
+        reads as parked. Ceiling: a thread function that hands work to another
+        thread and waits for the answer on a queue or an event of its own (not
+        a future's result or a join) reads as parked too."""
+        repo = [k for k, i in enumerate(frames) if not self._unmaintained[i]]
+        if len(repo) != 1 or repo[0] == 0:
+            return False
+        k = repo[0]
+        if not self._python[frames[k]] or not self._thread_start[frames[k - 1]]:
+            return False
+        tail = frames[k + 1 :]
+        return self._waits_for_work(tail) if tail else frames[k] in self._sleeps
+
+    def _waits_for_work(self, tail: Sequence[int]) -> bool:
+        """Whether the frames below a thread's loop wait for work: an idle leaf
+        reached through wait frames only, none a ``put``, a child process or a
+        result in flight (:meth:`_parked_loop`)."""
+        return (
+            self._idle_leaf[tail[-1]]
+            and all(self._wait[i] and not self._puts[i] for i in tail)
+            and not any(self._child[i] or self._awaits[i] for i in tail)
+        )
+
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""
         symbol = self._symbols[sid][1]
@@ -1669,6 +1762,31 @@ TS_PROFILE_RECIPE = (
 )
 
 
+def _charged_share(
+    run: ProfileRun, root: str, compiled: Collection[int], origins: Mapping[str, str] | None
+) -> float:
+    """The share of *run*'s weight whose innermost maintained frame is one of *compiled*; 1 when it has none.
+
+    That is the time the converter would charge those frames as their own (a
+    dependency's time goes to its caller; checkout code they call keeps its
+    own), which a skipped frame leaves unattributed.
+    """
+    total = sum(s.weight for s in run.stacks)
+    if total <= 0:
+        return 1.0
+    maintained = set()
+    for i, frame in enumerate(run.frames):
+        rel = next(iter(frame_paths([frame], root=root)), None)
+        if rel is not None and ((origins or {}).get(rel) or path_origin(rel)) not in ("vendored", "generated"):
+            maintained.add(i)
+    charged = 0.0
+    for stack in run.stacks:
+        inner = next((i for i in reversed(stack.frames) if i in maintained), None)
+        if inner in compiled:
+            charged += stack.weight
+    return charged / total
+
+
 def refuse_compiled_positions(
     run: ProfileRun,
     root: str,
@@ -1678,7 +1796,14 @@ def refuse_compiled_positions(
     """Refuse a run whose checkout frames carry positions in compiled code.
 
     A run none of whose TypeScript files :func:`accept_source_positions`
-    accepted has its lines and columns in compiled JavaScript, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
+    accepted has its lines and columns in compiled JavaScript, unless those
+    frames are charged under ``status.REPO_BOUND`` of it (:func:`_charged_share`):
+    below that share, repo code moves a run little, so the frames are skipped
+    (``unsupported_language``, their time unattributed) and the rest joins. A
+    TypeScript config a JavaScript CLI loads (Prisma 8's ``prisma.config.ts``,
+    5% of ``contract emit``, all of it the modules its top level imports) is
+    under it; a Vitest, Jest or ts-node run, whose checkout code is all
+    compiled TypeScript, is charged nearly the whole run and refused. And a JavaScript file that names a source map (``//# sourceMappingURL=``) is
     build output: a bundle or a compiler's, whose positions belong to other
     files. Source maps are not read, so either refuses the run. A dependency
     (``node_modules``, a vendored or generated file by its stored
@@ -1686,8 +1811,12 @@ def refuse_compiled_positions(
     caller and never checked. *read_lines* reads a repo-relative file;
     without it only TypeScript is checked.
     """
-    typescript = [f for f in run.frames if f.language == "typescript"]
-    if typescript and frame_paths(typescript, root=root) and not _read_typescript(run, root):
+    from .status import REPO_BOUND
+
+    compiled = {i for i, f in enumerate(run.frames)
+                if f.language == "typescript" and frame_paths([f], root=root)}
+    if (compiled and not _read_typescript(run, root)
+            and _charged_share(run, root, compiled, origins) >= REPO_BOUND):
         raise EvidenceFormatError(
             "the profile names TypeScript files of this checkout, and too few of its functions "
             "start on the lines the index has to read its positions as the source's: a compiler "

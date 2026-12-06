@@ -483,3 +483,58 @@ def test_a_wait_running_its_own_managed_spin_is_not_idle_and_other_formats_keep_
     other = (ProfileFrame("/x/app.py", 1, "python", function="run"), cpu)
     plain = _Tally(other, resolve_frames(other, root=ROOT, symbols_by_file={}), {})
     assert plain._time_leaf == [False, False]
+
+
+def _large_server_export(repeat: int) -> bytes:
+    """:func:`_server_export`'s threads, each stack opened and closed *repeat*
+    times in 0.7 ms intervals, dotnet-trace's own key order first."""
+    import json
+
+    root = ["Process64 Calc (1) Args: ", "Threads"]
+    names: list[str] = []
+    profiles = []
+    for t, (*stack, _ms) in enumerate(_THREADS):
+        ids = []
+        for name in [*root, f"Thread ({t})", *stack]:
+            if name not in names:
+                names.append(name)
+            ids.append(names.index(name))
+        events = []
+        for r in range(repeat):
+            at = round(r * 0.7, 4)
+            events += [{"type": "O", "frame": i, "at": at} for i in ids]
+            events += [{"type": "C", "frame": i, "at": round(at + 0.7, 4)} for i in reversed(ids)]
+        profiles.append({"type": "evented", "name": f"Thread ({t})", "unit": "milliseconds",
+                         "startValue": 0, "endValue": repeat * 0.7, "events": events})
+    return json.dumps({
+        "exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0",
+        "name": "trace.speedscope",
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "shared": {"frames": [{"name": n} for n in names]},
+        "profiles": profiles,
+    }).encode()
+
+
+def test_a_large_dotnet_trace_export_splits_the_same_streamed_or_read_whole(monkeypatch) -> None:
+    from repowise.core.evidence.profile_formats import speedscope
+
+    data = _large_server_export(repeat=8_600)
+    # Past the size the reader streams from, as a busy server's export is.
+    assert len(data) >= speedscope.STREAM_FROM_BYTES
+    symbols = _symbols()
+
+    def converted():
+        run = profile_formats.get("speedscope").read(data)
+        placed = place_clr_frames(run.frames, root=ROOT, symbols_by_file=symbols)
+        conv = convert_profile(replace(run, frames=placed), root=ROOT, symbols_by_file=symbols)
+        return conv.summary(), conv.document
+
+    streamed = converted()
+    monkeypatch.setattr(speedscope, "STREAM_FROM_BYTES", len(data) + 1)
+    whole = converted()
+    assert streamed == whole
+    summary = streamed[0]
+    # The parked worker, the event loop and the finalizer's wait are idle on
+    # the streamed path too, and every thread counts one sample a millisecond.
+    assert summary["idle_share"] == 0.375 and summary["managed_share"] is not None
+    assert abs(summary["samples"] - summary["total"]) <= len(_THREADS)

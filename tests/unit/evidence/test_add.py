@@ -203,6 +203,10 @@ def test_a_quoted_argument_may_hold_shell_characters(indexed, command) -> None:
 
 _JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
 _MB = 1024 * 1024
+_DOTNET_TRACE_HEAD = (
+    b'{"exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0", "name": "run", '
+    b'"$schema": "https://www.speedscope.app/file-format-schema.json", "shared": {'
+)
 
 
 @pytest.mark.parametrize(
@@ -212,8 +216,18 @@ _MB = 1024 * 1024
         (_JFR_HEAD, 4 * _MB, None),
         ("﻿".encode("utf-16-le") + _JFR_HEAD.decode().encode("utf-16-le"), 4 * _MB, None),
         (_JFR_HEAD, 4 * _MB + 1, "evidence.max_file_mb 2`"),
+        (_DOTNET_TRACE_HEAD, 10 * _MB, None),
+        (_DOTNET_TRACE_HEAD, 10 * _MB + 1, "evidence.max_file_mb 2`"),
+        # Another tool's speedscope file keeps the plain cap.
+        (_DOTNET_TRACE_HEAD.replace(b"Microsoft.Diagnostics.Tracing.TraceEvent", b"py-spy"), 2 * _MB, "evidence.max_file_mb 2`"),
+        # ... and so does one that names the TraceEvent exporter only inside another object.
+        (b'{"exporter": "pyinstrument", "metadata": ' + _DOTNET_TRACE_HEAD, 2 * _MB, "evidence.max_file_mb 2`"),
     ],
-    ids=["other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor"],
+    ids=[
+        "other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor",
+        "dotnet_trace_at_factor", "dotnet_trace_over_factor", "other_speedscope_over",
+        "nested_exporter_over",
+    ],
 )
 def test_jfr_print_text_may_be_a_multiple_of_the_cap(head, size, refused_with) -> None:
     if refused_with is None:

@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable, Iterator
+from json.decoder import scanstring
 from typing import Any
 
 from repowise.core.frame_resolver import ProfileFrame, parse_clr_frame
@@ -54,6 +56,19 @@ def sniff(head: bytes) -> bool:
     # JSON formats are sniffed in does not decide between them.
     text = head.lstrip(b"\xef\xbb\xbf").lstrip()
     return text.startswith(b"{") and _SCHEMA_RE.search(text) is not None
+
+
+#: The ``exporter`` key dotnet-trace (TraceEvent) writes first in its export:
+#: anchored there, so an exporter named inside another object does not count.
+_DOTNET_TRACE_RE = re.compile(
+    rb'\{\s*"exporter"\s*:\s*"Microsoft\.Diagnostics\.Tracing\.TraceEvent[@"]'
+)
+
+
+def dotnet_trace(head: bytes) -> bool:
+    """Whether *head* opens a dotnet-trace speedscope export."""
+    text = head.lstrip(b"\xef\xbb\xbf").lstrip()
+    return sniff(head) and _DOTNET_TRACE_RE.match(text) is not None
 
 
 def read(data: bytes) -> ProfileRun:
@@ -93,10 +108,16 @@ def read(data: bytes) -> ProfileRun:
     )
 
 
+#: A file at least this large has its events read one at a time; a smaller one
+#: is read whole, which is about 3 times faster and peaks at 5 to 7 times the file.
+STREAM_FROM_BYTES = 32 * 1024 * 1024
+
+
 def _document(data: bytes) -> dict[str, Any]:
     try:
-        doc = json.loads(data.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError):
+        text = data.decode("utf-8-sig")
+        doc = _parse(text) if len(data) >= STREAM_FROM_BYTES else json.loads(text)
+    except (UnicodeDecodeError, ValueError, IndexError):
         doc = None
     shared = doc.get("shared") if isinstance(doc, dict) else None
     if (
@@ -109,6 +130,110 @@ def _document(data: bytes) -> dict[str, Any]:
             "write the profile with the tool's speedscope output, unedited",
         )
     return doc
+
+
+_DECODER = json.JSONDecoder()
+_WS = re.compile(r"[ \t\n\r]*")
+
+
+class _Events:
+    """A profile's ``events`` array, decoded one event at a time as it is iterated.
+
+    A dotnet-trace export of a busy server holds millions of events (174 MB
+    for two minutes); decoding them all at once takes about 7 times the file
+    in memory, one at a time the text alone. Ceiling: the text is one ``str``,
+    so a file with a character outside Latin-1 takes 2 or 4 bytes a character.
+    """
+
+    def __init__(self, text: str, start: int) -> None:
+        self.text, self.start = text, start
+
+    def __iter__(self) -> Iterator[Any]:
+        return _array(self.text, self.start, _DECODER.raw_decode, [0])
+
+
+def _parse(text: str) -> Any:
+    """*text* as JSON, with each profile's ``events`` array left as :class:`_Events`.
+
+    Raises ``ValueError`` or ``IndexError`` where ``json.loads`` raises.
+    """
+
+    def profile_member(key: str, pos: int) -> tuple[Any, int]:
+        if key == "events" and text[pos] == "[":
+            end = [0]
+            for _ in _array(text, pos, _DECODER.raw_decode, end):
+                pass  # checked and passed over now, decoded again as it is read
+            return _Events(text, pos), end[0]
+        return _DECODER.raw_decode(text, pos)
+
+    def profile(text: str, pos: int) -> tuple[Any, int]:
+        if text[pos] == "{":
+            return _object(text, pos, profile_member)
+        return _DECODER.raw_decode(text, pos)
+
+    def top_member(key: str, pos: int) -> tuple[Any, int]:
+        if key == "profiles" and text[pos] == "[":
+            end = [0]
+            return list(_array(text, pos, profile, end)), end[0]
+        return _DECODER.raw_decode(text, pos)
+
+    pos = _skip(text, 0)
+    if text[pos] == "{":
+        doc, pos = _object(text, pos, top_member)
+    else:
+        doc, pos = _DECODER.raw_decode(text, pos)
+    if _skip(text, pos) != len(text):
+        raise ValueError("extra data after the document")
+    return doc
+
+
+def _skip(text: str, pos: int) -> int:
+    found = _WS.match(text, pos)
+    return found.end() if found else pos
+
+
+def _object(
+    text: str, pos: int, member: Callable[[str, int], tuple[Any, int]]
+) -> tuple[dict[str, Any], int]:
+    """The object opening at *pos* and the index past it, each value read by *member*."""
+    out: dict[str, Any] = {}
+    pos = _skip(text, pos + 1)
+    if text[pos] == "}":
+        return out, pos + 1
+    while True:
+        if text[pos] != '"':
+            raise ValueError(f"expected a key at {pos}")
+        key, pos = scanstring(text, pos + 1)
+        pos = _skip(text, pos)
+        if text[pos] != ":":
+            raise ValueError(f"expected ':' at {pos}")
+        out[key], pos = member(key, _skip(text, pos + 1))
+        pos = _skip(text, pos)
+        if text[pos] == "}":
+            return out, pos + 1
+        if text[pos] != ",":
+            raise ValueError(f"expected ',' or '}}' at {pos}")
+        pos = _skip(text, pos + 1)
+
+
+def _array(
+    text: str, pos: int, element: Callable[[str, int], tuple[Any, int]], end: list[int]
+) -> Iterator[Any]:
+    """Each value of the array opening at *pos*, read by *element*; ``end[0]`` is set past it."""
+    pos = _skip(text, pos + 1)
+    if text[pos] == "]":
+        end[0] = pos + 1
+        return
+    while True:
+        value, pos = element(text, _skip(text, pos))
+        yield value
+        pos = _skip(text, pos)
+        if text[pos] == "]":
+            end[0] = pos + 1
+            return
+        if text[pos] != ",":
+            raise ValueError(f"expected ',' or ']' at {pos}")
+        pos += 1
 
 
 def _frame(raw: Any) -> ProfileFrame:
@@ -194,7 +319,7 @@ def _evented(
     so a short interval between samples counts none and the thread's count
     is its time in whole milliseconds. Otherwise an evented profile counts none.
     """
-    events = profile.get("events") if isinstance(profile.get("events"), list) else []
+    events = profile.get("events") if isinstance(profile.get("events"), (list, _Events)) else []
     open_frames: list[int] = []
     last: float | None = None
     counted = 0.0
@@ -275,4 +400,4 @@ def _exporter(raw: Any) -> tuple[str | None, str | None]:
     return name or None, version or None
 
 
-__all__ = ["read", "sniff"]
+__all__ = ["dotnet_trace", "read", "sniff"]

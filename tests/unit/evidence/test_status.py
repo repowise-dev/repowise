@@ -205,6 +205,13 @@ def test_a_run_repo_code_barely_explains_says_where_to_look_instead() -> None:
     # Neither waits nor libraries hold much: no advice the split does not support.
     rest = run_note({"repo_self_share": 0.04, "wait_share": 0.01, "library_share": 0.02})
     assert "queries" not in rest and "outside repo code and its libraries" in rest
+    assert rest.endswith("(start-up, imports, frames outside indexed code)")
+    # A server run's threads idle between requests: idle threads may hold that time.
+    server = run_note(
+        {"repo_self_share": 0.01, "wait_share": 0.0, "library_share": 0.19,
+         "workload_class": "load_test"}
+    )
+    assert server.endswith("(idle threads, start-up, imports, frames outside indexed code)")
     # At or over the bound, or with no split recorded: nothing to say.
     assert run_note({"repo_self_share": 0.10, "wait_share": 0.6, "library_share": 0.2}) is None
     assert run_note({"repo_self_share": None}) is None

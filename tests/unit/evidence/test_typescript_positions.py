@@ -190,3 +190,42 @@ def test_a_function_node_names_module_keeps_its_name() -> None:
     run = read(_frames(("(module)", "app.js", 4, 14)))
 
     assert [(f.function, f.line) for f in run.frames if f.path] == [("(module)", 5)]
+
+
+@pytest.mark.parametrize(("ts_weight", "refused", "stack"), [
+    (5.0, False, (0, 1, 2)),  # Prisma 8's prisma.config.ts: 5% of contract emit
+    (10.0, True, (0, 1, 2)),
+    (40.0, True, (0, 1, 2)),
+    # A dependency's time is charged to its caller, the compiled config.
+    (9.0, False, (1, 2, 3)),
+    (10.0, True, (1, 2, 3)),
+    # Checkout JavaScript the config imports is charged to itself.
+    (40.0, False, (1, 2, 0)),
+])
+def test_compiled_typescript_refuses_only_when_it_is_charged_time(ts_weight, refused, stack) -> None:
+    # A JavaScript run whose CLI loaded one TypeScript config through a compiler
+    # (prisma.config.ts) joins; the config frames are skipped.
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.frame_resolver import ProfileFrame
+
+    run = ProfileRun(
+        (ProfileFrame("/w/main.js", 1, "javascript", "main", 1),
+         ProfileFrame("/w/prisma.config.ts", 3, "typescript", "", 1),
+         ProfileFrame("/w/prisma.config.ts", 5, "typescript", "defineConfig", 20),
+         ProfileFrame("/w/node_modules/dep/index.js", 1, "javascript", "dep", 1)),
+        (Stack((0,), 100.0 - ts_weight, 1), Stack(stack, ts_weight, 1)),
+        "samples", "cpu",
+    )
+    symbols = {"main.js": [_sym("main.js", "main", 1, 3, "function")], "prisma.config.ts": []}
+
+    def convert():
+        return convert_profile(run, root="/w", symbols_by_file=symbols,
+                               read_lines=lambda p: ["function main() {", "}", ""])
+
+    if refused:
+        with pytest.raises(EvidenceFormatError, match="too few of its functions"):
+            convert()
+        return
+    conv = convert()
+    assert [e["function"] for e in conv.document["symbols"]] == ["main"]
+    assert conv.document["skipped"]["unsupported_language"] == 2

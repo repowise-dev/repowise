@@ -626,7 +626,13 @@ migration.
   start on the line a function of that name starts on. At least two agree and
   none lies outside every function of its name (a multi-line signature, where
   the runtime reports the parameter list's line, decides nothing), or the
-  whole profile is refused with the recipe that works: `repowise perf profile
+  whole profile is refused with the recipe that works (unless those frames
+  are charged under 10% of the run, counting the stacks on which one is the
+  innermost frame of code maintained here, so a dependency's time goes to it
+  and checkout modules it imports keep their own; under that share repo code
+  moves a run little, so a config file a JavaScript CLI loads through its
+  TypeScript loader is skipped as `unsupported_language`, its time left
+  unattributed, and the rest joins): `repowise perf profile
   -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later, with a
   script that calls the code. Files that differ from the index and
   dependencies are not read for the check, and a format without columns
@@ -639,7 +645,12 @@ migration.
   deepest directory above the map where the file exists; a webpack module
   that names no file (`webpack://_N_E/?3f2a`) stays unjoined. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
-  libraries. A bundle with no `sourceMappingURL` comment joins at its own
+  libraries. A map whose source is itself JavaScript naming its own map (a
+  facade package that re-bundles another package's `dist/*.mjs`) is followed
+  into that map, up to 8 maps after the bundle's own; a link that does not
+  hold there (a missing or unusable map, a position it leaves unmapped or
+  does not reach, an edited file, a cycle) leaves that frame `not_indexed`
+  instead of refusing the profile. A bundle with no `sourceMappingURL` comment joins at its own
   positions. When a bundle's comment points at a map that cannot be used
   (missing, inline `data:`, remote, indexed, or with sources outside the
   checkout or in another scheme), a generated bundle stays a library frame,
@@ -876,7 +887,23 @@ when only one does and no other of them defines or imports that name. A helper c
 re-export: `from app.db import paginate` where `app/db/__init__.py` imports it
 from `app/db/meta.py`) is placed from the stored code graph when its call edge
 was resolved through an import, a package or an ancestor (confidence 0.85 or
-higher), never from a name match alone. A model whose base class comes from
+higher), never from a name match alone. A helper's callers include its calls
+under another name: an import alias (`from app.db import paginate as page`) and
+a module-level `functools.partial(helper, key=...)` (funcy's `partial` is a
+re-export of it; another library's is not followed, and a parameter the partial
+sets is never read as the helper's default). A call the helper's signature could
+not take (`rows.all()` for `all(cls, org, user_id)`) is not one of its calls,
+and a word in a comment or a string is not a reference to it. A classmethod or
+staticmethod called through the class that defines it (`models.Dashboard.all(...)`)
+is followed. A method's call of another method on `self` is followed when, for
+its class and every repo subclass, the method Python's MRO finds is that same
+one, no class hooks attribute access and no code stores an attribute of that
+name. A generic repository that keeps the model its constructor receives
+(`self.model = model`, then `select(self.model)`) is read once per model: the
+models every construction of the class, and of its repo subclasses, passes as a
+literal class; a construction that passes anything else, the class handed
+around as a value, or the attribute stored anywhere else leaves the model
+unread. A model whose base class comes from
 outside the repo reads its own columns as a floor. Whatever the index cannot
 follow keeps an open site where the query was built (its table only): a query
 stored on an object, handed to a library, returned to a caller it cannot place,
@@ -1344,7 +1371,10 @@ is counted there as `unplaced`.
   templates around it (a base layout, an include) to the code that rendered
   it, which surfaces then list as its caller (`driven by: views.py::list_officer
   100%`). A repo function a template line calls is driven by that line
-  (`list.html:303`). A line whose time is mostly in Jinja's attribute access
+  (`list.html:303`); two or more lines of one template that call it are one
+  driver at their summed share (`list.html:30,41,57`, at its heaviest line), so
+  the template is not cut from the 3 drivers by a lighter function. A line
+  whose time is mostly in Jinja's attribute access
   (`Environment.getattr`) reads through to the relationship it loads when a
   production statement window holds that relationship's lazy loads and the
   line, as it was at the run's commit, reads one attribute, `receiver.attr`
@@ -1476,17 +1506,25 @@ is counted there as `unplaced`.
   waiting on its workers) stays a wait, and so does an event loop's select,
   where a coroutine may be awaiting its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
-  Open WebUI idle pool threads as 52% waits. On a Jellyfin load window
-  (dotnet-trace, 23 threads) idle threads were 75% of the time recorded, and
-  `UserManager::GetUserById` read as 5% of the run where it holds 19% of the
-  request threads' time; it now reads 19%.
+  Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
+  same way is idle too: a stack whose one repo frame is the function a thread
+  or gevent greenlet start runs (`Thread.run`, `_bootstrap_inner`,
+  `Greenlet.run` directly above it), waiting for work below it through wait
+  frames only (a queue `get`, an event or condition wait; never a `put`), or
+  the leaf on a line of that function calling `time.sleep(` (below). Such a
+  stack adds to no row. Work the loop runs has a frame below it and counts as
+  before. Such a loop is left out of the run's total like any idle thread.
+  On a Jellyfin load window (dotnet-trace, 23 threads) idle threads were 75%
+  of the time recorded, and `UserManager::GetUserById` read as 5% of the run
+  where it holds 19% of the request threads' time; it now reads 19%.
 - **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
   frame for a C call, so a thread asleep in `time.sleep` called from a repo
   function shows that function as the stack's leaf, on the line of the call. In
   a py-spy profile, a repo frame that ends a stack on a line calling
   `time.sleep(` (or a `sleep(` imported bare; never an awaited one) is a wait,
   named `time.sleep` in its `inside`, not the function's own time. calibre-web's
-  `WorkerThread::run` poll loop had ranked as a 10% self row. Other C calls
+  `WorkerThread::run` poll loop (`queue.get(timeout=1)` then `time.sleep(1)`)
+  had ranked as a 10% self row, and counts as an idle thread. Other C calls
   that block (a socket read) stay with the function, as any I/O does.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran two or more of this
@@ -1561,8 +1599,10 @@ is counted there as `unplaced`.
   memcached backend's `get`, whose heaviest leaf is a socket read or write)
   gets "read each value once per request and reuse it" (`cache_round_trip`)
   when it holds at least half of the function's time and the run measured at
-  least two callers each driving at least 10% of it; with one caller it stays
-  silent, since that caller may read it once per request already. A template
+  least two callers each driving at least 10% of it (its why says "two or
+  more callers each drive 10% or more of it", with no count: `driven by` lists only
+  the callers the call graph also holds); with one caller it stays silent,
+  since that caller may read it once per request already. A template
   line's step is described under template lines above.
 - **Where the time went.** Each stack counts once: `waits` (blocked as above),
   `libraries` (a library frame runs below the innermost repo frame, or on a
@@ -1741,7 +1781,7 @@ The `evidence:` block of `.repowise/config.yaml`:
 
 | Key | Default | What it does |
 |---|---|---|
-| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this |
+| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times |
 | `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first; the rest are counted as truncated |
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
@@ -1871,7 +1911,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     it little and names where the time is instead, when waits or libraries hold
     at least 25% of it: waits (fewer round-trips and queries, batched or
     cached) or libraries (call them less); otherwise the time no bucket names
-    (start-up, imports, frames outside indexed code). On fourteen
+    (start-up, imports, frames outside indexed code, and idle threads for a
+    `load_test` or `production` run, whose server threads idle between
+    requests). On fourteen
     real profiles, runs bound by a database, a framework or imports sat at
     0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
   - **No calls recorded**: a run that stored no call inside or into any
@@ -2030,7 +2072,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   run's``, or that several handlers serve it, its handler is inline, it
   joined none when its window was stored, or no stored route window holds
   it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
-  row's time over the run's stored caller paths: where the route's time
+  row's time over the run's stored caller paths, or a tenth or more of a row
+  whose self time under the handler is a tenth or more of the handler's time, such as
+  an ORM event listener every statement runs: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a
   template line it drives reads through to that relationship's lazy load),

@@ -1532,7 +1532,9 @@ def test_a_cache_lookup_that_asks_the_server_per_call_is_read_once_per_request()
     step = next_step(row, "python")
     assert step is not None and step.rule == "cache_round_trip"
     assert "(SocketMixin.recv) on every call, a cache hit included" in step.why
-    assert step.why.endswith("a cache hit included; the run measured 2 callers of it")
+    assert step.why.endswith(
+        "a cache hit included, and two or more callers each drive 10% or more of it"
+    )
     assert step.next.startswith("read each value once per request and reuse it")
     assert step.leaf == "SocketMixin.recv"
 

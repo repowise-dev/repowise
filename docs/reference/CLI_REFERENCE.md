@@ -1498,8 +1498,9 @@ writes nothing.
   and prints where the run's time went (production repo code itself, waits such as event-loop
   selects, joins and sleeps, and libraries, then `managed code running` for a `dotnet-trace` export, and the idle
   threads left out of the run's total when there are any: Python threads parked waiting for work in a
-  lock, queue or sleep, or .NET threads blocked in a wait, with no repo frame on them, in none of the
-  three and named as a share of all the time recorded) and the share of repo frame
+  lock, queue or sleep, or in a thread's own loop with nothing under it, or .NET threads blocked in a
+  wait, with no repo frame on them, in none of the three and named as a share of all the time
+  recorded) and the share of repo frame
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
   is outside the repo, never skipped repo frame time. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
