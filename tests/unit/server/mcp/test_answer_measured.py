@@ -904,8 +904,8 @@ async def test_statements_stay_out_from_under_a_route_that_may_not_send_them(mon
         return {
             "measured": {"rows": [{"symbol_id": "app/x.py::y", "run_id": "p", "share": 0.3}]},
             "routes": {"rows": [{"symbol_id": "app/views.py::page", "run_id": "w", "share": 0.8,
-                                 "routes": {"routes": routes}}]},
-            "statements": {"rows": [
+                                 "routes": {"routes": routes}}], "runs": [{"run_id": "w"}]},
+            "statements": {"runs": [{"run_id": w} for w in windows], "rows": [
                 {"symbol_id": "app/queries.py::page", "run_id": w, "share": 0.1,
                  "statements": {"calls": 3}}
                 for w in windows

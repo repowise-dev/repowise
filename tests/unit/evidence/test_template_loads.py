@@ -153,3 +153,19 @@ def test_rebinds_reads_only_the_names_a_tag_binds() -> None:
     assert rebinds("{% set officer %}x{% endset %}", "officer")
     assert rebinds("{% macro card(officer, size=1) %}", "officer")
     assert rebinds("{% call(officer) list() %}", "officer")
+
+
+def test_a_line_or_view_that_may_read_another_object_names_nothing() -> None:
+    # Another attribute on the line may hold its time; a comment opened above it.
+    assert loaded_by("{{ department.incidents if x else slow.value }}", LOADS) is None
+    files = {
+        TEMPLATE: ["{# opens here", "{{ department.incidents }} #}{{ x }}"],
+        "app/views.py": VIEW.splitlines(),
+    }
+    drivers = [{"symbol": "app/views.py::list_officer", "share": 1.0}]
+    assert read_through(f"{TEMPLATE}::<template>:2", drivers, files.get, LOADS) is None
+    # An attribute of the queried row is another object.
+    other = VIEW.replace(".one()\n", ".one().officer\n")
+    assert not binds(other, "list_officer", TEMPLATE, "department", "Department")
+    assert rebinds('{% import "cards.html" as department %}', "department")
+    assert rebinds('{% from "m.html" import card as department %}', "department")

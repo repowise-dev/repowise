@@ -24,7 +24,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
@@ -483,14 +482,25 @@ async def _driven_rows(
         _log.debug("get_answer: rows under the asked route skipped", exc_info=True)
         return set()
     # A handler that also serves a route the question does not write may send
-    # its statements for that one: they sit under it only when it serves no other.
-    alone = all(
-        _route_key(r) in asked
-        for row in rows
-        if row["symbol_id"] in handlers
-        for r in (row.get("routes") or {}).get("routes") or ()
+    # its statements for that one: they sit under it only when it serves no
+    # other, in the one route window, beside one statement window (which
+    # window the route's requests reached is otherwise not known).
+    alone = (
+        _one_window(view, "routes")
+        and _one_window(view, "statements")
+        and all(
+            _route_key(r) in asked
+            for row in rows
+            if row["symbol_id"] in handlers
+            for r in (row.get("routes") or {}).get("routes") or ()
+        )
     )
     return driven | (_statement_rows(rows, handlers, driven) if alone else set())
+
+
+def _one_window(view: dict[str, Any], group: str) -> bool:
+    """Whether *view* lists exactly one run in *group*."""
+    return len((view.get(group) or {}).get("runs") or ()) == 1
 
 
 def _issues(row: dict[str, Any]) -> bool:
@@ -504,21 +514,17 @@ def _statement_rows(
     """The statement rows a route's requests send: a function's when the
     handler is that function or drives it (*driven*, in any profile run), a
     relationship's when a template line the handler drives reads through to
-    its lazy load (that line's verdict names the relationship). A symbol two
-    statement windows list is under none: which window the route's requests
-    reached is not known."""
+    its lazy load (that line's verdict names the relationship)."""
     sent = {s for _, s in driven} | handlers
     loads = {
         row["verdict"]["symbol"]
         for row in rows
         if (row["run_id"], row["symbol_id"]) in driven and (row.get("verdict") or {}).get("symbol")
     }
-    windows = Counter(row["symbol_id"] for row in rows if row.get("statements"))
     return {
         (row["run_id"], row["symbol_id"])
         for row in rows
-        if windows[row["symbol_id"]] == 1
-        and (
+        if (
             (_issues(row) and row["symbol_id"] in sent)
             or (row.get("relationship") and row["symbol_id"] in loads)
         )

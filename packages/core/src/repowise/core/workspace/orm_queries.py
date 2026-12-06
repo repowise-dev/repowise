@@ -1098,26 +1098,10 @@ class _Reader:
         relationship's statements may be its subquery-eager loads, not loads
         on access."""
         if self._subquery_names is None:
-            options = [
-                args
-                for path, text in self.repo.texts.items()
-                if path.endswith(".py") and self.repo.origin(path) == "production"
-                for args in _SUBQUERY_OPTION_RE.findall(text)
-            ]
-            names = {
-                name
-                for args in options
-                for pair in _OPTION_NAME_RE.findall(args)
-                for name in pair
-                if name
-            }
-            # Under another name, any relationship may be the one it loads.
-            if any(
-                _SUBQUERY_UNCALLED_RE.search(text)
-                for path, text in self.repo.texts.items()
-                if path.endswith(".py") and self.repo.origin(path) == "production"
-            ):
-                names.add(_ANY_ATTRIBUTE)
+            names: set[str] = set()
+            for path, text in self.repo.texts.items():
+                if path.endswith(".py") and self.repo.origin(path) == "production":
+                    names |= _subquery_options(text)
             self._subquery_names = frozenset(names)
         return self._subquery_names
 
@@ -1173,12 +1157,28 @@ class _Reader:
 #: A ``subqueryload(...)`` option's arguments, and the names in them.
 _SUBQUERY_OPTION_RE = re.compile(r"\bsubqueryload\s*\(([^()]*)\)")
 _OPTION_NAME_RE = re.compile(r"\.\s*(\w+)|[\"'](\w+)[\"']")
-#: ``subqueryload`` under another name (``import subqueryload as sq``, ``load = subqueryload``).
-_SUBQUERY_UNCALLED_RE = re.compile(
-    r"\bsubqueryload\s+as\s+\w|=[ \t]*(?:[\w.]*\.)?subqueryload\b(?!\s*\()"
-)
+#: ``import subqueryload as sq``: the option under another name.
+_SUBQUERY_ALIAS_RE = re.compile(r"\bsubqueryload\s+as\s+\w")
+#: An import statement, one line or a parenthesised list.
+_IMPORT_RE = re.compile(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s+(?:\([^)]*\)|[^\n]*)", re.M)
+#: ``subqueryload`` written without its call (``load = subqueryload``, passed on).
+_SUBQUERY_UNCALLED_RE = re.compile(r"\bsubqueryload\b(?!\s*\()")
 #: Stands for every attribute name in :meth:`_Reader._subquery_loaded`.
 _ANY_ATTRIBUTE = "*"
+
+
+def _subquery_options(text: str) -> set[str]:
+    """The attribute names a module's ``subqueryload(...)`` options name;
+    :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
+    option under another name or passed on)."""
+    if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
+        return {_ANY_ATTRIBUTE}
+    names: set[str] = set()
+    for args in _SUBQUERY_OPTION_RE.findall(text):
+        found = {n for pair in _OPTION_NAME_RE.findall(args) for n in pair if n}
+        names |= found if found and "*" not in args else {_ANY_ATTRIBUTE}
+    return names
+
 
 #: A class mapped without a declarative model the reader reads.
 _IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")

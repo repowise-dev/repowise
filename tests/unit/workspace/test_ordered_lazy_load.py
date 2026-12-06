@@ -203,3 +203,17 @@ def test_a_subqueryload_under_another_name_leaves_no_relationship_on_access() ->
     # A plain import of it is no other name.
     texts["app/views.py"] = "from sqlalchemy.orm import joinedload, subqueryload\n"
     assert any(s.relationship.on_access for s in read_python_sites(texts) if s.relationship)
+
+
+@pytest.mark.parametrize(
+    "views",
+    [
+        "def page():\n    return Officer.query.options(subqueryload('*')).all()\n",
+        "REL = Officer.notes\n\n\ndef page():\n    return Officer.query.options(subqueryload(REL)).all()\n",
+        "load = (subqueryload)\n",
+    ],
+)
+def test_a_subqueryload_that_may_name_any_relationship_leaves_none_on_access(views: str) -> None:
+    texts = {M: MODELS, "app/views.py": "from sqlalchemy.orm import subqueryload\n" + views}
+    rels = [s.relationship for s in read_python_sites(texts) if s.relationship is not None]
+    assert rels and not any(r.on_access for r in rels)

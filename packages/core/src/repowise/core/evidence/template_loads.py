@@ -48,6 +48,8 @@ from .next_step import DOMINANT, Silence
 #: The frame Jinja's attribute access runs under, as profiles name it.
 ATTRIBUTE_ACCESS = frozenset({"Environment.getattr", "jinja2.environment.Environment.getattr"})
 
+NEWLINE = chr(10)
+
 #: A Jinja expression or statement on one line.
 _JINJA_RE = re.compile(r"\{\{(.*?)\}\}|\{%-?(.*?)-?%\}", re.S)
 #: ``receiver.attr`` at the start of a dotted path (not after another ``.``),
@@ -62,6 +64,8 @@ _BINDS_RE = re.compile(
     r"|macro\s+\w+\s*\(([^)]*)\)|call\s*\(([^)]*)\))",
     re.S,
 )
+#: ``{% import "x" as name %}``, ``{% from "x" import a, b as name %}``.
+_IMPORT_AS_RE = re.compile(r"\{%-?\s*(?:import\s+\S+\s+as|from\s+\S+\s+import)\s+([^%]*)%\}")
 _WITH_RE = re.compile(r"\{%-?\s*with\b(.*?)-?%\}", re.S)
 _KWARG_RE = re.compile(r"(\w+)\s*=(?!=)")
 #: The calls that render a template by name.
@@ -122,6 +126,10 @@ def loaded_by(line: str, loads: Sequence[RelationshipLoad]) -> RelationshipLoad 
     """The one relationship lazy load of *loads* a template *line* reads, in
     one window, or None (none, several, or one relationship in two windows)."""
     reads = set(attribute_reads(line))
+    # The profile times the line, not one expression on it: a line that reads
+    # any other attribute may spend its time there.
+    if len(reads) != 1:
+        return None
     hits = [load for load in loads if (_snake(load.owner), load.attr) in reads]
     return hits[0] if len(hits) == 1 else None
 
@@ -143,7 +151,9 @@ def read_through(
     lines = read_file(path)
     if not lines or not 0 < number <= len(lines):
         return None
-    load = loaded_by(lines[number - 1], loads)
+    # A comment may open on an earlier line: blank every comment, keeping its lines.
+    code = _COMMENT_RE.sub(lambda m: NEWLINE * m.group().count(NEWLINE), NEWLINE.join(lines))
+    load = loaded_by(code.split(NEWLINE)[number - 1], loads)
     if load is None or rebinds("\n".join(lines), _snake(load.owner)):
         return None
     named = [(str(d["symbol"]), d.get("share")) for d in drivers if d.get("symbol")]
@@ -167,6 +177,7 @@ def rebinds(template: str, receiver: str) -> bool:
     ``{% set t = department.name %}``, binds nothing)."""
     text = _COMMENT_RE.sub(" ", template)
     bound = [g for m in _BINDS_RE.finditer(text) for g in m.groups() if g]
+    bound += [m.group(1) for m in _IMPORT_AS_RE.finditer(text)]
     for tag in _WITH_RE.finditer(text):
         bound += [k.group(1) for k in _KWARG_RE.finditer(tag.group(1))]
     return receiver in set(re.findall(r"[A-Za-z_]\w*", " ".join(bound)))
@@ -252,27 +263,23 @@ def _stores(fn: ast.AST, name: str) -> int:
 
 
 def _queries(value: ast.expr, owner: str) -> bool:
-    """Whether *value* loads a row of *owner*: a chain on ``Owner.query``, or
-    ``session.get(Owner, ...)`` / ``get_or_404(Owner, ...)``."""
-    node = value
-    while isinstance(node, ast.Call | ast.Attribute | ast.Subscript):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-            first = node.args[0] if node.args else None
-            if name in _GET_CALLS and isinstance(first, ast.Name) and first.id == owner:
-                return True
-            node = func
-        else:
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr == "query"
-                and isinstance(node.value, ast.Name)
-                and node.value.id == owner
-            ):
-                return True
-            node = node.value
-    return False
+    """Whether *value* is a row of *owner* a query returns: a chain of method
+    calls on ``Owner.query`` (``Owner.query.filter_by(...).one()``), or
+    ``session.get(Owner, ...)`` / ``get_or_404(Owner, ...)``. An attribute
+    or an item taken from it (``.officer``, ``[0]``) is another object."""
+    if not isinstance(value, ast.Call):
+        return False
+    func = value.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    first = value.args[0] if value.args else None
+    if name in _GET_CALLS and isinstance(first, ast.Name) and first.id == owner:
+        return True
+    if not isinstance(func, ast.Attribute):
+        return False
+    on = func.value
+    if isinstance(on, ast.Attribute) and on.attr == "query":
+        return isinstance(on.value, ast.Name) and on.value.id == owner
+    return _queries(on, owner)
 
 
 def look_through(found: Silence, load: RelationshipLoad) -> str:
