@@ -57,7 +57,11 @@ from ...ingestion.extractors.visibility import (
     _TS_EXPORT_DEFAULT_NAME_RE,
     _TS_EXPORT_LIST_SOURCE_RE,
 )
-from ...ingestion.languages.js_config_values import plugin_path_arguments, value_spans
+from ...ingestion.languages.js_config_values import (
+    jest_root_dirs,
+    plugin_path_arguments,
+    value_spans,
+)
 from ...ingestion.languages.registry import REGISTRY
 from ...ingestion.models import TS_JS_LANGUAGES
 from ...ingestion.source_mask import can_mask, mask_source
@@ -671,9 +675,22 @@ def _files_naming(targets: set[str], source_map: dict[str, bytes]) -> dict[str, 
     unnamed: set[bytes] = set()
     for path, blob in sorted(source_map.items()):
         base = path.rpartition("/")[0]
-        for target in _targets_in(blob, wanted, tails, base, unnamed) - {path}:
+        scan_blob = _expand_root_dir(blob, path) if is_tool_config(path) else blob
+        for target in _targets_in(scan_blob, wanted, tails, base, unnamed) - {path}:
             named_in.setdefault(target, []).append(path)
     return named_in
+
+
+def _expand_root_dir(blob: bytes, config: str, source: bytes | None = None) -> bytes:
+    """Replace ``<rootDir>/`` in *blob* using *source*'s literal ``rootDir`` when present."""
+    if b"<rootDir>/" not in blob:
+        return blob
+    roots = jest_root_dirs(blob if source is None else source, config)
+    if not roots:
+        return blob
+    root = roots[0]
+    prefix = f"./{root}/".encode() if root else b"./"
+    return blob.replace(b"<rootDir>/", prefix)
 
 
 def _targets_in(
@@ -807,7 +824,7 @@ class _ConfigLoads:
             # a bare word argument is a name, not a file, so it needs a "/".
             paths = [f'"{s}"'.encode() for s in plugin_path_arguments(text) if "/" in s]
             spans = value_spans(text, _TOOL_CONFIG_LOAD_KEYS)
-            self._values[config] = b"\n".join([*spans, *paths])
+            self._values[config] = _expand_root_dir(b"\n".join([*spans, *paths]), config, text)
         return self._values[config]
 
 
