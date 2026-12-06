@@ -179,6 +179,7 @@
     "deadCode": "Dead Code",
     "blastRadius": "Blast Radius",
     "decisions": "Decisions",
+    "decision": "Decision",
     "commits": "Commits",
     "changes": "Changes",
     "owners": "Ownership",

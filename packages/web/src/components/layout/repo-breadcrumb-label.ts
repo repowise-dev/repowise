@@ -77,6 +77,14 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
   files: "files",
 };
 
+export function getRepoBreadcrumbSegmentMessageKey(
+  segment: string,
+  previousSegment?: string,
+): string | undefined {
+  if (previousSegment === "decisions") return "decision";
+  return SEGMENT_MESSAGE_KEYS[segment];
+}
+
 export function getRepoBreadcrumbSegmentLabel(segment: string): string {
   if (SEGMENT_LABELS[segment]) return SEGMENT_LABELS[segment];
 
