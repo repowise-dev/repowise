@@ -122,6 +122,8 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
 _RE_COMPILE = {"name": "compile", "file": r"C:\Python\Lib\re\__init__.py", "line": 1}
 _BUILTIN_IMPORT = {"name": "<built-in method builtins.__import__>", "file": "~", "line": 0}
 _LAZY_GETATTR = {"name": "__getattr__", "file": rf"{_SITE}\lazylib\__init__.py", "line": 9}
+_PROXY_GETATTR = {"name": "Proxy.__getattr__", "file": rf"{_SITE}\lazylib\__init__.py", "line": 30}
+_MODULE_GETATTR = {"name": "__getattr__", "file": rf"{_SITE}\lazylib\proxy.py", "line": 9}
 _IMPORT_MODULE = {"name": "import_module", "file": r"C:\Python\Lib\importlib\__init__.py", "line": 88}
 
 
@@ -140,6 +142,16 @@ _IMPORT_MODULE = {"name": "import_module", "file": r"C:\Python\Lib\importlib\__i
             "db.py reads lib.x, which a library's __getattr__ loads on first use",
         ),
         ([FRAMES[0], FRAMES[2], FRAMES[3], _LAZY_GETATTR], 5, "a __getattr__ that imports nothing"),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _PROXY_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            5,
+            "a proxy class's __getattr__ is a method call, not a lazy module loader",
+        ),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _MODULE_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            5,
+            "a __getattr__ outside a package's __init__.py is not read as a lazy loader",
+        ),
         ([FRAMES[0], FRAMES[2], FRAMES[3], _RE_COMPILE], 5, "db.py calls re.compile"),
         (
             [FRAMES[0], FRAMES[2], FRAMES[3], _RE_COMPILE, FRAMES[2], FRAMES[4]],
@@ -159,6 +171,7 @@ def test_a_library_a_module_body_imports_is_import_time_not_library_time(
 
 
 _CLASS_BODY = {"name": "App", "file": _f(r"pkg\app.py"), "line": 1}
+_CLASS_LAMBDA = {"name": "App.<lambda>", "file": _f(r"pkg\app.py"), "line": 2}
 _APP_LOAD = {"name": "App.load", "file": _f(r"pkg\app.py"), "line": 24}
 
 
@@ -176,6 +189,12 @@ _APP_LOAD = {"name": "App.load", "file": _f(r"pkg\app.py"), "line": 24}
             5,
             0,
             "a class body that calls a library is library time",
+        ),
+        (
+            [FRAMES[0], _APP_LOAD, _CLASS_LAMBDA, FRAMES[2], FRAMES[4]],
+            5,
+            0,
+            "a lambda folded into App runs when App.load calls it: not a class body",
         ),
         (
             [FRAMES[0], _APP_LOAD, _LAZY_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],

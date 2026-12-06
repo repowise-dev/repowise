@@ -1727,12 +1727,16 @@ class _Tally:
         )
 
     def _class_body(self, index: int) -> bool:
-        """Whether the frame at *index* is a Python class body of this checkout."""
+        """Whether the frame at *index* is a Python class body of this checkout (not
+        a lambda or comprehension folded into the class, which runs when called).
+        Ceiling: a class defined inside a function runs its body per call, and
+        reads as import time here too."""
         hit = self._resolved.get(index)
         return (
             hit is not None
             and hit.symbol is not None
             and hit.symbol.kind == "class"
+            and not hit.folded
             and self._python[index]
         )
 
@@ -1748,13 +1752,18 @@ class _Tally:
         return below is not None and self._interpreter_import(below)
 
     def _lazy_getattr(self, index: int) -> bool:
-        """Whether the frame at *index* is a Python library's ``__getattr__``: a
-        lazy loader when the stack goes on into the import machinery
-        (:meth:`_imports_below` asks only then)."""
+        """Whether the frame at *index* is a library package's module ``__getattr__``
+        (PEP 562, in its ``__init__.py``): a lazy loader when the stack goes on into
+        the import machinery (:meth:`_imports_below` asks only then). A qualified
+        name (``Proxy.__getattr__``) is a method, never this. Ceiling: a class's
+        ``__getattr__`` in an ``__init__.py`` whose profiler names it bare reads
+        as one too."""
+        frame = self._frames[index]
         return (
             self._python[index]
             and self._library[index]
-            and self._frames[index].function.rsplit(".", 1)[-1] == "__getattr__"
+            and frame.function == "__getattr__"
+            and frame.path.replace("\\", "/").endswith("/__init__.py")
         )
 
     def _interpreter_import(self, index: int) -> bool:
