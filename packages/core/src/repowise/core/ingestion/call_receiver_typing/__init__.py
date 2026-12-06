@@ -829,6 +829,13 @@ class ReceiverTypingMixin(
             type_name = self._framework_receiver_type(file_path, caller_id, language, receiver_name)
             if type_name is not None:
                 return type_name, "framework", file_path
+        return self._module_scope_type(file_path, caller_id, language, receiver_name, line)
+
+    def _module_scope_type(
+        self, file_path: str, caller_id: str, language: str, receiver_name: str, line: int | None
+    ) -> tuple[str | None, str, str]:
+        """The type a module-scope declaration gives *receiver_name*: this file's
+        own, else in Python the instance an import binds it to (``imported``)."""
         type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
         if type_name is None and language == "python":
             imported = self._imported_instance_type(file_path, caller_id, receiver_name, line)
@@ -851,6 +858,43 @@ class ReceiverTypingMixin(
         chained ``loader.connection_loader.all()`` and JS/TS ``import {
         client }`` stay unresolved until each gets its own precision check.
         """
+        binding = self._imported_name_binding(file_path, caller_id, name, line)
+        if binding is None:
+            return None
+        exported = binding.exported_name or name
+        source = self._instance_file(binding.source_file or "", exported, file_path)
+        if source is None:
+            return None
+        type_name = self._module_types_in(source, "python").get(exported)
+        if type_name is None or re.search(
+            rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(exported)}\b", self._text_of(source), re.M
+        ):
+            return None
+        return type_name, source
+
+    def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
+        """The repository file declaring *exported* at module scope, as an import
+        from *source* reads it (a package re-export followed), or None.
+
+        ``from . import cli`` binds the submodule ``cli.py``, even when that
+        module also declares a ``cli = Group()`` of its own, so it is none.
+        """
+        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
+            f"{exported}/__init__.py"
+        ):
+            return None
+        if exported not in self._module_types_in(source, "python"):
+            source = self._barrel_origins.get(source, {}).get(exported) or ""
+        if source in ("", file_path) or source not in self._parsed_files:
+            return None
+        return source
+
+    def _imported_name_binding(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> NamedBinding | None:
+        """The ``from x import name`` binding *name* reads at *line*: one file-wide
+        import of a name (not a module), that neither the caller nor this file's
+        module scope rebinds."""
         binding = self._import_bindings.get(file_path, {}).get(name)
         if binding is None or binding.is_module_alias or binding.source_file is None:
             return None
@@ -860,24 +904,7 @@ class ReceiverTypingMixin(
             return None
         if self._binds_locally(file_path, caller_id, "python", name):
             return None
-        exported = binding.exported_name or name
-        source = binding.source_file
-        # ``from . import cli`` binds the submodule ``cli.py``, even when that
-        # module also declares a ``cli = Group()`` of its own.
-        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
-            f"{exported}/__init__.py"
-        ):
-            return None
-        if exported not in self._module_types_in(source, "python"):
-            source = self._barrel_origins.get(source, {}).get(exported) or ""
-        if source in ("", file_path) or source not in self._parsed_files:
-            return None
-        type_name = self._module_types_in(source, "python").get(exported)
-        if type_name is None or re.search(
-            rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(exported)}\b", self._text_of(source), re.M
-        ):
-            return None
-        return type_name, source
+        return binding
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool

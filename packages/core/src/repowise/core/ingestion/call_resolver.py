@@ -2878,21 +2878,33 @@ class CallResolver(
         # Strategy 1b: receiver in import names (non-alias fallback for backward compat)
         if name_file is None:
             return None
-        if self._language_of(file_path) == "python":
-            # A parameter of the import's name holds what its caller passes.
-            if self._python_parameter_at(file_path, call.line, receiver_name):
-                return None
-            # An imported module-level instance is no module: its method is its
-            # class's, read through the type, ahead of the file's flat
-            # last-declared one of that name. Ceiling: when the type does not
-            # declare it, the flat lookup below still answers, as it always did.
-            if self._imported_instance_type(file_path, caller_id, receiver_name, call.line):
-                typed = self._resolve_typed_receiver(file_path, call, caller_id)
-                if typed is not None:
-                    return typed
-        published = self._published_by(name_file, receiver_name, call.target_name)
-        hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+        handled, hit = self._python_imported_name_call(file_path, call, caller_id)
+        if not handled:
+            published = self._published_by(name_file, receiver_name, call.target_name)
+            hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit
+
+    def _python_imported_name_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """Strategy 1b in Python before its flat lookup, as ``(handled, edge)``.
+
+        A parameter of the import's name holds what its caller passes, so it
+        is refused. An imported module-level instance is no module: its
+        method is its class's, read through the type, ahead of the file's
+        flat last-declared one of that name. Ceiling: when the type does not
+        declare it, the flat lookup still answers, as it always did.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return False, None
+        if self._python_parameter_at(file_path, call.line, receiver_name):
+            return True, None
+        if self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line):
+            typed = self._resolve_typed_receiver(file_path, call, caller_id)
+            if typed is not None:
+                return True, typed
+        return False, None
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?
