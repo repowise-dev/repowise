@@ -41,7 +41,7 @@ from ..calls import outside_comments
 from ..langs import PYTHON
 from .dialect import build_provider_contract
 from .django import file_mount, join_prefixes
-from .django_views import DjangoViews
+from .django_views import DjangoViews, RouteVerb
 from .flask_views import _dotted, _string, parse
 
 if TYPE_CHECKING:
@@ -139,27 +139,37 @@ class DrfDialect:
         if not routers:
             return []
         mounts = _router_mounts(ctx.content, set(routers))
-        base = file_mount(ctx)
         out: list[Contract] = []
         for reg in _registered(ctx.content, tree, set(mounts)) if tree is not None else ():
             view = views.view(reg.viewset) if reg.viewset else None
             routes = view.routes(routers[reg.var]) if view is not None else None
-            for mount in mounts[reg.var] if routes else ():
-                path = join_prefixes(base, mount, reg.prefix)
-                for rv in routes or ():
-                    c = build_provider_contract(
-                        ctx,
-                        method=rv.verb,
-                        path_raw=join_prefixes(path, rv.tail) if rv.tail else path,
-                        framework="drf",
-                        line=line_at(ctx.content, reg.offset),
-                        handler=rv.handler.expression,
-                    )
-                    if c is not None:
-                        # Resolved here, never by the line lookup.
-                        c.symbol_id = rv.handler.symbol_id
-                        out.append(c)
+            if routes:
+                out.extend(_registration_contracts(ctx, reg, mounts[reg.var], routes))
         return out
+
+
+def _registration_contracts(
+    ctx: ScanContext, reg: _Registration, mounts: list[str], routes: list[RouteVerb]
+) -> list[Contract]:
+    """One contract per verb of each route *reg* publishes, at each mount."""
+    base = file_mount(ctx)
+    out: list[Contract] = []
+    for rv in routes:
+        for mount in mounts:
+            path = join_prefixes(base, mount, reg.prefix)
+            c = build_provider_contract(
+                ctx,
+                method=rv.verb,
+                path_raw=join_prefixes(path, rv.tail) if rv.tail else path,
+                framework="drf",
+                line=line_at(ctx.content, reg.offset),
+                handler=rv.handler.expression,
+            )
+            if c is not None:
+                # Resolved here, never by the line lookup.
+                c.symbol_id = rv.handler.symbol_id
+                out.append(c)
+    return out
 
 
 def _unindexed(ctx: ScanContext) -> list[Contract]:
@@ -190,21 +200,27 @@ def _unindexed(ctx: ScanContext) -> list[Contract]:
 def _indexed_routers(tree: ast.Module, views: DjangoViews) -> dict[str, dict[int, dict[str, str]]]:
     """``{variable: verbs its router class adds}`` per module-level name bound
     once, to a router class this reads."""
-    built: dict[str, list[ast.expr]] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None:
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            for t in targets:
-                if isinstance(t, ast.Name):
-                    built.setdefault(t.id, []).append(stmt.value)
     out: dict[str, dict[int, dict[str, str]]] = {}
-    for var, values in built.items():
+    for var, values in _module_bindings(tree).items():
         call = values[0] if len(values) == 1 else None
         ctor = _dotted(call.func) if isinstance(call, ast.Call) else None
         extra = views.router(ctor) if ctor else None
         if extra is not None and not _touched(tree, var):
             out[var] = extra
     return out
+
+
+def _module_bindings(tree: ast.Module) -> dict[str, list[ast.expr]]:
+    """Every value a module-level assignment binds to each plain name."""
+    built: dict[str, list[ast.expr]] = {}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign | ast.AnnAssign) or stmt.value is None:
+            continue
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        for t in targets:
+            if isinstance(t, ast.Name):
+                built.setdefault(t.id, []).append(stmt.value)
+    return built
 
 
 def _touched(tree: ast.Module, var: str) -> bool:
@@ -219,22 +235,21 @@ def _registered(content: str, tree: ast.Module, routers: set[str]) -> list[_Regi
     """``var.register("prefix", ViewSet, ...)`` calls on *routers*, prefix and
     viewset read as written; a prefix that is no literal path is left out."""
     starts = _line_starts(content)
-    out = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if not (isinstance(func, ast.Attribute) and func.attr == "register"):
-            continue
-        var = _dotted(func.value)
-        raw = _string(node.args[0]) if node.args else None
-        prefix = django_prefix(raw, "re_path") if raw is not None else None
-        if var not in routers or prefix is None or len(node.args) < 2:
-            continue
-        # The line's start: `col_offset` counts bytes, not characters.
-        offset = starts[node.lineno - 1]
-        out.append(_Registration(var, prefix.strip("/"), offset, _dotted(node.args[1])))
-    return sorted(out, key=lambda r: r.offset)
+    found = (_registration(n, routers, starts) for n in ast.walk(tree) if isinstance(n, ast.Call))
+    return sorted((r for r in found if r is not None), key=lambda r: r.offset)
+
+
+def _registration(node: ast.Call, routers: set[str], starts: list[int]) -> _Registration | None:
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "register"):
+        return None
+    var = _dotted(func.value)
+    raw = _string(node.args[0]) if node.args else None
+    prefix = django_prefix(raw, "re_path") if raw is not None else None
+    if var not in routers or prefix is None or len(node.args) < 2:
+        return None
+    # The line's start: `col_offset` counts bytes, not characters.
+    return _Registration(var, prefix.strip("/"), starts[node.lineno - 1], _dotted(node.args[1]))
 
 
 def _line_starts(content: str) -> list[int]:

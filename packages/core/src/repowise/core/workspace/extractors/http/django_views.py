@@ -260,14 +260,21 @@ class DjangoView:
         allowed = self.allowed()
         if allowed is None or not self.is_viewset() or not self.dispatches_by_verb():
             return None
+        maps = (
+            ("", {**_LIST_MAP, **extra.get(0, {})}),
+            ("{pk}", {**_DETAIL_MAP, **extra.get(2, {})}),
+        )
+        routes = [
+            (tail, verb, action) for tail, mapping in maps for verb, action in mapping.items()
+        ]
+        return self._bound([*routes, *self._actions()], allowed)
+
+    def _bound(
+        self, routes: list[tuple[str, str, str]], allowed: frozenset[str]
+    ) -> list[RouteVerb]:
+        """Each allowed ``(tail, verb, name)`` whose name the view has, with its handler."""
         out: list[RouteVerb] = []
-        for tail, mapping in (("", {**_LIST_MAP, **extra.get(0, {})}),
-                              ("{pk}", {**_DETAIL_MAP, **extra.get(2, {})})):  # fmt: skip
-            for verb, action in mapping.items():
-                h = self.handler(action) if verb in allowed else None
-                if h is not None:
-                    out.append(RouteVerb(tail, verb, h))
-        for tail, verb, name in self._actions():
+        for tail, verb, name in routes:
             h = self.handler(name) if verb in allowed else None
             if h is not None:
                 out.append(RouteVerb(tail, verb, h))
@@ -337,34 +344,39 @@ def _action_routes(
     """The routes ``@action`` on *fn* adds, with the verbs ``@<fn>.mapping.<verb>``
     functions in the same class add; ``[]`` when any part is unreadable."""
     module = views.module(node[1])
+    imports = module.imports if module is not None else {}
     deco = next(
         (
             d
             for d in fn.decorator_list
-            if isinstance(d, ast.Call)
-            and module is not None
-            and _imported(module.imports, _dotted(d.func)) == _ACTION
+            if isinstance(d, ast.Call) and _imported(imports, _dotted(d.func)) == _ACTION
         ),
         None,
     )
-    if deco is None:
+    found = _action_route(deco, fn.name) if deco is not None else None
+    if found is None:
         return []
-    detail = _keyword(deco, "detail")
-    if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
-        return []
-    methods_node = _keyword(deco, "methods")
-    methods = ("get",) if methods_node is None else _strings(methods_node)
-    path_node = _keyword(deco, "url_path")
-    raw = fn.name if path_node is None else _string(path_node)
-    path = django_prefix(raw, "re_path") if raw is not None else None
-    if not methods or not path:
-        return []
-    tail = f"{{pk}}/{path}" if detail.value else path
+    tail, methods = found
     out = [(tail, m.upper(), fn.name) for m in methods]
     for other in cls.body:
         if isinstance(other, ast.FunctionDef | ast.AsyncFunctionDef):
             out.extend((tail, verb, other.name) for verb in _mapped(other, fn.name))
     return [r for r in out if r[1] in _VERBS]
+
+
+def _action_route(deco: ast.Call, name: str) -> tuple[str, tuple[str, ...]] | None:
+    """``(tail, methods)`` an ``@action(...)`` call spells, or None when unreadable."""
+    detail = _keyword(deco, "detail")
+    if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
+        return None
+    methods_node = _keyword(deco, "methods")
+    methods = ("get",) if methods_node is None else _strings(methods_node)
+    path_node = _keyword(deco, "url_path")
+    raw = name if path_node is None else _string(path_node)
+    path = django_prefix(raw, "re_path") if raw is not None else None
+    if not methods or not path:
+        return None
+    return (f"{{pk}}/{path}" if detail.value else path), methods
 
 
 def _mapped(fn: ast.FunctionDef | ast.AsyncFunctionDef, action: str) -> list[str]:
@@ -491,23 +503,32 @@ def _mapping_update(call: ast.Call) -> tuple[int, dict[str, str]] | None:
     if not (isinstance(func, ast.Attribute) and func.attr == "update" and len(call.args) == 1):
         return None
     owner = func.value
-    if not (isinstance(owner, ast.Attribute) and owner.attr == "mapping"):
+    index = (
+        _route_index(owner.value)
+        if isinstance(owner, ast.Attribute) and owner.attr == "mapping"
+        else None
+    )
+    mapping = _literal_mapping(call.args[0]) if not call.keywords else None
+    return (index, mapping) if index is not None and mapping is not None else None
+
+
+def _route_index(node: ast.expr) -> int | None:
+    """``i`` of ``self.routes[i]`` for the list (``0``) or detail (``2``) route."""
+    if not (isinstance(node, ast.Subscript) and _dotted(node.value) == "self.routes"):
         return None
-    sub = owner.value
-    if not (
-        isinstance(sub, ast.Subscript)
-        and _dotted(sub.value) == "self.routes"
-        and isinstance(sub.slice, ast.Constant)
-        and sub.slice.value in (0, 2)
-    ):
+    index = node.slice
+    if isinstance(index, ast.Constant) and index.value in (0, 2) and type(index.value) is int:
+        return int(index.value)
+    return None
+
+
+def _literal_mapping(node: ast.expr) -> dict[str, str] | None:
+    """``{VERB: action}`` for a dict of string literals, else None."""
+    if not isinstance(node, ast.Dict):
         return None
-    arg = call.args[0]
-    if not isinstance(arg, ast.Dict) or call.keywords:
-        return None
-    pairs = [(_string(k), _string(v)) for k, v in zip(arg.keys, arg.values, strict=True)]
-    if any(k is None or v is None for k, v in pairs):
-        return None
-    return int(sub.slice.value), {k.upper(): v for k, v in pairs if k and v}
+    pairs = [(_string(k), _string(v)) for k, v in zip(node.keys, node.values, strict=True)]
+    out = {k.upper(): v for k, v in pairs if k is not None and v is not None}
+    return out if len(out) == len(pairs) else None
 
 
 __all__ = ["DjangoView", "DjangoViews", "RouteVerb"]
