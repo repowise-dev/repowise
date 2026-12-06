@@ -126,6 +126,7 @@ if TYPE_CHECKING:
         SkipReason,
         WorkingTreeFile,
     )
+    from repowise.core.jinja_setup import JinjaSetup
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     from .profile_formats import ProfileRun, Stack
@@ -463,6 +464,7 @@ def convert_profile(
     map_sources: bool = True,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
     changed_reason: SkipReason | None = None,
+    jinja_setup: JinjaSetup | None = None,
 ) -> ProfileConversion:
     """*run*'s frames joined to the symbols at *root*, as a v1 profile document.
 
@@ -492,6 +494,7 @@ def convert_profile(
         read_lines=read_lines,
         working_tree=working_tree,
         changed_reason=changed_reason,
+        jinja_setup=jinja_setup,
     )
     tally = _Tally(run.frames, resolution, origins or {})
     for stack in run.stacks:

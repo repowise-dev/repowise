@@ -1114,11 +1114,22 @@ is counted there as `unplaced`.
   the line must be the frame's, and the template line must be written in it.
   The run's Jinja frames say whether the app rendered with the sync or the
   async API (they compile to different lines); a run that shows neither or
-  both joins only where the two agree. An app may set `trim_blocks` or
-  `lstrip_blocks`, which move compiled lines too, so the line must map the
-  same under all four settings. Anything else counts as `unmapped_template`:
-  a template that does not compile here, a function that disagrees, a line
-  whose mapping moves with the settings (often one next to a block tag). A template has no indexed symbols, so it is ranked
+  both joins only where the two agree. `trim_blocks` and `lstrip_blocks`
+  move compiled lines too, so `evidence add` reads how the repo's own Python
+  sets them: an `Environment(...)` built in a file the run ran, Flask's (and
+  Quart's) `jinja_options` and `app.jinja_env.trim_blocks = ...` when the run
+  shows Flask rendering, a `Jinja2Templates(...)` when it shows Starlette.
+  The template then compiles with exactly those settings. An option the code
+  does not spell as a literal (a `**` splat, a config value), a setting that
+  may not hold (under an `if` or `try`, in a function that does not build the
+  app, in a test fixture, in a repo with two Flask apps), one the reader
+  cannot tie to an environment, and a run that shows none of those renderers
+  keep the line mapping the same under every setting it may have. Every
+  environment production code builds counts for such a run too, since a
+  frame in one file does not say which environment rendered. Anything else counts as `unmapped_template`: a
+  template that does not compile here, a function that disagrees, a line
+  whose mapping moves with settings the code does not say (often one next to
+  a block tag). A template has no indexed symbols, so it is ranked
   as the row `<path>::<template>:<line>`, shown as "template line 27": its self
   time is what that line costs and counts as repo code (a `department.incidents | length` that
   lazy-loads every incident holds the load), and its `drivers` skip the
@@ -1131,7 +1142,10 @@ is counted there as `unplaced`.
   extensions; another Jinja version that lays out compiled code differently,
   custom delimiters, an app filter Jinja folds into a constant, or a form
   feed or Unicode line separator in the template map to another line inside
-  the same function (the function check catches a shift across functions). Django templates do not
+  the same function (the function check catches a shift across functions);
+  so does an environment an installed plugin or extension builds or changes,
+  which the repo's code does not show, in a run that also renders through one
+  it does. Django templates do not
   compile to Python, so their frames are Django's own and stay
   `outside_root`.
 - **Nested code.** Lambdas, generator expressions and nested functions with no
