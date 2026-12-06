@@ -128,6 +128,7 @@ from .format_v1 import (
     EvidenceFormatError,
     template_row_id,
 )
+from .next_step import CALLED_KINDS
 
 if TYPE_CHECKING:
     from repowise.core.frame_resolver import (
@@ -1056,9 +1057,10 @@ class _Tally:
         Each step up must be an import and nothing else (:meth:`_imports_through`):
         a library frame in between (a plugin loader's ``EntryPoint.load``) means the
         profile does not show who asked for the module, and an import chain that
-        starts at a module's top level (the entry script, a test module) has no
-        function. A function of test or tooling code does not take the time either,
-        so the production module row keeps it.
+        starts at a module's top level (the entry script, a test module) or in a
+        class body (run at import time, not called) has no function. A function of
+        test or tooling code does not take the time either, so the production
+        module row keeps it.
         """
         if not self._repo_module(frames[at]):
             return None
@@ -1068,8 +1070,8 @@ class _Tally:
         if above is None:
             return None
         hit = self._resolved.get(frames[above])
-        production = hit is not None and hit.symbol is not None and self._production(hit.path)
-        return above if production else None
+        called = hit is not None and hit.symbol is not None and hit.symbol.kind in CALLED_KINDS
+        return above if called and self._production(hit.path) else None
 
     def _importer(self, frames: tuple[int, ...], k: int) -> int | None:
         """The position of the maintained repo frame above position *k*, when only an

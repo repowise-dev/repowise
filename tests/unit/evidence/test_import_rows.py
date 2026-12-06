@@ -452,6 +452,7 @@ _ENTRY_LOAD = {
     "file": r"C:\Python\Lib\importlib\metadata\__init__.py",
     "line": 1,
 }
+_CLASS = {"name": "App", "file": _f(r"pkg\app.py"), "line": 1}
 _TEST = {"name": "test_run", "file": _f(r"tests\test_app.py"), "line": 2}
 
 
@@ -498,6 +499,7 @@ def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:
         ([_TEST, _BOOT, _DB, _BOOT, _SQLA], "a test function imports it"),
         ([FRAMES[0], _BOOT, _DB, _BOOT, _SQLA], "a module's top level imports it"),
         ([_LOAD, _DB, _BOOT, _SQLA], "no import machinery shows"),
+        ([_CLASS, _BOOT, _DB, _BOOT, _SQLA], "a class body, run at import time, imports it"),
     ],
 )
 def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
