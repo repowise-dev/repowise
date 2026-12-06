@@ -172,25 +172,35 @@ class InstanceModels:
         family: list[_Class] = [root]
         queue = [root]
         while queue:
-            parent = queue.pop()
-            mods = self.repo.naming(parent[1])
-            if mods is None:
+            children = self._children(queue.pop())
+            if children is None or len(family) + len(children) > _MAX_MODELS:
                 return None
-            for mod in mods:
-                for node in ast.walk(mod.tree):
-                    if not isinstance(node, ast.ClassDef):
-                        continue
-                    hits = [self._is(mod, _unsubscript(b), node, parent) for b in node.bases]
-                    if not any(h is not False for h in hits):
-                        continue
-                    if None in hits or node not in mod.tree.body or len(family) >= _MAX_MODELS:
-                        return None  # an unread base, or a nested subclass
-                    if not any(_same(c, (mod, node.name)) for c in family):
-                        family.append((mod, node.name))
-                        queue.append((mod, node.name))
+            for child in children:
+                if not any(_same(c, child) for c in family):
+                    family.append(child)
+                    queue.append(child)
         if builds and any(_builds_itself(c) for c in family):
             return None
         return family
+
+    def _children(self, parent: _Class) -> list[_Class] | None:
+        """The repo classes that name *parent* as a base; None when one may and
+        this cannot tell, or one is nested in another body."""
+        mods = self.repo.naming(parent[1])
+        if mods is None:
+            return None
+        out: list[_Class] = []
+        for mod in mods:
+            for node in ast.walk(mod.tree):
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                hits = [self._is(mod, _unsubscript(b), node, parent) for b in node.bases]
+                if not any(h is not False for h in hits):
+                    continue
+                if None in hits or node not in mod.tree.body:
+                    return None  # an unread base, or a nested subclass
+                out.append((mod, node.name))
+        return out
 
     def _is(self, mod: _Module, expr: ast.expr, at: ast.AST, cls: _Class) -> bool | None:
         """Whether *expr* at *at* names the class *cls*: True, False, or None
@@ -360,14 +370,13 @@ class InstanceModels:
         if source is None or package is None or source[1] in package.bound | package.imports.keys():
             return None
         name = source[1]
-        others = self._star_modules(package)
-        definers = [o for o in others or [] if self.models.get(f"{o.path}::{name}") is not None]
+        others = self._star_modules(package) or []
+        definers = [o for o in others if self.models.get(f"{o.path}::{name}") is not None]
         if len(definers) != 1 or not _exports(definers[0], name):
             return None
         definer = definers[0]
-        if not all(o is definer or self._passes_on(o, definer, name) for o in others or []):
-            return None
-        return f"{definer.path}::{name}"
+        passed = all(o is definer or self._passes_on(o, definer, name) for o in others)
+        return f"{definer.path}::{name}" if passed else None
 
     def _star_modules(self, package: _Module) -> list[_Module] | None:
         """The modules *package*'s top-level ``from .x import *`` read; None when
@@ -600,24 +609,31 @@ def _param_stores(init: _Function) -> dict[str, str]:
     if not first or first[0].arg != "self" or _rebinds_self(init):
         return {}
     nodes = list(_own_nodes(init))
-    stores = Counter(
-        attr
-        for node in nodes
-        if isinstance(node, ast.Attribute)
-        and not isinstance(node.ctx, ast.Load)
-        and (attr := _self_attribute(node)) is not None
-    )
+    stores = Counter(_stored_self_attribute(node) for node in nodes)
     params = _all_params(init) - {"self"}
     out: dict[str, str] = {}
     for node in nodes:
-        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+        pair = _attribute_from_name(node)
+        if pair is None or stores[pair[0]] != 1:
             continue
-        attr, value = _self_attribute(node.targets[0]), node.value
-        if attr is None or stores[attr] != 1 or not isinstance(value, ast.Name):
-            continue
-        if value.id in params and not _assigned(init, value.id):
-            out[attr] = value.id
+        if pair[1] in params and not _assigned(init, pair[1]):
+            out[pair[0]] = pair[1]
     return out
+
+
+def _stored_self_attribute(node: ast.AST) -> str | None:
+    """``self.<attr>`` stored or deleted at *node*: the attribute."""
+    if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+        return _self_attribute(node)
+    return None
+
+
+def _attribute_from_name(node: ast.AST) -> tuple[str, str] | None:
+    """``self.<attr> = <name>`` at *node*: (attr, name)."""
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+        return None
+    attr, value = _self_attribute(node.targets[0]), node.value
+    return (attr, value.id) if attr is not None and isinstance(value, ast.Name) else None
 
 
 def _defines(cls: _Class, names: tuple[str, ...]) -> bool:

@@ -265,11 +265,7 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
                     mod.bound.add(name.id)
             if not isinstance(target, ast.Name) or value is None:
                 continue
-            wrapped = _partial_call(mod, value)
-            # Never through another alias (or itself): no cycle to follow.
-            head = wrapped.args[0] if wrapped is not None else None
-            if isinstance(head, ast.Name) and head.id not in (target.id, *mod.partials):
-                mod.partials[target.id] = wrapped  # type: ignore[assignment]
+            _read_partial(mod, target.id, value)
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 mod.constants[target.id] = value.value
             else:
@@ -301,6 +297,15 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
 #: documented as "A re-export of functools.partial()"). Any other library's
 #: ``partial`` may do anything with the query it is handed: never followed.
 _PARTIALS = frozenset({("functools", "partial"), ("funcy", "partial")})
+
+
+def _read_partial(mod: _Module, name: str, value: ast.expr) -> None:
+    """``name = partial(f, ...)``: kept, never through another alias (or
+    itself), so there is no cycle to follow."""
+    wrapped = _partial_call(mod, value)
+    head = wrapped.args[0] if wrapped is not None else None
+    if wrapped is not None and isinstance(head, ast.Name) and head.id not in (name, *mod.partials):
+        mod.partials[name] = wrapped
 
 
 def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
@@ -1856,12 +1861,11 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
         return _calls_by_name(repo, mod, func.id, target, func)
     if not isinstance(func, ast.Attribute):
         return False
-    if not (isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")):
-        through = _named_class(repo, mod, func.value, func)
-        if through is not None:
-            # ``Model.m(...)`` / ``module.Model.m(...)``: a classmethod or
-            # staticmethod of that very class (the class defines it).
-            return _class_bound(target) and through == (target.module, _class_name(target))
+    through = _through_class(repo, mod, func)
+    if through is not None:
+        # ``Model.m(...)`` / ``module.Model.m(...)``: a classmethod or
+        # staticmethod of that very class (the class defines it).
+        return _class_bound(target) and through == (target.module, _class_name(target))
     if not isinstance(func.value, ast.Name):
         return False
     owner = func.value.id
@@ -1881,6 +1885,13 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     return repo.module_named(alias, mod.path, target.name) is target.module or repo.graph_calls(
         mod, func, target
     )
+
+
+def _through_class(repo: _Repo, mod: _Module, func: ast.Attribute) -> tuple[_Module, str] | None:
+    """The repo class ``Class.m`` / ``module.Class.m`` is called through, or None."""
+    if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"):
+        return None
+    return _named_class(repo, mod, func.value, func)
 
 
 def _module_level(target: _Function) -> bool:
@@ -2240,12 +2251,13 @@ def _resolve_call(
         if template.columns_param
         else None
     )
-    if arg is None and _partial_sets(mod, call, param):  # type: ignore[arg-type]
-        return [open_site]  # the partial's own keyword, not the default
     if arg is None:
-        # Spread from ``*args`` or ``**kwargs`` is unknown; left out, the default holds.
-        spread = any(isinstance(a, ast.Starred) for a in call.args) or any(
-            kw.arg is None for kw in call.keywords
+        # Spread from ``*args`` or ``**kwargs`` is unknown, and so is a
+        # ``partial``'s own keyword; left out, the default holds.
+        spread = (
+            any(isinstance(a, ast.Starred) for a in call.args)
+            or any(kw.arg is None for kw in call.keywords)
+            or _partial_sets(mod, call, param)  # type: ignore[arg-type]
         )
         default = None if spread else _default(target, param)  # type: ignore[arg-type]
         return [replace(open_site, name=default.lower(), via="constant") if default else open_site]
