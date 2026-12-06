@@ -161,6 +161,10 @@ MAX_COMMAND_CHARS = 1000
 _SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
 #: What a shell still expands inside double quotes.
 _DOUBLE_QUOTED_SYNTAX = frozenset("$`!")
+#: A command's pieces, in order: a single-quoted word, a double-quoted one (its
+#: escapes kept inside), a backslash and the character it escapes, or any one
+#: character (a lone quote or backslash is one left open).
+_COMMAND_PIECE_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|.""", re.DOTALL)
 
 
 def _unquoted_shell_syntax(command: str) -> list[str] | None:
@@ -171,27 +175,14 @@ def _unquoted_shell_syntax(command: str) -> list[str] | None:
     backslash keeps a quote from closing, but never makes shell syntax safe:
     PowerShell reads ``\\$x`` as ``\\`` and then ``$x``."""
     found: set[str] = set()
-    quote = ""
-    escaped = False
-    for c in command:
-        if escaped:
-            escaped = False
-            if c in (_DOUBLE_QUOTED_SYNTAX if quote else _SHELL_SYNTAX):
-                found.add(c)
-        elif quote == "'":
-            quote = "" if c == "'" else quote
-        elif c == "\\":
-            escaped = True
-        elif quote == '"':
-            if c == '"':
-                quote = ""
-            elif c in _DOUBLE_QUOTED_SYNTAX:
-                found.add(c)
-        elif c in "'\"":
-            quote = c
-        elif c in _SHELL_SYNTAX:
-            found.add(c)
-    return None if quote or escaped else sorted(found)
+    for piece in _COMMAND_PIECE_RE.findall(command):
+        if piece in ("'", '"', "\\"):
+            return None
+        if piece[0] == "'" and len(piece) > 1:
+            continue
+        found.update(_DOUBLE_QUOTED_SYNTAX.intersection(piece) if piece[0] == '"' else
+                     _SHELL_SYNTAX.intersection(piece))
+    return sorted(found)
 
 
 def _check_command(command: str | None) -> None:

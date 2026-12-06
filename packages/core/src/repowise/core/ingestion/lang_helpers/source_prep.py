@@ -485,27 +485,30 @@ def _c_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """
     spans: list[tuple[int, int]] = []
     for m in _C_DEFINITION_HEAD_RE.finditer(source):
-        names: list[re.Match[bytes]] = []
-        tagged = False
-        for word in _C_WORD_RE.finditer(m.group(1)):
-            text = word.group()
-            if text == b"typedef":
-                names = []
-                break
-            if text in _C_TAG_KEYWORDS:
-                tagged = True
-            elif text not in _C_HEAD_KEYWORDS:
-                if not tagged:
-                    names.append(word)
-                tagged = False
+        names = _c_head_names(m.group(1))
         if len(names) < 2 or _C_CALLING_CONVENTION_RE.fullmatch(names[-1].group()):
             continue
-        if not _opens_definition(source, m.end() - 1):
-            continue
-        if not _is_code_line(source, m.start(), m.end()):
-            continue
-        spans += [(m.start(1) + w.start(), m.start(1) + w.end()) for w in names[:-1]]
+        if _opens_definition(source, m.end() - 1) and _is_code_line(source, m.start(), m.end()):
+            spans += [(m.start(1) + w.start(), m.start(1) + w.end()) for w in names[:-1]]
     return spans
+
+
+def _c_head_names(head: bytes) -> list[re.Match[bytes]]:
+    """The names in a definition's *head* that are neither C keywords nor a
+    ``struct``/``union``/``enum`` tag; none for a ``typedef``."""
+    names: list[re.Match[bytes]] = []
+    tagged = False
+    for word in _C_WORD_RE.finditer(head):
+        text = word.group()
+        if text == b"typedef":
+            return []
+        if text in _C_TAG_KEYWORDS:
+            tagged = True
+        elif text not in _C_HEAD_KEYWORDS:
+            if not tagged:
+                names.append(word)
+            tagged = False
+    return names
 
 
 def _opens_definition(source: bytes, paren: int) -> bool:
