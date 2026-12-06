@@ -2168,7 +2168,7 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             if path.rsplit("/", 1)[-1] == "apps.py":
                 return True  # a Django app's label went: its tables' names move
             continue  # gone, and the read never used it
-        if "cron.schedule" in text.lower():
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             return True
         if path.endswith(".py") and (
             _PREFILTER_RE.search(text)
@@ -2177,8 +2177,10 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
+        # TypeScript and JavaScript issue sites only beside a Prisma schema.
         if path.lower().endswith(".prisma") or (
-            path.lower().endswith(_PRISMA_SUFFIXES)
+            inputs.get("prisma")
+            and path.lower().endswith(_PRISMA_SUFFIXES)
             and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
         ):
             return True

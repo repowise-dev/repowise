@@ -100,6 +100,10 @@ _WRAPPERS = frozenset(
 )
 _MAX_HOPS = 3
 _MAX_SCOPES = 64
+#: A helper whose name more files than this hold is not followed to its
+#: callers (``get``, ``list``): its arguments stay unknown. Ceiling: such a
+#: helper's sites stay open instead of reading each caller.
+_MAX_NAME_FILES = 200
 _UNREAD = "?"  # statement_join.UNREAD_FILTER
 
 
@@ -232,19 +236,49 @@ def _function_name(fn: Any, file: _File) -> str | None:
 
 
 def _params(fn: Any, file: _File) -> list[str | None]:
-    """*fn*'s parameter names in order (None for a pattern)."""
+    """*fn*'s parameter names in the order calls pass them (None for a pattern)."""
+    return [name for name, _default in _param_list(fn, file)]
+
+
+def _param_list(fn: Any, file: _File) -> list[tuple[str | None, Any]]:
+    """``(name, default value node)`` per parameter in call order; a pattern's
+    name is None (TypeScript's ``this`` parameter and comments take no argument)."""
     params = fn.child_by_field_name("parameters")
     if params is None:
         single = fn.child_by_field_name("parameter")
-        return [file.text(single)] if single is not None else []
-    out: list[str | None] = []
+        return [(file.text(single), None)] if single is not None else []
+    out: list[tuple[str | None, Any]] = []
     for p in params.named_children:
+        if p.type == "comment":
+            continue
         target = p.child_by_field_name("pattern") if p.type.endswith("_parameter") else p
+        default = p.child_by_field_name("value") if p.type.endswith("_parameter") else None
+        if target is not None and target.type == "this":
+            continue
         if target is not None and target.type == "assignment_pattern":
+            default = target.child_by_field_name("right")
             target = target.child_by_field_name("left")
-        out.append(
-            file.text(target) if target is not None and target.type == "identifier" else None
-        )
+        name = file.text(target) if target is not None and target.type == "identifier" else None
+        out.append((name, default))
+    return out
+
+
+def _pattern_names(fn: Any, file: _File) -> set[str]:
+    """Names *fn*'s destructured parameters bind (``function f({ where })``)."""
+    params = fn.child_by_field_name("parameters")
+    out: set[str] = set()
+    for p in params.named_children if params is not None else ():
+        target = p.child_by_field_name("pattern") if p.type.endswith("_parameter") else p
+        if target is not None and target.type in (
+            "object_pattern",
+            "array_pattern",
+            "assignment_pattern",
+        ):
+            out |= {
+                file.text(n)
+                for n in _walk(target)
+                if n.type in ("identifier", "shorthand_property_identifier_pattern")
+            }
     return out
 
 
@@ -259,10 +293,12 @@ class _Reader:
         self.texts = texts
         self.files: dict[str, _File] = {}
         self.receivers: set[str] = set()
-        self._defs: dict[str, int] = {}
-        self._callers: dict[str, list[tuple[_File, Any]]] = {}
+        self._defs: dict[str, list[str]] = {}
+        self._callers: dict[str, list[tuple[_File, Any]] | None] = {}
+        self._holding: dict[str, list[str]] = {}
         self.parsed: set[str] = set()
         self.tables = frozenset(m.table.lower() for m in schema.models.values() if m is not None)
+        self.hooked = any(_hooks(t) for t in texts.values())
 
     def file(self, path: str) -> _File:
         if path not in self.files:
@@ -272,14 +308,18 @@ class _Reader:
 
     # -- functions and callers ------------------------------------------------
 
+    def holding(self, name: str) -> list[str]:
+        """The code files that hold *name* as a word."""
+        if name not in self._holding:
+            word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
+            self._holding[name] = [p for p, t in self.texts.items() if word.search(t)]
+        return self._holding[name]
+
     def defined(self, name: str) -> list[str]:
         """The files of the functions called *name*, once per function."""
         if name not in self._defs:
-            word = re.compile(rf"\b{re.escape(name)}\b")
             found: list[str] = []
-            for path, text in self.texts.items():
-                if not word.search(text):
-                    continue
+            for path in self.holding(name):
                 file = self.file(path)
                 found += [
                     path
@@ -288,11 +328,6 @@ class _Reader:
                 ]
             self._defs[name] = found
         return self._defs[name]
-
-    def mentions(self, name: str) -> int:
-        """How often the code names *name* (as a word, outside comments and strings it may)."""
-        word = re.compile(rf"(?<![\w$.]){re.escape(name)}(?![\w$])")
-        return sum(len(word.findall(t)) for t in self.texts.values())
 
     def _imported_from(self, file: _File, name: str) -> str | None:
         """The module spec *file* imports *name* from (named, default or
@@ -384,38 +419,31 @@ class _Reader:
             )
             if spec is None:
                 return None if method else False
-        else:
-            spec = self._imported_from(file, name)
-            if spec is None:
-                return file.path == target
+            # An instance a module exports may hold the method: never "another one".
+            return True if self._resolves(file.path, spec, target) else (None if method else False)
+        spec = self._imported_from(file, name)
+        if spec is None:
+            return file.path == target
         return self._resolves(file.path, spec, target)
 
     def callers(self, name: str) -> list[tuple[_File, Any]] | None:
-        """The calls of helper *name* in production code (``name(...)`` or
-        ``x.name(...)``); None when one passes its arguments as a spread."""
+        """The calls of helper *name* in production code (``name(...)``,
+        ``x.name(...)``, or an alias it is imported under); None when the code
+        also hands it on by reference (``wrap(name)``, ``{ run: name }``),
+        so it may run with arguments no call shows."""
         if name in self._callers:
             return self._callers[name]
-        word = re.compile(rf"\b{re.escape(name)}\b")
         found: list[tuple[_File, Any]] = []
-        for path, text in self.texts.items():
-            if not word.search(text):
-                continue
+        for path in self.holding(name):
             file = self.file(path)
+            names = {name} | _aliases(file, name)
             for node in file.walk():
-                if node.type != "call_expression":
-                    continue
-                callee = _unwrap(node.child_by_field_name("function"))
-                if callee is None:
-                    continue
-                if callee.type == "identifier":
-                    called = file.text(callee)
-                elif callee.type == "member_expression":
-                    prop = callee.child_by_field_name("property")
-                    called = file.text(prop) if prop is not None else None
-                else:
-                    called = None
-                if called == name:
-                    found.append((file, node))
+                if node.type == "call_expression":
+                    if _called_name(node, file) in names:
+                        found.append((file, node))
+                elif _references(node, file, names):
+                    self._callers[name] = None
+                    return None
         self._callers[name] = found
         return found
 
@@ -427,11 +455,14 @@ class _Reader:
         if fn is None or hops >= _MAX_HOPS:
             return unknown
         name = _function_name(fn, file)
-        defined = self.defined(name) if name else []
-        if not defined:
+        if not name or len(self.holding(name)) > _MAX_NAME_FILES:
+            return unknown
+        defined = self.defined(name)
+        found = self.callers(name)
+        if not defined or found is None:
             return unknown
         calls = []
-        for caller_file, call in self.callers(name) or ():
+        for caller_file, call in found:
             method = fn.type == "method_definition" or (
                 fn.parent is not None and fn.parent.type in ("pair", "public_field_definition")
             )
@@ -447,8 +478,11 @@ class _Reader:
         if defined.count(file.path) > 1:
             return unknown
         if not calls:
-            # Named nowhere but where it is defined: production code never runs it.
-            return [] if self.mentions(name) == len(defined) else unknown
+            # Called nowhere and handed on nowhere: production code never runs
+            # it, unless a framework does (a route handler, a server action, a
+            # default export, a method).
+            dead = not found and fn.type != "method_definition" and not _entry(fn, file, name)
+            return [] if dead and fn.parent is not None and fn.parent.type != "pair" else unknown
         params = _params(fn, file)
         out: list[_Scope] = []
         for caller_file, call in calls:
@@ -557,12 +591,19 @@ class _Reader:
             return Lit(None)
         fn = _function_of(node)
         while True:
-            if fn is not None and name in _params(fn, scope.file):
+            if fn is not None and name in _pattern_names(fn, scope.file):
+                return UNKNOWN
+            params = dict(_param_list(fn, scope.file)) if fn is not None else {}
+            if fn is not None and name in params:
                 if fn != scope.fn or scope.env is None:
                     return UNKNOWN
                 bound = scope.env.get(name)
                 if bound is None:
-                    return Lit(None)
+                    # Not passed: its default, else undefined.
+                    default = params[name]
+                    return (
+                        self.value(default, scope, depth + 1) if default is not None else Lit(None)
+                    )
                 arg, outer = bound
                 return self.value(arg, outer, depth + 1)
             declared = _declaration(
@@ -635,7 +676,6 @@ class _Reader:
             if delegate.type != "property_identifier" and file.text(recv) not in self.receivers:
                 continue  # ``handlers[kind].create(...)``: not a client's
             out.extend(self._model_sites(node, file, delegate, op))
-        out.extend(self._escapes(file))
         out.extend(self._sql_texts(file, whole_texts))
         return out
 
@@ -666,14 +706,41 @@ class _Reader:
                     _open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)
                 )
                 continue
-            out.extend(_Call(self.schema, model, file.path, line).sites(_OPS[op], args_val))
+            call = _Call(self.schema, model, file.path, line, self.hooked)
+            out.extend(call.sites(_OPS[op], args_val))
         return out
 
-    def _escapes(self, file: _File) -> list[StatementSite]:
-        """``recv.<delegate>`` handed on, not called (``repo = prisma.user``):
-        any query on what it reaches may come from here."""
+    def escapes(self, file: _File) -> list[StatementSite]:
+        """``recv.<delegate>`` handed on, not called (``repo = prisma.user``),
+        or destructured (``const { user } = prisma``): any query on what it
+        reaches may come from here."""
         out: list[StatementSite] = []
         for node in file.walk():
+            if node.type == "variable_declarator":
+                pattern = node.child_by_field_name("name")
+                value = _unwrap(node.child_by_field_name("value"))
+                if (
+                    pattern is not None
+                    and pattern.type == "object_pattern"
+                    and value is not None
+                    and file.text(value) in self.receivers
+                ):
+                    line = node.start_point[0] + 1
+                    for key in _walk(pattern):
+                        if key.type in (
+                            "shorthand_property_identifier_pattern",
+                            "property_identifier",
+                        ):
+                            known, model = self.schema.delegate(file.text(key))
+                            if known:
+                                out += (
+                                    [_open(file.path, line, None, None)]
+                                    if model is None
+                                    else _opens(
+                                        self.schema, model, file.path, line, reads=True, writes=True
+                                    )
+                                )
+                continue
             if node.type != "member_expression":
                 continue
             prop = node.child_by_field_name("property")
@@ -719,6 +786,62 @@ class _Reader:
                 return [site] if site is not None else []
         return []
 
+    def constants(self) -> list[StatementSite]:
+        """SQL held in a module-level constant (``const Q = `SELECT ...```):
+        a site where a function of its module, or one importing it, reads it."""
+        held: dict[str, list[tuple[str, Any]]] = {}
+        for path, text in self.texts.items():
+            if not _SQL_CONST_RE.search(text):
+                continue
+            file = self.file(path)
+            for stmt in file.root.named_children if file.root is not None else ():
+                decl = (
+                    stmt.child_by_field_name("declaration")
+                    if stmt.type == "export_statement"
+                    else stmt
+                )
+                if decl is None or decl.type != "lexical_declaration":
+                    continue
+                for d in decl.named_children:
+                    name, value = (
+                        d.child_by_field_name("name"),
+                        _unwrap(d.child_by_field_name("value")),
+                    )
+                    if (
+                        name is not None
+                        and value is not None
+                        and value.type in ("string", "template_string")
+                    ):
+                        held.setdefault(file.text(name), []).append((path, value))
+        out: list[StatementSite] = []
+        for name, places in sorted(held.items()):
+            for path in self.holding(name):
+                file = self.file(path)
+                spec = self._imported_from(file, name)
+                own = [v for p, v in places if p == path]
+                theirs = [
+                    v for p, v in places if spec is not None and self._resolves(path, spec, p)
+                ]
+                values = theirs if spec is not None else own
+                if len(values) != 1:
+                    continue
+                source = self.file(next(p for p, v in places if v is values[0]))
+                for node in file.walk():
+                    if (
+                        node.type != "identifier"
+                        or file.text(node) != name
+                        or _function_of(node) is None
+                    ):
+                        continue
+                    site = _text_site(source, values[0], whole=False, tables=self.tables)
+                    if site is not None:
+                        out.append(
+                            replace(
+                                site, file_path=path, line=node.start_point[0] + 1, via="constant"
+                            )
+                        )
+        return out
+
     def _sql_texts(self, file: _File, whole_texts: set[int]) -> list[StatementSite]:
         """SQL in a string or template literal inside a function: what it sends at least."""
         out = []
@@ -743,6 +866,138 @@ def _in_type(node: Any) -> bool:
             return False
         parent = parent.parent
     return False
+
+
+def _called_name(call: Any, file: _File) -> str | None:
+    callee = _unwrap(call.child_by_field_name("function"))
+    if callee is None:
+        return None
+    if callee.type == "identifier":
+        return file.text(callee)
+    if callee.type == "member_expression":
+        prop = callee.child_by_field_name("property")
+        return file.text(prop) if prop is not None else None
+    return None
+
+
+def _aliases(file: _File, name: str) -> set[str]:
+    """The names *file* imports *name* under (``import { list as ls }``)."""
+    out = set()
+    for node in file.walk():
+        if node.type == "import_specifier":
+            orig = node.child_by_field_name("name")
+            alias = node.child_by_field_name("alias")
+            if orig is not None and alias is not None and file.text(orig) == name:
+                out.add(file.text(alias))
+    return out
+
+
+#: Where a name is declared, imported, exported or destructured, not handed on.
+_BINDING_PARENTS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+        "import_specifier",
+        "export_specifier",
+        "namespace_import",
+        "import_clause",
+        "public_field_definition",
+        "field_definition",
+        "method_signature",
+        "abstract_method_signature",
+    }
+)
+
+
+def _references(node: Any, file: _File, names: set[str]) -> bool:
+    """Whether *node* reads one of *names* other than to call it: a value handed
+    on. A declaration, an import or export, a destructuring, a type, an object
+    the module exports (``export default { pagedQuery }``) or a key are not."""
+    if node.type not in ("identifier", "property_identifier", "shorthand_property_identifier"):
+        return False
+    if file.text(node) not in names:
+        return False
+    parent = node.parent
+    if parent is None or parent.type in _BINDING_PARENTS or _in_type(node):
+        return False
+    if parent.type == "variable_declarator" and parent.child_by_field_name("name") == node:
+        return False
+    if parent.type == "pair" and parent.child_by_field_name("key") == node:
+        return False
+    if parent.type == "member_expression":
+        call = parent.parent
+        if (
+            parent.child_by_field_name("property") == node
+            and call is not None
+            and (call.type == "call_expression" and call.child_by_field_name("function") == parent)
+        ):
+            return False
+        if parent.child_by_field_name("property") == node:
+            return True  # ``x.name`` read, not called
+    if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
+        return False
+    if node.type == "shorthand_property_identifier":
+        obj = parent
+        holder = obj.parent if obj is not None else None
+        while holder is not None and holder.type in _WRAPPERS:
+            holder = holder.parent
+        if holder is not None and holder.type == "export_statement":
+            return False
+    return True
+
+
+#: Names frameworks call by convention (Next.js, Remix, SvelteKit, handlers).
+_ENTRY_NAMES = frozenset(
+    {
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS",
+        "handler",
+        "loader",
+        "action",
+        "middleware",
+        "load",
+        "getServerSideProps",
+        "getStaticProps",
+        "getStaticPaths",
+        "generateMetadata",
+        "generateStaticParams",
+        "default",
+        "main",
+    }
+)
+#: Files whose exports a framework runs (routes, pages, server actions, API handlers).
+_ENTRY_FILE_RE = re.compile(
+    r"(?:^|/)(?:pages|api|routes|actions)/|(?:^|/)(?:route|page|layout|middleware|actions?)\.[cm]?[jt]sx?$"
+)
+
+
+def _entry(fn: Any, file: _File, name: str) -> bool:
+    """Whether a framework may run *fn* with no call in the code: it is
+    exported from a route, page or server-action file, under a name
+    frameworks call, or as the module's default."""
+    node = fn.parent
+    while node is not None and node.type in (
+        *_WRAPPERS,
+        "variable_declarator",
+        "lexical_declaration",
+        "variable_declaration",
+    ):
+        node = node.parent
+    if node is None or node.type != "export_statement":
+        return False
+    head = file.source[:200].decode("utf-8", "replace")
+    return (
+        name in _ENTRY_NAMES
+        or file.text(node).startswith("export default")
+        or bool(_ENTRY_FILE_RE.search(file.path))
+        or "use server" in head
+    )
 
 
 def _walk(node: Any) -> Iterator[Any]:
@@ -854,30 +1109,71 @@ def _spread(out: Obj, value: Any, optional: bool) -> None:
     out.open |= value.open
 
 
+#: Methods that change the object or array they are called on.
+_MUTATORS = frozenset(
+    {
+        "push",
+        "unshift",
+        "splice",
+        "pop",
+        "shift",
+        "set",
+        "add",
+        "delete",
+        "clear",
+        "sort",
+        "reverse",
+        "fill",
+        "assign",
+    }
+)
+#: Calls known not to change what they are handed.
+_PURE_CALLS = re.compile(r"^(?:console\.\w+|JSON\.stringify|String|Number|Boolean)$")
+
+
 def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
     """``(value node, [(key, value node)])`` for the ``const`` / ``let`` *name*
-    declared in *within*'s own body (not a nested function's) before *use*,
-    with the keys later set on it (``data.userId = ...``, which may or may
-    not run); None when there is none, :data:`_ASSIGNED` when it is assigned
-    again or changed any other way (or declared bare)."""
+    declared in *within*'s own body before *use*, in a block that holds *use*
+    (the nearest such), with the keys later set on it (``data.userId = ...``,
+    which may or may not run); None when there is none, :data:`_ASSIGNED` when
+    it may hold something else: assigned again, changed in place
+    (``where.push``, ``delete args.select``, handed to a call that may change
+    it), bound by a loop or a ``catch``, or declared bare."""
     if within is None:
         return None
     found = None
     added: list[tuple[str, Any]] = []
-    stack = list(within.named_children)
-    while stack:
-        node = stack.pop()
-        if node.type in _FUNCTIONS and node is not within:
+    for node in _walk(within):
+        if node == within:
             continue
-        if node.type == "variable_declarator":
+        kind = node.type
+        if kind == "variable_declarator":
             target = node.child_by_field_name("name")
-            if target is not None and target.type == "identifier" and file.text(target) == name:
-                if node.start_byte > use.start_byte:
-                    continue
-                found = node.child_by_field_name("value")
-                if found is None:
-                    return _ASSIGNED
-        elif node.type in ("assignment_expression", "augmented_assignment_expression"):
+            if (
+                target is None
+                or node.start_byte > use.start_byte
+                or _function_of(node) != _own(within)
+            ):
+                continue
+            if target.type != "identifier":
+                if name in {
+                    file.text(n)
+                    for n in _walk(target)
+                    if n.type in ("identifier", "shorthand_property_identifier_pattern")
+                } and _in_block(node, use):
+                    return _ASSIGNED  # destructured: its value is part of another's
+                continue
+            if file.text(target) != name or not _in_block(node, use):
+                continue
+            if found is None or node.start_byte > found[0].start_byte:
+                found = (node, node.child_by_field_name("value"))
+        elif kind in ("for_in_statement", "catch_clause"):
+            left = node.child_by_field_name("left") or node.child_by_field_name("parameter")
+            if left is not None and name in {
+                file.text(n) for n in _walk(left) if n.type == "identifier"
+            }:
+                return _ASSIGNED
+        elif kind in ("assignment_expression", "augmented_assignment_expression"):
             left = _unwrap(node.child_by_field_name("left"))
             obj = (
                 _unwrap(left.child_by_field_name("object"))
@@ -885,7 +1181,7 @@ def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
                 else None
             )
             if (
-                node.type == "assignment_expression"
+                kind == "assignment_expression"
                 and obj is not None
                 and obj.type == "identifier"
                 and file.text(obj) == name
@@ -893,19 +1189,76 @@ def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
                 prop = left.child_by_field_name("property")
                 if prop is not None and prop.type == "property_identifier":
                     added.append((file.text(prop), node.child_by_field_name("right")))
-                    stack.extend(node.named_children)
                     continue
             while left is not None and left.type in ("member_expression", "subscript_expression"):
                 left = _unwrap(left.child_by_field_name("object"))
             if left is not None and left.type == "identifier" and file.text(left) == name:
                 return _ASSIGNED
-        elif node.type == "call_expression" and file.text(node).startswith("Object.assign("):
+        elif (
+            kind == "update_expression"
+            and _root_name(node.named_children[0] if node.named_children else None, file) == name
+        ) or (
+            kind == "unary_expression"
+            and file.text(node).startswith("delete")
+            and _root_name(node.child_by_field_name("argument"), file) == name
+        ):
+            return _ASSIGNED
+        elif kind == "call_expression":
+            callee = _unwrap(node.child_by_field_name("function"))
+            if callee is not None and callee.type == "member_expression":
+                prop = callee.child_by_field_name("property")
+                if (
+                    prop is not None
+                    and file.text(prop) in _MUTATORS
+                    and _root_name(callee.child_by_field_name("object"), file) == name
+                ):
+                    return _ASSIGNED
             args = node.child_by_field_name("arguments")
-            first = next(iter(args.named_children), None) if args else None
-            if first is not None and file.text(first) == name:
-                return _ASSIGNED
-        stack.extend(node.named_children)
-    return (found, added) if found is not None else None
+            if args is None or (args.start_byte <= use.start_byte < args.end_byte):
+                continue  # the call that reads it
+            if callee is not None and _PURE_CALLS.match(file.text(callee)):
+                continue
+            if any(
+                _unwrap(a) is not None
+                and _unwrap(a).type == "identifier"
+                and file.text(_unwrap(a)) == name
+                for a in args.named_children
+            ):
+                return _ASSIGNED  # handed to code that may change it
+    if found is None:
+        return None
+    return (found[1], added) if found[1] is not None else _ASSIGNED
+
+
+def _own(within: Any) -> Any:
+    """The function whose body *within* is (None for the module)."""
+    return within if within.type in _FUNCTIONS else None
+
+
+def _in_block(declarator: Any, use: Any) -> bool:
+    """Whether *use* sits in the block *declarator*'s ``let`` / ``const`` is
+    scoped to (a ``var``'s scope is its function: always)."""
+    decl = declarator.parent
+    if decl is not None and decl.type == "variable_declaration":
+        return True
+    block = decl.parent if decl is not None else None
+    while (
+        block is not None
+        and block.type not in ("statement_block", "program", "switch_body")
+        and block.type not in _FUNCTIONS
+    ):
+        if block.type in ("for_statement", "for_in_statement"):
+            break
+        block = block.parent
+    return block is None or block.start_byte <= use.start_byte < block.end_byte
+
+
+def _root_name(node: Any, file: _File) -> str | None:
+    """The identifier a member chain starts from (``where.AND`` -> ``where``)."""
+    node = _unwrap(node)
+    while node is not None and node.type in ("member_expression", "subscript_expression"):
+        node = _unwrap(node.child_by_field_name("object"))
+    return file.text(node) if node is not None and node.type == "identifier" else None
 
 
 #: A name assigned after its declaration: its value is not the declared one.
@@ -949,6 +1302,30 @@ def _text_site(
 
 
 _READS = frozenset({"find", "count", "aggregate", "group"})
+#: A module-level constant that may hold SQL.
+_SQL_CONST_RE = re.compile(
+    r"(?im)^(?:export\s+)?const\s+[\w$]+\s*=\s*[`'\"]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b"
+)
+_WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
+#: ``$extends`` helpers that change no statement's text (read replicas, Accelerate's cache).
+_PLAIN_EXTENSIONS = frozenset({"readReplicas", "withAccelerate", "withOptimize", "withPulse"})
+_EXTENDS_RE = re.compile(r"\$extends\(\s*(\{|[\w$.]+\s*\(|[\w$.]+)")
+
+
+def _hooks(text: str) -> bool:
+    """Whether *text* makes the client run code around its queries: ``$use``
+    middleware, a ``$extends`` with a ``query`` component (or one the reader
+    cannot see), or a ``new PrismaClient`` with a global ``omit``."""
+    if "$use(" in text or re.search(r"new\s+PrismaClient\s*\(\s*\{[^)]{0,2000}?\bomit\s*:", text):
+        return True
+    for m in _EXTENDS_RE.finditer(text):
+        head = m.group(1)
+        if head == "{":
+            if re.search(r"\bquery\s*:", text[m.end() : m.end() + 4000]):
+                return True
+        elif head.rstrip("( \t\n").split(".")[-1] not in _PLAIN_EXTENSIONS:
+            return True
+    return False
 
 
 def _open(
@@ -1019,6 +1396,10 @@ class _Call:
     model: PrismaModel
     path: str
     line: int
+    #: The client runs code of the repo's around each query (``$use``, a
+    #: ``$extends`` query component, a global ``omit``): its columns and
+    #: filters may be other than the call's.
+    hooked: bool = False
 
     def site(
         self,
@@ -1029,6 +1410,10 @@ class _Call:
         clauses: Clauses | None = None,
         table: str | None = None,
     ) -> StatementSite:
+        if self.hooked:
+            columns = filters = None
+            if clauses is not None:
+                clauses = Clauses(derived=clauses.derived, computed=clauses.computed)
         return StatementSite(
             self.path,
             self.line,
@@ -1336,11 +1721,12 @@ class _Selection:
                     continue
                 column = model.column(key)
                 if column is not None:
-                    if isinstance(value, Lit) and value.value is False:
-                        continue
-                    (chosen if isinstance(value, Lit) and key not in select.maybe else maybe).add(
-                        column
+                    if isinstance(value, Lit) and value.value in (False, None):
+                        continue  # false or undefined: not selected
+                    sure = (
+                        isinstance(value, Lit) and value.value is True and key not in select.maybe
                     )
+                    (chosen if sure else maybe).add(column)
                     continue
                 rel = model.relation(key)
                 if rel is None:
@@ -1353,8 +1739,14 @@ class _Selection:
                     return None
                 loads += got
             # Prisma selects the id with any select (``select: { slug: true }``
-            # reads ``share_id, slug``).
-            chosen |= {c for c in (model.column(i) for i in model.ids) if c}
+            # reads ``share_id, slug``); one set to false may or may not be.
+            ids = {c for c in (model.column(i) for i in model.ids) if c}
+            if any(select.props.get(i) != Lit(False) for i in model.ids):
+                chosen |= ids
+            else:
+                maybe |= ids
+            # A distinct Prisma applies itself reads its fields too.
+            maybe |= _distinct_columns(model, args.get("distinct"))
             if relations:
                 columns = Columns(frozenset(chosen), all_cols - chosen, True)
             else:
@@ -1394,6 +1786,16 @@ class _Selection:
         exact = columns.closed and not columns.optional
         width = len(columns.required) if exact else None
         return cls(columns, Clauses(derived=False, computed=False, width=width, star=False), loads)
+
+
+def _distinct_columns(model: PrismaModel, distinct: Any) -> set[str]:
+    """The columns a ``distinct`` names (every column when the reader cannot read it)."""
+    if distinct is None:
+        return set()
+    items = distinct.items if isinstance(distinct, Arr) else [distinct]
+    if items is None or not all(isinstance(i, Lit) and isinstance(i.value, str) for i in items):
+        return set(model.columns)
+    return {c for c in (model.column(str(i.value)) for i in items) if c}
 
 
 def _shape_arg(value: Any) -> Any:
@@ -1494,12 +1896,14 @@ class _Written:
                 cols |= {c for c in (model.column(f) for f in rel.relation.fields) if c}
                 target = call.schema.model(rel.relation.target)
                 if target is not None:
-                    ids = frozenset(c for c in (target.column(i) for i in target.ids) if c)
+                    # The check reads the referenced key (an id or another unique column).
+                    keys = {c for c in (target.column(r) for r in rel.relation.references) if c}
+                    ids = {c for c in (target.column(i) for i in target.ids) if c}
                     related.append(
                         call.site(
                             target,
                             "select",
-                            Columns(ids),
+                            Columns(frozenset(), frozenset(keys | ids), True),
                             None,
                             Clauses(derived=False, computed=False),
                         )
@@ -1542,9 +1946,16 @@ def read_prisma_sites(
     out: list[StatementSite] = []
     for path in wanted:
         out.extend(reader.sites(reader.file(path), calls[path]))
+    # A delegate handed on may be in a file with no query of its own.
+    roots = {r.split(".")[0].split("[")[0] for r in reader.receivers}
+    for path in sorted(code):
+        if roots & set(_WORD_RE.findall(code[path])):
+            out.extend(reader.escapes(reader.file(path)))
+    out.extend(reader.constants())
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *schema.files, *reader.parsed})
         inputs["helpers"] = sorted({*inputs.get("helpers", ()), *reader._callers})
+        inputs["prisma"] = ["schema"]
     return out
 
 

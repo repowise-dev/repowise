@@ -409,3 +409,171 @@ export async function clickhouseSessions(websiteId: string) {
 """
     statement = 'select session.session_id as "id", session.browser from session where session.website_id = $1::uuid'
     assert _named(code, statement) == "src/q.ts::sessions"
+
+
+BY_EMAIL = """
+export async function byEmail(email: string) {
+  return prisma.user.findMany({ where: { email } });
+}
+"""
+
+
+def test_an_exported_function_no_code_calls_may_still_send() -> None:
+    # A framework runs a route handler; its arguments are unknown.
+    code = (
+        BY_EMAIL
+        + """
+export async function GET(req: any) {
+  return prisma.user.findMany({ where: req.query });
+}
+"""
+    )
+    assert _named(code, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_a_parameter_default_is_what_a_call_without_it_sends() -> None:
+    code = """
+function list(where = { email: 'x' }) {
+  return prisma.user.findMany({ where });
+}
+export async function all() {
+  return list();
+}
+export async function c(name: string) {
+  return prisma.user.findMany({ where: { name } });
+}
+"""
+    assert _named(code, FIND_BY_EMAIL) == "src/q.ts::list"
+
+
+def test_a_destructured_parameter_shadows_a_module_constant() -> None:
+    code = (
+        """
+const where = {};
+export async function list({ where }: any) {
+  return prisma.user.findMany({ where });
+}
+export const handlers = { list };
+"""
+        + BY_EMAIL
+    )
+    assert _named(code, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_a_where_built_in_place_stays_open() -> None:
+    code = """
+export async function search(email?: string) {
+  const conds: any[] = [];
+  if (email) conds.push({ email });
+  return prisma.user.findMany({ where: { AND: conds } });
+}
+export const handlers = { search };
+""" + BY_EMAIL.replace("byEmail", "other")
+    assert _named(code, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_the_declaration_in_the_block_that_reads_it_counts() -> None:
+    code = (
+        """
+export async function pick(a: boolean) {
+  if (a) {
+    const where = { email: 'x' };
+    return where;
+  } else {
+    const where = { name: 'y' };
+    return prisma.user.findMany({ where });
+  }
+}
+"""
+        + BY_EMAIL
+    )
+    assert _named(code, FIND_BY_EMAIL) == "src/q.ts::byEmail"
+
+
+def test_an_aliased_import_and_a_reference_are_callers_too() -> None:
+    files = {
+        "src/lib.ts": """
+export function query(args: any) {
+  return prisma.user.findMany(args);
+}
+export async function byId(id: number) {
+  return query({ where: { id } });
+}
+""",
+        "src/q.ts": """
+import { query as run } from './lib';
+export async function byEmail(email: string) {
+  return run({ where: { email } });
+}
+""",
+        "src/other.ts": BY_EMAIL.replace("byEmail", "direct"),
+    }
+    assert _named(files, FIND_BY_EMAIL) == "ambiguous"
+    files["src/q.ts"] = "import { query } from './lib';\nexport const handlers = [query];\n"
+    assert _named(files, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_a_destructured_delegate_or_one_handed_on_elsewhere_stays_open() -> None:
+    destructured = (
+        BY_EMAIL
+        + """
+export async function list() {
+  const { user } = prisma;
+  return user.findMany();
+}
+"""
+    )
+    assert _named(destructured, FIND_BY_EMAIL) == "ambiguous"
+    files = {"src/q.ts": BY_EMAIL, "src/repo.ts": "export const users = prisma.user;\n"}
+    assert _named(files, FIND_BY_EMAIL) == "ambiguous"
+
+
+def test_a_client_extension_with_a_query_component_leaves_columns_and_filters_unread() -> None:
+    files = {
+        "src/q.ts": BY_EMAIL
+        + """
+export async function all() {
+  return prisma.user.findMany();
+}
+""",
+        "src/db.ts": "export const prisma = base.$extends({ query: { $allModels: { findMany: softDelete } } });\n",
+    }
+    assert _named(files, FIND_BY_EMAIL) == "ambiguous"
+    files["src/db.ts"] = "export const prisma = base.$extends(readReplicas({ url: x }));\n"
+    assert _named(files, FIND_BY_EMAIL) == "src/q.ts::byEmail"
+
+
+def test_an_undefined_select_key_is_not_selected() -> None:
+    code = """
+export async function emails() {
+  return prisma.user.findMany({ select: { id: true, email: true, name: undefined } });
+}
+"""
+    assert _named(code, SELECT_TWO) == "src/q.ts::emails"
+
+
+def test_sql_held_in_a_module_constant_is_a_site_where_it_is_read() -> None:
+    code = """
+const POSTS_BY_AUTHOR = 'SELECT id, title FROM posts WHERE author_id = $1';
+export async function raw(id: number) {
+  return prisma.$queryRawUnsafe(POSTS_BY_AUTHOR, id);
+}
+export async function other(id: number) {
+  return prisma.$queryRaw`SELECT id, title FROM posts WHERE author_id = ${id}`;
+}
+"""
+    assert _named(code, RAW) == "ambiguous"
+
+
+def test_an_exported_helper_only_tests_call_sends_nothing() -> None:
+    files = {
+        "src/queries/user.ts": """
+export async function findUserBy(criteria: any) {
+  return prisma.user.findMany(criteria);
+}
+""",
+        "src/q.ts": BY_EMAIL,
+    }
+    assert _named(files, FIND_BY_EMAIL) == "src/q.ts::byEmail"
+    files["src/app/api/users/route.ts"] = files.pop("src/queries/user.ts")
+    assert _named(files, FIND_BY_EMAIL) == "ambiguous"
