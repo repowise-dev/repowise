@@ -1992,12 +1992,19 @@ def _loop_owner(
         _loop_in_path(f, symbol, callers, lead) or _loop_around_call(f, symbol, callers)
         for f in loops
     )
-    found = next((owner for owner in owners if owner), None)
-    if found or not above:
-        return found
-    # The loop's own read must be the database's: no measured chain ties this row to the sink.
-    # Ceiling: shares are per function, so a call of path[1] in the loop function but outside
-    # its loop reads the same; the driver rule above has that ceiling too.
+    return next((owner for owner in owners if owner), None) or _loop_above(loops, above or {})
+
+
+def _loop_above(
+    loops: Sequence[Mapping[str, Any]], above: Mapping[str, Collection[str]]
+) -> str | None:
+    """A database loop (``path[0]``) calling a function of *above* (``path[1]``)
+    whose time it drove, past the row's drivers, for most of the row.
+
+    The loop's own read must be the database's: no measured chain ties the row
+    to the stored sink. Ceiling: shares are per function, and the walk stores
+    one path per loop, so a call of ``path[1]`` outside the loop, or a branch
+    of it the loop skips, reads the same; the driver rule has that ceiling too."""
     paths = (f.get("path") or [] for f in loops if f.get("boundary") == "db")
     return next((p[0] for p in paths if len(p) >= 2 and p[0] in above.get(p[1], ())), None)
 
