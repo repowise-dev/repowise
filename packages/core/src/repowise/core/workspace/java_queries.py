@@ -631,11 +631,8 @@ class _Reader:
         found = self._parsed(next(iter(paths)))
         if not _refers_to(file, name or "", found):
             return None
-        name = (name or "").rsplit(".", 1)[-1]
-        decls = [n for n in found.walk() if n.type == "class_declaration"
-                 and (n.child_by_field_name("name") is not None)
-                 and found.text(n.child_by_field_name("name")) == name]  # fmt: skip
-        return (found, decls[0]) if len(decls) == 1 else None
+        decl = _class_named(found, (name or "").rsplit(".", 1)[-1])
+        return (found, decl) if decl is not None else None
 
     def _parsed(self, path: str) -> _File:
         if path not in self.by_path:
@@ -768,6 +765,16 @@ def _members(body: Any) -> list[Any]:
     for child in body.named_children:
         out.extend(child.named_children if child.type == "enum_body_declarations" else [child])
     return out
+
+
+def _class_named(file: _File, name: str) -> Any:
+    """The one class *file* declares under *name*, else None."""
+    decls = [
+        n for n in file.walk()
+        if n.type == "class_declaration" and n.child_by_field_name("name") is not None
+        and file.text(n.child_by_field_name("name")) == name
+    ]  # fmt: skip
+    return decls[0] if len(decls) == 1 else None
 
 
 def _superclass_name(file: _File, cls: Any) -> str | None:
@@ -1059,11 +1066,8 @@ def _executed_here(file: _File, call: Any, fn: Any) -> bool:
     (a try-with-resources one too) only ever the receiver of a call."""
     if _chain(file, call) & _EXECUTES:
         return True
-    holder = call.parent
-    if holder is None or holder.type not in ("variable_declarator", "resource"):
-        return False
-    name_node = holder.child_by_field_name("name")
-    if name_node is None or len(_declarations(file, fn, file.text(name_node))) != 1:
+    name_node = _held_in(file, call, fn)
+    if name_node is None:
         return False
     name = file.text(name_node)
     uses = [
@@ -1075,6 +1079,17 @@ def _executed_here(file: _File, call: Any, fn: Any) -> bool:
         return False
     # ``executeBatch`` sends the statement only once ``addBatch`` added a row.
     return bool(called & _EXECUTES) or {"addBatch", "executeBatch"} <= called
+
+
+def _held_in(file: _File, call: Any, fn: Any) -> Any:
+    """The name of the one local (or resource) *call*'s value is held in."""
+    holder = call.parent
+    if holder is None or holder.type not in ("variable_declarator", "resource"):
+        return None
+    name_node = holder.child_by_field_name("name")
+    if name_node is None or len(_declarations(file, fn, file.text(name_node))) != 1:
+        return None
+    return name_node
 
 
 def _called_on(file: _File, node: Any, fn: Any) -> str | None:
