@@ -1,6 +1,8 @@
 """Speedscope JSON (``speedscope.app/file-format-schema.json``): sampled and evented profiles.
 
-pyinstrument (``-r speedscope``) writes one evented profile, and the recipe
+pyinstrument (``-r speedscope``) writes one evented profile, dotnet-trace
+(``--format Speedscope``) one evented profile per thread whose intervals are
+runs of its 1 ms samples, so their counts follow from their lengths, and the recipe
 ``evidence setup`` prints writes one sampled profile from pyinstrument's own
 samples; both carry the function's first line; py-spy (``--format speedscope``) writes
 one sampled profile per thread whose frames carry the executing line. Every
@@ -35,9 +37,13 @@ _UNITS = {
     "milliseconds": "ms",
     "seconds": "s",
 }
+#: dotnet-trace's exporter: its EventPipe sampler stops every managed thread
+#: once a millisecond, waiting ones included, and the evented export it writes
+#: keeps each run of samples as an interval in milliseconds.
+_TRACE_EVENT = "Microsoft.Diagnostics.Tracing.TraceEvent"
 #: Exporters known to time wall-clock: pyinstrument samples the wall clock, and
-#: dotnet-trace (TraceEvent) samples every managed thread, waiting ones included.
-_WALL_CLOCK_TOOLS = frozenset({"pyinstrument", "Microsoft.Diagnostics.Tracing.TraceEvent"})
+#: dotnet-trace samples every managed thread, waiting ones included.
+_WALL_CLOCK_TOOLS = frozenset({"pyinstrument", _TRACE_EVENT})
 #: The ``$schema`` key every speedscope file carries.
 _SCHEMA_RE = re.compile(
     rb'"\$schema"\s*:\s*"https?://(?:www\.)?speedscope\.app/file-format-schema\.json"'
@@ -78,14 +84,17 @@ def read(data: bytes) -> ProfileRun:
     unit = next(iter(units))
     tally = StackTally()
     skipped: dict[str, int] = {}
+    tool, version = _exporter(doc.get("exporter"))
+    # Ceiling: the sampler's default 1 ms period; one changed with the
+    # provider's own setting would count its samples wrong by that factor.
+    per_ms = tool == _TRACE_EVENT and unit == "milliseconds"
     for profile in profiles:
         if profile.get("type") == "sampled":
             _sampled(profile, len(frames), tally, skipped, timed=unit != "none")
         elif profile.get("type") == "evented":
-            _evented(profile, len(frames), tally, skipped)
+            _evented(profile, len(frames), tally, skipped, per_ms=per_ms)
         else:
             skipped["unknown_profile_type"] = skipped.get("unknown_profile_type", 0) + 1
-    tool, version = _exporter(doc.get("exporter"))
     return ProfileRun(
         frames=frames,
         stacks=tally.stacks(),
@@ -295,12 +304,25 @@ def _sampled(
 
 
 def _evented(
-    profile: dict[str, Any], n_frames: int, tally: StackTally, skipped: dict[str, int]
+    profile: dict[str, Any],
+    n_frames: int,
+    tally: StackTally,
+    skipped: dict[str, int],
+    *,
+    per_ms: bool = False,
 ) -> None:
-    """Each interval between two events is time spent on the stack open during it."""
+    """Each interval between two events is time spent on the stack open during it.
+
+    *per_ms*: a sampler that took one sample a millisecond made the intervals,
+    so the thread's intervals hold one sample per millisecond between them:
+    each gets the samples its end adds to the thread's rounded running total,
+    so a short interval between samples counts none and the thread's count
+    is its time in whole milliseconds. Otherwise an evented profile counts none.
+    """
     events = profile.get("events") if isinstance(profile.get("events"), (list, _Events)) else []
     open_frames: list[int] = []
     last: float | None = None
+    counted = 0.0
     for raw in events:
         event = _event(raw, n_frames)
         if event is None:
@@ -308,7 +330,10 @@ def _evented(
             continue
         kind, at, frame = event
         if last is not None and at > last and open_frames:
-            tally.add(tuple(open_frames), at - last, samples=None)
+            span = at - last
+            samples = round(counted + span) - round(counted) if per_ms else None
+            counted += span
+            tally.add(tuple(open_frames), span, samples=samples)
         last = at if last is None else max(last, at)
         if not _apply(open_frames, kind, frame):
             skipped["bad_event"] = skipped.get("bad_event", 0) + 1

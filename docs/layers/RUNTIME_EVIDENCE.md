@@ -299,6 +299,14 @@ read, a program with no profiler flag).
   (not npm, pnpm, Yarn or Bun) gets one note saying so and no install step:
   install the dependencies with that tool. The test command runs the runner
   through `npx --no`, which stops at once when the runner is not installed.
+- A .NET unit gets one `dotnet run` target for the agent to start, never a
+  step: `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format
+  Speedscope -o .repowise/dotnet-run.nettrace`, attached to the program while
+  it serves real requests, after `dotnet tool install --global dotnet-trace`.
+  Its reason holds the ingest line (`--class load_test`), and for a program
+  that runs and exits, `repowise perf profile -- dotnet <bin>/<app>.dll
+  <args>` instead: `dotnet run` and `dotnet test` start the program in a child
+  process the trace would miss.
 - `repowise coverage setup` prints the same plan with the coverage part only.
 
 ### Python example
@@ -601,7 +609,7 @@ migration.
 | `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
 | `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
 | `cpuprofile` | `node --cpu-prof`, as `setup` prints, `bun --cpu-prof` (`perf profile -- bun <script>.ts`), or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. Bun's `(module)` frame is a file's top level, as V8's unnamed one is. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
-| `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
+| `speedscope` from `dotnet-trace` | `perf profile -- dotnet <app>.dll` (launched under `dotnet-trace collect --format Speedscope`), or `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope -o run.nettrace` attached to a server under load, as `setup` prints | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (thread time: the sampler stops every managed thread once a millisecond, waiting ones too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory. A thread's intervals are runs of 1 ms samples, so it counts one sample per millisecond of its time (the sampler's default rate; a rate changed with `DOTNET_EventPipeThreadSamplingRate` would count wrong). A thread blocked in a monitor, wait handle, semaphore, sleep, blocking task wait or the socket engine's poll is a wait; with no repo frame on it, blocked in native code below the wait, it is an idle thread, out of the run's total (below). Lock contention and a thread with a frame of the checkout's own assemblies are never idle. Frames of an assembly none of the checkout's frames joined from (`System.Private.CoreLib`, `Microsoft.EntityFrameworkCore`) are libraries. The share of the run on the export's `CPU_TIME` leaves is printed as `managed code running` (its other leaf, `UNMANAGED_CODE_TIME`, is native code, computing or blocked) |
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
@@ -1483,12 +1491,20 @@ is counted there as `unplaced`.
 - **Idle threads.** A Python stack with no repo frame whose innermost frame parks a
   thread waiting for work is idle, not a wait: a prefork server's master
   (gunicorn's arbiter asleep), a thread pool's workers waiting on their queue,
-  a thread blocked in a lock, queue or sleep with no repo frame on it. It
-  counts in none of the run's buckets (repo code, waits, libraries) and
-  `evidence add` names its share (`idle threads 49%`). A stack that waits on
-  another process or for a result in flight (a future's result, a join,
-  pytest-xdist's controller waiting on its workers) stays a wait, and so does an event loop's select, where a coroutine may be awaiting
-  its query with no repo frame on the stack.
+  a thread blocked in a lock, queue or sleep with no repo frame on it. A .NET
+  stack from `dotnet-trace` with no repo frame, blocked in native code under a
+  wait (a thread-pool worker on its semaphore, the socket engine's poll, a
+  timer or logging thread on its monitor, a file watcher's read, the finalizer
+  between finalizations) is idle too, unless it waits on a contended lock or a
+  frame of the checkout's own assemblies is on it: an ASP.NET Core request
+  awaits its I/O without holding a thread. An idle stack is left out of the
+  run's total, so it dilutes no function's share, and counts in none of its
+  buckets (repo code, waits, libraries); `evidence add` names it as a share of
+  all the time recorded (`idle threads left out: 49% of the time recorded`). A
+  stack that waits on another process or for a result in flight (a future's
+  result, a join, a blocking wait on a .NET task, pytest-xdist's controller
+  waiting on its workers) stays a wait, and so does an event loop's select,
+  where a coroutine may be awaiting its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
   same way is idle too: a stack whose one repo frame is the function a thread
@@ -1497,7 +1513,10 @@ is counted there as `unplaced`.
   frames only (a queue `get`, an event or condition wait; never a `put`), or
   the leaf on a line of that function calling `time.sleep(` (below). Such a
   stack adds to no row. Work the loop runs has a frame below it and counts as
-  before.
+  before. Such a loop is left out of the run's total like any idle thread.
+  On a Jellyfin load window (dotnet-trace, 23 threads) idle threads were 75%
+  of the time recorded, and `UserManager::GetUserById` read as 5% of the run
+  where it holds 19% of the request threads' time; it now reads 19%.
 - **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
   frame for a C call, so a thread asleep in `time.sleep` called from a repo
   function shows that function as the stack's leaf, on the line of the call. In

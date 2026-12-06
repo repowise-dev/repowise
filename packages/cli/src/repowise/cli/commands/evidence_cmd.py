@@ -597,18 +597,23 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
         return
     rate = summary["skip_rate"]
     split = split_words(summary) or "repo code itself unknown"
+    managed = summary.get("managed_share")
+    if managed is not None:
+        # dotnet-trace's thread time: the share running managed code (native
+        # code, computing or blocked, is the rest).
+        split += f", managed code running {managed:.0%}"
     idle = summary.get("idle_share")
+    of_run = f"{_total(summary['total'])} {escape(summary['unit'])}"
     if idle and round(idle, 2) > 0:
-        # Threads parked waiting for work, no repo frame on them: neither waits nor libraries.
-        split += f", idle threads {idle:.0%}"
+        # Threads parked waiting for work, no repo frame on them: out of the run's total.
+        of_run += f" (idle threads left out: {idle:.0%} of the time recorded)"
     skipped = "no repo frames" if rate is None else f"{rate:.0%} of repo frame time skipped"
     reasons = ", ".join(
         f"{reason} {part:.0%}" for reason, part in summary["skipped_share_by_reason"].items()
     )
     merged = f" ({profiles} profiles merged into one run)" if profiles > 1 else ""
     notices.print(
-        f"Converted {escape(name)}{merged}: {split} of "
-        f"{_total(summary['total'])} {escape(summary['unit'])}; {skipped}"
+        f"Converted {escape(name)}{merged}: {split} of {of_run}; {skipped}"
         + (f" ({escape(reasons)})." if reasons else ".")
     )
 
