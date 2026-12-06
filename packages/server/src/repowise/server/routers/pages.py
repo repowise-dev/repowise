@@ -267,11 +267,16 @@ async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str 
 
 @router.get("/lookup/versions", response_model=list[PageVersionResponse])
 async def get_page_versions_by_query(
+    request: Request,
     page_id: str = Query(..., description="Page ID"),
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[PageVersionResponse]:
     """Get version history for a wiki page (page_id as query param)."""
+    if scoped_repo_id(request) is not None:
+        page = await crud.get_page(session, page_id)
+        if page is None or _outside_scope(request, page.repository_id):
+            raise HTTPException(status_code=404, detail="Page not found")
     versions = await crud.get_page_versions(session, page_id, limit=limit)
     return [PageVersionResponse.from_orm(v) for v in versions]
 
@@ -284,6 +289,7 @@ class PageNotesUpdate(BaseModel):
 
 @router.patch("/lookup/notes", response_model=PageResponse)
 async def update_page_notes(
+    request: Request,
     body: PageNotesUpdate,
     page_id: str = Query(..., description="Page ID"),
     session: AsyncSession = Depends(get_db_session),
@@ -291,7 +297,7 @@ async def update_page_notes(
     """Set or clear the human-curated note pinned above a page's generated
     content. Notes survive regeneration, so this never touches versions."""
     page = await crud.get_page(session, page_id)
-    if page is None:
+    if page is None or _outside_scope(request, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     note = (body.human_notes or "").strip()
     page.human_notes = note or None
@@ -372,6 +378,7 @@ async def regenerate_page_by_query(
 
 @router.get("/{page_id:path}", response_model=PageResponse)
 async def get_page(
+    request: Request,
     page_id: str,
     response: Response,
     repo_id: str | None = Query(None, description="Repository owning a retired page identity"),
@@ -387,5 +394,6 @@ async def get_page(
     page = await _get_page_or_successor(session, page_id, response)
     if page is None:
         await _raise_retired_miss(session, page_id, repo_id)
+    if page is None or _outside_scope(request, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     return PageResponse.from_orm(page)
