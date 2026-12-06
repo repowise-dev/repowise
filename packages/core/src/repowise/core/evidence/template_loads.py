@@ -344,7 +344,28 @@ def template_count_fact(symbol_id: str, lines: Sequence[str]) -> dict[str, objec
     starts = [0]
     for line in text.split(NEWLINE):
         starts.append(starts[-1] + len(line) + 1)
-    low, high = starts[number - 1], starts[number]
+    found = _one_count(text, starts[number - 1], starts[number])
+    if found is None:
+        return None
+    at, count = found
+    item = count.group(1)
+    if item not in _loop_targets(text, at) or item in _bound_by_tags(text):
+        return None
+    return {
+        "kind": TEMPLATE_COUNT,
+        "symbol": symbol_id,
+        "file_path": symbol_id.partition("::")[0],
+        "line": number,
+        "receiver": item,
+        "attr": count.group(2),
+        "loads_rows": count.group(3) is None,
+    }
+
+
+def _one_count(text: str, low: int, high: int) -> tuple[int, re.Match[str]] | None:
+    """The one count in the Jinja that starts between offsets *low* and *high*
+    of *text*, and its offset: None for none or several, a count under an
+    ``if``, or another call on the line that may send a query."""
     counts: list[tuple[int, re.Match[str]]] = []
     others: list[str] = []
     for found in _JINJA_RE.finditer(text):
@@ -359,19 +380,7 @@ def template_count_fact(symbol_id: str, lines: Sequence[str]) -> dict[str, objec
         others += _other_calls(code, hits)
     if len(counts) != 1 or any(name not in _NO_QUERY_CALLS for name in others):
         return None
-    at, count = counts[0]
-    item = count.group(1)
-    if item not in _loop_targets(text, at) or item in _bound_by_tags(text):
-        return None
-    return {
-        "kind": TEMPLATE_COUNT,
-        "symbol": symbol_id,
-        "file_path": symbol_id.partition("::")[0],
-        "line": number,
-        "receiver": item,
-        "attr": count.group(2),
-        "loads_rows": count.group(3) is None,
-    }
+    return counts[0]
 
 
 def _scan_text(lines: Sequence[str]) -> str:
