@@ -6,8 +6,8 @@ from repowise.core.evidence.next_step import UNNAMED, Silence
 from repowise.core.evidence.template_loads import (
     RelationshipLoad,
     attribute_reads,
-    look_through,
     loaded_by,
+    look_through,
     reads_attribute_access,
     window_loads,
 )

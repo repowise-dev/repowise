@@ -1097,12 +1097,19 @@ class _Reader:
         relationship's statements may be its subquery-eager loads, not loads
         on access."""
         if self._subquery_names is None:
-            names: set[str] = set()
-            for path, text in self.repo.texts.items():
-                if path.endswith(".py") and self.repo.origin(path) == "production":
-                    for args in _SUBQUERY_OPTION_RE.findall(text):
-                        names.update(n for pair in _OPTION_NAME_RE.findall(args) for n in pair if n)
-            self._subquery_names = frozenset(names)
+            options = [
+                args
+                for path, text in self.repo.texts.items()
+                if path.endswith(".py") and self.repo.origin(path) == "production"
+                for args in _SUBQUERY_OPTION_RE.findall(text)
+            ]
+            self._subquery_names = frozenset(
+                name
+                for args in options
+                for pair in _OPTION_NAME_RE.findall(args)
+                for name in pair
+                if name
+            )
         return self._subquery_names
 
     def _unbuilt(self, table: Model | None) -> Model | None:

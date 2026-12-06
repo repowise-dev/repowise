@@ -2270,38 +2270,12 @@ async def _template_loads(
     statement row of that relationship reads as this line's. The line is read
     as it was at the run's commit; a run with none, or a repository whose
     checkout git cannot read, reads nothing through."""
-    from ....evidence.format_v1 import template_row_line
-    from ....evidence.template_loads import (
-        loaded_by,
-        look_through,
-        reads_attribute_access,
-        window_loads,
-    )
+    from ....evidence.template_loads import loaded_by, look_through
     from ....evidence.verdict import INVESTIGATE, Verdict
     from ...models import Repository
-    from ..statement_sites import relationship_loads
 
-    rows = [
-        (run, r.symbol_id)
-        for run, ranked in whole
-        for r in ranked
-        if run.commit_sha
-        and (run.id, r.symbol_id) in verdicts
-        and template_row_line(r.symbol_id) is not None
-        and reads_attribute_access(found.get((run.id, r.symbol_id)))
-    ]
-    pairs = [
-        (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
-        for window in statements
-        for c in window.rows
-        if c.issuer == "relationship"
-    ]
-    if not rows or not pairs:
-        return verdicts
-    sites = await relationship_loads(session, repository_id, {p[0] for p in pairs})
-    loads = window_loads(
-        pairs, [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
-    )
+    rows = _reading_rows(whole, found, verdicts)
+    loads = await _lazy_loads(session, repository_id, statements) if rows else []
     repo = await session.get(Repository, repository_id) if loads else None
     if repo is None:
         return verdicts
@@ -2314,6 +2288,47 @@ async def _template_loads(
             reason = look_through(found[(run.id, symbol_id)], load)
             out[(run.id, symbol_id)] = Verdict(INVESTIGATE, reason, load.key)
     return out
+
+
+def _reading_rows(
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: Mapping[tuple[str, str], Any],
+) -> list[tuple[Any, str]]:
+    """``(run, template row id)`` of each template row with a verdict whose
+    time is mostly in Jinja's attribute access, in a run that names its commit."""
+    from ....evidence.format_v1 import template_row_line
+    from ....evidence.template_loads import reads_attribute_access
+
+    return [
+        (run, r.symbol_id)
+        for run, ranked in whole
+        if run.commit_sha
+        for r in ranked
+        if (run.id, r.symbol_id) in verdicts
+        and template_row_line(r.symbol_id) is not None
+        and reads_attribute_access(found.get((run.id, r.symbol_id)))
+    ]
+
+
+async def _lazy_loads(
+    session: AsyncSession, repository_id: str, statements: list[Any]
+) -> list[Any]:
+    """The relationship rows of *statements* (``StatementRun``) whose
+    relationship loads on access (its stored site's ``on_access``), as
+    ``evidence.template_loads.RelationshipLoad``."""
+    from ....evidence.template_loads import window_loads
+    from ..statement_sites import relationship_loads
+
+    pairs = [
+        (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
+        for window in statements
+        for c in window.rows
+        if c.issuer == "relationship"
+    ]
+    sites = await relationship_loads(session, repository_id, {p[0] for p in pairs})
+    on_access = [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
+    return window_loads(pairs, on_access)
 
 
 def _line_reader(root: str) -> Any:
