@@ -623,8 +623,15 @@ migration.
   report where each function starts in it; Vitest, Jest and ts-node compile it
   first and report positions in their output, under the same file name. The
   run decides which: each frame whose name the index holds in its file must
-  start on the line a function of that name starts on. At least two agree and
-  none lies outside every function of its name (a multi-line signature, where
+  start on the line a function of that name starts on. A function the index
+  does not hold at that line (a `const` arrow nested in a function) agrees
+  when its source line binds the frame's own name (`const setState = ...`)
+  with the function starting at the frame's column; that position singles it
+  out even when a type member or another function elsewhere in the file has
+  the same name. At least two agree, or one bound under a type annotation
+  (`const setState: Setter = (...) =>`, which a compiler strips, so its
+  output cannot put the function at that column), and none lies outside
+  every function of its name (a multi-line signature, where
   the runtime reports the parameter list's line, decides nothing), or the
   whole profile is refused with the recipe that works (unless those frames
   are charged under 10% of the run, counting the stacks on which one is the
@@ -1339,6 +1346,24 @@ is counted there as `unplaced`.
   `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
   its file's end and whose method no name singles out), `nested_def` (below),
   `unmapped_template` (below).
+- **Closures that run outside their function.** A closure, lambda or nested
+  function the index has no symbol for is charged to the function whose span
+  holds it. When it runs while that function is not running (a callback a
+  library calls later, a decorator's wrapper, a returned handler, an async
+  continuation, a goroutine, work handed to a thread pool), the function's
+  own frame is nowhere on its stacks, so its time is not that
+  function's work. In JavaScript, Python and Go (where only nested functions
+  fold), each `inside` item then carries `closure`: the share of the
+  function's time that reached it from such a closure, with the closure's
+  start `line` (JavaScript, Go) and its own `name` when one closure holds it
+  and they are known, or `several` when more than one does. When those shares
+  hold more than half of the function's time, surfaces name the row after
+  the closure (`src/vanilla.ts setState, a closure defined in createStoreImpl
+  (line 66)`, or `closures defined in createStoreImpl`; `label` and `closure`
+  in JSON, `label` in MCP) and add the line `closure: 99% of its time runs in
+  the closure while the function that defines it is not running ...`. A
+  closure that runs while its function is still
+  on the stack (`items.map(x => ...)`) stays that function's own time.
 - **Template lines are rows.** A Python profiler names a compiled Jinja
   template's code by the template's file and the compiled function's name
   (`root`, `block_content`, `macro`), at a line of the Python Jinja generated.

@@ -209,6 +209,7 @@ def _why_drivers_of(
         drivers_json=r.drivers_json,
         driven_through=through,
         constructors=constructors,
+        inside_json=r.inside_json,
     )
     return row_why_drivers(row.as_dict())
 
