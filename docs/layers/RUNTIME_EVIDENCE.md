@@ -155,6 +155,9 @@ repowise perf measure --against before -- mytool build
 ```
 
 A missing profiler is named with its install line, and nothing is installed.
+A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
+`--version`) runs again sampled every 1 ms, and the runs are stored as one
+average run with every sample behind its shares; the notes say how many ran.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -1187,7 +1190,17 @@ is counted there as `unplaced`.
   `inside` names a library or standard-library module by package (`sqlalchemy`,
   `json`) and a repo module it imports by path (kind `import`). A module a
   function imports is driven by that function; a library a function imports
-  stays that function's cost. An installed library's item
+  stays that function's cost. So does a repo module a production function
+  imports, through every repo module that import runs in turn: when the stack
+  shows the function, then only import machinery and repo module bodies down
+  to the time, that time is the function's self time, and its `inside` names
+  the repo module it imports by path (kind `import`). A lazy loader that pulls
+  in half the program ranks with what it cost, read as an import with no step
+  (the cost may only move). The module rows keep their
+  inclusive time. When anything else sits on that path (a library's plugin
+  loader, a test function, a module's top level with no function above it),
+  the profile does not show which function asked for the import, and the
+  module rows keep the time. An installed library's item
   (`site-packages`; never the standard library) of an imported module (not
   the entry script) carries `called: false` when no sample of the run entered
   that package from code: the run paid to load it and never ran it. The row's
