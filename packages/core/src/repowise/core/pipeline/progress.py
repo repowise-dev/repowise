@@ -73,19 +73,26 @@ def substep(progress: Any, phase: str) -> Iterator[None]:
     """Show ``phase`` as its own row while the block runs, done or failed after.
 
     For a part of a write that runs for minutes on a large repo, so the screen
-    names what it is doing. Optional like :func:`emit_stage`.
+    names what it is doing. Optional like :func:`emit_stage`; a display
+    error never breaks the write it describes.
     """
-    start = getattr(progress, "on_phase_start", None)
-    if start is not None:
-        start(phase, None)
+    _call_display(progress, "on_phase_start", phase, None)
     try:
         yield
     except BaseException:
         emit_phase_failed(progress, phase)
         raise
-    done = getattr(progress, "on_phase_done", None)
-    if done is not None:
-        done(phase)
+    _call_display(progress, "on_phase_done", phase)
+
+
+def _call_display(progress: Any, name: str, *args: Any) -> None:
+    fn = getattr(progress, name, None)
+    if fn is None:
+        return
+    try:
+        fn(*args)
+    except Exception:  # a display callback must never break the pipeline
+        logger.debug("progress_substep_emit_failed", callback=name, exc_info=True)
 
 
 def emit_warning(progress: Any, text: str) -> None:

@@ -221,7 +221,8 @@ class ResumeController:
             # only by paying for the whole index a second time.
             emit_warning(
                 progress,
-                f"Index checkpoint not saved ({exc}); a resumed run will have to recompute it.",
+                f"Index checkpoint not saved ({exc}); "
+                "a resumed run will have to recompute it.",
             )
             emit_phase_failed(progress, "checkpoint.index")
             return
@@ -275,7 +276,7 @@ class ResumeController:
                 with substep(progress, "checkpoint.symbols"):
                     await persist_symbol_analysis(session, self._repo_id, parsed_files)
                 with substep(progress, "checkpoint.analysis_rows"):
-                    await persist_analysis(view, session, self._repo_id)
+                    complete = await persist_analysis(view, session, self._repo_id)
         except Exception as exc:
             logger.warning("resume_checkpoint_analysis_failed", error=str(exc))
             emit_warning(
@@ -286,7 +287,9 @@ class ResumeController:
             emit_phase_failed(progress, "checkpoint.analysis")
             return
         _show_done(progress, "checkpoint.analysis")
-        self._analysis_persisted = True
+        # A best-effort step the write logged and skipped is retried by the
+        # final persist, which writes the analysis rows again only then.
+        self._analysis_persisted = complete is not False
         extraction_completed = decision_report is not None
         decisions_count = (
             len(getattr(decision_report, "decisions", []) or []) if extraction_completed else 0
@@ -360,3 +363,4 @@ class ResumeController:
         """Record *phase* as completed (analysis / generation persisted by the
         normal end-of-run persist; this just stamps the ledger)."""
         await self._ledger.mark_completed(phase)
+

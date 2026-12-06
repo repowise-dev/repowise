@@ -293,7 +293,9 @@ async def persist_result(
             # complete with parser-default complexity still on disk. When the
             # ANALYSIS checkpoint landed, it already wrote these rows from the
             # same reports, and nothing since has changed them: writing them
-            # again cost as long as the checkpoint itself on a large repo.
+            # again cost as long as the checkpoint itself on a large repo. The
+            # ceiling: a best-effort step the checkpoint logged and skipped (a
+            # drift or snapshot write) waits for the next index, not this one.
             if not getattr(result, "analysis_persisted_incrementally", False):
                 with timed(timings, "persist.analysis"):
                     if getattr(result, "health_report", None) is not None:
@@ -693,7 +695,9 @@ def save_full_state_and_config(
     record_decision_lanes(state, repo_path, ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
-    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), head
+    )
     _stamp_full_init_scope(
         state,
         result,

@@ -16,14 +16,19 @@ from .decisions import apply_decision_lifecycle, repair_decision_store, store_de
 logger = structlog.get_logger("repowise.core.pipeline.persist")
 
 
-async def persist_analysis(result: Any, session: Any, repo_id: str) -> None:
+async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
     """Persist analysis-phase outputs: dead code, health, decisions, drift.
 
     Dead-code, health and doc-drift writes are repo-wide DELETE-THEN-INSERT (so
     they converge on re-run but don't support partial-within-phase resume);
     decisions/governance are idempotent. Intended to run once the analysis
     phase has fully completed.
+
+    Returns False when a best-effort step (drift, the health snapshot, a
+    decision lifecycle pass, governance) was logged and skipped, so a caller
+    that would otherwise not write these rows again knows to.
     """
+    skipped: list[str] = []
     from repowise.core.analysis.health.coverage import measurement_commit
     from repowise.core.persistence.crud import (
         replace_doc_drift_guarded,
@@ -52,6 +57,7 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> None:
             await replace_doc_drift_guarded(session, repo_id, drift)
         except Exception as exc:
             logger.warning("doc_drift_persist_skipped", error=str(exc))
+            skipped.append("doc_drift")
 
     # ---- Health findings + per-file metrics ---------------------------------
     if getattr(result, "health_report", None):
@@ -100,7 +106,8 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> None:
             await set_repo_function_mod_p80(session, repo_id, fn_mod_p80)
         # Snapshot the run for trend tracking (rolling delete inside). From
         # the rows just written, by the same writer the update path uses.
-        await _persist.snapshot_health_from_store(session, repo_id)
+        if not await _persist.snapshot_health_from_store(session, repo_id):
+            skipped.append("health_snapshot")
 
     # ---- Decision records ----------------------------------------------------
     # One contributor: the multi-source extractor. A second read used to fold
@@ -123,7 +130,14 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> None:
             git_metadata=result.git_metadata_list,
             repo_path=getattr(result, "repo_path", None),
         )
-    await apply_decision_lifecycle(session, repo_id, getattr(result, "repo_path", None))
+
+    def _lifecycle_skipped(step: str, exc: Exception) -> None:
+        logger.debug("decision_lifecycle_step_skipped", step=step, error=str(exc))
+        skipped.append(step)
+
+    await apply_decision_lifecycle(
+        session, repo_id, getattr(result, "repo_path", None), skip=_lifecycle_skipped
+    )
 
     # ---- Governance findings (additive pass, after decisions are persisted) ----
     # Runs after bulk_upsert_decisions + detect_supersessions_and_conflicts so
@@ -132,3 +146,5 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> None:
         await _persist.refresh_governance_findings(session, repo_id)
     except Exception as _gov_err:
         logger.debug("governance_findings_skipped", error=str(_gov_err))
+        skipped.append("governance")
+    return not skipped

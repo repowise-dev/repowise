@@ -322,7 +322,9 @@ async def test_a_failed_index_checkpoint_is_reported(sf, monkeypatch):
     def _boom(*_a: object, **_k: object):
         raise RuntimeError("database is locked")
 
-    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _boom)
+    monkeypatch.setattr(
+        "repowise.core.pipeline.resume.controller.persist_ingestion", _boom
+    )
 
     progress = _RecordingProgress()
     ctrl = ResumeController(sf, repo_id, resume=False)
@@ -567,6 +569,62 @@ async def test_a_failed_analysis_checkpoint_leaves_the_final_persist_to_write(sf
     assert ctrl.analysis_persisted is False
     # The part that failed shows no done row, and nothing after it started.
     assert progress.phases == [("start", "checkpoint.analysis"), ("start", "checkpoint.symbols")]
+
+
+async def test_a_skipped_best_effort_step_leaves_the_final_persist_to_retry(sf, monkeypatch):
+    """A drift or snapshot write the checkpoint logged and skipped is not on disk.
+
+    The final persist used to write every analysis row again, which retried it;
+    it still does whenever the checkpoint's write was not whole.
+    """
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _partial(*_a: object, **_k: object) -> bool:
+        return False
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_analysis", _partial)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+    )
+
+    assert ctrl.analysis_persisted is False
+    # The checkpoint itself landed: a resume may still skip the analysis.
+    assert ResumePhase.ANALYSIS in await ResumeLedger(sf, repo_id).completed_phases()
+
+
+async def test_persist_analysis_reports_a_skipped_drift_write(sf, monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.persist import persist_analysis
+
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("repowise.core.persistence.crud.replace_doc_drift_guarded", _boom)
+    repo_id = await _make_repo(sf)
+    view = SimpleNamespace(
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        doc_drift_report=SimpleNamespace(findings=[]),
+        git_metadata_list=[],
+        vector_store=None,
+        repo_path=None,
+    )
+    async with get_session(sf) as session:
+        assert await persist_analysis(view, session, repo_id) is False
+        view.doc_drift_report = None
+        assert await persist_analysis(view, session, repo_id) is True
 
 
 async def test_decision_extraction_completion_tracking(sf, monkeypatch):

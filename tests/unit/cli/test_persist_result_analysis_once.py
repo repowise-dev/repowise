@@ -58,3 +58,10 @@ async def test_the_final_persist_writes_analysis_only_without_a_checkpoint(
     await persist_result(_result(analysis_persisted=analysis_persisted), repo_path)
 
     assert calls == writes
+
+
+def test_the_run_result_carries_whether_the_analysis_checkpoint_landed() -> None:
+    from repowise.core.pipeline.orchestrator import PipelineResult
+
+    # A caller with no resume controller persists everything, as before.
+    assert PipelineResult.__dataclass_fields__["analysis_persisted_incrementally"].default is False
