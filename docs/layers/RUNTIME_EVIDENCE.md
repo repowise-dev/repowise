@@ -808,6 +808,34 @@ the registration wraps in a call, stores no route, and so does a verb the class
 binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
 reads like `methods=["GET"]`.
 
+A Django REST framework router names the method each verb runs. A viewset
+registered with `router.register("tags", TagViewSet)` stores `GET` and `POST`
+on `tags/` (`list`, `create`), `GET`, `PUT`, `PATCH` and `DELETE` on
+`tags/{pk}/` (`retrieve`, `update`, `partial_update`, `destroy`), only for the
+actions the viewset has and the verbs its `http_method_names` allows, and one
+route per `@action` (`tags/{pk}/notes/` for `detail=True`, with the verbs of
+`methods=` and of `@notes.mapping.<verb>`). A Django class-based view in a
+URLconf (`path("stats/", StatsView.as_view())`) stores one route per verb
+method it has. Each verb binds the first method Python finds for it in the
+view's bases (C3 order, across files); when that is Django's or DRF's own
+(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler. A
+router's routes are served where its `urls` reach the URLconf in the same file:
+`include(router.urls)`, `include((router.urls, "app"))`,
+`urlpatterns += router.urls`, or `*router.urls` in a URL list. A URL list an
+`include()` takes inline (`re_path("^api/", include([...]))`), or a module list
+named only by its `include()`, puts its prefix on every entry inside it,
+nested lists stacking. What this cannot read stores no route: a base the repo
+does not define and that is not one of Django's or DRF's view classes, a
+`dispatch` override that never calls `super().dispatch`, an
+`http_method_names` or `@action` argument that is not a literal, a prefix that
+is a regex matching many paths, a router subclass that overrides how DRF
+builds routes (one that only adds verbs to the list or detail route in
+`__init__`, as `self.routes[0].mapping.update({...})`, is read), and a router
+whose `urls` its file never serves. A class-based view whose `as_view()` takes
+arguments, or that cannot be read, keeps its one `*` route. Views a project
+registers through its own registry (NetBox's `register_model_view` with
+`get_model_urls`) store no route.
+
 The object a route hangs off is often bound in another module, and its routes
 are served where that object is:
 
