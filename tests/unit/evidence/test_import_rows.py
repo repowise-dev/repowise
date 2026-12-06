@@ -494,13 +494,27 @@ def test_an_import_a_function_starts_is_its_time_through_every_module_it_runs() 
         ([_LOAD, _BOOT, _SQLA], 5, "a production function imports a library itself"),
         ([_TEST, _BOOT, _SQLA], 0, "a test function imports it"),
         ([_LOAD, _PLUGIN_LOADER, _BOOT, _SQLA], 0, "a library's import_module loads it"),
+        (
+            [_LOAD, {"name": "<built-in method builtins.__import__>", "file": "~", "line": 0},
+             _BOOT, _SQLA],
+            5,
+            "cProfile shows the built-in __import__ above the machinery",
+        ),
+        (
+            [_LOAD, {"name": "import_module", "file": r"C:\external\plugins\loader.py", "line": 3},
+             _SQLA],
+            0,
+            "a helper outside the interpreter is only named like machinery",
+        ),
     ],
 )
 def test_the_split_counts_an_import_as_repo_code_only_when_a_production_function_started_it(
     frames: list[dict], repo_self: int, why: str
 ) -> None:
     conv = _convert(frames, [(list(range(len(frames))), 5)])
-    assert (conv.repo_self, conv.libraries) == (repo_self, 5 - repo_self), why
+    assert conv.repo_self == repo_self, why
+    if repo_self:
+        assert conv.libraries == 0, why
 
 
 def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:

@@ -1065,14 +1065,31 @@ class _Tally:
         )
 
     def _imports_from(self, frames: tuple[int, ...], at: int) -> bool:
-        """Whether the frame at *at* is a production function whose stack goes on
-        straight into the interpreter's import machinery: an import its call started."""
-        below = at + 1
+        """Whether the frame at *at* is a production function whose stack goes on,
+        past any built-ins (cProfile's ``builtins.__import__``), straight into the
+        interpreter's import machinery (:meth:`_interpreter_import`): an import its
+        call started."""
+        below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
         return (
-            below < len(frames)
-            and self._import[frames[below]]
-            and self._package[frames[below]] is None
+            below is not None
+            and self._interpreter_import(below)
             and self._calls_imports(frames[at])
+        )
+
+    def _interpreter_import(self, index: int) -> bool:
+        """Whether the frame at *index* is the interpreter's own import machinery:
+        frozen ``importlib``, the standard library's ``importlib`` or Node's module
+        loader. A function elsewhere that is only named like machinery (a plugin
+        helper's ``import_module``) is that code's own work."""
+        if not self._import[index] or self._package[index] is not None:
+            return False
+        path = self._frames[index].path.replace("\\", "/")
+        stdlib = _STDLIB_RE.search(path)
+        return (
+            not path
+            or path.startswith("<")
+            or any(p in path for p in _IMPORT_PATHS)
+            or (stdlib is not None and stdlib.group("top") == "importlib")
         )
 
     def _repo_module(self, index: int) -> bool:
