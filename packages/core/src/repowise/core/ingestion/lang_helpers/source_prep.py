@@ -457,9 +457,12 @@ _C_HEAD_KEYWORDS = frozenset(
     b"__restrict __restrict__ __extension__".split()
 )
 _C_TAG_KEYWORDS = frozenset({b"struct", b"union", b"enum"})
-# A restrict macro after a pointer's ``*`` in a parameter (``b2Vec2* B2_RESTRICT v``):
-# the grammar reads it as the parameter's name and loses the definition.
-_C_RESTRICT_MACRO_RE = re.compile(rb"\*[ \t]*([A-Z][A-Z0-9_]*RESTRICT)(?=[ \t]+[A-Za-z_])")
+# A restrict macro after a pointer's ``*`` in a parameter (``b2Vec2* B2_RESTRICT v``,
+# ``CacheView *magick_restrict view``): the grammar reads it as the parameter's
+# name and loses the definition.
+_C_RESTRICT_MACRO_RE = re.compile(
+    rb"\*[ \t]*([A-Z][A-Z0-9_]*RESTRICT|[A-Za-z]\w*_restrict)(?=[ \t]+[A-Za-z_])"
+)
 # How far a definition's ``(`` looks for its ``)`` and ``{``.
 _C_PARAMS_SCAN_LIMIT = 4096
 
