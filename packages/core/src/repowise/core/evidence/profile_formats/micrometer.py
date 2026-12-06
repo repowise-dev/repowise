@@ -1,7 +1,7 @@
 """Micrometer's HTTP server timer in Prometheus text: production route latency.
 
-A Spring Boot service with Actuator and the Prometheus registry (Quarkus and
-Micronaut name the timer the same way) times every request it serves under
+A Spring Boot service with Actuator and the Prometheus registry times every
+request it serves under
 ``http_server_requests_seconds``, tagged with the route template the framework
 matched (``uri="/owners/{ownerId}"``), never the URL requested. One scrape is
 a file ``repowise evidence add`` reads::
@@ -11,7 +11,8 @@ a file ``repowise evidence add`` reads::
 Each ``method`` and ``uri`` becomes a ``route_latency`` entry: ``count`` and
 ``total_ms`` add up the ``_count`` and ``_sum`` series of every ``status``,
 ``outcome`` and other tag, and ``errors`` counts the requests answered with a
-5xx status. Every other metric in the scrape is not read.
+5xx status. A series is read only with both its ``_count`` and ``_sum`` and
+at least one request. Every other metric in the scrape is not read.
 
 What is not a route stays out (``skipped`` by reason): the tag values Spring
 writes for a request no handler matched (``NOT_FOUND``, ``REDIRECTION``,
@@ -48,9 +49,16 @@ _LABEL_RE = re.compile(r'\s*([A-Za-z_]\w*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*,?')
 _ESCAPES = {"\\\\": "\\", '\\"': '"', "\\n": "\n"}
 
 
+#: The first line of a Prometheus text exposition: a metric's ``# HELP`` or ``# TYPE``.
+_FIRST_LINE_RE = re.compile(
+    rb"# (?:HELP [A-Za-z_:][\w:]*[ \r\n]"
+    rb"|TYPE [A-Za-z_:][\w:]* (?:counter|gauge|summary|histogram|untyped)\r?\n)"
+)
+
+
 def sniff(head: bytes) -> bool:
-    """A Prometheus text exposition: it opens with a ``# HELP`` or ``# TYPE`` line."""
-    return head.lstrip(b"\xef\xbb\xbf").lstrip().startswith((b"# HELP ", b"# TYPE "))
+    """A Prometheus text exposition: it opens with a metric's ``# HELP`` or ``# TYPE`` line."""
+    return _FIRST_LINE_RE.match(head.lstrip(b"\xef\xbb\xbf").lstrip()) is not None
 
 
 def _labels(raw: str | None) -> dict[str, str] | None:
@@ -83,9 +91,11 @@ def _not_a_route(uri: str) -> str | None:
     return None
 
 
-def _samples(text: str) -> list[tuple[str, dict[str, str], float]]:
-    """``(suffix, labels, value)`` of every ``_count`` and ``_sum`` sample of the timer."""
-    out = []
+def _series(text: str) -> list[tuple[dict[str, str], float, float]]:
+    """``(labels, count, seconds)`` of every timer series with both its ``_count``
+    and ``_sum`` and at least one request: a series missing either (a cut or
+    filtered scrape) would read as requests taking no time, or time with none."""
+    halves: dict[frozenset[tuple[str, str]], dict[str, float]] = {}
     for line in text.splitlines():
         if not line.startswith(_METRIC):
             continue
@@ -96,17 +106,21 @@ def _samples(text: str) -> list[tuple[str, dict[str, str], float]]:
         labels = _labels(match.group("labels"))
         value = _value(match.group("value"))
         if suffix in ("_count", "_sum") and labels is not None and value is not None:
-            out.append((suffix, labels, value))
-    return out
+            halves.setdefault(frozenset(labels.items()), {})[suffix] = value
+    return [
+        (dict(key), got["_count"], got["_sum"])
+        for key, got in halves.items()
+        if got.keys() == {"_count", "_sum"} and got["_count"] >= 1
+    ]
 
 
 def _fold(
-    samples: list[tuple[str, dict[str, str], float]],
+    series: list[tuple[dict[str, str], float, float]],
 ) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, int]]:
     """One entry per ``(method, uri)``, and the skipped ones counted once each by reason."""
     routes: dict[tuple[str, str], dict[str, Any]] = {}
     skipped: dict[tuple[str, str], str] = {}
-    for suffix, labels, value in samples:
+    for labels, count, seconds in series:
         method, uri = labels.get("method"), labels.get("uri")
         if not method or uri is None:
             continue
@@ -118,11 +132,9 @@ def _fold(
             (method, uri),
             {"method": method, "route": uri, "count": 0, "total_ms": 0.0, "errors": 0},
         )
-        if suffix == "_sum":
-            entry["total_ms"] += value * 1000.0
-        else:
-            entry["count"] += int(value)
-            entry["errors"] += int(value) if labels.get("status", "").startswith("5") else 0
+        entry["count"] += int(count)
+        entry["total_ms"] += seconds * 1000.0
+        entry["errors"] += int(count) if labels.get("status", "").startswith("5") else 0
     return routes, dict(Counter(skipped.values()))
 
 
@@ -132,10 +144,10 @@ def to_v1(data: bytes) -> dict[str, Any]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise EvidenceFormatError("the Prometheus scrape is not UTF-8 text", _HINT) from None
-    samples = _samples(text)
-    if not samples:
+    series = _series(text)
+    if not series:
         raise EvidenceFormatError(f"the Prometheus scrape holds no {_METRIC}_count series", _HINT)
-    routes, skipped = _fold(samples)
+    routes, skipped = _fold(series)
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "route_latency",

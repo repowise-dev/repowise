@@ -1245,8 +1245,8 @@ rows never lead either, and a store with route runs is never
 names a handler, so those responses are unchanged.
 
 A Spring Boot service with Actuator and Micrometer's Prometheus registry
-already times every request by the route template Spring matched (Quarkus and
-Micronaut name the timer the same way). One scrape is the file:
+already times every request by the route template Spring matched. One scrape
+is the file:
 
 ```bash
 curl -s http://localhost:8080/actuator/prometheus > routes.prom
@@ -1255,7 +1255,7 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 
 | Format | Written by | What a route carries |
 |---|---|---|
-| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`) | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status, `errors` the 5xx ones |
+| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`), detected by its opening `# HELP` or `# TYPE` line | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones |
 
 - A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
   `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a

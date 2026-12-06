@@ -479,3 +479,25 @@ def test_a_prometheus_scrape_without_the_http_server_timer_is_refused() -> None:
     data = b"# HELP jvm_threads_live_threads x\n# TYPE jvm_threads_live_threads gauge\njvm_threads_live_threads 3\n"
     with pytest.raises(EvidenceFormatError, match="http_server_requests_seconds"):
         profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+def test_a_micrometer_series_missing_its_count_or_sum_is_not_read() -> None:
+    data = (
+        b"# TYPE http_server_requests_seconds summary\n"
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/a"} 12\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/b"} 1.5\n'
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/c"} 0\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/c"} 0\n'
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/d"} 4\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/d"} 0.5\n'
+        b'http_server_requests_seconds_bucket{method="GET",status="200",uri="/d",le="+Inf"} 4\n'
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(data)
+    assert [(r["route"], r["count"], r["total_ms"]) for r in doc["routes"]] == [("/d", 4, 500.0)]
+
+
+def test_a_collapsed_file_opening_with_a_comment_is_not_a_prometheus_scrape() -> None:
+    assert (
+        detect_profile_format(b"# TYPE main;worker 3\nmain;worker 10\n") != "micrometer-prometheus"
+    )
+    assert detect_profile_format(b"# HELP up 1\n") == "micrometer-prometheus"
