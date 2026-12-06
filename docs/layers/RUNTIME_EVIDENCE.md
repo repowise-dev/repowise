@@ -1132,6 +1132,45 @@ requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
 goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
 stay unjoined.
 
+In a repo with a Java build file (`pom.xml`, `build.gradle`,
+`build.gradle.kts`), literal SQL in the Java files issues sites too: a
+string, a text block, strings glued with `+`, a `String.format` format, or a
+`static final` constant of the method's own class, read as Python's literal
+SQL is (`?` and `:name` read as values). The method holding the text is its
+site only while the text stays there: held in a local it sets once (grown
+with `+=`) and handed, as the statement, to a send on a receiver declared as
+`JdbcTemplate`, `NamedParameterJdbcTemplate` (or their `*Operations`
+interfaces), `java.sql.Statement`, or a field of those types a repo
+superclass declares; `JdbcClient.sql(...)` and
+`EntityManager.createNativeQuery(...)` when the same chain runs it
+(`.list()`, `.update()`, `.getResultList()`); `Connection.prepareStatement(...)`
+when the statement is held in a local only ever executed there. A Spring Data
+JPA `@Query(..., nativeQuery = true)` is a site of the repository method it
+annotates, its `countQuery` too; a `Pageable` method without one also sends a
+count Spring writes, kept as a count site there. Any other text is an open
+site: returned, stored, logged, handed to a repo method, sent from a lambda or
+an anonymous class, a constant another file may read, an annotation's text,
+a `StringBuilder`'s parts, and each statement of a `.sql` file (`data.sql`,
+migrations). JPQL (`@Query` without `nativeQuery`, `createQuery`) is not read.
+
+Hibernate sends statements no Java line shows, and its writes can say exactly
+what hand-written SQL says (`delete from owners where id=$1`). In a repo that
+uses JPA, every site on a table the mapping names stays open: each entity's
+class name, entity name and `@Table` name (as written and in snake case),
+`@SecondaryTable`, `@JoinTable`, `@CollectionTable` and generator tables, any
+table that starts with one of those names and `_` (default join and collection
+tables), `hibernate_sequence(s)`, and every database-function call
+(`nextval`); a site on any other table names its method. Where the mapping
+cannot be read whole (no entity class in the repo, a table name that is not a
+literal, `@Subselect`, `orm.xml` or `hbm.xml`, a naming strategy of the repo's
+own, entities in Kotlin, Groovy or Scala), and in a repo that uses a library
+writing SQL from its own model or bringing its own tables (MyBatis, jOOQ,
+Spring Data JDBC or R2DBC, Ebean, QueryDSL, JDBI, EclipseLink, Spring Batch,
+Session JDBC, Quartz, ShedLock, Axon, Envers, Spring Modulith, Spring
+Security's JDBC user store, `SimpleJdbcCall`), every Java site stays open.
+`SimpleJdbcInsert` keeps the inserts on the table it names open. Kotlin SQL is
+not read yet.
+
 A `SELECT f(...)` of a PostgreSQL function that drivers and libraries call by
 themselves (`set_config`, which psycopg runs on every connection,
 `current_setting`, `version`, advisory locks) is read as no statement: code
