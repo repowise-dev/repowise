@@ -215,17 +215,22 @@ def _router_subclass(
     rel, name = ident.rsplit(":", 1)
     content = ctx.content if rel == ctx.rel_path else _read(ctx.repo_root / rel)
     cls = _module_class(content, name)
-    if cls is None or len(cls.bases) != 1 or cls.keywords:
-        return False
-    head, _, rest = ast.unparse(cls.bases[0]).partition(".")
-    module, imported = _python_imports(content or "").get(head, ("", None))
-    if ".".join(p for p in (module, imported, rest) if p) not in _ROUTER_BASES:
+    if cls is None or not _router_base(cls, content or ""):
         return False
     methods = {
         n.name: n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     init = methods.get("__init__")
     return not _ROUTE_PLACING & methods.keys() and (init is None or _passes_prefix(init))
+
+
+def _router_base(cls: ast.ClassDef, content: str) -> bool:
+    """Whether *cls*'s one base, read through its module's imports, is ``APIRouter``."""
+    if len(cls.bases) != 1 or cls.keywords:
+        return False
+    head, _, rest = ast.unparse(cls.bases[0]).partition(".")
+    module, imported = _python_imports(content).get(head, ("", None))
+    return ".".join(p for p in (module, imported, rest) if p) in _ROUTER_BASES
 
 
 def _read(path: Path) -> str | None:

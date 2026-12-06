@@ -231,11 +231,7 @@ def _loop_values(tree: ast.Module) -> dict[int, _Loop]:
     innermost such loop wins.
     """
     module_level = {id(n) for n in tree.body}
-    top: dict[str, list[ast.AST]] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign):
-            for name in _assigned_names(stmt):
-                top.setdefault(name, []).append(stmt.value)
+    top = _module_values(tree)
     out: dict[int, _Loop] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
@@ -243,6 +239,15 @@ def _loop_values(tree: ast.Module) -> dict[int, _Loop]:
             calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)] if strings else []
             out.update((id(call), (node.target.id, strings or ())) for call in calls)
     return out
+
+
+def _module_values(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """Every value a module-level assignment binds to each plain name."""
+    top: dict[str, list[ast.AST]] = {}
+    for stmt in [s for s in tree.body if isinstance(s, ast.Assign)]:
+        for name in _assigned_names(stmt):
+            top.setdefault(name, []).append(stmt.value)
+    return top
 
 
 def _loop_strings(loop: ast.For, top: dict[str, list[ast.AST]]) -> tuple[str, ...] | None:
@@ -283,13 +288,18 @@ def _loop_template(node: ast.AST | None, var: str) -> str | None:
     if isinstance(node, ast.JoinedStr):
         parts = [_fstring_part(value, var) for value in node.values]
         return None if any(p is None for p in parts) else "".join(p or "" for p in parts)
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-        return None
-    one_arg = len(node.args) == 1 and not node.keywords and _is_name(node.args[0], var)
-    fmt = _string(node.func.value) if node.func.attr == "format" and one_arg else None
+    fmt = _format_string(node, var)
     if fmt is None or fmt.count("{") != 1 or fmt.count("}") != 1 or "{}" not in fmt:
         return None
     return fmt.replace("{}", "\0")
+
+
+def _format_string(node: ast.AST | None, var: str) -> str | None:
+    """``"..."`` of ``"...".format(var)``, else None."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return None
+    one_arg = len(node.args) == 1 and not node.keywords and _is_name(node.args[0], var)
+    return _string(node.func.value) if node.func.attr == "format" and one_arg else None
 
 
 def _fstring_part(value: ast.AST, var: str) -> str | None:
@@ -864,7 +874,7 @@ def _forwarder(fn: _Function) -> str | None:
     """How a method hands its URLs to ``add_resource``: ``""`` unchanged, the
     name of the function each passes through, or None when it is not that shape."""
     a = fn.args
-    if len(a.args) != 2 or a.vararg is None or a.kwarg is None or a.kwonlyargs or a.posonlyargs:
+    if not _resource_signature(a) or a.vararg is None or a.kwarg is None:
         return None
     urls = a.vararg.arg
     body = _body(fn)
@@ -882,6 +892,12 @@ def _forwarder(fn: _Function) -> str | None:
         and _hands_on(body[0].value, *names)
     )
     return rule if ok else None
+
+
+def _resource_signature(a: ast.arguments) -> bool:
+    """``(self, resource, *urls, **kwargs)``: nothing else."""
+    plain = len(a.args) == 2 and not a.kwonlyargs and not a.posonlyargs
+    return plain and a.vararg is not None and a.kwarg is not None
 
 
 def _hands_on(call: ast.AST | None, self_: str, resource: str, urls: str, kwargs: str) -> bool:
@@ -916,16 +932,17 @@ def _mapped_rule(comp: ast.ListComp | ast.GeneratorExp, urls: str) -> str | None
     if len(comp.generators) != 1:
         return None
     gen, elt = comp.generators[0], comp.elt
-    if (
-        gen.ifs
-        or gen.is_async
-        or not isinstance(gen.target, ast.Name)
-        or not _is_name(gen.iter, urls)
-    ):
+    plain = not gen.ifs and not gen.is_async and _is_name(gen.iter, urls)
+    if not plain or not isinstance(gen.target, ast.Name):
         return None
-    if not isinstance(elt, ast.Call) or not isinstance(elt.func, ast.Name) or elt.keywords:
+    return _one_arg_call(elt, gen.target.id)
+
+
+def _one_arg_call(node: ast.AST, arg: str) -> str | None:
+    """``f`` for ``f(arg)``, else None."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.keywords:
         return None
-    return elt.func.id if len(elt.args) == 1 and _is_name(elt.args[0], gen.target.id) else None
+    return node.func.id if len(node.args) == 1 and _is_name(node.args[0], arg) else None
 
 
 def _prefixes(fn: _Function) -> tuple[str, ...] | None:
