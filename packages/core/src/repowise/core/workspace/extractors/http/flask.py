@@ -117,7 +117,7 @@ class FlaskDialect:
     # Beyond Flask files: a route on an app, blueprint, Api or namespace
     # another module binds (checked against the mounts before any parse).
     requires = ("flask", ".route(", "add_resource(", "add_url_rule(")
-    mount_requires = ("flask",)
+    mount_requires = ("flask", "add_namespace")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         """``register_blueprint(bp, url_prefix=...)`` mounts declared in the file.
@@ -129,7 +129,10 @@ class FlaskDialect:
         cannot read is recorded as unknown, which refuses the routes below it.
         """
         is_flask = flask_file(ctx.content)
-        if not is_flask and not restful_file(ctx.content):
+        # A file may mount an imported namespace on an imported Api and import
+        # neither Flask nor a REST extension itself.
+        mounts_ns = "add_namespace" in ctx.content
+        if not is_flask and not restful_file(ctx.content) and not mounts_ns:
             return {}
         out: dict[str, str] = collect(ctx)
         for mount in flask_blueprints(ctx.content) if is_flask else ():

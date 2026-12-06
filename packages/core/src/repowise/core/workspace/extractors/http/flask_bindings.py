@@ -13,8 +13,11 @@ A Flask route is often registered on an object another module binds:
 
 :func:`collect` reads, per file, what each module-level binding is and how
 the file mounts others: one entry per fact, keyed by the binding's identity
-(``file:variable``, the key FastAPI's router mounts use), never by a bare name
-two modules may share. :class:`Bindings` resolves a name a file uses to
+(``file:variable``, the key FastAPI's router mounts use), not by a bare name
+two modules may share. The one exception: a blueprint no resolvable
+``register_blueprint`` call names falls back to the in-file reading's
+name-keyed registration, as a blueprint used in its own file always has.
+:class:`Bindings` resolves a name a file uses to
 the prefix its routes are served at, from those facts.
 
 Served paths follow the frameworks: a restx route is the blueprint's
@@ -52,7 +55,17 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 #: Tokens a file must hold before it is parsed for bindings.
-COLLECT_TOKENS = ("Blueprint", "Flask(", "Api", "API", "Namespace", "register_blueprint")
+#: ``add_namespace`` is its own token: a file may mount an imported namespace on
+#: an imported ``api`` and name neither class.
+COLLECT_TOKENS = (
+    "Blueprint",
+    "Flask(",
+    "Api",
+    "API",
+    "Namespace",
+    "register_blueprint",
+    "add_namespace",
+)
 _REST_MODULES = ("flask_restful", "flask_restx")
 _KINDS = ("app", "bp", "api", "ns")
 _MAX_DEPTH = 8

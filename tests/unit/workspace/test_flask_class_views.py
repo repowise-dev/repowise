@@ -744,3 +744,30 @@ class Items(Resource):
 def test_a_namespace_added_at_the_root_path_serves_under_the_api_prefix(tmp_path: Path) -> None:
     rows = _rows(tmp_path, _repo(tmp_path, ROOT_NS_FILES))
     assert rows == {("GET", "/v2/items"): "app.py::Items::get"}
+
+
+def test_a_namespace_mounted_in_a_file_importing_no_framework_serves(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/ext.py": (
+            "from flask import Blueprint\n"
+            "from flask_restx import Api\n\n"
+            'bp = Blueprint("api", __name__, url_prefix="/api")\n'
+            "api = Api(bp)\n"
+        ),
+        "app/users.py": (
+            "from flask_restx import Namespace, Resource\n\n"
+            'users_ns = Namespace("users")\n\n\n'
+            '@users_ns.route("/<int:user_id>")\n'
+            "class User(Resource):\n"
+            "    def get(self, user_id):\n"
+            "        return {}\n"
+        ),
+        "app/routes.py": (
+            "from app.ext import api\n"
+            "from app.users import users_ns\n\n"
+            "api.add_namespace(users_ns)\n"
+        ),
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows == {("GET", "/api/users/{param}"): "app/users.py::User::get"}
