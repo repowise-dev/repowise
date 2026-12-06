@@ -811,3 +811,57 @@ def test_a_commented_out_module_include_mounts_nothing(tmp_path: Path) -> None:
     rows = _rows(tmp_path, _repo(tmp_path, files))
     assert _verbs(rows, "/api/ping") == {"POST": f"{F}::post_only"}
     assert not [p for _, p in rows if "ghost" in p]
+
+
+EDGE3_URLS_PY = r"""
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from app import fviews
+from app.views import Docs
+
+extra = [path("ping/", fviews.post_only)]
+inner = [path("deep/", fviews.post_only)]
+outer = [path("inner/", include(inner))]
+
+router = DefaultRouter()
+router.register("items", Docs)
+
+note = 'Example # path("fake/", include(extra))'
+
+urlpatterns = [
+    path("api/", include(extra)),
+    # path("outer/", include(outer)),
+    # *router.urls,
+    path("cond/", fviews.shadowed),
+]
+"""
+
+FVIEWS3_PY = (
+    FVIEWS_PY
+    + r"""
+
+if True:
+
+    def require_safe(view):
+        return require_POST(view)
+
+
+@require_safe
+def shadowed(request):
+    return None
+"""
+)
+
+
+def test_comments_strings_and_conditional_defs_are_read_as_python_does(tmp_path: Path) -> None:
+    files = {"proj/urls.py": EDGE3_URLS_PY, "app/fviews.py": FVIEWS3_PY, "app/views.py": VIEWS_PY}
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    paths = {p for _, p in rows}
+    assert _verbs(rows, "/api/ping") == {"POST": f"{F}::post_only"}
+    # A `#` inside a string is no comment, so that text includes nothing.
+    assert not [p for p in paths if "fake" in p]
+    # A list inside a list only a comment includes, and a commented spread.
+    assert not [p for p in paths if "deep" in p or "items" in p]
+    # A `def` under `if` may replace the imported decorator.
+    assert set(_verbs(rows, "/cond")) == {"*"}

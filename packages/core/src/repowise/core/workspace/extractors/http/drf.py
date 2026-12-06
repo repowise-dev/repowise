@@ -29,8 +29,8 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.framework_routes import (
-    django_commented,
     django_include_sites,
+    django_inert,
     django_nesting,
     django_prefix,
     django_url_lists,
@@ -107,7 +107,8 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
             mounts.setdefault(var, []).append(join_prefixes(*nesting, own))
 
     for m in _BARE_URLS_RE.finditer(content):
-        add(m.group("var"), [])
+        if not django_inert(content, m.start()):
+            add(m.group("var"), [])
 
     def served(offset: int) -> list[str] | None:
         """The prefixes around *offset*, when a URL list the file serves holds it."""
@@ -117,12 +118,13 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
     aliases = _urls_aliases(content)
     for site in django_include_sites(content):
         var, _, attribute = site.module.rpartition(".")
-        if django_commented(content, site.offset):
+        if django_inert(content, site.offset):
             continue
         if attribute == "urls" or site.module in aliases:
             add(aliases.get(site.module, var), served(site.offset), site.prefix)
     for m in _SPREAD_URLS_RE.finditer(content):
-        add(m.group("var"), served(m.start()))
+        if not django_inert(content, m.start()):
+            add(m.group("var"), served(m.start()))
     return {var: list(dict.fromkeys(found)) for var, found in mounts.items()}
 
 

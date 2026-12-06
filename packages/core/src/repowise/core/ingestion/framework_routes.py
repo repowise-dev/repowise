@@ -17,7 +17,10 @@ the other way round.
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -1141,7 +1144,7 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
             continue
         start, end, followed, is_named = found
         prefix = django_mount(m.group("path"), m.group("verb")) if followed else None
-        if django_commented(content, m.start()):
+        if django_inert(content, m.start()):
             commented.append((start, end))
             continue
         if is_named:
@@ -1155,8 +1158,8 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
         if close != -1:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
-    _refuse_nested(out, named)
     _refuse_commented(out, commented)
+    _refuse_nested(out, named)
     return out
 
 
@@ -1187,21 +1190,36 @@ def _skip_space(content: str, i: int) -> int:
     return i
 
 
-def django_commented(content: str, offset: int) -> bool:
-    """Whether a ``#`` outside the line's quoted strings comes before *offset*
-    on its line (a string spanning lines is not followed)."""
-    quote = ""
-    escaped = False
-    for ch in content[content.rfind("\n", 0, offset) + 1 : offset]:
-        if quote:
-            closes = ch == quote and not escaped
-            escaped = ch == "\\" and not escaped
-            quote = "" if closes else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "#":
-            return True
-    return False
+def django_inert(content: str, offset: int) -> bool:
+    """Whether *offset* falls in a ``#`` comment or a string literal, as
+    Python's tokenizer reads *content*: no code there runs. False for a file
+    it cannot read."""
+    starts, ends = _inert_spans(content)
+    i = bisect_right(starts, offset) - 1
+    return i >= 0 and offset < ends[i]
+
+
+#: Tokens whose text never runs: comments, strings, f-string text.
+_INERT_TOKENS = frozenset(
+    t for t in (tokenize.COMMENT, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", None)) if t
+)
+
+
+@lru_cache(maxsize=8)
+def _inert_spans(content: str) -> tuple[list[int], list[int]]:
+    """Start and end offsets of each comment and string in *content*, in order."""
+    line_starts = [0]
+    line_starts += (m.end() for m in re.finditer("\n", content))
+    starts: list[int] = []
+    ends: list[int] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+            if tok.type in _INERT_TOKENS:
+                starts.append(line_starts[tok.start[0] - 1] + tok.start[1])
+                ends.append(line_starts[tok.end[0] - 1] + tok.end[1])
+    except (tokenize.TokenError, SyntaxError):
+        return [], []
+    return starts, ends
 
 
 def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
@@ -1221,7 +1239,7 @@ def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
         return (i, close, True, False) if close != -1 else None
     name = _PY_NAME_RE.match(content, i)
     after = _skip_space(content, name.end()) if name else -1
-    if name is None or not content.startswith((")", ","), after):
+    if name is None or not content.startswith((")", ","), after) or name.group() == "urlpatterns":
         return None
     binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
     if binding is None:
@@ -1236,7 +1254,7 @@ def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
 
 def _live(content: str, pattern: str) -> int:
     """How many matches of *pattern* sit outside a comment."""
-    return sum(1 for m in re.finditer(pattern, content) if not django_commented(content, m.start()))
+    return sum(1 for m in re.finditer(pattern, content) if not django_inert(content, m.start()))
 
 
 def django_nestings(

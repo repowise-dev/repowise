@@ -604,13 +604,18 @@ def _module_of(file_path: str, text: str) -> _Module | None:
 
 
 def _module_assigned(tree: ast.Module) -> frozenset[str]:
-    """Names the module's own statements store, under ``if`` or ``try`` too
-    (not inside a function or class body)."""
+    """Names the module's own statements store, under ``if`` or ``try`` too,
+    with a ``def`` or ``class`` there (not inside a function or class body)."""
     out: set[str] = set()
+    top = set(map(id, tree.body))
     stack: list[ast.AST] = list(tree.body)
     while stack:
         node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if id(node) not in top:
+                out.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             out.add(node.id)

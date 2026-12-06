@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 from repowise.core.ingestion.framework_routes import (
     DJANGO_UNSERVED,
     RouteMatch,
-    django_commented,
     django_include_sites,
+    django_inert,
     django_nesting,
     django_nestings,
     django_routes,
@@ -75,7 +75,7 @@ class DjangoDialect:
         lists = django_url_lists(ctx.content)
         out: dict[str, str] = {}
         for site in django_include_sites(ctx.content):
-            if django_commented(ctx.content, site.offset):
+            if django_inert(ctx.content, site.offset):
                 continue
             nesting = django_nesting(lists, site.offset)
             if nesting is None or site.prefix is None:
