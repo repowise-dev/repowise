@@ -7,7 +7,7 @@ import { MessageSquare } from "lucide-react";
 import { Breadcrumb } from "@repowise-dev/ui/shared/breadcrumb";
 import type { BreadcrumbSegment } from "@repowise-dev/ui/shared/breadcrumb";
 import { DocsModeBadge, type DocsMode } from "@repowise-dev/ui/docs/docs-mode-badge";
-import { getRepoBreadcrumbSegmentLabel, SEGMENT_MESSAGE_KEYS } from "./repo-breadcrumb-label";
+import { getRepoBreadcrumbSegmentLabel, getRepoBreadcrumbSegmentMessageKey } from "./repo-breadcrumb-label";
 import { showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 import { commitsViewHref } from "@/lib/changes";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
@@ -42,9 +42,9 @@ export function RepoBreadcrumb({
   ];
 
   let currentPath = `/repos/${repoId}`;
-  for (const seg of rest) {
+  for (const [index, seg] of rest.entries()) {
     currentPath += `/${seg}`;
-    const messageKey = SEGMENT_MESSAGE_KEYS[seg];
+    const messageKey = getRepoBreadcrumbSegmentMessageKey(seg, rest[index - 1]);
     segments.push({
       // A configured segment is translated; anything else (a dynamic id, a
       // path we do not know) keeps the decoded value it always had.
