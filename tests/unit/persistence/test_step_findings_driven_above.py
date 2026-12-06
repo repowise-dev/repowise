@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from repowise.core.evidence.action_row import row_explain
 from repowise.core.persistence.crud import step_findings
 from repowise.core.persistence.models import EvidenceSymbolCost, HealthFinding
@@ -116,10 +118,25 @@ async def test_a_row_with_no_run_reads_no_costs(async_session) -> None:
     assert not [f for f in facts if f.get("kind") in ("driven_above", "io_in_loop")]
 
 
-async def test_a_loop_whose_function_did_not_drive_the_caller_names_nothing(async_session) -> None:
-    # ``_record`` ran mostly from elsewhere: its call in the loop is not what was measured.
-    repo_id = await _seed(async_session, page_share=0.3)
+# 0.6: ``page`` drove most of ``_record``, yet ``_record`` spent over half its time off the
+# row, so ``page``'s part may all be that other work.
+@pytest.mark.parametrize("share", [0.3, 0.5, 0.6])
+async def test_a_loop_whose_function_did_not_drive_the_caller_names_nothing(
+    async_session, share: float
+) -> None:
+    # ``_record`` ran mostly (or, rounded, maybe half) from elsewhere: its call in the loop is
+    # not shown to be what was measured.
+    repo_id = await _seed(async_session, page_share=share)
     facts = await step_findings(async_session, repo_id, [_row()])
+    assert _explain(facts).reason == "db_read"
+
+
+async def test_a_loop_past_the_wrappers_that_reads_no_database_names_nothing(
+    async_session,
+) -> None:
+    repo_id = await _seed(async_session)
+    facts = await step_findings(async_session, repo_id, [_row()])
+    facts = [{**f, "boundary": "network"} if f.get("kind") == "io_in_loop" else f for f in facts]
     assert _explain(facts).reason == "db_read"
 
 

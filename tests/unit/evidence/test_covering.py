@@ -570,3 +570,18 @@ def test_driven_from_above_adds_the_least_share_through_each_caller() -> None:
         "a.py::v": _row("a.py::v", 0.05, 0.0, [("a.py::top", 0.5)]),
     }
     assert driven_from_above("a.py::f", half, 0.5) == {}
+
+
+def test_drivers_through_names_only_a_caller_that_must_have_driven_the_row() -> None:
+    from repowise.core.evidence.covering import drivers_through
+
+    by_id = {
+        "m.py::_stats": _row("m.py::_stats", 0.1),
+        # ``record`` holds 0.3: 0.095 of it is ``_stats``, the rest other work.
+        "r.py::record": _row("r.py::record", 0.3, 0.0, [("r.py::page", 0.6), ("r.py::job", 0.4)]),
+    }
+    # ``page``'s 0.18 may be all off the row: at least 0.18 - 0.205 is none of it.
+    assert drivers_through("m.py::_stats", "r.py::record", 0.95, by_id, 0.5) == []
+    by_id["r.py::record"] = _row("r.py::record", 0.1, 0.0, [("r.py::page", 1.0)])
+    assert drivers_through("m.py::_stats", "r.py::record", 0.95, by_id, 0.5) == ["r.py::page"]
+    assert drivers_through("m.py::_stats", "missing.py::f", 0.95, by_id, 0.5) == []

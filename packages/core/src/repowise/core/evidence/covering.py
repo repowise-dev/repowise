@@ -417,6 +417,21 @@ def driven_from_above(
     return {name: round(share, 4) for name, share in sorted(shares.items()) if share >= floor}
 
 
+def drivers_through(
+    symbol_id: str, caller: str, share: float, by_id: Mapping[str, CostRow], floor: float
+) -> list[str]:
+    """The callers of *caller* that drove at least *floor* of *symbol_id*'s
+    time through it, *share* being the least of that time *caller* drove
+    (:func:`driven_from_above`); each the least the stored shares allow, so a
+    caller that drove most of *caller* on other work is never one."""
+    row, held = by_id.get(symbol_id), by_id.get(caller)
+    if row is None or held is None or row.inclusive <= 0 or held.inclusive <= 0:
+        return []
+    found: dict[str, float] = {}
+    _add_least_above(held, max(share - _ROUNDED, 0.0) * row.inclusive, {symbol_id, caller}, found)
+    return sorted(name for name, amount in found.items() if amount / row.inclusive >= floor)
+
+
 #: Most a stored driver share (rounded to four places) may read above its
 #: true value: :func:`driven_from_above` takes each share this much lower.
 _ROUNDED = 0.00005
@@ -577,6 +592,7 @@ __all__ = [
     "covering_callers",
     "driven_from_above",
     "driven_share",
+    "drivers_through",
     "part_under",
     "pass_through_drivers",
 ]

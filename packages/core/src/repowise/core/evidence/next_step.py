@@ -145,8 +145,8 @@ TEMPLATE_COUNT = "template_count"
 #: The :func:`next_step` *findings* kind of the callers above a row's measured
 #: callers that drive :data:`DOMINANT` of its time in one run
 #: (``covering.driven_from_above``): ``symbol``, ``run_id``, ``drivers``
-#: (``{caller: share of the row}``) and ``driven_by`` (``{caller: the callers
-#: driving DOMINANT of that caller's own time in the run}``).
+#: (``{caller: share of the row}``) and ``driven_by`` (``{caller: its callers
+#: that drove DOMINANT of the row's time through it}``, ``covering.drivers_through``).
 DRIVEN_ABOVE = "driven_above"
 COUNT_PER_ITEM = "count_per_item"
 #: The rule of a cache lookup that is a network round trip on every call.
@@ -1981,8 +1981,8 @@ def _loop_owner(
 ) -> str | None:
     """The function whose loop repeats *symbol*, from static ``io_in_loop`` findings:
     a loop that calls it, or calls the driver holding most of its time. Only
-    when none does, a loop in a function that drove most of a caller of
-    *above* (a caller past the drivers holding most of the row) calling it."""
+    when none does, a database loop in a function that drove most of a caller
+    in *above* (a caller past the drivers holding most of the row) calling it."""
     if not symbol:
         return None
     lead = {d["symbol"] for d in drivers if d.get("symbol") and (d.get("share") or 0) >= DOMINANT}
@@ -1995,7 +1995,10 @@ def _loop_owner(
     found = next((owner for owner in owners if owner), None)
     if found or not above:
         return found
-    paths = (f.get("path") or [] for f in loops)
+    # The loop's own read must be the database's: no measured chain ties this row to the sink.
+    # Ceiling: shares are per function, so a call of path[1] in the loop function but outside
+    # its loop reads the same; the driver rule above has that ceiling too.
+    paths = (f.get("path") or [] for f in loops if f.get("boundary") == "db")
     return next((p[0] for p in paths if len(p) >= 2 and p[0] in above.get(p[1], ())), None)
 
 

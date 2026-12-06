@@ -753,7 +753,7 @@ async def _driven_above(
     (:func:`~repowise.core.evidence.covering.driven_from_above`). One read of
     the rows' and their callers' stored costs; a row with no run or no
     stored callers costs nothing."""
-    from ....evidence.covering import driven_from_above
+    from ....evidence.covering import driven_from_above, drivers_through
     from ....evidence.next_step import DOMINANT, DRIVEN_ABOVE
     from .performance import _read_cost_rows
 
@@ -772,31 +772,28 @@ async def _driven_above(
         held = driven_from_above(sid, by_run[run], DOMINANT)
         if held:
             found[(run, sid)] = held
-    # Who drove each caller above: a loop must own most of its caller's time too.
+    # Who drove each caller above: a loop must own most of the row's time through it.
     await _read_cost_rows(
         session, repository_id, {(run, s) for (run, _), held in found.items() for s in held}, known
     )
-    return [
-        {
-            "kind": DRIVEN_ABOVE,
-            "symbol": sid,
-            "run_id": run,
-            "drivers": held,
-            "driven_by": {s: _main_drivers(known.get((run, s)), DOMINANT) for s in held},
-        }
-        for (run, sid), held in found.items()
-    ]
-
-
-def _main_drivers(cost: Any, floor: float) -> list[str]:
-    """The measured callers of *cost* (a ``CostRow``, or None) driving *floor*
-    of its time or more."""
-    drivers = cost.drivers if cost is not None else ()
-    return sorted(
-        str(d["symbol"])
-        for d in drivers
-        if isinstance(d, dict) and d.get("symbol") and float(d.get("share") or 0) >= floor
-    )
+    for (run, s), cost in known.items():
+        by_run.setdefault(run, {})[s] = cost
+    out = []
+    for (run, sid), held in found.items():
+        by = {s: drivers_through(sid, s, share, by_run[run], DOMINANT) for s, share in held.items()}
+        by = {s: owners for s, owners in by.items() if owners}
+        if by:
+            drivers = {s: held[s] for s in by}
+            out.append(
+                {
+                    "kind": DRIVEN_ABOVE,
+                    "symbol": sid,
+                    "run_id": run,
+                    "drivers": drivers,
+                    "driven_by": by,
+                }
+            )
+    return out
 
 
 def _row_and_driver_pairs(row: SymbolHotness) -> set[tuple[str, str]]:
