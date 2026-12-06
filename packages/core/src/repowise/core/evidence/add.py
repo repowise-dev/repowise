@@ -281,24 +281,36 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
 #: format's file was under 1 MB), and PowerShell's ``>`` doubles it as UTF-16.
 #: Its reader peaks at about 3 times the file, the JSON readers at 5 to 7.
 JFR_TEXT_SIZE_FACTOR = 4
+#: How many times ``evidence.max_file_mb`` a dotnet-trace speedscope export may
+#: be. It writes an open and a close event per frame change on every thread, so
+#: two minutes of a busy server is 174 MB (about 9 times the ``.nettrace``), and
+#: its events are read one at a time: the reader peaks at about 2 times the file.
+#: Ceiling: the ``.nettrace`` dotnet-trace converts from is a ninth the size, but
+#: reading it needs a parser for its binary format; the export is what is read.
+DOTNET_TRACE_SIZE_FACTOR = 10
 
 
 def check_file_size(size: int, max_file_mb: float, name: str, head: bytes = b"") -> None:
     """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
 
     *head* is the file's first bytes: a file whose content reads as ``jfr
-    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting. The
+    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting, and a
+    dotnet-trace speedscope export :data:`DOTNET_TRACE_SIZE_FACTOR` times. The
     content decides, not ``--input-format``, so naming the format never lifts
     the cap on another file.
     """
-    from .profile_formats import jfr
+    from .profile_formats import jfr, speedscope
 
-    factor = JFR_TEXT_SIZE_FACTOR if jfr.sniff(head) else 1
+    factor, kind = 1, ""
+    if jfr.sniff(head):
+        factor, kind = JFR_TEXT_SIZE_FACTOR, "jfr print text"
+    elif speedscope.dotnet_trace(head):
+        factor, kind = DOTNET_TRACE_SIZE_FACTOR, "a dotnet-trace export"
     if size > max_file_mb * factor * 1024 * 1024:
         mb = size / 1048576
         cap = f"evidence.max_file_mb ({max_file_mb:g})"
         if factor > 1:
-            cap = f"{factor} times {cap}, the cap on jfr print text"
+            cap = f"{factor} times {cap}, the cap on {kind}"
         raise EvidenceRefusedError(
             "file_too_large",
             f"{name} is {mb:.1f} MB, over {cap}.",
