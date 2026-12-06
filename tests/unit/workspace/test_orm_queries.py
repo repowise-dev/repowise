@@ -695,10 +695,16 @@ def test_a_session_named_receiver_sends_unless_a_session_subclass_wraps_the_send
         return {s.line for s in _sites(texts) if s.file_path == "app/views.py" and s.via == "model"}
 
     methods = (
-        "    def get(self, model, key):\n        return self.db.get(model, key)\n\n"
-        "    def execute(self, stmt):\n        return self.db.execute(stmt)\n"
+        "    def get(self, model, key):\n        return self.cache[model, key]\n\n"
+        "    def execute(self, stmt):\n        return self.cache[stmt]\n"
     )
     assert sent("class Store:\n" + methods) == {7, 12}
+    # A wrapper that passes its parameter on may hold a session (``db.session = Store()``).
+    forwards = (
+        "    def get(self, model, key):\n        return self.db.get(model, key)\n\n"
+        "    def execute(self, stmt):\n        return self.db.execute(stmt.where(True))\n"
+    )
+    assert sent("class Store:\n" + forwards) == set()
     session = "from sqlalchemy.orm import Session\n\n\nclass TenantSession(Session):\n"
     assert sent(session + methods) == set()
     # Through the file's own base class too.

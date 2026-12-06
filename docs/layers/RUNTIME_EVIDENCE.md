@@ -867,17 +867,17 @@ twin from being named. A relationship's load, a refresh and a `merge` select who
 through a method the repo itself defines under a send's name (a wrapper's
 `execute`) is not read as a send, except on a receiver named like a session
 (`session`, `db.session`): there only a method of the repo's own `Session`
-subclass counts, so a route handler named `get` does not hide every
-`session.get(Model, pk)`. A literal handed to a send name the repo defines
+subclass, or one that passes its own parameter on as a send's statement or
+model (a session held by composition), counts, so a route handler named `get`
+does not hide every `session.get(Model, pk)`. A literal handed to a send name the repo defines
 stays a floor. A
 site at a send or builder the index could not fully read never names a
 function on its own. A literal SQL site carries the same form (items, a call, `*`)
 when its column list is all there. A literal or f-string written as the first
-argument of `text(...)`, `execute(...)` or another send is the whole statement:
-its columns and `WHERE` are all it sends (unless an interpolation follows the
-table, or a `WHERE` part is unread), also when its table is only known at run
-time. One held in a name may grow (`sql += " AND ..."`), so its columns and
-filters stay a floor.
+argument of a send (`execute(...)`, `fetch(...)`, or `text(...)` written into
+one) is the whole statement: its columns and `WHERE` are all it sends, unless
+an interpolation follows the table or a `WHERE` part is unread. One held in a
+name may grow (`sql += " AND ..."`), so its columns and filters stay a floor.
 
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same

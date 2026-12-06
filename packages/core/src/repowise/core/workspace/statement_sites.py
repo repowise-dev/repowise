@@ -461,7 +461,8 @@ class _Repo:
             word = re.escape(name)
             # Another candidate that defines, assigns or imports *name* could serve it.
             serves = re.compile(
-                rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*\b{word}\b", re.M
+                rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)",
+                re.M,
             )
             if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
                 return None
@@ -1330,11 +1331,8 @@ def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSi
         )
 
     if site.name is not None and _HOLE in site.name:
-        # A table only known at run time; what the text around it says still
-        # holds when the f-string is the whole statement.
-        site = replace(site, name=None, schema=None, via="runtime")
-        if not whole:
-            return replace(site, columns=None, filters=None)
+        # A table only known at run time may carry a WHERE of its own: nothing else holds.
+        return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
     return replace(site, columns=known(site.columns), filters=known(site.filters))
 
 
@@ -1345,7 +1343,9 @@ _FROM_TABLE_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+(\S+)", re.I)
 _WHOLE_TEXT_CALLS = frozenset(
     {"text", "execute", "executemany", "exec_driver_sql", "fetch", "fetchrow", "fetchval"}
 )
-_DEF_SEND_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS))})\s*\(")
+#: The sends a SQLAlchemy ``text(...)`` written into them goes out through.
+_TEXT_SENDS = frozenset({"execute", "scalar", "scalars", "stream", "stream_scalars"})
+_DEF_SEND_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS | _TEXT_SENDS))})\s*\(")
 
 
 def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
@@ -1353,15 +1353,31 @@ def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
     argument of a call that sends or wraps it as it is (``text("...")``,
     ``cursor.execute(f"...")``). A literal held in a name may grow later
     (``sql += " WHERE ..."``), so it is not; nor is one handed to a call the
-    repo itself defines under that name (a wrapper may add to it)."""
+    repo itself defines under that name (a wrapper may add to it). A
+    ``text("...")`` counts only when it is itself sent where it is built
+    (``conn.execute(text("..."))``): a ``TextClause`` held in a name may be
+    changed before it is sent."""
     call = mod.parents.get(node)
-    name = _callee_name(call) if isinstance(call, ast.Call) else None
+    if not _first_argument(mod, node):
+        return False
+    name = _callee_name(call)  # type: ignore[arg-type]
+    if name not in _WHOLE_TEXT_CALLS or name in repo.defined_sends():
+        return False
+    if name != "text":
+        return True
+    send = mod.parents.get(call)  # type: ignore[arg-type]
+    sender = _callee_name(send) if isinstance(send, ast.Call) else None
     return (
-        name in _WHOLE_TEXT_CALLS
-        and bool(call.args)  # type: ignore[union-attr]
-        and call.args[0] is node  # type: ignore[union-attr]
-        and name not in repo.defined_sends()
+        _first_argument(mod, call)  # type: ignore[arg-type]
+        and sender in _TEXT_SENDS
+        and sender not in repo.defined_sends()
     )
+
+
+def _first_argument(mod: _Module, node: ast.AST) -> bool:
+    """Whether *node* is the first positional argument of the call holding it."""
+    call = mod.parents.get(node)
+    return isinstance(call, ast.Call) and bool(call.args) and call.args[0] is node
 
 
 def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | None:

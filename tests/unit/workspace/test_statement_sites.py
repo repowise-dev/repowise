@@ -264,22 +264,31 @@ def test_a_literal_held_in_a_name_may_grow_one_sent_where_written_may_not() -> N
     by_line = {s.line: s for s in read_python_sites({"app/q.py": text})}
     assert by_line[5].filters == Columns(frozenset({"active"}), closed=False)
     assert by_line[12].filters == Columns(frozenset({"active"}), closed=True)
-    # A table only known at run time keeps what the text around it says.
-    assert (by_line[16].name, by_line[16].filters) == (None, Columns(frozenset(), closed=True))
+    # A table only known at run time may hold a WHERE of its own: nothing is said.
+    assert (by_line[16].name, by_line[16].filters) == (None, None)
+    assert (by_line[20].name, by_line[20].filters) == (None, None)
     # A hole after the table may add conditions: a floor only.
-    assert by_line[20].filters == Columns(frozenset({"a"}), closed=False)
-    statement = "SELECT count(*) FROM orders WHERE orders.shop_id = $1"
-    assert _match_text(text, statement) is None
+    tail = (
+        'def f(conn, cond):\n    return conn.execute(f"SELECT id FROM users WHERE a = 1 {cond}")\n'
+    )
+    (site,) = read_python_sites({"app/t.py": tail})
+    assert site.filters == Columns(frozenset({"a"}), closed=False)
     # A hole written against the table (``FROM users{where}``) may hold the ``WHERE``.
     glued = 'def f(conn, where):\n    return conn.execute(f"SELECT id FROM users{where}")\n'
     (site,) = read_python_sites({"app/g.py": glued})
     assert site.filters is None or not site.filters.closed
-
-
-def _match_text(text: str, statement: str) -> str | None:
-    from repowise.core.evidence.statement_join import match_statement, statement_shape
-
-    return match_statement(statement_shape(statement), read_python_sites({"app/q.py": text})).issuer
+    # A ``text(...)`` held in a name may be changed before it is sent.
+    held = (
+        "from sqlalchemy import text\n\n\n"
+        "def f(conn):\n"
+        '    stmt = text("SELECT id FROM users")\n'
+        "    return conn.execute(stmt)\n\n\n"
+        "def g(conn):\n"
+        '    return conn.execute(text("SELECT id FROM users"))\n'
+    )
+    by_line = {s.line: s for s in read_python_sites({"app/h.py": held})}
+    assert not by_line[5].filters.closed
+    assert by_line[10].filters == Columns(frozenset(), closed=True)
 
 
 def test_a_literal_handed_to_a_repo_wrapper_of_a_send_name_stays_a_floor() -> None:
@@ -802,3 +811,12 @@ def test_the_repos_top_level_alone_does_not_settle_a_shared_import_name() -> Non
         "worker/job.py": "from config import SQL\n\n\ndef run(conn):\n    return conn.execute(SQL)\n",
     }
     assert not [s for s in read_python_sites(texts) if s.file_path == "worker/job.py"]
+
+
+def test_a_shared_import_name_another_package_star_imports_stays_unresolved() -> None:
+    texts = {
+        "api/queries/__init__.py": 'SQL = "SELECT id FROM a"\n',
+        "worker/queries/__init__.py": "from worker.shared import *\n",
+        "api/job.py": "from queries import SQL\n\n\ndef run(conn):\n    return conn.execute(SQL)\n",
+    }
+    assert not [s for s in read_python_sites(texts) if s.file_path == "api/job.py"]

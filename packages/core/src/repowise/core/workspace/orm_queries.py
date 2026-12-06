@@ -1026,7 +1026,7 @@ class _Reader:
         """Whether a repo function of the send's name may be the one called (a
         wrapper that forwards); for ``get``, only one taking two arguments or more.
         On a receiver named like a session (``session``, ``db.session``) only a
-        wrapper a ``Session`` subclass of the repo defines may be."""
+        wrapper that may wrap a session's send (:func:`_wrappers`) may be."""
         if self._defined is None:
             self._defined = _wrappers(self.repo)
         found = self._defined.get(name)
@@ -1247,8 +1247,10 @@ _WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}
 def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
     """Each send name (``execute``, ``get``, ...) a function of the repo's
     production code defines: the most arguments one takes (besides ``self`` /
-    ``cls``; ``*args`` counts two), and whether one is a method of a
-    ``Session`` subclass (through the file's own classes too). Every Python
+    ``cls``; ``*args`` counts two), and whether one may wrap a session's send:
+    a method of a ``Session`` subclass (through the file's own classes too), or
+    one that passes its own parameter on as a send's statement or model
+    (:func:`_forwards`, a session held by composition). Every Python
     file is read, not only the parsed ones: a wrapper's file need not name
     SQL. A test double never runs in production, so tests and doc examples
     are left out."""
@@ -1271,7 +1273,7 @@ def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
         in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
-                add(node.name, _arity(node), id(node) in in_session)
+                add(node.name, _arity(node), id(node) in in_session or _forwards(node))
     return out
 
 
@@ -1287,6 +1289,39 @@ def _session_classes(tree: ast.AST) -> list[ast.ClassDef]:
         if found <= names:
             return [c for c in classes if c.name in names]
         names |= found
+
+
+#: Calls through which a wrapper hands its caller's statement or model on.
+_FORWARD_CALLS = _SEND | {_PAGINATE, "get", "query", "select"}
+
+
+def _forwards(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a function named like a send may send what its caller passes: a
+    call named like one (:data:`_FORWARD_CALLS`) takes one of its parameters in
+    its first argument (the statement, the model), or it has no body of its
+    own (an override may). A route handler's ``get(self, app_id)`` that runs
+    ``session.get(App, app_id)`` passes only a key on: no wrapper. Ceiling: a
+    wrapper that hands the statement to a helper of another name first is not
+    seen; upgrade path: follow the parameter through the repo's calls."""
+    args = node.args
+    params = {
+        a.arg
+        for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        if a is not None and a.arg not in ("self", "cls")
+    }
+    if all(
+        isinstance(stmt, ast.Pass | ast.Raise)
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        for stmt in node.body
+    ):
+        return True
+    for call in ast.walk(node):
+        if not isinstance(call, ast.Call) or _last(call.func) not in _FORWARD_CALLS:
+            continue
+        first = [*call.args[:1], *(k.value for k in call.keywords if k.arg in (None, "statement"))]
+        if any(isinstance(n, ast.Name) and n.id in params for a in first for n in ast.walk(a)):
+            return True
+    return False
 
 
 def _session_named(node: ast.expr) -> bool:
