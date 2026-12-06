@@ -1273,14 +1273,16 @@ is counted there as `unplaced`.
   a thread blocked in a lock, queue or sleep with no repo frame on it. It
   counts in none of the run's buckets (repo code, waits, libraries) and
   `evidence add` names its share (`idle threads 49%`). A stack that waits on
-  another process stays a wait, and so does an event loop's select, where a
-  coroutine may be awaiting its query with no repo frame on the stack.
+  another process or for a result in flight (a future's result, a join) stays a
+  wait, and so does an event loop's select, where a coroutine may be awaiting
+  its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits.
 - **An installed copy of the repo's own package.** When a quarter or more of a
-  run that spent under 10% in the checkout's code ran this repository's own
-  modules (not a vendored or generated copy it holds) from `site-packages` (a
-  non-editable install), `evidence add` says so
+  run that spent under 10% in the checkout's code ran two or more of this
+  repository's production modules (by `code_origin`: never a vendored copy or
+  an example) from `site-packages` (a non-editable install), `evidence add`
+  says so
   and how to fix it: install the package editable, or run it from the
   checkout.
 - **Inclusive** time (every stack a function is on, once per stack even when

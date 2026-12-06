@@ -1500,9 +1500,9 @@ writes nothing.
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
   is outside the repo, never skipped repo frame time. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
-  (`idle_share`).
-- When a quarter or more of a run that spent under 10% in the checkout's code ran this
-  repository's own modules from `site-packages` (a non-editable install), a warning says to
+  (`idle_share` only when some thread idled).
+- When a quarter or more of a run that spent under 10% in the checkout's code ran two or more of
+  this repository's production modules from `site-packages` (a non-editable install), a warning says to
   install it editable or run it from the checkout (`code: installed_copy` under `warnings`).
 - Several FILE arguments are one run: profiles of one format, unit, tool and clock, merged before
   the join and stored, ranked and superseded as one run (`profiles` in the JSON payload says how
