@@ -28,6 +28,8 @@ def _functions(source: bytes, path: str = "src/a.c", language: str = "c") -> lis
         # An all-capital return type is a type, not a calling convention.
         (b"EXPORT_API UINT Foo(void)", "Foo"),
         (b"DLL_EXPORT BOOL WINAPI Bar(int x)", "Bar"),
+        # A double-underscore type is a type too.
+        (b"static __always_inline __u32 hash32(__u32 v)", "hash32"),
         (b"MagickExport double GetPseudoRandomValue(\n  RandomInfo *magick_restrict random_info)", "GetPseudoRandomValue"),
         (b"MagickExport MagickBooleanType SetMethod(\n  CacheView *magick_restrict view,\n  const int m)", "SetMethod"),
     ],

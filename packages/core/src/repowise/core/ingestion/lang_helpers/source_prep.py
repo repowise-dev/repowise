@@ -461,7 +461,7 @@ _C_TAG_KEYWORDS = frozenset({b"struct", b"union", b"enum"})
 # Matched by name, not by shape: an all-capital name is as often a type
 # (``BOOL``, ``UINT``, ``DWORD``) as a convention.
 _C_CALLING_CONVENTION_RE = re.compile(
-    rb"__\w+|WINAPI|APIENTRY|CALLBACK|PASCAL|CDECL|STDCALL|FASTCALL|NTAPI|WSAAPI|STDMETHODCALLTYPE"
+    rb"__(?:stdcall|cdecl|fastcall|thiscall|vectorcall|pascal)|WINAPI|APIENTRY|CALLBACK|PASCAL|CDECL|STDCALL|FASTCALL|NTAPI|WSAAPI|STDMETHODCALLTYPE"
     rb"|ZEXPORT|ZEXPORTVA|PNGAPI|PNGCBAPI|XMLCALL|SQLITE_STDCALL"
 )
 # A restrict macro after a pointer's ``*`` in a parameter (``b2Vec2* B2_RESTRICT v``,
@@ -483,7 +483,7 @@ def _c_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
     see expanded. The grammar takes the first for the type, fails on the
     second and loses the definition. A struct, union or enum tag belongs to its
     keyword, so ``struct node *f()`` has one type name. A head whose last name
-    is a calling convention (a known one or ``__``: ``png_voidp PNGAPI f(``,
+    is a known calling convention (``png_voidp PNGAPI f(``,
     ``HRESULT __stdcall f(``) is the type then that macro, which the grammar
     reads already, so it is left alone. Only a definition (its parameters
     close and ``{`` follows) is touched, at column 0 and in code.
