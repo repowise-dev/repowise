@@ -1165,19 +1165,40 @@ def _url_list_at(content: str, i: int) -> tuple[int, int] | None:
         return None
     uses = re.findall(rf"(?<![\w.]){name.group()}\b", content)
     binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
-    if binding is None or len(uses) != 2:
+    # Bound once and otherwise only included, as often as it is: each include
+    # serves the whole list under its own prefix.
+    included = re.findall(rf"(?<![\w.])include\(\s*\(?\s*{name.group()}\s*[,)]", content)
+    if binding is None or len(uses) != len(included) + 1:
         return None
     close = match_paren(content, binding.end() - 1, quotes="'\"", hash_comments=True)
     return (binding.end() - 1, close) if close != -1 else None
 
 
-def django_nesting(lists: Iterable[tuple[int, int, str | None]], offset: int) -> list[str] | None:
+def django_nestings(
+    lists: Iterable[tuple[int, int, str | None]], offset: int
+) -> list[list[str]] | None:
     """The prefixes of the :func:`django_url_lists` around *offset*, outermost
-    first; None when one of them is a regex this cannot read as a path."""
-    around = sorted((s, p) for s, e, p in lists if s < offset < e)
-    if any(p is None for _, p in around):
-        return None
-    return [p for _, p in around if p is not None]
+    first, once per way the entry is served (a list included under several
+    prefixes serves it under each); None when one of them is a regex this
+    cannot read as a path."""
+    spans: dict[tuple[int, int], list[str | None]] = {}
+    for s, e, p in lists:
+        if s < offset < e:
+            spans.setdefault((s, e), []).append(p)
+    chains: list[list[str]] = [[]]
+    for span in sorted(spans):
+        prefixes = list(dict.fromkeys(spans[span]))
+        if None in prefixes:
+            return None
+        chains = [[*chain, p] for chain in chains for p in prefixes if p is not None]
+    return chains
+
+
+def django_nesting(lists: Iterable[tuple[int, int, str | None]], offset: int) -> list[str] | None:
+    """The one chain of :func:`django_nestings` around *offset*, or None when
+    it is served under a regex or under more than one prefix."""
+    chains = django_nestings(lists, offset)
+    return chains[0] if chains is not None and len(chains) == 1 else None
 
 
 # ---------------------------------------------------------------------------

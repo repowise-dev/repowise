@@ -3,8 +3,10 @@
 The entry is recognised by ``ingestion.framework_routes``, shared with the
 graph-edge builder that reads the same entry for its view expression.
 
-A URLconf names no method, so every route is recorded as ``*`` (as the Go
-dialect does for ``HandleFunc``). Prefixes come from ``include(...)`` in another
+A URLconf names no method, so a route is recorded as ``*`` (as the Go
+dialect does for ``HandleFunc``) unless its view names its verbs: a class-based
+view's verb methods, or a function view's ``@api_view([...])`` or
+``@require_http_methods([...])``. Prefixes come from ``include(...)`` in another
 URLconf, resolved through the orchestrator's repo-wide mount map.
 """
 
@@ -17,6 +19,7 @@ from repowise.core.ingestion.framework_routes import (
     RouteMatch,
     django_include_sites,
     django_nesting,
+    django_nestings,
     django_routes,
     django_url_lists,
     is_literal_path,
@@ -86,27 +89,32 @@ class DjangoDialect:
         views = DjangoViews.of(ctx)
         out: list[Contract] = []
         for route in outside_comments(ctx, django_routes(ctx.content)):
-            nesting = django_nesting(lists, route.offset)
-            if nesting is None:
-                continue  # under a regex prefix: no one path
-            path = join_prefixes(mount, *nesting, route.path or "")
-            line = line_at(ctx.content, route.offset)
-            verbs = _class_view_verbs(ctx, views, route)
-            if verbs is not None:
-                out.extend(_verb_contracts(ctx, path, line, verbs))
-                continue
-            c = build_provider_contract(
-                ctx,
-                method="*",
-                path_raw=path,
-                framework="django",
-                line=line,
-                # `login_required(view)` names the decorator, not the view.
-                handler=None if route.handler_call else route.handler,
-            )
-            if c is not None:
-                out.append(c)
+            # No chain under a regex prefix: no one path.
+            for nesting in django_nestings(lists, route.offset) or ():
+                path = join_prefixes(mount, *nesting, route.path or "")
+                out.extend(_route_contracts(ctx, views, route, path))
         return out
+
+
+def _route_contracts(
+    ctx: ScanContext, views: DjangoViews | None, route: RouteMatch, path: str
+) -> list[Contract]:
+    """The rows one URLconf entry serves at *path*: one per verb its view
+    names, else one ``*`` row."""
+    line = line_at(ctx.content, route.offset)
+    verbs = _class_view_verbs(ctx, views, route) or _function_view_verbs(views, route)
+    if verbs is not None:
+        return _verb_contracts(ctx, path, line, verbs)
+    c = build_provider_contract(
+        ctx,
+        method="*",
+        path_raw=path,
+        framework="django",
+        line=line,
+        # `login_required(view)` names the decorator, not the view.
+        handler=None if route.handler_call else route.handler,
+    )
+    return [c] if c is not None else []
 
 
 def file_mount(ctx: ScanContext) -> str | None:
@@ -151,6 +159,17 @@ def _class_view_verbs(
         return None
     view = views.view(handler.removesuffix(".as_view"))
     return view.verbs() if view is not None else None
+
+
+def _function_view_verbs(views: DjangoViews | None, route: RouteMatch) -> list[RouteVerb] | None:
+    """A function view's verbs from its ``@api_view([...])`` or
+    ``@require_http_methods([...])``, or None (it keeps its ``*`` row)."""
+    handler = route.handler
+    if views is None or route.handler_call or not handler or handler.endswith(".as_view"):
+        return None
+    if not is_literal_path(route.path or ""):
+        return None  # a pattern matching many paths keeps its one `*` row
+    return views.function_verbs(handler)
 
 
 def _verb_contracts(

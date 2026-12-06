@@ -1,5 +1,6 @@
 """Django class-based views and Django REST framework viewsets: which verbs a
-view serves and which method answers each.
+view serves and which method answers each; and the verbs a function view's
+``@api_view([...])`` or ``@require_http_methods([...])`` allows.
 
 Django's ``View.dispatch`` calls the method named after the request verb, when
 the verb is in ``http_method_names``. A DRF viewset is the same dispatch after
@@ -61,18 +62,108 @@ def _g(name: str) -> str:
     return f"rest_framework.generics.{name}APIView"
 
 
+def _detail(name: str) -> str:
+    return f"django.views.generic.detail.{name}"
+
+
+def _list(name: str) -> str:
+    return f"django.views.generic.list.{name}"
+
+
+def _edit(name: str) -> str:
+    return f"django.views.generic.edit.{name}"
+
+
+def _dates(name: str) -> str:
+    return f"django.views.generic.dates.{name}"
+
+
+_CTX = "django.views.generic.base.ContextMixin"
+_TRM = "django.views.generic.base.TemplateResponseMixin"
+_ARCHIVES = (
+    "ArchiveIndexView", "YearArchiveView", "MonthArchiveView", "WeekArchiveView",
+    "DayArchiveView", "TodayArchiveView",
+)  # fmt: skip
+
+
 #: Django's and DRF's classes a view may extend: their bases, in order.
 _LIBRARY: dict[str, tuple[str, ...]] = {
     "object": (),
     _V: ("object",),
-    "django.views.generic.base.ContextMixin": ("object",),
-    "django.views.generic.base.TemplateResponseMixin": ("object",),
-    "django.views.generic.base.TemplateView": (
-        "django.views.generic.base.TemplateResponseMixin",
-        "django.views.generic.base.ContextMixin",
-        _V,
-    ),
+    _CTX: ("object",),
+    _TRM: ("object",),
+    "django.views.generic.base.TemplateView": (_TRM, _CTX, _V),
     "django.views.generic.base.RedirectView": (_V,),
+    # Django's generic display, editing and date views (django/views/generic/
+    # detail.py, list.py, edit.py, dates.py at 5.2), each with its bases in order.
+    _detail("SingleObjectMixin"): (_CTX,),
+    _detail("BaseDetailView"): (_detail("SingleObjectMixin"), _V),
+    _detail("SingleObjectTemplateResponseMixin"): (_TRM,),
+    _detail("DetailView"): (
+        _detail("SingleObjectTemplateResponseMixin"),
+        _detail("BaseDetailView"),
+    ),
+    _list("MultipleObjectMixin"): (_CTX,),
+    _list("BaseListView"): (_list("MultipleObjectMixin"), _V),
+    _list("MultipleObjectTemplateResponseMixin"): (_TRM,),
+    _list("ListView"): (_list("MultipleObjectTemplateResponseMixin"), _list("BaseListView")),
+    _edit("FormMixin"): (_CTX,),
+    _edit("ModelFormMixin"): (_edit("FormMixin"), _detail("SingleObjectMixin")),
+    _edit("ProcessFormView"): (_V,),
+    _edit("BaseFormView"): (_edit("FormMixin"), _edit("ProcessFormView")),
+    _edit("FormView"): (_TRM, _edit("BaseFormView")),
+    _edit("BaseCreateView"): (_edit("ModelFormMixin"), _edit("ProcessFormView")),
+    _edit("CreateView"): (_detail("SingleObjectTemplateResponseMixin"), _edit("BaseCreateView")),
+    _edit("BaseUpdateView"): (_edit("ModelFormMixin"), _edit("ProcessFormView")),
+    _edit("UpdateView"): (_detail("SingleObjectTemplateResponseMixin"), _edit("BaseUpdateView")),
+    _edit("DeletionMixin"): ("object",),
+    _edit("BaseDeleteView"): (
+        _edit("DeletionMixin"),
+        _edit("FormMixin"),
+        _detail("BaseDetailView"),
+    ),
+    _edit("DeleteView"): (_detail("SingleObjectTemplateResponseMixin"), _edit("BaseDeleteView")),
+    **{
+        _dates(n): ("object",)
+        for n in ("YearMixin", "MonthMixin", "DayMixin", "WeekMixin", "DateMixin")
+    },
+    _dates("BaseDateListView"): (_list("MultipleObjectMixin"), _dates("DateMixin"), _V),
+    _dates("BaseArchiveIndexView"): (_dates("BaseDateListView"),),
+    _dates("BaseYearArchiveView"): (_dates("YearMixin"), _dates("BaseDateListView")),
+    _dates("BaseMonthArchiveView"): (
+        _dates("YearMixin"),
+        _dates("MonthMixin"),
+        _dates("BaseDateListView"),
+    ),
+    _dates("BaseWeekArchiveView"): (
+        _dates("YearMixin"),
+        _dates("WeekMixin"),
+        _dates("BaseDateListView"),
+    ),
+    _dates("BaseDayArchiveView"): (
+        _dates("YearMixin"),
+        _dates("MonthMixin"),
+        _dates("DayMixin"),
+        _dates("BaseDateListView"),
+    ),
+    _dates("BaseTodayArchiveView"): (_dates("BaseDayArchiveView"),),
+    **{
+        _dates(n): (_list("MultipleObjectTemplateResponseMixin"), _dates(f"Base{n}"))
+        for n in _ARCHIVES
+    },
+    _dates("BaseDateDetailView"): (
+        _dates("YearMixin"),
+        _dates("MonthMixin"),
+        _dates("DayMixin"),
+        _dates("DateMixin"),
+        _detail("BaseDetailView"),
+    ),
+    _dates("DateDetailView"): (
+        _detail("SingleObjectTemplateResponseMixin"),
+        _dates("BaseDateDetailView"),
+    ),
+    # Defines `form_valid` and `get_success_message` only (contrib/messages/views.py).
+    "django.contrib.messages.views.SuccessMessageMixin": ("object",),
     "django.contrib.auth.mixins.AccessMixin": ("object",),
     "django.contrib.auth.mixins.LoginRequiredMixin": ("django.contrib.auth.mixins.AccessMixin",),
     "django.contrib.auth.mixins.PermissionRequiredMixin": (
@@ -111,6 +202,14 @@ _DEFINES: dict[str, frozenset[str]] = {
     _API: frozenset({"dispatch"}),
     "django.views.generic.base.TemplateView": frozenset({"get"}),
     "django.views.generic.base.RedirectView": frozenset({"get", "post", "put", "patch", "delete"}),
+    _detail("BaseDetailView"): frozenset({"get"}),
+    _list("BaseListView"): frozenset({"get"}),
+    _edit("ProcessFormView"): frozenset({"get", "post", "put"}),
+    _edit("BaseCreateView"): frozenset({"get", "post"}),
+    _edit("BaseUpdateView"): frozenset({"get", "post"}),
+    _edit("DeletionMixin"): frozenset({"delete", "post"}),
+    _edit("BaseDeleteView"): frozenset({"post"}),
+    _dates("BaseDateListView"): frozenset({"get"}),
     _m("Create"): frozenset({"create"}),
     _m("List"): frozenset({"list"}),
     _m("Retrieve"): frozenset({"retrieve"}),
@@ -146,6 +245,17 @@ _ALIASES: dict[str, str] = {
     "django.views.generic.TemplateView": "django.views.generic.base.TemplateView",
     "django.views.generic.RedirectView": "django.views.generic.base.RedirectView",
     "rest_framework.generics.APIView": _API,
+    # `django.views.generic` re-exports each generic view.
+    **{
+        f"django.views.generic.{n}": f(n)
+        for f, names in (
+            (_detail, ("DetailView",)),
+            (_list, ("ListView",)),
+            (_edit, ("FormView", "CreateView", "UpdateView", "DeleteView")),
+            (_dates, (*_ARCHIVES, "DateDetailView")),
+        )
+        for n in names
+    },
 }
 
 _VERBS = ("GET", "POST", "PUT", "PATCH", "DELETE")
@@ -170,6 +280,17 @@ _ROUTER_NAMES = frozenset(
 #: view); ``__init__`` is read on its own (:func:`_init_ok`).
 _ROUTER_SAFE = frozenset({"__init__", "get_api_root_view", "APIRootView", "root_view_name"})
 _ACTION = "rest_framework.decorators.action"
+#: Decorators that limit a function view's verbs (DRF 3.16 decorators.py,
+#: Django 5.2 views/decorators/http.py).
+_API_VIEW = "rest_framework.decorators.api_view"
+_REQUIRE = "django.views.decorators.http.require_http_methods"
+_REQUIRE_FIXED = {
+    "django.views.decorators.http.require_GET": frozenset({"GET"}),
+    "django.views.decorators.http.require_POST": frozenset({"POST"}),
+    "django.views.decorators.http.require_safe": frozenset({"GET"}),  # and HEAD
+}
+_VERB_DECORATORS = frozenset({_API_VIEW, _REQUIRE, *_REQUIRE_FIXED})
+_METHOD_DECORATOR = "django.utils.decorators.method_decorator"
 
 
 class RouteVerb(NamedTuple):
@@ -425,10 +546,38 @@ class DjangoViews:
         found = self.views.resolve(self._file, expr)
         if found is None or found[0][0] != "repo":
             return None
+        repo = [n for n in found[1] if n[0] == "repo"]
         # A name bound under `if`/`try` in a class body is one this cannot see.
-        if any(_binds_conditionally(_class_def(self.views, n)) for n in found[1] if n[0] == "repo"):
+        if any(_binds_conditionally(_class_def(self.views, n)) for n in repo):
+            return None
+        # `@method_decorator(require_POST, name="dispatch")` drops verbs the
+        # class's methods still name.
+        if any(_verb_method_decorator(self.views, n) for n in repo):
             return None
         return DjangoView(self.views, *found)
+
+    def function_verbs(self, expr: str) -> list[RouteVerb] | None:
+        """A function view's verbs, read from ``@api_view([...])`` or Django's
+        ``@require_http_methods([...])`` family, or None when it has none of
+        them or one this cannot read.
+
+        Each such decorator answers a verb outside its list itself, wherever it
+        sits among the others, so several narrow to the verbs all allow. Any
+        other decorator may answer some requests itself, as it may on a ``*``
+        row; it never brings a verb to the view the list refuses.
+        """
+        sym = self.views.function(self._file, expr)
+        module = self.views.module(sym.file_path) if sym is not None else None
+        fn = module.functions.get(sym.name) if module is not None and sym is not None else None
+        if fn is None or sym is None or module is None or sym.name in module.rebound:
+            return None
+        verbs = _decorated_verbs(fn, module.imports)
+        if not verbs:
+            return None
+        # Named by its module, as the index qualifies it: the URLconf may
+        # import that module under another name.
+        h = Handler(sym.symbol_id, ".".join(sym.qualified_name.split(".")[-2:]))
+        return [RouteVerb("", v, h) for v in _VERBS if v in verbs]
 
     def router(self, ctor: str) -> dict[int, dict[str, str]] | None:
         """The verbs a router built by *ctor* adds to DRF's routes (``{}`` for
@@ -442,6 +591,71 @@ class DjangoViews:
             if not _router_class_ok(self.views, n, extra):
                 return None
         return extra
+
+
+def _verb_method_decorator(views: ClassViews, node: _Node) -> bool:
+    """Whether *node*'s class or one of its methods is decorated by
+    ``method_decorator`` with a decorator that limits verbs."""
+    cls = _class_def(views, node)
+    module = views.module(node[1])
+    if cls is None or module is None:
+        return True
+    methods = [s for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)]
+    for d in (d for owner in (cls, *methods) for d in owner.decorator_list):
+        if not isinstance(d, ast.Call) or not d.args:
+            continue
+        if _imported(module.imports, _dotted(d.func)) != _METHOD_DECORATOR:
+            continue
+        arg = d.args[0]
+        inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
+        for e in inner:
+            target = e.func if isinstance(e, ast.Call) else e
+            if _imported(module.imports, _dotted(target)) in _VERB_DECORATORS:
+                return True
+    return False
+
+
+def _decorated_verbs(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, imports: dict[str, str | None]
+) -> frozenset[str] | None:
+    """The verbs *fn*'s verb decorators all allow, or None when it has none
+    or one is unreadable."""
+    found: frozenset[str] | None = None
+    for d in fn.decorator_list:
+        call = d if isinstance(d, ast.Call) else None
+        name = _imported(imports, _dotted(call.func if call is not None else d))
+        if name is not None and name in (_API_VIEW, _REQUIRE):
+            verbs = _listed_verbs(call, name)
+        elif name in _REQUIRE_FIXED:
+            verbs = _REQUIRE_FIXED[name] if call is None else None
+        else:
+            continue
+        if verbs is None:
+            return None
+        found = verbs if found is None else found & verbs
+    return found
+
+
+def _listed_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
+    """The verbs ``api_view(...)`` or ``require_http_methods(...)`` lists.
+
+    ``api_view()`` serves GET and lower-cases its list; Django compares the
+    request's upper-case verb, so a lower-case entry allows nothing.
+    """
+    if call is None or len(call.args) > 1 or any(k.arg is None for k in call.keywords):
+        return None  # bare `@api_view` fails at import; `**kwargs` may hold the list
+    keyword = "http_method_names" if name == _API_VIEW else "request_method_list"
+    if any(k.arg != keyword for k in call.keywords) or (call.args and call.keywords):
+        return None
+    node = call.args[0] if call.args else _keyword(call, keyword)
+    if node is None:
+        return frozenset({"GET"}) if name == _API_VIEW else None
+    names = _strings(node)
+    if names is None:
+        return None
+    if name == _API_VIEW:
+        names = tuple(n.upper() for n in names)
+    return frozenset(n for n in names if n in _VERBS)
 
 
 def _router_class_ok(views: ClassViews, node: _Node, extra: dict[int, dict[str, str]]) -> bool:

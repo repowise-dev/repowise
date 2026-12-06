@@ -246,6 +246,8 @@ def _symbols(rel: str, source: str) -> list[IndexedSymbol]:
         )
 
     for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef):
+            add(node.name, node.name, "function", node.name, node)
         if isinstance(node, ast.ClassDef):
             add(node.name, node.name, "class", node.name, node)
             for item in node.body:
@@ -475,3 +477,212 @@ def test_routes_under_a_language_prefix_are_left_out(tmp_path: Path) -> None:
     assert "/plain" in paths and "/home" in paths
     # `/<lang>/about/`, and a module included there: no stored path names them.
     assert not [p for p in paths if "about" in p or "cart" in p]
+
+
+GENERIC_URLS_PY = r"""
+from django.urls import include, path, re_path
+
+from app import fviews
+from app import fviews as aliased
+from app.cbv import (
+    Archive, Contact, DropThing, EditThing, Messaged, NewThing, OwnGet, PostOnly, Things,
+)
+
+shared = [path("ping/", fviews.post_only)]
+
+urlpatterns = [
+    path("v1/", include(shared)),
+    path("v2/", include(shared)),
+    path("things/", Things.as_view()),
+    path("things/new/", NewThing.as_view()),
+    path("things/<int:pk>/edit/", EditThing.as_view()),
+    path("things/<int:pk>/delete/", DropThing.as_view()),
+    path("contact/", Contact.as_view()),
+    path("archive/", Archive.as_view()),
+    path("own/<int:pk>/", OwnGet.as_view()),
+    path("messaged/", Messaged.as_view()),
+    path("post-only/", PostOnly.as_view()),
+    path("f/default/", fviews.default_get),
+    path("f/listed/", fviews.listed),
+    path("f/aliased/", aliased.post_only),
+    path("f/lower/", fviews.lower_api),
+    path("f/post/", fviews.post_only),
+    path("f/narrow/", fviews.narrowed),
+    path("f/case/", fviews.mixed_case),
+    path("f/computed/", fviews.computed),
+    path("f/bare/", fviews.bare),
+    path("f/plain/", fviews.plain),
+    path("f/rebound/", fviews.rebound),
+    re_path(r"^f/re/\d+/$", fviews.listed),
+]
+"""
+
+CBV_PY = r"""
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.messages.views import SuccessMessageMixin
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+from django.views.generic import CreateView, DeleteView, DetailView, FormView, ListView, UpdateView
+from django.views.generic.dates import ArchiveIndexView
+
+
+class Things(ListView):
+    model = None
+
+
+class NewThing(CreateView):
+    def post(self, request, *args, **kwargs):
+        return None
+
+
+class EditThing(UpdateView):
+    pass
+
+
+class DropThing(DeleteView):
+    pass
+
+
+class Contact(FormView):
+    pass
+
+
+class Archive(ArchiveIndexView):
+    pass
+
+
+class OwnGet(LoginRequiredMixin, DetailView):
+    def get(self, request, *args, **kwargs):
+        return None
+
+
+@method_decorator(never_cache, name="dispatch")
+class Messaged(SuccessMessageMixin, UpdateView):
+    pass
+
+
+@method_decorator(require_POST, name="dispatch")
+class PostOnly(FormView):
+    def post(self, request, *args, **kwargs):
+        return None
+"""
+
+FVIEWS_PY = r"""
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
+from drf_spectacular.utils import extend_schema
+from rest_framework.decorators import api_view, permission_classes
+
+METHODS = ["GET"]
+
+
+@extend_schema(summary="x")
+@api_view()
+@permission_classes([])
+def default_get(request):
+    return None
+
+
+@api_view(["GET", "POST"])
+def listed(request):
+    return None
+
+
+@api_view(http_method_names=["get", "delete"])
+def lower_api(request):
+    return None
+
+
+@require_POST
+def post_only(request):
+    return None
+
+
+@require_safe
+@api_view(["GET", "POST"])
+def narrowed(request):
+    return None
+
+
+@require_http_methods(["GET", "post"])
+def mixed_case(request):
+    return None
+
+
+@api_view(METHODS)
+def computed(request):
+    return None
+
+
+@api_view
+def bare(request):
+    return None
+
+
+def plain(request):
+    return None
+
+
+@require_POST
+def rebound(request):
+    return None
+
+
+rebound = csrf_exempt(rebound)
+"""
+
+GENERIC_FILES = {"proj/urls.py": GENERIC_URLS_PY, "app/cbv.py": CBV_PY, "app/fviews.py": FVIEWS_PY}
+C = "app/cbv.py"
+F = "app/fviews.py"
+
+
+def _verbs(rows: dict[tuple[str, str], str | None], path: str) -> dict[str, str | None]:
+    return {m: h for (m, p), h in rows.items() if p == path}
+
+
+def test_generic_views_bind_the_verbs_django_serves(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, GENERIC_FILES))
+    # Django's own verb methods leave the view class; the repo's own names itself.
+    assert _verbs(rows, "/things") == {"GET": f"{C}::Things"}
+    # ProcessFormView also serves PUT (it calls post).
+    assert _verbs(rows, "/things/new") == {
+        "GET": f"{C}::NewThing",
+        "POST": f"{C}::NewThing::post",
+        "PUT": f"{C}::NewThing",
+    }
+    assert set(_verbs(rows, "/things/{param}/edit")) == {"GET", "POST", "PUT"}
+    assert set(_verbs(rows, "/things/{param}/delete")) == {"GET", "POST", "DELETE"}
+    assert set(_verbs(rows, "/contact")) == {"GET", "POST", "PUT"}
+    assert _verbs(rows, "/archive") == {"GET": f"{C}::Archive"}
+    assert _verbs(rows, "/own/{param}") == {"GET": f"{C}::OwnGet::get"}
+    # A decorator that limits no verb leaves them; one that does keeps the `*` row.
+    assert set(_verbs(rows, "/messaged")) == {"GET", "POST", "PUT"}
+    assert set(_verbs(rows, "/post-only")) == {"*"}
+
+
+def test_function_views_take_their_decorators_verbs(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, GENERIC_FILES))
+    # `api_view()` serves GET; other decorators leave the verbs alone.
+    assert _verbs(rows, "/f/default") == {"GET": f"{F}::default_get"}
+    assert _verbs(rows, "/f/listed") == {"GET": f"{F}::listed", "POST": f"{F}::listed"}
+    # api_view lower-cases its list; Django's decorator compares it as written.
+    assert set(_verbs(rows, "/f/lower")) == {"GET", "DELETE"}
+    assert set(_verbs(rows, "/f/case")) == {"GET"}
+    assert _verbs(rows, "/f/post") == {"POST": f"{F}::post_only"}
+    # A module imported under another name still names its function.
+    assert _verbs(rows, "/f/aliased") == {"POST": f"{F}::post_only"}
+    # Several verb decorators allow only what each allows.
+    assert set(_verbs(rows, "/f/narrow")) == {"GET"}
+    # A list this cannot read, a bare `@api_view`, no decorator, a name bound
+    # again, and a pattern matching many paths keep the one `*` row.
+    for path in ("/f/computed", "/f/bare", "/f/plain", "/f/rebound"):
+        assert set(_verbs(rows, path)) == {"*"}, path
+    assert not [m for m, p in rows if p.startswith("/f/re") and m != "*"]
+
+
+def test_a_list_included_under_several_prefixes_serves_each(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, GENERIC_FILES))
+    assert _verbs(rows, "/v1/ping") == {"POST": f"{F}::post_only"}
+    assert _verbs(rows, "/v2/ping") == {"POST": f"{F}::post_only"}
+    assert not _verbs(rows, "/ping")
