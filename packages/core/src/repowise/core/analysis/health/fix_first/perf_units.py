@@ -298,18 +298,24 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
             )
         )
     # The share is the gain's and a fact's; the why is what the time is.
-    said = [step["why"]] if step else [why]
-    if database:
-        said.append(f"its statements took {database}")
-    if not step:
-        said.append("no rule names what it repeats")
     out: dict[str, Any] = {
-        "why": "; ".join(said) + ".",
+        "why": _row_why(step["why"] if step else None, why, database),
         "facts": tuple(facts[:MAX_FACTS]),
     }
     if share is not None:
         out["gain"] = FixGain("performance", None, f"up to {cost}")
     return out
+
+
+def _row_why(step_why: str | None, self_time: str, database: str | None) -> str:
+    """The step's reason, else the self time with no rule naming the cost; the
+    database time between, when the function's statements carry one."""
+    said = [step_why or self_time]
+    if database:
+        said.append(f"its statements took {database}")
+    if step_why is None:
+        said.append("no rule names what it repeats")
+    return "; ".join(said) + "."
 
 
 def _database_time(database: Mapping[str, Any] | None) -> str | None:
