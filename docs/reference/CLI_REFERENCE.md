@@ -1574,8 +1574,10 @@ writes nothing.
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
-  no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  no `command`, no `ingest`, or something left to fill says why in `reason` (a Go `package main`
+  of a module that starts a server is recorded under load through net/http/pprof, with the file
+  that serves it for the run when it does not import it, and its ingest line; one that serves
+  nothing takes no profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
   `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
@@ -1677,7 +1679,7 @@ repowise perf measure --against before -- mytool build
 - Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
-  it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
+  it through a test that runs its real work, or a server through `evidence setup`'s net/http/pprof recipe), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
   `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
   of your own, `cargo build` and other cargo commands that run no code of yours, `dotnet run`, `dotnet
@@ -1705,11 +1707,14 @@ repowise perf measure --against before -- mytool build
   stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
   same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
   other profilers run once.
-- pyinstrument samples the main thread alone. When half or more of its run waits in an event loop's select or
-  on a result in flight elsewhere (a future, a join: `asyncio.to_thread`, an executor), the command runs once
-  more under `py-spy record --idle --subprocesses` (every thread at every tick, `wall`), and that profile is
-  stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the threads
-  fold into one run, and threads parked waiting for work count as idle. When no thread but the main one ran
+- pyinstrument samples the main thread alone. When a tenth or more of its run waits in an event loop's select,
+  on a result in flight elsewhere (a future, a join, a new thread's start: `asyncio.to_thread`, an executor), or
+  starts and waits on other processes (forked workers), the command runs once more under
+  `py-spy record --idle --subprocesses` (every thread of every process at every tick, `wall`), and that
+  profile is stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the
+  threads and processes fold into one run, threads parked waiting for work count as idle, and a wait on work
+  another sampled thread or process ran counts in no bucket. When the first run held under 600 samples, py-spy
+  samples every 1 ms with `--nonblocking` (not pausing the program, which every 1 ms slows it several times). When no thread but the main one ran
   work, py-spy is missing (or needs root on macOS), or its run fails, the pyinstrument profile is stored and
   the note says why. `--profiler pyinstrument` keeps the main-thread profile.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the

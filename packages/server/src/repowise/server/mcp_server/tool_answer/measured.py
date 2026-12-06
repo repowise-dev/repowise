@@ -35,6 +35,9 @@ _log = logging.getLogger(__name__)
 #: Rows an answer leads with. ``get_health`` pages the rest.
 MEASURED_ANSWER_ROWS = 3
 
+#: Where the rest of the rows are: ``measured.more``.
+_MORE = 'get_health(include=["performance"])'
+
 #: Rows per run read before the scope cut and the question's own names pick
 #: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
 #: row ranked below what it read is not seen here, and ``more`` reaches it.
@@ -265,10 +268,17 @@ async def attach_measured(
     if block is not None:
         _short_run_ids(block, _listed_run_ids(view))
         if unjoined:
-            block = {"asked_route": unjoined, **block}
+            block = {"asked_route": f"{unjoined}, so the rows are the scope's", **block}
         _lead_with(payload, block)
     elif hint is not None:
+        # No row leads at all: why, and what changes it, says more than the route.
         _place_hint(payload, hint, lead=in_scope)
+    elif unjoined and in_scope:
+        # No row is the asked route's: the run's other rows are not its, so
+        # none stands in for it and the clause is the measured answer.
+        clause = f"{unjoined}, so no measured row is known to be under it"
+        _lead_answer(payload, f"{clause}.")
+        _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
@@ -438,15 +448,16 @@ _UNJOINED_WHY = {
     "no_handler": "joined no handler (its handler is inline, with no function to name)",
     "not_joined": "joined no handler when its window was stored",
     "not_stored": "is in no stored route window",
+    "ranked_below": "joined a handler whose row is not among the rows read",
 }
 
 
 async def _unjoined_routes(
     session: Any, repo_id: str, view: dict[str, Any] | None, question: str
 ) -> str | None:
-    """One clause saying which routes the question writes joined no handler,
-    and why, when no ranked row is for any of them (the rows are then the
-    whole run's); None otherwise, with no read."""
+    """One clause saying why no ranked row is for the routes the question
+    writes, when none is for any of them: each joined no handler, and why, or
+    its handler's row is not among the rows read. None otherwise, with no read."""
     asked = _asked_routes(question)
     if (
         not asked
@@ -456,13 +467,15 @@ async def _unjoined_routes(
         return None
     from repowise.core.persistence.crud import route_join_status
 
-    status = await route_join_status(session, repo_id, asked)
-    if not status:
-        return None
-    # Two routes at most: the clause says why the rows are the run's, no more.
+    # A route the join status leaves out joined a handler in its window.
+    status = {
+        **dict.fromkeys(asked, "ranked_below"),
+        **await route_join_status(session, repo_id, asked),
+    }
+    # Two routes at most: the clause says why no row is the route's, no more.
     parts = [f"`{route}` {_UNJOINED_WHY[why]}" for route, why in sorted(status.items())[:2]]
     more = f" (and {len(status) - 2} more routes)" if len(status) > 2 else ""
-    return f"{'; '.join(parts)}{more}, so the rows are the whole run's"
+    return f"{'; '.join(parts)}{more}"
 
 
 async def _asked_and_hint(
@@ -606,7 +619,10 @@ def measured_block(
 
     A route the question writes leads, then the profile rows that route's
     handler drives (*driven*, ``(run id, symbol id)``: where its time goes,
-    which other routes' rows do not say). Otherwise a function or file the
+    which other routes' rows do not say), and no other row but a function the
+    question names: the run's other rows are not the route's. With no row for
+    the route, unscoped, there is no block (``asked_route`` says why); a scope
+    that leaves its handler out keeps the scope's rows. Otherwise a function or file the
     question names is never cut from the rows. They are listed in the
     reader's order (within a run, by share, largest first) after a function
     the question names: a file stem is often a plain word ("CLI",
@@ -625,10 +641,10 @@ def measured_block(
             if not workloads or run.get("workload_name") in workloads
         )
     )
-    # Rows sit under a route only beside its row: a scope that leaves the
-    # handler out keeps the reader's order.
-    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
-        driven = ()
+    route_rows = _route_rows(candidates, asked, driven, words, prefixes)
+    if route_rows is None:
+        return None
+    candidates, driven = route_rows
 
     def under(row: dict[str, Any]) -> bool:
         return (row["run_id"], row["symbol_id"]) in driven
@@ -665,8 +681,39 @@ def measured_block(
     return {
         "rows": [_row(row, keep_run=several) for row, _ in picked],
         "runs": list(runs.values()),
-        "more": 'get_health(include=["performance"])',
+        "more": _MORE,
     }
+
+
+def _route_rows(
+    candidates: list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]],
+    asked: set[str],
+    driven: Collection[tuple[str, str]],
+    words: set[str],
+    prefixes: tuple[str, ...],
+) -> (
+    tuple[list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]], Collection[tuple[str, str]]]
+    | None
+):
+    """The *candidates* that may answer a route the question writes, and the
+    rows under it: with its row, that row, the rows its handler drives
+    (*driven*) and a function the question names, never another route's.
+    Without its row, None unscoped (the run's other rows are not the route's:
+    none stands in for it); a scope that leaves the handler out keeps the
+    scope's rows in the reader's order, none under it. No route: unchanged."""
+    if not asked:
+        return candidates, driven
+    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
+        return (candidates, ()) if prefixes else None
+    kept = [
+        item
+        for item in candidates
+        if _names_route(item[1][0], asked)
+        or (item[1][0]["run_id"], item[1][0]["symbol_id"]) in driven
+        # Another route's handler is that route's row, whatever the question names.
+        or (not item[1][0].get("routes") and _names_function(item[1][0]["symbol_id"], words))
+    ]
+    return kept, driven
 
 
 def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:

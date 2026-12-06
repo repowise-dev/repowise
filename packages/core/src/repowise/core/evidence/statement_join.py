@@ -109,6 +109,18 @@ _SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
 _KEYWORDS = frozenset(
     {"and", "or", "not", "select", "case", "when", "then", "else", "end", "null", "true", "false"}
 )
+#: PostgreSQL's own functions that drivers and libraries call by themselves
+#: (psycopg's connection setup runs ``SELECT set_config(...)``, migration and
+#: lock libraries take advisory locks): a ``SELECT f(...)`` of one may come
+#: from code outside the repo, so it is read as no statement.
+_DRIVER_CALLS = frozenset(
+    {
+        "set_config", "current_setting", "version", "current_schema", "pg_backend_pid",
+        "pg_is_in_recovery", "txid_current", "pg_advisory_lock", "pg_advisory_unlock",
+        "pg_advisory_unlock_all", "pg_try_advisory_lock", "pg_advisory_xact_lock",
+        "pg_try_advisory_xact_lock",
+    }
+)  # fmt: skip
 
 
 def _unquote(name: str) -> str:
@@ -483,6 +495,13 @@ def _set_columns(text: str, at: int) -> frozenset[str] | None:
     return frozenset(_unquote(c) for c in _SET_COLUMN_RE.findall(set_clause.group(1))) or None
 
 
+def _call_shape(channel: str, name: str, schema: str | None) -> StatementShape | None:
+    """A statement that calls *name*; None for one drivers call by themselves."""
+    if schema is None and name.lower() in _DRIVER_CALLS:
+        return None
+    return StatementShape(channel, "call", name, schema)
+
+
 def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> StatementShape | None:
     """A ``SELECT``: the table its own ``FROM`` names, or the function it calls."""
     source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
@@ -491,13 +510,13 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
         schema, name = _split_qualified(call.group(1)) if call else (None, "")
         if call is None or schema in _SYSTEM_SCHEMAS or name in _KEYWORDS:
             return None
-        return StatementShape(channel, "call", name, schema)
+        return _call_shape(channel, name, schema)
     if source.group(1) is None:
         return _derived_shape(text, source, channel, filters)
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
-        return StatementShape(channel, "call", name, schema)
+        return _call_shape(channel, name, schema)
     columns = _selected(text, source.start())
     clauses = Clauses()
     if channel == "sql":

@@ -914,7 +914,8 @@ def _go_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRef
             "unsupported",
             f"`go {sub}` takes no profiler flag. Profile the program through a test or benchmark "
             "that runs its real work (repowise perf profile --class entry_point -- go test -run "
-            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile",
+            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile. A server: "
+            "repowise evidence setup gives the line that records it under load through net/http/pprof",
             language="go",
         )
     args = rest[2:]
@@ -1717,6 +1718,23 @@ def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], 
     return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
 
 
+def sampled_finely(plan: ProfilePlan) -> ProfilePlan:
+    """*plan* (py-spy's) sampling every 1 ms (:data:`~.runtime_setup.FINE_INTERVAL_S`)
+    instead of every 10 ms: a run too short to rank at the default rate holds ten
+    times the samples, as the pyinstrument recipe's 1 ms re-sample does.
+
+    Without pausing the program for each sample (``--nonblocking``): paused 1,000
+    times a second, a langgraph benchmark ran 4.7 times slower and its imports
+    took 17 times their share; unpaused it ran at its own speed, its rows as at
+    10 ms. Ceiling: a sample read while the program runs can tear a stack."""
+    run = list(plan.run)
+    if "--rate" not in run:
+        return plan
+    at = run.index("--rate") + 1
+    run[at : at + 1] = [str(round(1 / FINE_INTERVAL_S)), "--nonblocking"]
+    return replace(plan, run=tuple(run))
+
+
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Speedscope documents of one command run several times, as one document of
     its average run.
@@ -1772,5 +1790,6 @@ __all__ = [
     "plan_profile",
     "profile_samples",
     "program_name",
+    "sampled_finely",
     "stored_command",
 ]

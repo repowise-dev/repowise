@@ -2652,6 +2652,7 @@ async def _read_cost_rows(
                 EvidenceSymbolCost.symbol_id,
                 EvidenceSymbolCost.self_value,
                 EvidenceSymbolCost.total_value,
+                EvidenceSymbolCost.inside_json,
                 EvidenceSymbolCost.drivers_json,
             ).where(
                 EvidenceSymbolCost.repository_id == repository_id,
@@ -2659,10 +2660,11 @@ async def _read_cost_rows(
                 EvidenceSymbolCost.symbol_id.in_(batch),
             )
         )
-        for run_id, sid, own, total, drivers in found:
+        # ``inside`` says whether a driver only passes requests on (a middleware).
+        for run_id, sid, own, total, inside, drivers in found:
             if (run_id, sid) in pairs:
                 into[(run_id, sid)] = CostRow(
-                    sid, total or 0.0, own or 0.0, (), json_list(drivers) or ()
+                    sid, total or 0.0, own or 0.0, json_list(inside) or (), json_list(drivers) or ()
                 )
 
 

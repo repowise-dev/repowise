@@ -19,7 +19,7 @@ Stale evidence (the body changed since the run) is flagged, never ranked: the
 line says the measurement predates the body, so the agent knows to measure
 again rather than trust an old rank. The line reads each workload's newest run:
 a function that run no longer measures reads ``dropped: the newest run in
-entry_point "cli build" does not measure it; an earlier one did (12% self,
+entry_point "cli build" does not measure it; an earlier one did (12% self+libraries,
 9-15%), 8d old``, never the earlier run's rank.
 
 A function's line then adds what its action row (``evidence.action_row``)
@@ -231,7 +231,7 @@ def symbol_line(
     row: Any, now: datetime, extra: Sequence[str] = (), windows: Mapping[str, str] = _NO_WINDOWS
 ) -> str:
     """One symbol's line, e.g. ``rank 3 of repo code in entry_point "cli build"
-    (12% self, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
+    (12% self+libraries, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
     ``why:`` and ``driven by:``), each after ``; ``. *windows* holds the
     production runs' window claims (:func:`_basis`)."""
     if row.freshness == SUPERSEDED:
@@ -334,9 +334,9 @@ def _share(row: Any) -> str | None:
     if row.ordering_only:
         return "ordering only"
     if row.self_share is not None and row.share_low is not None and row.share_high is not None:
-        return f"{_pct(row.self_share)} self, {_low(row.share_low)}-{_pct(row.share_high)}"
+        return f"{_pct(row.self_share)} self+libraries, {_low(row.share_low)}-{_pct(row.share_high)}"
     if row.self_share is not None:
-        return f"{_pct(row.self_share)} self"
+        return f"{_pct(row.self_share)} self+libraries"
     return None
 
 
