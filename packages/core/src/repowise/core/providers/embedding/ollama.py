@@ -28,6 +28,20 @@ _DIMS_TOO_LARGE = re.compile(r"dimensions (\d+) exceeds embedding length (\d+)")
 _MAX_DETAIL_CHARS = 500
 # Ollama's 404 body when the model was never pulled: `model "x" not found, try pulling it first`.
 _MODEL_NOT_FOUND = re.compile(r"model .*not found")
+_QWEN3_TAGS = {
+    "latest": "8b",
+    "0.6b": "0.6b",
+    "0.6b-q8_0": "0.6b",
+    "0.6b-fp16": "0.6b",
+    "4b": "4b",
+    "4b-q4_k_m": "4b",
+    "4b-q8_0": "4b",
+    "4b-fp16": "4b",
+    "8b": "8b",
+    "8b-q4_k_m": "8b",
+    "8b-q8_0": "8b",
+    "8b-fp16": "8b",
+}
 
 
 class OllamaModelMissingError(RuntimeError):
@@ -68,6 +82,23 @@ def _infer_dimensions(model: str) -> int:
     if "nomic-embed-text" in name or "embeddinggemma" in name:
         return 768
     return 768
+
+
+def known_model_dimensions(model: str) -> int | None:
+    """Native width of a recognized Ollama model, without the inference fallback."""
+    name, _, tag = model.lower().removeprefix("library/").partition(":")
+    if name == "qwen3-embedding":
+        size = _QWEN3_TAGS.get(tag or "latest")
+        return _infer_dimensions(f"{name}:{size}") if size else None
+    if tag in ("", "latest") and name in {
+        "all-minilm",
+        "bge-m3",
+        "embeddinggemma",
+        "mxbai-embed-large",
+        "nomic-embed-text",
+    }:
+        return _infer_dimensions(name)
+    return None
 
 
 class OllamaEmbedder:
