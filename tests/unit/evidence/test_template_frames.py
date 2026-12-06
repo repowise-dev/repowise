@@ -282,6 +282,102 @@ def test_a_function_a_template_line_calls_is_driven_by_that_line() -> None:
     assert row["drivers"] == [{"function": f"{LIST}:5", "path": LIST, "line": 5, "share": 1.0}]
 
 
+ROWS = "app/templates/rows.html"
+ROWS_SOURCE = "".join(f"<p>{{{{ officer.job_title() }}}} {n}</p>\n" for n in range(1, 6))
+VIEWS = {
+    name: IndexedSymbol(
+        symbol_id=f"app/views.py::{name}",
+        name=name,
+        qualified_name=name,
+        kind="function",
+        signature="",
+        file_path="app/views.py",
+        start_line=line,
+        end_line=line + 5,
+        visibility="public",
+    )
+    for name, line in (("view_a", 50), ("view_b", 60), ("view_c", 70), ("view_d", 80))
+}
+
+
+def _job_title_drivers(stacks: list[tuple[str | int, int]]) -> list[dict[str, Any]]:
+    """``Officer.job_title``'s drivers when each *stacks* item (a view's name, or a
+    line of rows.html under a render) calls it with the given weight."""
+    frames: list[dict[str, Any]] = [
+        {"name": "Officer.job_title", "file": f"{ROOT}/app/models.py", "line": 42},
+        {"name": "render_template", "file": f"{SITE}/flask/templating.py", "line": 150},
+        {"name": "Template.render", "file": f"{SITE}/jinja2/environment.py", "line": 1301},
+    ]
+    samples, weights = [], []
+    for caller, weight in stacks:
+        if isinstance(caller, int):
+            line = _compiled_line(ROWS_SOURCE, caller)
+            frames.append({"name": "root", "file": f"{ROOT}/{ROWS}", "line": line})
+            samples.append([1, 2, len(frames) - 1, 0])
+        else:
+            line = VIEWS[caller].start_line + 1
+            frames.append({"name": caller, "file": f"{ROOT}/app/views.py", "line": line})
+            samples.append([len(frames) - 1, 0])
+        weights.append(weight)
+    doc = {
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "py-spy@0.4.3",
+        "shared": {"frames": frames},
+        "profiles": [
+            {"type": "sampled", "unit": "seconds", "samples": samples, "weights": weights}
+        ],
+    }
+    run = profile_formats.get("speedscope").read(json.dumps(doc).encode())
+    symbols = {"app/views.py": list(VIEWS.values()), "app/models.py": [JOB]}
+    conv = convert_profile(
+        run,
+        root=ROOT,
+        symbols_by_file=symbols,
+        read_lines={ROWS: ROWS_SOURCE.splitlines()}.get,
+        value_kind="wall",
+    )
+    row = next(e for e in conv.document["symbols"] if e["path"] == "app/models.py")
+    return row["drivers"]
+
+
+def _view(name: str, share: float) -> dict[str, Any]:
+    line = VIEWS[name].start_line
+    return {"function": name, "path": "app/views.py", "line": line, "share": share}
+
+
+def test_a_templates_lines_compete_for_the_driver_cap_as_one_driver() -> None:
+    drivers = _job_title_drivers(
+        [("view_a", 8), ("view_b", 7), ("view_c", 5), (1, 1), (2, 1), (3, 1), (4, 2), (5, 1)]
+    )
+    # Each line (<= 8%) is lighter than view_c (19%); the template's 23% is not.
+    assert drivers == [
+        _view("view_a", 0.3077),
+        _view("view_b", 0.2692),
+        {"function": f"{ROWS}:1,2,4 (+2 lines)", "path": ROWS, "line": 4, "share": 0.2308},
+    ]
+
+
+def test_two_lines_of_one_template_name_both_at_the_heavier() -> None:
+    drivers = _job_title_drivers([("view_a", 5), (2, 1), (5, 3)])
+    assert drivers == [
+        _view("view_a", 0.5556),
+        {"function": f"{ROWS}:2,5", "path": ROWS, "line": 5, "share": 0.4444},
+    ]
+
+
+def test_drivers_with_no_template_line_are_the_heaviest_three_as_before() -> None:
+    drivers = _job_title_drivers([("view_a", 4), ("view_b", 3), ("view_c", 2), ("view_d", 1)])
+    assert drivers == [_view("view_a", 0.4), _view("view_b", 0.3), _view("view_c", 0.2)]
+
+
+def test_a_template_driving_through_one_line_keeps_that_line() -> None:
+    drivers = _job_title_drivers([("view_a", 3), (3, 1)])
+    assert drivers == [
+        _view("view_a", 0.75),
+        {"function": f"{ROWS}:3", "path": ROWS, "line": 3, "share": 0.25},
+    ]
+
+
 def test_the_view_keeps_render_template_as_what_its_time_went_to() -> None:
     row = _rows()[("app/views.py", 10)]
     assert row["inside"][0]["name"] == "render_template"
