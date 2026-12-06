@@ -1618,7 +1618,10 @@ is counted there as `unplaced`.
   since that import is the function's own time on its row and moving it is a
   change to repo code), or none of them (test or
   tooling code, module bodies no function's import owns, unjoined frames, stacks with no repo frame that
-  run only the runtime). A run stored by 0.62 or earlier counts the standard
+  run only the runtime). A library such a module body imports is in none of
+  them either: that time loads the library, so calling it less moves none of
+  it. A library the module body calls (`re.compile` at its top level) stays
+  in `libraries`. A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame
   time that did not join, broken down by reason. `explained` (a production
