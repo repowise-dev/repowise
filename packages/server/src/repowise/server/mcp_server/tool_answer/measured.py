@@ -94,6 +94,16 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 _WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
 #: What else ``expensive`` prices: work on the code, not its run.
 _NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
+#: A person ``profile``/``profiling`` names: next, or after one modifier when
+#: it ends the clause (``the logged-in user``; ``the admin user page`` is code).
+_PERSON = r"(?:user|customer|account|member|visitor|client|audience)s?\b"
+_NOT_PERSON = rf"(?!\s+{_PERSON}|\s+[\w-]+\s+{_PERSON}\s*(?:[.?!,;:]|$))"
+#: A setting ``for profiling`` names (``the flag for profiling?``), not profiling code.
+_NOT_SETTING = "".join(
+    rf"(?<!{w}\s)" for w in ("flag", "flags", "option", "options", "setting", "settings", "switch")
+)
+#: Code that handles a profile's file (``wall-clock profile parser``), not a profile of code.
+_TOOLING = r"(?:parser|format|reader|writer|loader|schema|type)s?\b"
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -104,28 +114,30 @@ _SPEED_INTENT = re.compile(
       | (?:latenc(?:y|ies)|throughput)(?!\s+(?:metric|histogram|percentile|counter|gauge|
           config|setting|field|header|log|budget|slo|sla|test|chart|graph|dashboard)s?\b)
       | where\s+(?:does|did|do)\s+(?:the|its|their|all\s+the)\s+time\s+go
-      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)
+      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)(?!\s+profiles?\s+_TOOLING)
       | tak(?:es?|ing)\s+(?:so\s+|too\s+|very\s+)?long
       | time\s+(?:is\s+)?spent | spends?\s+(?:\w+\s+){0,4}?time
       | (?:reduce|cut|lower|dominat\w*)\s+(?:the\s+)?(?:runtime|run\s+time)
       | (?:improve|boost|better|poor|bad)\s+(?:the\s+)?performance
       | performance\s+(?:problem|issue|bottleneck|regression|hit|cost)s?
       | optimi[sz](?:e|es|ing)
-      | (?:when|while|after|before|for)\s+profiling(?=\s*(?:[.?!,;:]|$))
-      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+      | (?:when|while|after|before|_NOT_SETTING\bfor)\s+profiling(?=\s*(?:[.?!,;:]|$))
+      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b_NOT_PERSON
       | (?:the|a|this|that|my|our|its)\s+profiled\s+(?:run|workload|command|build|request|job)s?
-      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?
-          (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
+      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?(?!\s+_TOOLING)
       | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+          _NOT_PERSON
       | (?<!least\s)(?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
       | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?
           (?:expensive|costly)_NOT_RUN_COST
       | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|spends?|eats?|uses?|used)
           \s+(?:the\s+)?most\s+(?:time|cpu|wall)
       | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took)\s+(?:the\s+)?longest
-    )\b""".replace("_WORK", _WORK).replace("_NOT_RUN_COST", _NOT_RUN_COST),
+    )\b""".replace("_WORK", _WORK)
+    .replace("_NOT_RUN_COST", _NOT_RUN_COST)
+    .replace("_NOT_PERSON", _NOT_PERSON)
+    .replace("_NOT_SETTING", _NOT_SETTING)
+    .replace("_TOOLING", _TOOLING),
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -616,6 +628,12 @@ def measured_block(
     # A route the question writes names no function: read as names, the verb
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
     words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
+    # Likewise a named workload's words name the workload: ``openclaw`` of
+    # ``openclaw config get`` is not the file ``openclaw.mjs``. Ceiling: by
+    # name only; a label stored apart from its command keeps the command's words.
+    words -= {
+        w.lower() for name in workloads for w in _NAME.findall(" ".join(_as_program((name,))))
+    }
     asked = _asked_routes(question)
     groups = _PROFILE_GROUPS if workloads else _GROUPS
     candidates = list(
@@ -656,7 +674,7 @@ def measured_block(
         )
     )
     picked = [pair for _, pair in kept]
-    runs = {run["run_id"]: _run(run) for _, run in picked if run}
+    runs = {run["run_id"]: _run(run, tests_lead=bool(workloads)) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
     if several:
@@ -740,17 +758,18 @@ def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
     return out
 
 
-def _run(run: dict[str, Any]) -> dict[str, Any]:
+def _run(run: dict[str, Any], *, tests_lead: bool = False) -> dict[str, Any]:
     """The run a row came from: its workload, age, how to check a fix and,
     when repo code barely explains its time, the run's note saying so. A run
     listed in place of its workload's newer run, which ranks nothing, names
     that run (``newer_run``: when, why and its note), so the rows read as an
-    older run's."""
+    older run's. With *tests_lead* (the question names the workload) a
+    unit-test run's tests are how to check it (``run_verify``)."""
     from repowise.core.evidence.action_row import run_verify
     from repowise.core.evidence.payloads import newer_run_brief
 
     out = {"workload": run.get("workload_name"), "age_days": run.get("age_days")}
-    verify = run_verify(run)
+    verify = run_verify(run, tests_lead=tests_lead)
     if verify:
         out["verify"] = verify
     for key in ("note", "changed_since"):

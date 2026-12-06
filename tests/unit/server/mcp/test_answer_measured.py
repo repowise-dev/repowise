@@ -47,6 +47,8 @@ OTHER = "How does login check the password?"
         "Which functions are the most expensive in the export?",
         "Which slow queries does the dashboard send?",
         "Which query takes the longest?",
+        "Can we profile the admin user page?",
+        "Why is the wall-clock time of the export so high?",
     ],
 )
 def test_speed_questions_route(question):
@@ -95,6 +97,9 @@ def test_speed_questions_route(question):
         "Which query uses the most memory?",
         "Which queries take the most parameters?",
         "Which queries cost the most in BigQuery billing?",
+        "Where is the flag for profiling?",
+        "How do I profile the logged-in user?",
+        "Where is the wall-clock profile parser?",
         "",
     ],
 )
@@ -781,6 +786,32 @@ async def test_a_question_naming_a_workload_is_answered_from_its_runs(
     # Naming another program run: its row only, never the costlier run's.
     load = await _ask("Why is w-r2 slow?")
     assert [r["symbol_id"] for r in load["measured"]["rows"]] == ["src/app.py::g"]
+
+
+def test_a_named_workloads_words_name_no_file_and_its_unit_test_run_says_how_to_verify():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    claw = "node claw.mjs config get"
+    shares = {"src/entry.ts::main": 0.1, "src/entry.ts::fail": 0.09, "src/db.ts::open": 0.08}
+    shares["claw.mjs::tryImport"] = 0.02
+    tests = "pytest tests/x.py"
+    view = {
+        "measured": {
+            "runs": [{"run_id": "r1", "workload_name": claw, "workload_class": "entry_point"}],
+            "rows": [{"symbol_id": s, "run_id": "r1", "share": v} for s, v in shares.items()],
+        },
+        "measured_in_tests": {
+            "runs": [{"run_id": "t1", "workload_name": tests, "workload_class": "unit_test"}],
+            "rows": [{"symbol_id": "src/db.ts::open", "run_id": "t1", "share": 0.3}],
+        },
+    }
+    # ``claw`` names the program, not the file ``claw.mjs``: the run's top three lead.
+    block = measured_block(view, (), "why is claw config get slow?", (), {claw})
+    assert [r["symbol_id"] for r in block["rows"]] == list(shares)[:3]
+    # A question naming the unit-test run reruns its tests to verify; unnamed, it never leads.
+    named = measured_block(view, (), f"Why is {tests} slow?", (), {tests})
+    assert named["runs"][0]["verify"].startswith("repowise perf measure --save before -- pytest")
+    assert [r["workload"] for r in measured_block(view, (), "Why is it slow?")["runs"]] == [claw]
 
 
 def test_what_names_a_workload():
