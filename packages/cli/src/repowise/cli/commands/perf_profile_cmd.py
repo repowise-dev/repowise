@@ -416,40 +416,55 @@ class _Profile:
         """
         import json
 
-        from repowise.core.command_runner import UnrenderableCommandError, render_command
         from repowise.core.evidence.profile_command import merge_repeated_runs, profile_samples
-
-        path = self.root / self.plan.profile
-        if not self.plan.fine_run or seconds > _FINE_BUDGET_S or not path.is_file():
-            return
-        first = path.read_bytes()
-        held = profile_samples(json.loads(first))
-        if held >= _FINE_SAMPLES:
-            return
-        try:
-            fine = render_command(self.plan.fine_run)
-        except UnrenderableCommandError:
-            return
         from repowise.core.git_head import read_head_commit
 
+        path = self.root / self.plan.profile
+        fine = self._fine_command(seconds)
+        if fine is None:
+            return
+        first = path.read_bytes()
+        try:
+            held = profile_samples(json.loads(first))
+        except ValueError:
+            return  # ingest names what is wrong with it
+        if held >= _FINE_SAMPLES:
+            return
         docs, why = self._fine_runs(fine, path)
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
+        said = f"The run held {held:,} samples at pyinstrument's 10 ms interval"
         if not docs:
             path.write_bytes(first)
             self.notes.append(
-                f"The run held {held:,} samples at pyinstrument's 10 ms interval; profiling it "
-                f"again every 1 ms failed ({why}), so the 10 ms profile is stored."
+                f"{said}; profiling it again every 1 ms failed ({why}), so the 10 ms profile "
+                "is stored."
             )
             return
         path.write_text(json.dumps(merge_repeated_runs(docs), separators=(",", ":")), "utf-8")
         total = sum(profile_samples(d) for d in docs)
         self.notes.append(
-            f"The run held {held:,} samples at pyinstrument's 10 ms interval, too few to rank "
-            f"short functions, so it ran {len(docs)} more time{'s' if len(docs) != 1 else ''} "
-            f"sampled every 1 ms: the stored profile merges those runs ({total:,} samples), "
-            "its times averaged over them."
+            f"{said}, too few to rank short functions, so it ran {len(docs)} more "
+            f"time{'s' if len(docs) != 1 else ''} sampled every 1 ms: the stored profile "
+            f"merges those runs ({total:,} samples), its times averaged over them."
         )
+
+    def _fine_command(self, seconds: float) -> str | None:
+        """The 1 ms run as a command line, when the profiled run of *seconds* may take one.
+
+        Ceiling: a run over a third of :data:`_FINE_BUDGET_S` is not repeated, since
+        pyinstrument's hook costs more at 1 ms and one repeat could pass the budget;
+        such a run holds 1,000 samples at 10 ms already.
+        """
+        from repowise.core.command_runner import UnrenderableCommandError, render_command
+
+        path = self.root / self.plan.profile
+        if not self.plan.fine_run or seconds > _FINE_BUDGET_S / 3 or not path.is_file():
+            return None
+        try:
+            return render_command(self.plan.fine_run)
+        except UnrenderableCommandError:
+            return None
 
     def _fine_runs(self, fine: str, path: Path) -> tuple[list[dict[str, Any]], str | None]:
         """``(profiles, why)``: the 1 ms runs' profiles, and why the last one failed."""

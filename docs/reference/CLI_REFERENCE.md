@@ -1673,7 +1673,7 @@ repowise perf measure --against before -- mytool build
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.
 - A short pyinstrument run is sampled again. pyinstrument samples every 10 ms, so a CLI's 0.5 s start holds
-  about 50 samples, fewer than one function needs to rank (`evidence.rank_min_samples`, 30). A run of 30 s or
+  about 50 samples, fewer than one function needs to rank (`evidence.rank_min_samples`, 30). A run of 10 s or
   less whose profile holds under 3,000 samples runs again, sampled every 1 ms, until those runs hold 3,000
   samples, at most 20 runs while they fit in about 30 s. The stored profile merges those runs as one average
   run: every sample counts toward each share and its interval, and times read as one run's. The notes say how
