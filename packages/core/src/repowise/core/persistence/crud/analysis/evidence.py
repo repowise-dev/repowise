@@ -512,7 +512,10 @@ async def production_window_claims(
 
 
 async def measured_callers(
-    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[SymbolHotness],
+    constructs: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Each row's production callers that its run measured calling it
     (``drivers``), best first by the call graph: the *callers* that
@@ -522,7 +525,9 @@ async def measured_callers(
     production code (``code_origin``), as on the measured rows. The graph read
     is ``_callers_of``'s (every caller edge of each function); only the callers
     a run measured have their files judged. A row with no such caller is left
-    out; rows that stored no ``drivers`` cost no read.
+    out; rows that stored no ``drivers`` cost no read. *constructs*, when
+    given, gets the callers that reach a Python ``__init__`` by constructing
+    its class (``_callers_of``).
     """
     from ....evidence.ingest import load_origins
     from ....evidence.payloads import json_list
@@ -540,7 +545,7 @@ async def measured_callers(
             measured[row.symbol_id] = named
     if not measured:
         return {}
-    sources = await _callers_of(session, repository_id, sorted(measured))
+    sources = await _callers_of(session, repository_id, sorted(measured), constructs)
     graph = {
         sid: [s for s in sources.get(sid, ()) if s in named] for sid, named in measured.items()
     }

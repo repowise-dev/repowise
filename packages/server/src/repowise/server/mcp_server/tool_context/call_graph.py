@@ -9,8 +9,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
-from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
+from repowise.core.ingestion.symbol_identity import (
+    constructs_label,
+    file_of_symbol,
+    id_segment_name,
+)
 from repowise.core.persistence.crud import (
+    construction_edges,
     get_graph_edges_for_node,
     get_graph_node,
     get_graph_nodes_by_ids,
@@ -115,6 +120,9 @@ class _CallGraphRun:
     #: Callers of the base methods this symbol implements, served after the
     #: direct callers under the same cap.
     interface_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: Calls constructing a Python ``__init__``'s class, served right after
+    #: the direct callers: ``Foo(...)`` binds to the class, and runs this.
+    construction_rows: list[dict[str, Any]] = field(default_factory=list)
 
     def wants(self, direction: str) -> bool:
         return self.want_callers if direction == "in" else self.want_callees
@@ -196,6 +204,7 @@ async def _resolve_call_graph(
     # ``kind == "method"``; anything else skips the read.
     if want_callers and node.kind == "method":
         run.interface_rows = await _interface_rows(run)
+        run.construction_rows = await _construction_rows(run)
 
     relations: list[dict[str, Any]] = []
     for edge_type, edges in edges_by_type.items():
@@ -203,7 +212,7 @@ async def _resolve_call_graph(
         for direction, rows in (("in", inbound), ("out", outbound)):
             await _place_rows(run, edge_type, direction, rows, relations)
     # No direct call edge at all, so the calls block above never ran.
-    if run.interface_rows and "callers" not in result_data:
+    if (run.interface_rows or run.construction_rows) and "callers" not in result_data:
         await _serve_call_rows(run, "in", [])
 
     # An omitted key reads as "not asked for" rather than "none".
@@ -392,6 +401,29 @@ async def _interface_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
     return _unique_by_symbol(filter_dicts_by_key(rows, "file", run.exclude_spec))
 
 
+async def _construction_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
+    """Caller rows constructing the class this ``__init__`` belongs to (``via: constructs Foo``)."""
+    edges = (
+        await construction_edges(run.session, run.repository.id, [run.node.node_id])
+    ).get(run.node.node_id, [])
+    edges = [e for e in edges if (e.confidence or 0) >= _MIN_CALL_CONFIDENCE]
+    if not edges:
+        return []
+    nodes = await get_graph_nodes_by_ids(
+        run.session, run.repository.id, sorted({e.source_node_id for e in edges})
+    )
+    rows: list[dict[str, Any]] = []
+    for edge in edges:
+        row = _neighbor_entry(edge, edge.source_node_id, nodes, with_edge_type=True)
+        row["via"] = constructs_label(edge.target_node_id)
+        # The call line names the class, so its live text is checked against it.
+        row["target"] = edge.target_node_id
+        if call_line := first_call_line(edge.call_lines_json):
+            row["call_line"] = call_line
+        rows.append(row)
+    return _unique_by_symbol(filter_dicts_by_key(rows, "file", run.exclude_spec))
+
+
 async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[str, Any]]) -> None:
     """Cap ``callers``/``callees``; callers also get interface, wrapper hops and call text.
 
@@ -402,6 +434,9 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     result_data = run.result_data
     # Nearly every symbol fits under the cap; a hub gets explicit truncation counts.
     limit = _SYMBOL_NEIGHBOR_LIMIT
+    if direction == "in" and run.construction_rows:
+        direct = {str(r.get("symbol_id")) for r in rows}
+        rows = rows + [r for r in run.construction_rows if r["symbol_id"] not in direct]
     emitted = rows[:limit]
     if direction == "in" and run.interface_rows:
         direct = {str(r.get("symbol_id")) for r in rows}
@@ -511,6 +546,7 @@ def _attach_relations(
         run.want_callers
         and not row_counts_in.get("calls")
         and not run.interface_rows
+        and not run.construction_rows
         and inbound_kinds
     ):
         reached = ", ".join(f"{r['total']} {r['edge_type']}" for r in inbound_kinds)

@@ -1865,6 +1865,13 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     only on such a row, and `get_context`'s `driven by` part reads the same. A
     caller that drives part of the function, or spends its time elsewhere
     too, is named alone as before.
+  - **A Python constructor's callers**: `Foo(...)` is an edge to the class
+    `Foo`, so a measured `Foo.__init__` also counts and lists the callers
+    that construct `Foo`, after its direct ones (`super().__init__`). A
+    driver reaching it that way reads
+    `driven by: clidriver.py::CLIOperationCaller.__init__ 98% (constructs OutputStreamFactory)`,
+    and the JSON row names those callers in `constructed_by`, only when it
+    has one.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
     they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
     means none did); otherwise its nearest tests on the call graph (`call_graph`).

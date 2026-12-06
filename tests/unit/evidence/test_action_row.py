@@ -296,3 +296,22 @@ def test_a_caller_on_one_path_names_the_callers_driving_it() -> None:
     plain = _row(driven_through={}).as_dict()
     assert "driven_through" not in plain and "driven_through" not in plain["sources"]
     assert plain == _row().as_dict()
+
+
+def test_a_caller_constructing_the_class_is_labelled_on_its_constructor() -> None:
+    init = "awscli/formatter.py::OutputStreamFactory::__init__"
+    maker = "awscli/clidriver.py::CLIOperationCaller::__init__"
+    drivers = [{"name": "__init__", "share": 0.98, "symbol": maker}]
+    row = action_row(
+        _measured(symbol_id=init),
+        callers=[maker],
+        callers_total=1,
+        drivers_json=json.dumps(drivers),
+        constructors={maker},
+    ).as_dict()
+    assert row["constructed_by"] == [maker]
+    assert row["sources"]["constructed_by"] == "call_graph"
+    assert row_why_drivers(row) == [f"driven by: {maker} 98% (constructs OutputStreamFactory)"]
+    # No constructing caller: the row and its JSON are as before.
+    plain = _row(constructors=()).as_dict()
+    assert "constructed_by" not in plain and plain == _row().as_dict()

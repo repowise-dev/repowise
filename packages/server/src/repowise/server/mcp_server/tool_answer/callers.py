@@ -16,8 +16,8 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud import get_graph_nodes_by_ids
+from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
+from repowise.core.persistence.crud import construction_edges, get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.core.test_paths import is_test_path
 from repowise.server.mcp_server._budget import cap_collection
@@ -335,6 +335,26 @@ async def _direct_edges(
     ]
 
 
+async def _construction_edges(
+    session: AsyncSession, repo_id: str, targets: list[GraphNode], *, cross_file: bool
+) -> dict[str, list[GraphEdge]]:
+    """Per Python ``__init__`` target, the calls constructing its class, on the direct rows' floor.
+
+    A retrieved target keeps only callers in other files, as its direct rows do.
+    """
+    found = await construction_edges(session, repo_id, [t.node_id for t in targets])
+    files = {t.node_id: t.file_path for t in targets}
+    return {
+        init: [
+            e
+            for e in edges
+            if (e.confidence or 0) >= MIN_CALL_CONFIDENCE
+            and not (cross_file and file_of_symbol(e.source_node_id) == files[init])
+        ]
+        for init, edges in found.items()
+    }
+
+
 async def caller_evidence(
     session: AsyncSession,
     repo_id: str,
@@ -371,8 +391,11 @@ async def caller_evidence(
         )
         for t in targets
     }
+    built = await _construction_edges(session, repo_id, targets, cross_file=cross_file)
     nodes = await get_graph_nodes_by_ids(
-        session, repo_id, list({e.source_node_id for es in edges.values() for e in es})
+        session,
+        repo_id,
+        list({e.source_node_id for es in (*edges.values(), *built.values()) for e in es}),
     )
 
     rows: list[dict] = []
@@ -394,6 +417,21 @@ async def caller_evidence(
                     first_call_line(e.call_lines_json),
                 )
             )
+        for e in built.get(target.node_id, ()):
+            if e.source_node_id in seen:
+                continue
+            seen.add(e.source_node_id)
+            src = nodes.get(e.source_node_id)
+            row = caller_row(
+                e.source_node_id,
+                src.file_path if src else file_of_symbol(e.source_node_id),
+                src.start_line if src else None,
+                e.target_node_id,
+                "calls",
+                first_call_line(e.call_lines_json),
+            )
+            row["via"] = constructs_label(e.target_node_id)
+            rows.append(row)
         hop = await forwarding_wrapper_callers(
             session,
             repo_id,
@@ -525,6 +563,9 @@ def _phrase(row: dict) -> str:
         return f"{row['file']} imports {target}"
     if wrapper:
         return f"{short_id(row['caller'])} ({where}) calls {target} via wrapper {short_id(wrapper)}"
+    if row.get("via"):
+        # A construction row: ``constructs Foo``.
+        return f"{short_id(row['caller'])} ({where}) {row['via']}"
     return f"{short_id(row['caller'])} ({where}) calls {target}"
 
 
