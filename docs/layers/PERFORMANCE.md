@@ -78,6 +78,14 @@ The loop and the I/O call do not have to be in the same function. Repowise
 follows the resolved call graph up to three hops and attaches the
 caller-to-sink path. Per-function linters cannot see that case.
 
+In Python a comprehension is such a loop too, for `io_in_loop` only: a list, set
+or dict comprehension, or a generator expression that a call such as `tuple`,
+`list`, `sum`, `any` or `"".join` iterates where it is written, runs its element
+once per item (`tuple(self._record(c) for c in page.items)`). A generator handed
+on or read once (`next(...)`), and an iterable that is constant or already
+chunked (`batched(ids, 500)`, a stepped `range`), are not loops. A comprehension
+inside a `for` loop changes nothing: that loop's findings stand.
+
 An I/O call is recognised by the library its receiver was imported from. In
 TypeScript and JavaScript only the module name counts, so a local variable named
 like a package (`ws`) or a module path that contains a library name
