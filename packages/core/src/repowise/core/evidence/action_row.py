@@ -407,9 +407,7 @@ def action_row(
         callers_total=callers_total,
         callers=listed,
         caller_shares=shares,
-        driven_through={
-            w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by
-        },
+        driven_through=_listed_through(driven_through, shares),
         constructed_by=[c for c in listed if c in constructors],
         owner=history.get("owner"),
         last_change=history.get("last_change"),
@@ -435,6 +433,13 @@ def _row_label(symbol_id: str) -> str | None:
         return IMPORT_TIME
     line = template_row_line(symbol_id)
     return f"template line {line}" if line is not None else None
+
+
+def _listed_through(
+    driven_through: Mapping[str, Mapping[str, Any]] | None, shares: Mapping[str, float]
+) -> dict[str, dict[str, Any]]:
+    """*driven_through* kept for the callers the run measured among those listed."""
+    return {w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by}
 
 
 def statement_facts(cost: Any) -> dict[str, Any]:
