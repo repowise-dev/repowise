@@ -665,7 +665,8 @@ def _lazy_site(
             through=_through(model, rel, target, secondary) if keyed else None,
             to_one=keyed and _to_one(model, rel, target),
             order=_order(rel, target),
-            on_access=rel.lazy in ("select", True) and rel.attr not in subquery_loaded,
+            on_access=rel.lazy in ("select", True)
+            and not {rel.attr, _ANY_ATTRIBUTE} & subquery_loaded,
         )
     return StatementSite(
         path, line, "sql", "table", target.table, "select", "lazy",
@@ -1103,13 +1104,21 @@ class _Reader:
                 if path.endswith(".py") and self.repo.origin(path) == "production"
                 for args in _SUBQUERY_OPTION_RE.findall(text)
             ]
-            self._subquery_names = frozenset(
+            names = {
                 name
                 for args in options
                 for pair in _OPTION_NAME_RE.findall(args)
                 for name in pair
                 if name
-            )
+            }
+            # Under another name, any relationship may be the one it loads.
+            if any(
+                _SUBQUERY_UNCALLED_RE.search(text)
+                for path, text in self.repo.texts.items()
+                if path.endswith(".py") and self.repo.origin(path) == "production"
+            ):
+                names.add(_ANY_ATTRIBUTE)
+            self._subquery_names = frozenset(names)
         return self._subquery_names
 
     def _unbuilt(self, table: Model | None) -> Model | None:
@@ -1164,6 +1173,12 @@ class _Reader:
 #: A ``subqueryload(...)`` option's arguments, and the names in them.
 _SUBQUERY_OPTION_RE = re.compile(r"\bsubqueryload\s*\(([^()]*)\)")
 _OPTION_NAME_RE = re.compile(r"\.\s*(\w+)|[\"'](\w+)[\"']")
+#: ``subqueryload`` under another name (``import subqueryload as sq``, ``load = subqueryload``).
+_SUBQUERY_UNCALLED_RE = re.compile(
+    r"\bsubqueryload\s+as\s+\w|=[ \t]*(?:[\w.]*\.)?subqueryload\b(?!\s*\()"
+)
+#: Stands for every attribute name in :meth:`_Reader._subquery_loaded`.
+_ANY_ATTRIBUTE = "*"
 
 #: A class mapped without a declarative model the reader reads.
 _IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")

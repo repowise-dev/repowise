@@ -6,9 +6,12 @@ from repowise.core.evidence.next_step import UNNAMED, Silence
 from repowise.core.evidence.template_loads import (
     RelationshipLoad,
     attribute_reads,
+    binds,
     loaded_by,
     look_through,
+    read_through,
     reads_attribute_access,
+    rebinds,
     window_loads,
 )
 
@@ -23,7 +26,9 @@ LINE_27 = "            ({{ department.incidents | length | thousands_separator }
 
 def test_attribute_reads_reads_each_receiver_inside_jinja_only() -> None:
     assert attribute_reads(LINE_27) == [("department", "incidents")]
-    assert attribute_reads("<td>{{ officer.incidents | length }}</td>") == [("officer", "incidents")]
+    assert attribute_reads("<td>{{ officer.incidents | length }}</td>") == [
+        ("officer", "incidents")
+    ]
     # Outside the delimiters, a method call, a string's content, the rest of a dotted path.
     assert attribute_reads("department.incidents {{ x }}") == []
     assert attribute_reads("{{ form.rank.iter_choices() }}") == [("form", "rank")]
@@ -80,3 +85,71 @@ def test_the_reason_names_the_line_the_load_and_its_share() -> None:
     )
     assert "(167 loads, <1% of" in look_through(found, OFFICER_INCIDENTS)
     assert look_through(found, PLATES).endswith("`Incident.license_plates` (12 loads)")
+
+
+def test_one_relationship_in_two_windows_names_neither_windows_numbers() -> None:
+    other = RelationshipLoad(INCIDENTS.key, 5, 0.5, "replica database")
+    assert loaded_by(LINE_27, [INCIDENTS, other]) is None
+
+
+VIEW = """
+from app.models import Department
+
+
+def list_officer(department_id):
+    try:
+        department = Department.query.filter_by(id=department_id).one()
+    except NoResultFound:
+        abort(404)
+    return render_template("list_officer.html", form=form, department=department)
+
+
+class Pages:
+    def show(self, i):
+        return render_template("list_officer.html", department=db.session.get(Department, i))
+"""
+TEMPLATE = "app/templates/list_officer.html"
+
+
+def test_binds_reads_the_receiver_from_the_render_call() -> None:
+    assert binds(VIEW, "list_officer", TEMPLATE, "department", "Department")
+    assert binds(VIEW, "Pages.show", TEMPLATE, "department", "Department")
+    # Another class, another template, a name bound another way, an unknown function.
+    assert not binds(VIEW, "list_officer", TEMPLATE, "department", "Officer")
+    assert not binds(VIEW, "list_officer", "app/templates/other.html", "department", "Department")
+    looped = VIEW.replace("    try:\n", "    for department in []:\n        pass\n    try:\n")
+    assert not binds(looped, "list_officer", TEMPLATE, "department", "Department")
+    assert not binds(VIEW, "missing", TEMPLATE, "department", "Department")
+    assert not binds("def (:", "list_officer", TEMPLATE, "department", "Department")
+
+
+def test_rebinds_reads_the_templates_own_tags() -> None:
+    assert rebinds("{% for department in departments %}", "department")
+    assert rebinds("{%- set department = x -%}", "department")
+    assert not rebinds("{{ department.name }}{# {% set department = x %} #}", "department")
+    assert not rebinds("{% for d in department.incidents %}", "dept")
+
+
+def test_read_through_needs_its_drivers_to_bind_the_receiver() -> None:
+    files = {TEMPLATE: ["<h1>", LINE_27], "app/views.py": VIEW.splitlines()}
+    row = f"{TEMPLATE}::<template>:2"
+    drivers = [{"symbol": "app/views.py::list_officer", "share": 1.0}]
+    assert read_through(row, drivers, files.get, LOADS) == INCIDENTS
+    assert (
+        read_through(
+            row, [{"symbol": "app/views.py::list_officer", "share": 0.3}], files.get, LOADS
+        )
+        is None
+    )
+    assert read_through(row, [{"name": "list_officer", "share": 1.0}], files.get, LOADS) is None
+    assert read_through(f"{TEMPLATE}::<template>:9", drivers, files.get, LOADS) is None
+
+
+def test_rebinds_reads_only_the_names_a_tag_binds() -> None:
+    assert not rebinds("{% set job = officer.job_title() %}", "officer")
+    assert not rebinds("{% with obj=officer %}{% endwith %}", "officer")
+    assert rebinds("{% with officer=obj %}{% endwith %}", "officer")
+    assert rebinds("{% for i, officer in rows %}", "officer")
+    assert rebinds("{% set officer %}x{% endset %}", "officer")
+    assert rebinds("{% macro card(officer, size=1) %}", "officer")
+    assert rebinds("{% call(officer) list() %}", "officer")

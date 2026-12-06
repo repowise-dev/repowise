@@ -1172,16 +1172,21 @@ is counted there as `unplaced`.
   (`list.html:303`). A line whose time is mostly in Jinja's attribute access
   (`Environment.getattr`) reads through to the relationship it loads when a
   production statement window holds that relationship's lazy loads and the
-  line, as it was at the run's commit, reads `receiver.attr` with `attr` the
-  relationship's attribute and `receiver` its owner class in snake case
-  (`department` for `Department`): its verdict names the load (`investigate:
-  100% of its time is in Environment.getattr reading `department.incidents`:
-  the lazy load of relationship `Department.incidents` (199 loads, 7% of
-  `production database` statement time)`) and `via` the relationship. Only a
-  relationship that loads on access counts (`lazy="select"`, no
-  `subqueryload` option in production code names it), and only when exactly
-  one matches the line. Ceiling: the receiver's class is read from its name,
-  not from what the view passes the template. A template entry joins only through a profile's frames: a
+  line, as it was at the run's commit, reads `receiver.attr` (outside a
+  comment) with `attr` the relationship's attribute and `receiver` its owner
+  class in snake case (`department` for `Department`): its verdict names the
+  load (`investigate: 100% of its time is in Environment.getattr reading
+  `department.incidents`: the lazy load of relationship `Department.incidents`
+  (199 loads, 7% of `production database` statement time)`) and `via` the
+  relationship. Each function the run measured rendering the line must render
+  that template itself, passing `receiver=` a name every assignment in it sets
+  from a query on the owner (`Department.query...`, `session.get(Department,
+  ...)`), and the template must not rebind the name (`{% for %}`, `{% set %}`,
+  `{% with %}`, a macro argument). Only a relationship that loads on access
+  counts (`lazy="select"`, no `subqueryload` option in production code names
+  it), in one statement window, and only when exactly one matches the line.
+  Ceiling: a line of an included template, or a receiver a helper builds, is
+  not read through. A template entry joins only through a profile's frames: a
   hand-written v1 document's `<template>` entry is `unknown_file`. Ceiling: the
   template is compiled with the Jinja installed here and its built-in
   extensions; another Jinja version that lays out compiled code differently,

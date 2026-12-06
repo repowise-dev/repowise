@@ -21,18 +21,24 @@ Precision first, so a line names a load only when all of these hold:
 * the relationship loads on access (``lazy="select"``, no ``subqueryload``
   option naming it), so every statement the window put on it is its lazy
   load (``SiteRelationship.on_access``);
-* exactly one relationship of the window matches.
+* exactly one relationship of the windows matches, in one window;
+* the receiver is the owner class (:func:`binds`): each function the run
+  measured rendering the line renders this template itself (not through an
+  include) passing ``receiver=`` a name every assignment in that function
+  sets from a query on the owner class (``Owner.query...``,
+  ``session.get(Owner, ...)``), and the template never rebinds the name
+  (``{% for %}``, ``{% set %}``, ``{% with %}``, a macro argument).
 
-Ceiling: the receiver's class is read from its name, not from what the view
-passed the template; a variable named after another class's table reads as
-that class. Upgrade path: read the template's context from the
-``render_template`` call that renders it.
+Ceiling: a line of an included template (a partial) is never read through,
+nor a receiver a helper function builds. Upgrade path: follow the include
+chain and the helper's return.
 """
 
 from __future__ import annotations
 
+import ast
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from .next_step import DOMINANT, Silence
@@ -46,6 +52,20 @@ _JINJA_RE = re.compile(r"\{\{(.*?)\}\}|\{%-?(.*?)-?%\}", re.S)
 #: not a call (``a.items()``), not a string's content.
 _READ_RE = re.compile(r"(?<![\w.'\"])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)(?!\s*\()(?!\w)")
 _STRING_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+_COMMENT_RE = re.compile(r"\{#.*?#\}", re.S)
+#: The names a tag binds: a ``for`` target, a ``set`` name (inline or block),
+#: a ``macro`` or ``call`` argument list.
+_BINDS_RE = re.compile(
+    r"\{%-?\s*(?:for\s+(.*?)\s+in\b|set\s+([\w\s,]+?)\s*(?:=|-?%\})"
+    r"|macro\s+\w+\s*\(([^)]*)\)|call\s*\(([^)]*)\))",
+    re.S,
+)
+_WITH_RE = re.compile(r"\{%-?\s*with\b(.*?)-?%\}", re.S)
+_KWARG_RE = re.compile(r"(\w+)\s*=(?!=)")
+#: The calls that render a template by name.
+_RENDER_CALLS = frozenset({"render_template", "render", "TemplateResponse", "stream_template"})
+#: Calls that load one row of the class their first argument names.
+_GET_CALLS = frozenset({"get", "get_or_404", "one_or_404", "first_or_404", "get_one"})
 
 
 @dataclass(frozen=True)
@@ -75,7 +95,7 @@ class RelationshipLoad:
 def attribute_reads(line: str) -> list[tuple[str, str]]:
     """``(receiver, attr)`` of each attribute a template line's Jinja reads, in order."""
     out = []
-    for found in _JINJA_RE.finditer(line):
+    for found in _JINJA_RE.finditer(_COMMENT_RE.sub(" ", line)):
         code = _STRING_RE.sub(" ", found.group(1) if found.group(1) is not None else found.group(2))
         out.extend((m.group(1), m.group(2)) for m in _READ_RE.finditer(code))
     return out
@@ -97,10 +117,160 @@ def reads_attribute_access(found: object) -> bool:
 
 
 def loaded_by(line: str, loads: Sequence[RelationshipLoad]) -> RelationshipLoad | None:
-    """The one relationship lazy load of *loads* a template *line* reads, or None."""
+    """The one relationship lazy load of *loads* a template *line* reads, in
+    one window, or None (none, several, or one relationship in two windows)."""
     reads = set(attribute_reads(line))
-    hits = {load.key: load for load in loads if (_snake(load.owner), load.attr) in reads}
-    return next(iter(hits.values())) if len(hits) == 1 else None
+    hits = [load for load in loads if (_snake(load.owner), load.attr) in reads]
+    return hits[0] if len(hits) == 1 else None
+
+
+def read_through(
+    symbol_id: str,
+    drivers: Sequence[dict[str, object]],
+    read_file: Callable[[str], list[str] | None],
+    loads: Sequence[RelationshipLoad],
+) -> RelationshipLoad | None:
+    """The relationship lazy load template row *symbol_id*'s line is, or None.
+
+    *drivers* are the row's measured callers (``symbol``, ``share``): those
+    named must hold at least :data:`~.next_step.DOMINANT` of it, and each must
+    render the template binding the receiver to the owner (:func:`binds`).
+    *read_file* gives a repo file's lines as the run measured them."""
+    path, _, where = symbol_id.partition("::")
+    number = int(where.rpartition(":")[2]) if where.rpartition(":")[2].isdigit() else 0
+    lines = read_file(path)
+    if not lines or not 0 < number <= len(lines):
+        return None
+    load = loaded_by(lines[number - 1], loads)
+    if load is None or rebinds("\n".join(lines), _snake(load.owner)):
+        return None
+    named = [(str(d["symbol"]), d.get("share")) for d in drivers if d.get("symbol")]
+    held = sum(share for _, share in named if isinstance(share, int | float))
+    if not named or held < DOMINANT:
+        return None
+    for symbol, _ in named:
+        file, _, qualname = symbol.partition("::")
+        source = read_file(file)
+        if source is None or not binds(
+            "\n".join(source), qualname.replace("::", "."), path, _snake(load.owner), load.owner
+        ):
+            return None
+    return load
+
+
+def rebinds(template: str, receiver: str) -> bool:
+    """Whether a template's own tags may bind *receiver* to something else: a
+    ``{% for %}`` target, a ``{% set %}`` or ``{% with %}`` name, a
+    ``{% macro %}`` or ``{% call %}`` argument naming it (reading it, as in
+    ``{% set t = department.name %}``, binds nothing)."""
+    text = _COMMENT_RE.sub(" ", template)
+    bound = [g for m in _BINDS_RE.finditer(text) for g in m.groups() if g]
+    for tag in _WITH_RE.finditer(text):
+        bound += [k.group(1) for k in _KWARG_RE.finditer(tag.group(1))]
+    return receiver in set(re.findall(r"[A-Za-z_]\w*", " ".join(bound)))
+
+
+def binds(source: str, qualname: str, template: str, receiver: str, owner: str) -> bool:
+    """Whether function *qualname* (``Class.method`` or ``func``) of a Python
+    *source* renders *template* (its name as the render call writes it, the
+    path's tail) passing ``receiver=`` a name every assignment in the
+    function sets from a query on *owner*, in each render call of it."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    fn = _function(tree, qualname.split("."))
+    if fn is None:
+        return False
+    renders = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and _renders(c, template)]
+    passed = [kw.value for c in renders for kw in c.keywords if kw.arg == receiver]
+    if not renders or len(passed) != len(renders):
+        return False
+    return all(_from_owner(value, fn, owner) for value in passed)
+
+
+def _function(tree: ast.AST, parts: list[str]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The function *parts* names, a top-level one or a class's method."""
+    body = getattr(tree, "body", [])
+    for node in body:
+        if getattr(node, "name", None) != parts[0]:
+            continue
+        if len(parts) == 1 and isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            return node
+        if len(parts) > 1 and isinstance(node, ast.ClassDef):
+            return _function(node, parts[1:])
+    return None
+
+
+def _renders(call: ast.Call, template: str) -> bool:
+    """Whether *call* renders *template* by name (its first argument, a literal)."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    first = call.args[0] if call.args else None
+    return (
+        name in _RENDER_CALLS
+        and isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and (template == first.value or template.endswith("/" + first.value))
+    )
+
+
+def _from_owner(value: ast.expr, fn: ast.AST, owner: str) -> bool:
+    """Whether *value* is a query on *owner*, or a name that every assignment in
+    *fn* sets from one (a name bound any other way, a loop's or a ``with``'s,
+    is not)."""
+    if not isinstance(value, ast.Name):
+        return _queries(value, owner)
+    sets = [
+        node.value
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        and any(isinstance(t, ast.Name) and t.id == value.id for t in _targets(node))
+    ]
+    # Every binding of the name is one of those assignments (no loop, ``with``,
+    # unpacking or augmented assignment), each a query on the owner.
+    return (
+        bool(sets)
+        and len(sets) == _stores(fn, value.id)
+        and all(v is not None and _queries(v, owner) for v in sets)
+    )
+
+
+def _targets(node: ast.Assign | ast.AnnAssign) -> list[ast.expr]:
+    return list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+
+
+def _stores(fn: ast.AST, name: str) -> int:
+    """How many places in *fn* bind *name*."""
+    return sum(
+        1
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
+    )
+
+
+def _queries(value: ast.expr, owner: str) -> bool:
+    """Whether *value* loads a row of *owner*: a chain on ``Owner.query``, or
+    ``session.get(Owner, ...)`` / ``get_or_404(Owner, ...)``."""
+    node = value
+    while isinstance(node, ast.Call | ast.Attribute | ast.Subscript):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            first = node.args[0] if node.args else None
+            if name in _GET_CALLS and isinstance(first, ast.Name) and first.id == owner:
+                return True
+            node = func
+        else:
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "query"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == owner
+            ):
+                return True
+            node = node.value
+    return False
 
 
 def look_through(found: Silence, load: RelationshipLoad) -> str:
@@ -129,8 +299,11 @@ __all__ = [
     "ATTRIBUTE_ACCESS",
     "RelationshipLoad",
     "attribute_reads",
+    "binds",
     "loaded_by",
     "look_through",
+    "read_through",
     "reads_attribute_access",
+    "rebinds",
     "window_loads",
 ]

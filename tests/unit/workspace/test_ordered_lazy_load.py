@@ -190,3 +190,16 @@ def test_a_relationship_loads_on_access_unless_something_eager_loads_it() -> Non
     rel = next(s.relationship for s in read_python_sites({M: MODELS}) if s.relationship)
     assert rel.as_json().get("on_access") is True
     assert SiteRelationship.from_json(rel.as_json()) == rel
+
+
+def test_a_subqueryload_under_another_name_leaves_no_relationship_on_access() -> None:
+    texts = {
+        M: MODELS,
+        "app/views.py": "from sqlalchemy.orm import subqueryload as sq\n\n\n"
+        "def page():\n    return Officer.query.options(sq(Officer.salaries)).all()\n",
+    }
+    rels = [s.relationship for s in read_python_sites(texts) if s.relationship is not None]
+    assert rels and not any(r.on_access for r in rels)
+    # A plain import of it is no other name.
+    texts["app/views.py"] = "from sqlalchemy.orm import joinedload, subqueryload\n"
+    assert any(s.relationship.on_access for s in read_python_sites(texts) if s.relationship)

@@ -889,3 +889,34 @@ async def test_the_statements_an_asked_routes_requests_send_sit_under_its_row(mo
     assert [r["symbol_id"] for r in block["rows"]] == [
         "app/views.py::list_officer", template, key
     ]
+
+
+async def test_statements_stay_out_from_under_a_route_that_may_not_send_them(monkeypatch):
+    import repowise.core.persistence.crud as crud
+    from repowise.server.mcp_server.tool_answer.measured import _driven_rows
+
+    async def fake(session, rows, callers):
+        return {("p", "app/queries.py::page")}
+
+    monkeypatch.setattr(crud, "rows_driven_by", fake, raising=False)
+
+    def view(routes, windows=("s",)):
+        return {
+            "measured": {"rows": [{"symbol_id": "app/x.py::y", "run_id": "p", "share": 0.3}]},
+            "routes": {"rows": [{"symbol_id": "app/views.py::page", "run_id": "w", "share": 0.8,
+                                 "routes": {"routes": routes}}]},
+            "statements": {"rows": [
+                {"symbol_id": "app/queries.py::page", "run_id": w, "share": 0.1,
+                 "statements": {"calls": 3}}
+                for w in windows
+            ]},
+        }  # fmt: skip
+
+    question = "Why is GET /public slow?"
+    assert ("s", "app/queries.py::page") in await _driven_rows(None, view(["GET /public"]), question)
+    # The handler also serves a route the question does not write.
+    both = await _driven_rows(None, view(["GET /public", "GET /admin"]), question)
+    assert not {k for k in both if k[0] == "s"}
+    # Two statement windows list the function: which one the route reached is unknown.
+    two = await _driven_rows(None, view(["GET /public"], ("s", "t")), question)
+    assert not {k for k in two if k[0] in ("s", "t")}
