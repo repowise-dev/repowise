@@ -2908,17 +2908,23 @@ class CallResolver(
             return True, ResolvedCall(caller_id, method, 0.88, call.line, "receiver_import")
         if not self._imports_a_module_value(file_path, receiver_name or ""):
             return False, None
-        # A value's method is its class's, or none: never another class's.
-        imported = self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line)
+        return self._imported_value_call(file_path, call, caller_id, receiver_name or "")
+
+    def _imported_value_call(
+        self, file_path: str, call: CallSite, caller_id: str, name: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """``(handled, edge)`` for a method called on a module-level value *name*
+        imports: its class's, or none, never another class's. Its type unread,
+        the flat lookup answers as it always did only when its file declares
+        the method once (of two, last-wins is a guess), and never for a name
+        imported twice or rebound through ``global``, which may hold anything."""
+        imported = self._imported_instance_type(file_path, caller_id, name, call.line)
         if imported is not None:
             typed = self._resolve_typed_receiver(file_path, call, caller_id)
             return True, typed or self._imported_class_member(imported, call, caller_id)
-        # Its type unread, the flat lookup answers as it always did only when
-        # its file declares the method once: of two, last-wins is a guess.
-        # A name imported twice or rebound through ``global`` may hold anything.
-        if self._imported_name_ambiguous(file_path, receiver_name or ""):
+        if self._imported_name_ambiguous(file_path, name):
             return True, None
-        source = self._import_names.get(file_path, {}).get(receiver_name or "", "")
+        source = self._import_names.get(file_path, {}).get(name, "")
         return self._declared_more_than_once(source, call.target_name), None
 
     def _declared_more_than_once(self, file_path: str, name: str) -> bool:
