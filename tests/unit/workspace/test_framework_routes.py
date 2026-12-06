@@ -265,6 +265,51 @@ class TestContractConsumer:
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "api")}
         assert "http::GET::/legacy" in ids
 
+    def test_django_inline_includes_compose_view_and_router_paths(self, tmp_path: Path) -> None:
+        (tmp_path / "urls.py").write_text(
+            """\
+from django.urls import include, re_path
+from rest_framework.routers import DefaultRouter
+
+api_router = DefaultRouter()
+api_router.register("users", views.UserViewSet)
+
+urlpatterns = [
+    re_path(r"^api/", include([  # ] in a comment
+        re_path(r"^search/", include([
+            re_path(r"^autocomplete/", views.autocomplete, {"label": "]"}),
+        ])),
+        re_path(r"^$", views.api_root),
+        re_path(r"^v1/", include(api_router.urls)),
+    ])),
+    re_path(r"^$", views.site_root),
+]
+""",
+            encoding="utf-8",
+        )
+        assert set(_providers(tmp_path)) == {
+            "http::*::/",
+            "http::*::/api",
+            "http::*::/api/search/autocomplete",
+            "http::*::/api/v1/users",
+            "http::*::/api/v1/users/{param}",
+        }
+
+    def test_django_entries_after_a_raw_string_with_an_escaped_quote(self, tmp_path: Path) -> None:
+        # `\"` does not close a raw string, so the entries after it are still code.
+        (tmp_path / "urls.py").write_text(
+            """\
+from django.urls import path, re_path
+
+urlpatterns = [
+    re_path(r"^quote/(?P<q>[^\\"]+)/$", views.quote),
+    path("after/", views.after),
+]
+""",
+            encoding="utf-8",
+        )
+        assert "http::*::/after" in set(_providers(tmp_path))
+
 
 # ---------------------------------------------------------------------------
 # What the handler buys: identity
