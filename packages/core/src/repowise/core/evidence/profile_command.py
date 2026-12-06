@@ -571,21 +571,23 @@ def _python_plan(
         plan = _pyinstrument_plan(
             base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
         )
-        if profiler is not None or isinstance(plan, ProfileRefusal):
-            return plan
-        return _with_threads(plan, base, repo_root, which, platform, is_root)
+        return _with_threads(plan, base, profiler, repo_root, which, platform, is_root)
     return _pyspy_plan(base, repo_root, which, platform, is_root)
 
 
 def _with_threads(
-    plan: ProfilePlan,
+    plan: ProfilePlan | ProfileRefusal,
     base: ProfilePlan,
+    profiler: str | None,
     repo_root: Path,
     which: Callable[[str], str | None],
     platform: str,
     is_root: bool,
-) -> ProfilePlan:
-    """*plan* (pyinstrument's) with py-spy's plan of every thread (:attr:`ProfilePlan.threads`)."""
+) -> ProfilePlan | ProfileRefusal:
+    """*plan* (pyinstrument's) with py-spy's plan of every thread (:attr:`ProfilePlan.threads`),
+    unless ``--profiler`` named one."""
+    if profiler is not None or isinstance(plan, ProfileRefusal):
+        return plan
     spy = replace(base, profiler=PYSPY)
     threads = _pyspy_plan(spy, repo_root, which, platform, is_root, idle=True)
     return replace(plan, threads=threads)
@@ -1449,19 +1451,14 @@ def profile_samples(doc: Mapping[str, Any]) -> int:
     )
 
 
-def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], int, bool] | None:
-    """A py-spy ``--idle`` speedscope document without the wrapper process *wrapper*:
-    ``(document, threads, worked)``, *worked* whether any thread but a process's main
-    one, or a second process, ends a sample anywhere but parked waiting for work
-    (:func:`~.profile_convert.is_idle_leaf`). None when a profile's name does not say
-    its process and thread, so the wrapper cannot be told apart.
-    """
+def _idle_leaves(frames: Sequence[Mapping[str, Any]]) -> list[bool]:
+    """Per speedscope frame, whether as a stack's leaf it parks a Python thread
+    waiting for work (:func:`~.profile_convert.is_idle_leaf`)."""
     from repowise.core.frame_resolver import ProfileFrame
 
     from .profile_convert import is_idle_leaf
 
-    raw = doc["shared"]["frames"]
-    idle = [
+    return [
         is_idle_leaf(
             ProfileFrame(
                 path=str(f.get("file") or ""),
@@ -1470,8 +1467,18 @@ def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], 
                 function=str(f.get("name") or ""),
             )
         )
-        for f in raw
+        for f in frames
     ]
+
+
+def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], int, bool] | None:
+    """A py-spy ``--idle`` speedscope document without the wrapper process *wrapper*:
+    ``(document, threads, worked)``, *worked* whether any thread but a process's main
+    one, or a second process, ends a sample anywhere but parked waiting for work
+    (:func:`~.profile_convert.is_idle_leaf`). None when a profile's name does not say
+    its process and thread, so the wrapper cannot be told apart.
+    """
+    idle = _idle_leaves(doc["shared"]["frames"])
     kept: list[Mapping[str, Any]] = []
     pids: set[str] = set()
     worked = False
