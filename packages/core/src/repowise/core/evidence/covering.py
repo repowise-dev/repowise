@@ -409,16 +409,24 @@ def driven_from_above(
     for driver in row.drivers:
         caller = str(driver.get("symbol") or "")
         held = by_id.get(caller)
-        if caller == symbol_id or held is None or held.inclusive <= 0:
-            continue
-        off_path = max(held.inclusive - _num(driver.get("share")) * row.inclusive, 0.0)
-        for above in held.drivers:
-            name = str(above.get("symbol") or "")
-            least = _num(above.get("share")) * held.inclusive - off_path
-            if name and name not in listed and least > 0:
-                found[name] = found.get(name, 0.0) + least
+        if caller != symbol_id and held is not None and held.inclusive > 0:
+            amount = _num(driver.get("share")) * row.inclusive
+            _add_least_above(held, amount, listed, found)
     shares = {name: min(amount / row.inclusive, 1.0) for name, amount in found.items()}
     return {name: round(share, 4) for name, share in sorted(shares.items()) if share >= floor}
+
+
+def _add_least_above(
+    held: CostRow, amount: float, listed: Collection[str], found: dict[str, float]
+) -> None:
+    """Add to *found* the least of *amount* (the row's time under *held*) each
+    of *held*'s drivers outside *listed* can have driven."""
+    off_path = max(held.inclusive - amount, 0.0)
+    for above in held.drivers:
+        name = str(above.get("symbol") or "")
+        least = _num(above.get("share")) * held.inclusive - off_path
+        if name and name not in listed and least > 0:
+            found[name] = found.get(name, 0.0) + least
 
 
 def _named(

@@ -755,18 +755,9 @@ async def _driven_above(
     stored callers costs nothing."""
     from ....evidence.covering import driven_from_above
     from ....evidence.next_step import DOMINANT, DRIVEN_ABOVE
-    from ....evidence.payloads import json_list
     from .performance import _read_cost_rows
 
-    pairs: set[tuple[str, str]] = set()
-    for row in rows:
-        run = getattr(row, "run_id", None)
-        drivers = json_list(getattr(row, "drivers_json", None)) or ()
-        named = [
-            d["symbol"] for d in drivers if isinstance(d, dict) and isinstance(d.get("symbol"), str)
-        ]
-        if run and named:
-            pairs |= {(run, row.symbol_id), *((run, sid) for sid in named)}
+    pairs = {pair for row in rows for pair in _row_and_driver_pairs(row)}
     if not pairs:
         return []
     known: dict[tuple[str, str], Any] = {}
@@ -782,6 +773,21 @@ async def _driven_above(
         if held:
             out.append({"kind": DRIVEN_ABOVE, "symbol": sid, "run_id": run, "drivers": held})
     return out
+
+
+def _row_and_driver_pairs(row: SymbolHotness) -> set[tuple[str, str]]:
+    """``(run id, symbol id)`` of *row* and each caller its run measured; none
+    for a row with no run or no measured caller."""
+    from ....evidence.payloads import json_list
+
+    run = getattr(row, "run_id", None)
+    drivers = json_list(getattr(row, "drivers_json", None)) or ()
+    named = [
+        d["symbol"] for d in drivers if isinstance(d, dict) and isinstance(d.get("symbol"), str)
+    ]
+    if not run or not named:
+        return set()
+    return {(run, row.symbol_id), *((run, sid) for sid in named)}
 
 
 #: A Go file larger than this (generated code) is not read for grouped reads.
