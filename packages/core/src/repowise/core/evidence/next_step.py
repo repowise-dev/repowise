@@ -1103,43 +1103,48 @@ def _count_per_item(
     :data:`DOMINANT` of the line, its heaviest leaf is the database
     (:data:`_DB_LEAVES`), and the host read the line as one count of a loop
     variable's relationship (a :data:`TEMPLATE_COUNT` fact)."""
-    share = float(lead.get("share") or 0.0)
-    leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else {}
-    leaf_name = str(leaf.get("name") or "")
-    if not (_names(str(lead.get("name") or "")) & _TEMPLATE_CALL) or share < DOMINANT:
-        return None
-    if not _names(leaf_name) & _DB_LEAVES:
-        return None
+    leaf = _template_query_leaf(lead)
     fact = next(
         (f for f in findings if f.get("kind") == TEMPLATE_COUNT and f.get("symbol") == symbol),
         None,
     )
-    if fact is None:
+    if leaf is None or fact is None:
         return None
+    share = float(lead.get("share") or 0.0)
     item, attr = str(fact["receiver"]), str(fact["attr"])
-    if fact.get("loads_rows"):
-        expr, does = (
-            f"{item}.{attr}.all()|length",
-            f"loads every row of {item}.{attr} to count them",
-        )
-    else:
-        expr, does = f"{item}.{attr}.count()", f"sends one count query for {item}.{attr}"
+    expr = f"{item}.{attr}.all()|length" if fact.get("loads_rows") else f"{item}.{attr}.count()"
+    does = (
+        f"loads every row of {item}.{attr} to count them"
+        if fact.get("loads_rows")
+        else f"sends one count query for {item}.{attr}"
+    )
     return NextStep(
         rule=COUNT_PER_ITEM,
         why=(
-            f"{_pct(share)} of its time is database work ({_short(leaf_name)}) in `{expr}`, "
-            f"which {does} once per {item} of its for loop"
+            f"{_pct(share)} of its time is Jinja's call ({_short(str(lead.get('name')))}) running "
+            f"`{expr}`, a database read ({leaf}), which {does} once per {item} of its for loop"
         ),
         next=(
             f"N+1: count every {item}'s {attr} in one grouped query for the page "
-            f"(GROUP BY the {item} key, over every {item} the loop lists) and read each count "
-            "from it"
+            f"(GROUP BY the {item} key, over every {item} the loop lists, 0 for one with none) "
+            "and read each count from it"
         ),
         verify=row_verify_command(row),
         callee=str(lead.get("name") or ""),
         share=round(share, 4),
-        leaf=_short(leaf_name),
+        leaf=leaf,
     )
+
+
+def _template_query_leaf(lead: Mapping[str, Any]) -> str | None:
+    """The database leaf of a template line's lead callee, when that callee is
+    Jinja's call frame holding :data:`DOMINANT` of the line; None otherwise."""
+    leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else {}
+    leaf_name = str(leaf.get("name") or "")
+    called = bool(_names(str(lead.get("name") or "")) & _TEMPLATE_CALL)
+    if not called or float(lead.get("share") or 0.0) < DOMINANT:
+        return None
+    return _short(leaf_name) if _names(leaf_name) & _DB_LEAVES else None
 
 
 def _read_time(
@@ -1155,14 +1160,7 @@ def _read_time(
         return eager
     own_static = [f for f in findings if _on(f, symbol)]
     drivers = _items(row.get("drivers"))
-    picked = _dominant(inside, lang, own_static, symbol)
-    if (
-        not isinstance(picked, Silence)
-        and picked[0] == CACHE_ROUND_TRIP
-        and len(_cache_callers(drivers)) < _CACHE_CALLERS
-    ):
-        # One caller may read it once per request already: read the row as before.
-        picked = _dominant(inside, lang, own_static, symbol, cache=False)
+    picked = _picked(inside, lang, own_static, symbol, drivers)
     if isinstance(picked, Silence):
         return picked
     family, share, group = picked
@@ -1412,6 +1410,24 @@ def _dominant(
         # A thin wrapper: the cost belongs to whoever calls it.
         return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
+
+
+def _picked(
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    own_static: Sequence[Mapping[str, Any]],
+    symbol: str,
+    drivers: Sequence[Mapping[str, Any]],
+) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
+    """:func:`_dominant`, reading a cache round trip as before that rule when the
+    run measured fewer than :data:`_CACHE_CALLERS` callers of it: one caller may
+    read it once per request already."""
+    picked = _dominant(inside, lang, own_static, symbol)
+    if isinstance(picked, Silence) or picked[0] != CACHE_ROUND_TRIP:
+        return picked
+    if len(_cache_callers(drivers)) >= _CACHE_CALLERS:
+        return picked
+    return _dominant(inside, lang, own_static, symbol, cache=False)
 
 
 def _unnamed_reason(family: str, share: float) -> str | None:
