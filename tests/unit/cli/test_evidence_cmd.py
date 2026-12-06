@@ -1575,6 +1575,14 @@ def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_o
         "prettier 48%, typescript 12% of the run, with no repo function on their stacks; no repo "
         "frames, only vendored and generated files under the checkout (charged to their callers)."
     )
+    # Generated files alone, and a remainder under the shares' rounding.
+    assert line(skip_rate=0.6, skipped_share_by_reason={"generated": 0.5, "no_span": 0.1}).endswith(
+        "20% of repo frame time skipped (no_span 20%), generated files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9999, "no_span": 0.0001}).endswith(
+        "no repo frames, only vendored files under the checkout (charged to their callers)."
+    )
     # A run with neither reads as before.
     assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(
         "libraries 73% of 4,872,021 us; 25% of repo frame time skipped (no_span 25%)."

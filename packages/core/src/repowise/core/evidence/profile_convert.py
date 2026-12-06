@@ -1059,9 +1059,10 @@ class _Tally:
         """The outermost deep copy (``next_step.LIBRARY_COPIES``) the callee of position
         *k* runs below itself, before the next repo frame *nxt*; ``None`` when there is
         none. A recursive copy's stacks end in its own helpers (arktype's ``_clone``),
-        so the copy names the leaf instead. The callee's own recursion is not one."""
+        so the copy names the leaf instead. The callee's own recursion is not one, nor
+        is a copy whose stack goes on into repo code (a customizer it calls back)."""
         segment = frames[k + 1 : nxt]
-        if len(segment) < 2:
+        if len(segment) < 2 or nxt < len(frames):
             return None
         callee = self._frames[segment[0]]
         return next(

@@ -632,7 +632,7 @@ def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
         return f"{rate:.0%} of repo frame time skipped" + (f" ({reasons})" if reasons else "")
     files = f"{' and '.join(left_out)} files under the checkout"
     own = 1.0 - sum(by_reason[r] for r in left_out)
-    if own <= 0:
+    if own < 0.005:  # under the rounding of the shares: nothing left to read over
         return f"no repo frames, only {files} (charged to their callers)"
     reasons = ", ".join(
         f"{reason} {part / own:.0%}"

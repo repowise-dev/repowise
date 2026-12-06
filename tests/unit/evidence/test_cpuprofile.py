@@ -221,6 +221,32 @@ def test_a_deep_copy_below_a_library_call_names_its_leaf() -> None:
         {"name": "attach", "kind": "library", "share": 1.0,
          "leaf": {"name": "deepClone", "kind": "library", "share": 0.75}},
     ]
+    # A copy whose stacks go on into repo code (a customizer it calls back) keeps the
+    # leaf where they end; so does a callee that is itself the copy, recursing.
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4]),
+            (4, "cloneDeepWith", util, 2, 1, [5]),
+            (5, "tokenize", f"{URL}lib/text.js", 3, 20, []),
+        ],
+        [5, 5],
+    )
+    hash_all = next(e for e in _convert(read(data)).document["symbols"] if e["function"] == "app.hashAll")
+    assert hash_all["inside"][0]["leaf"]["name"] == "lib.text.tokenize"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "deepClone", util, 2, 1, [4]),
+            (4, "deepClone", util, 2, 1, [5]),
+            (5, "_clone", util, 5, 1, []),
+        ],
+        [5],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    assert entry["inside"][0]["leaf"]["name"] == "_clone"
 
 
 def test_typescript_frames_of_the_checkout_are_refused() -> None:
