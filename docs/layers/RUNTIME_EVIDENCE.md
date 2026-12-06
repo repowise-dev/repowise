@@ -789,9 +789,11 @@ It also records the columns the query's `WHERE` tests, from `.where`,
 `startswith`, and `and_` / `or_` / `not_` of those) names that column; anything
 else (`func.lower(Model.col) == x`, a bare boolean column, a condition held in
 a variable) leaves room for more. A condition added in one branch only may be
-there or not. `session.get`, `Query.get`, `with_parent`, a joined load, a
-select over a subquery and a polymorphic or inheriting model say nothing about
-the `WHERE`, and in a repo that adds conditions of its own to every statement
+there or not. `session.get(Model, pk)` tests the primary key. A joined load
+keeps the query's `WHERE` columns: when SQLAlchemy wraps a limited query in a
+subquery for it, the `WHERE` moves inside and the statement reads it as its
+own. `Query.get`, `with_parent`, a select over a subquery and a polymorphic or
+inheriting model say nothing about the `WHERE`, and in a repo that adds conditions of its own to every statement
 (`with_loader_criteria`, a `do_orm_execute` hook, a custom `Query` class) every
 filter list is a floor. Models and helper functions are found the way Python
 finds them: defined in the module or imported (at the top or inside the
@@ -811,18 +813,32 @@ commit, a deferred column read on access. Each relationship, and each mapped
 model's refresh and deferred-column loads, adds a site with no function, so
 such a statement is never named for a function. A relationship's site sits
 where the relationship is declared (the `relationship(...)` line, or a
-backref's line inside the other model's `relationship(...)`). When its own
-load is a plain lazy load by one foreign key (one column of the target
-references the owner's table, no `secondary`, `primaryjoin`, `foreign_keys` or
-`remote_side` on either side, `lazy` left at `select`, every relationship and
-key of both models read), the site also knows that load's text: the target's
-columns and its key filter (`WHERE $1 = target.fk`). The production functions
+backref's line inside the other model's `relationship(...)`). When the index
+reads its join whole, the site also says how its loads filter. A one-to-many
+(one column of the target references the owner's table, or `foreign_keys=`
+names that one column; no other join keyword on either side; `lazy` at
+`select` or `subquery`) knows its key filter (`WHERE $1 = target.fk`) and the
+target's columns, also when the target joins its own `lazy="joined"`
+relationships into the select (`LEFT OUTER JOIN locations AS locations_1`). A
+many-to-many through one association `Table` (`secondary=`, nothing else, one
+column of that table referencing each side) knows the table and its two key
+columns; a many-to-one knows it loads by the target's key. Each needs every
+relationship and key of both models read: a `declared_attr` that is one
+`return Column(...)`, `mapped_column(...)` or `relationship(...)` is read like
+the same line in the class, any other `declared_attr` leaves the model unread.
+The production functions
 that read the attribute (`.versions` on anything) are listed with it when no
 other class declares that name (a column, a field, a property, `self.name =`);
 a read off the class (`selectinload(Project.versions)`) is not one. A
 statement is read as such a load only when its whole `WHERE` is that one
 comparison, parameter first; a `selectinload` (`IN`, `= ANY`), an `ORDER BY` or
-any other condition is not. A relationship the index cannot place (a target it cannot resolve, one assigned
+any other condition is not. A many-to-many or many-to-one candidate never
+writes that text, so it does not stop the one-to-many whose key it is from
+being named. A subquery-eager load (`lazy="subquery"` or `subqueryload`:
+`SELECT ... FROM (SELECT <owner ids> ...) AS anon_1 JOIN <association> AS
+<association>_1 ON ... JOIN <target> ON ...`) names the one relationship onto
+that target whose join is that chain (association table and columns, or the
+key column), when every relationship onto the target says its join. A relationship the index cannot place (a target it cannot resolve, one assigned
 after the class, a class mapped imperatively) keeps every relationship it may
 twin from being named. A send through a method the repo itself
 defines under a send's name (a wrapper's `execute`) is not read as a send, and
@@ -856,7 +872,7 @@ know rules nothing out. The row's `issuer` says what it found:
 | `issuer` | Meaning |
 |---|---|
 | `function` | Every matching site sits in one function; `symbol_id` names it |
-| `relationship` | Every matching site is an ORM relationship's own load, and exactly one relationship's key filter and columns are the statement's: a lazy load no line of code shows (the N+1 shape). `symbol_id` is the relationship's key, `<owner's file>::<Owner>::<attr>`, never a function |
+| `relationship` | Every matching site is an ORM relationship's own load, and exactly one relationship's key filter and columns are the statement's: a lazy load no line of code shows (the N+1 shape), or the subquery-eager load of exactly one relationship. `symbol_id` is the relationship's key, `<owner's file>::<Owner>::<attr>`, never a function |
 | `ambiguous` | Sites in more than one function could issue it, or one whose table is only known at run time; no function is named |
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |

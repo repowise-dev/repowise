@@ -46,7 +46,7 @@ def test_a_declared_attr_relationship_is_read_into_each_class_of_its_mixin():
     assert model is not None
     rel = model.relationships["owner"]
     assert (rel.target, rel.lazy, rel.scalar) == ("User", "joined", True)
-    assert not model.whole  # built per class: the reader still says so
+    assert model.whole  # one ``return relationship(...)``: read as written in the class
 
 
 def test_a_backref_onto_an_unresolved_name_of_two_classes_is_unsure():
@@ -213,3 +213,102 @@ def test_a_foreign_key_passed_any_way_is_a_reference():
         """,
     )
     assert models.get("app/models.py::Item").fk_refs == {"nodes"}
+
+
+def test_a_declared_attr_column_is_read_and_any_other_body_is_not_whole():
+    models = _models(
+        app__models="""
+        class TrackUpdates:
+            @declared_attr
+            def created_by(cls):
+                "Who made it."
+                return db.Column(db.Integer, db.ForeignKey("users.id"))
+
+            @declared_attr.cascading
+            def owner_id(cls):
+                return mapped_column(ForeignKey("owners.id"))
+
+        class Built:
+            @declared_attr
+            def extra(cls):
+                if cls.__name__ == "A":
+                    return db.Column(db.Integer)
+                return None
+
+        class Incident(TrackUpdates, Base):
+            __tablename__ = "incidents"
+
+        class Other(Built, Base):
+            __tablename__ = "others"
+        """,
+    )
+    incident = models.get("app/models.py::Incident")
+    assert incident.whole
+    assert incident.fks == {"created_by": "users", "owner_id": "owners"}
+    assert not models.get("app/models.py::Other").whole
+
+
+def test_a_relationship_records_its_one_join_keyword_and_a_table_its_keys():
+    models = _models(
+        app__models="""
+        links = Table(
+            "incident_links", metadata,
+            Column("link_id", Integer, ForeignKey("links.id"), primary_key=True),
+            Column("incident_id", Integer, ForeignKey("incidents.id"), primary_key=True),
+        )
+
+        class Incident(Base):
+            __tablename__ = "incidents"
+            id = Column(Integer, primary_key=True)
+            created_by = Column(Integer, ForeignKey("users.id"))
+            links = relationship("Link", secondary=links, backref=backref("incidents"))
+            creator = relationship("User", foreign_keys=[created_by])
+            other = relationship("User", foreign_keys="Incident.created_by", remote_side="User.id")
+        """,
+    )
+    incident = models.get("app/models.py::Incident")
+    rels = incident.relationships
+    assert (rels["links"].secondary, rels["links"].plain) == ("links", False)
+    assert rels["creator"].foreign_key == ("Incident", "created_by")
+    assert (rels["other"].secondary, rels["other"].foreign_key) == (None, None)
+    table = models.secondary(rels["links"])
+    assert table is not None and table.fks == {"link_id": "links", "incident_id": "incidents"}
+
+
+def test_a_mixin_column_the_class_shadows_under_another_name_leaves_it_not_whole():
+    models = _models(
+        app__models="""
+        class Mixin:
+            @declared_attr
+            def first(cls):
+                return Column("second_id", Integer, ForeignKey("parents.id"))
+
+        class Child(Mixin, Base):
+            __tablename__ = "children"
+            first = Column("first_id", Integer, ForeignKey("parents.id"))
+        """,
+    )
+    child = models.get("app/models.py::Child")
+    assert child.columns["first"] == "first_id"
+    assert not child.whole
+
+
+def test_a_primary_key_the_reader_may_not_read_whole_is_marked():
+    models = _models(
+        app__models="""
+        IS_KEY = True
+
+        class Item(Base):
+            __tablename__ = "items"
+            id = Column(Integer, primary_key=True)
+            tenant = Column(String, primary_key=IS_KEY)
+
+        class Pair(Base):
+            __tablename__ = "pairs"
+            __table_args__ = (PrimaryKeyConstraint("a", "b"),)
+            a = Column(Integer)
+            b = Column(Integer)
+        """,
+    )
+    assert models.get("app/models.py::Item").pk_unread
+    assert models.get("app/models.py::Pair").pk_unread

@@ -987,3 +987,43 @@ def test_a_constant_sqlalchemy_may_fold_leaves_no_column_required() -> None:
         ),
     }
     assert _issuer(texts, _by("offers.shop_id = $1")) == ("function", "app/views.py::listing")
+
+
+def test_session_get_filters_by_the_primary_key() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def one(db, pk):\n    return db.get(Offer, pk)\n\n\n"
+            "def cheap(db, pk):\n"
+            "    return db.scalar(select(Offer).where(Offer.id == pk, Offer.price < 5))\n"
+        )
+    }
+    get = next(s for s in _sites({"app/models.py": MODELS, **texts}) if s.line == 6)
+    assert get.filters is not None and get.filters.required == {"id"} and get.filters.closed
+    # Only ``cheap`` can send a WHERE that also tests the price.
+    statement = OFFER_ALL + " AND offers.price < $2"
+    assert _issuer(texts, statement) == ("function", "app/views.py::cheap")
+    # A key the reader may not have read whole is a floor: ``one`` stays a candidate.
+    unread = MODELS.replace(
+        "class Offer(Base):\n",
+        "class Offer(Base):\n    __table_args__ = (PrimaryKeyConstraint('id'),)\n",
+    )
+    sites = _sites({"app/models.py": unread, **texts})
+    assert match_statement(statement_shape(statement), sites).issuer == "ambiguous"
+
+
+def test_a_joined_load_keeps_the_queries_where_columns() -> None:
+    joined = MODELS.replace(
+        "    tags: Mapped[list[str]] = mapped_column()\n",
+        "    tags: Mapped[list[str]] = mapped_column()\n"
+        '    shop: Mapped["Shop"] = relationship(lazy="joined")\n',
+    )
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def by_shop(db, shop):\n"
+            "    return db.scalars(select(Offer).where(Offer.shop_id == shop).limit(3)).all()\n"
+        )
+    }
+    site = next(s for s in _sites({"app/models.py": joined, **texts}) if s.line == 6)
+    assert site.filters is not None and site.filters.required == {"shop_id"}

@@ -181,7 +181,8 @@ UNREAD_JOINS = {
     "secondary": 'relationship("Project", secondary="links", backref="versions_obj")',
     "primaryjoin": 'relationship("Project", primaryjoin="Project.id == Version.project_id", '
     'backref="versions_obj")',
-    "foreign_keys": 'relationship("Project", foreign_keys=[project_id], backref="versions_obj")',
+    "foreign_keys_two": 'relationship("Project", foreign_keys=[project_id, version], '
+    'backref="versions_obj")',
     "backref_primaryjoin": 'relationship("Project", backref=backref("versions_obj", '
     'primaryjoin="Project.id == Version.project_id"))',
     "lazy_selectin": 'relationship("Project", backref=backref("versions_obj", lazy="selectin"))',
@@ -198,6 +199,17 @@ def test_a_join_the_reader_does_not_read_whole_never_names() -> None:
     for why, call in UNREAD_JOINS.items():
         match, _ = _match(MODELS.replace(declared, call))
         assert match.issuer != "relationship", why
+
+
+def test_foreign_keys_naming_the_one_key_column_reads_as_that_key() -> None:
+    declared = (
+        'relationship(\n        "Project", backref=backref("versions_obj", cascade="all, delete-orphan")\n'
+        "    )"
+    )
+    for spelled in ("[project_id]", '"Version.project_id"', "project_id"):
+        call = f'relationship("Project", foreign_keys={spelled}, backref="versions_obj")'
+        match, _ = _match(MODELS.replace(declared, call))
+        assert (match.issuer, match.symbol_id) == ("relationship", KEY), spelled
 
 
 def test_an_unread_foreign_key_or_class_member_never_names() -> None:
@@ -254,7 +266,9 @@ def test_a_relationship_round_trips_through_json() -> None:
 
 
 def test_read_from_is_left_unknown_when_another_class_sets_the_name_on_itself() -> None:
-    views = VIEWS + """
+    views = (
+        VIEWS
+        + """
 
 class Report:
     def __init__(self, versions_obj):
@@ -263,13 +277,14 @@ class Report:
     def text(self):
         return str(self.versions_obj)
 """
+    )
     match, _ = _match(MODELS, views=views)
     assert (match.issuer, match.symbol_id) == ("relationship", KEY)
     assert match.sites[0].relationship.read_from is None
 
 
 def test_a_relationship_the_reader_cannot_place_keeps_its_twin_unnamed() -> None:
-    twin = '    latest = relationship({}, uselist=False, viewonly=True)\n'
+    twin = "    latest = relationship({}, uselist=False, viewonly=True)\n"
     variants = {
         # A target the reader cannot resolve: its load may be the same text.
         "lambda_target": MODELS.replace(
@@ -287,12 +302,15 @@ def test_a_relationship_the_reader_cannot_place_keeps_its_twin_unnamed() -> None
 
 
 def test_read_from_leaves_out_class_reads_and_names_other_classes_declare() -> None:
-    loader = VIEWS + """
+    loader = (
+        VIEWS
+        + """
 
 def eager(db):
     from sqlalchemy.orm import selectinload
     return db.query(Project).options(selectinload(Project.versions_obj)).all()
 """
+    )
     match, _ = _match(MODELS, views=loader)
     # ``Project.versions_obj`` read off the class loads nothing.
     assert match.sites[0].relationship.read_from == ("app/views.py::latest",)
