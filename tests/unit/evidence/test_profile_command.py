@@ -333,6 +333,15 @@ def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
     assert stored_command(("app", r"C:\work\in.csv", "--n=3")) == r"app C:\work\in.csv --n=3"
 
 
+def test_a_quoted_shell_character_keeps_the_command_stored() -> None:
+    from repowise.core.evidence.add import check_options
+
+    # ansible (F-HO-AN-4): an inventory pattern holds ``&``; quoted, it is one argument.
+    line = stored_command(("ansible-playbook", "-i", "inv", "--limit", "region_0:&prod", "play.yml"))
+    assert line == "ansible-playbook -i inv --limit 'region_0:&prod' play.yml"
+    check_options("ansible-playbook local", "entry_point", "local", None, command=line)
+
+
 def test_one_quoted_command_keeps_windows_paths() -> None:
     line = r'.venv\Scripts\python.exe app.py "a b"'
     assert command_tokens([line], platform="win32") == (r".venv\Scripts\python.exe", "app.py", "a b")

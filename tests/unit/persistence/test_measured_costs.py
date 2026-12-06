@@ -2090,6 +2090,18 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
         wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
     }
 
+    # ``outer`` is a middleware whose time is Django's request chain
+    # (F-HO-PL-5): above every request, it is no driver of ``load``.
+    stored = await async_session.get(EvidenceSymbolCost, {"run_id": "r1", "symbol_id": outer})
+    stored.inside_json = json.dumps(
+        [{"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 1.0}]
+    )
+    await async_session.flush()
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    assert row["driven_through"] == {
+        wrap: {"drivers": {"src/b.py::cli": 0.2533}, "via": {"src/b.py::cli": [mid]}}
+    }
+
 
 VIEWS = (
     "from app.models import Department\n\n\n"

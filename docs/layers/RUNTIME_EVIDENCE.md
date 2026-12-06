@@ -404,6 +404,14 @@ takes no profiler flag; profile this program through a benchmark or test."),
 }
 ```
 
+When the module starts a server (`http.ListenAndServe`, an `http.Server`, a
+`.Serve(` accept loop), `go run ./cmd/fx` instead records the server under load
+through net/http/pprof: `go tool pprof -proto -seconds 120 -output
+.repowise/go-run-cmd-fx.pprof http://localhost:6060/debug/pprof/profile`. When the
+package does not import net/http/pprof, the reason says how to serve it for the run (a
+file behind `//go:build pprof`, started with `go run -tags pprof ./cmd/fx`) and holds
+the ingest line, so the target never leads `next_call`.
+
 `go bench results ./work` runs the same benchmarks without the profiler and
 saves what `go test` prints, so allocations per operation are stored as a
 series:

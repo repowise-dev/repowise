@@ -436,3 +436,108 @@ def test_a_driver_of_the_callers_other_work_is_never_named() -> None:
         "a.py::w": _row("a.py::w", 100, 0, [("a.py::y", 0.9), ("a.py::x", 0.1)]),
     }
     assert pass_through_drivers("a.py::f", by_id) == {"a.py::w": {"drivers": {"a.py::y": 0.8}}}
+
+
+def _paperless_chain(middleware_inside) -> dict[str, CostRow]:
+    """paperless-ngx (F-HO-PL-5): ``annotate_document_count_by_ids`` under
+    ``annotate_document_count_for_related_queryset`` under ``get_queryset``,
+    which DRF's own ``list`` reaches from ``ApiVersionMiddleware`` and
+    ``TagViewSet.list`` calls through ``super()``."""
+    from dataclasses import replace
+
+    q = "views.py::PermissionsAwareDocumentCountMixin::get_queryset"
+    mw = "middleware.py::ApiVersionMiddleware::__call__"
+    return {
+        "permissions.py::annotate_document_count_by_ids": _row(
+            "permissions.py::annotate_document_count_by_ids", 30.0, 25.0,
+            [("permissions.py::annotate_document_count_for_related_queryset", 1.0)],
+        ),
+        "permissions.py::annotate_document_count_for_related_queryset": _row(
+            "permissions.py::annotate_document_count_for_related_queryset", 31.0, 0.0, [(q, 1.0)]
+        ),
+        q: _row(q, 32.0, 0.0, [(mw, 0.66), ("views.py::TagViewSet::list", 0.31)]),
+        mw: replace(_row(mw, 420.0, 30.0), inside=middleware_inside),
+        "views.py::TagViewSet::list": _row("views.py::TagViewSet::list", 40.0, 0.0),
+    }
+
+
+def test_a_middleware_that_passes_requests_on_is_no_driver() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    chain = "convert_exception_to_response.<locals>.inner"
+    by_id = _paperless_chain(({"name": chain, "kind": "library", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+
+    # Only the view that asked for the queryset drives it; the middleware above
+    # every request is the framework's chain, as a framework frame is.
+    assert held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"] == {
+        "views.py::TagViewSet::list": 0.264
+    }
+
+
+def test_a_middleware_that_calls_the_function_itself_still_drives_it() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    by_id = _paperless_chain(
+        (
+            {"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 0.9},
+            {"name": "documents.views.PermissionsAwareDocumentCountMixin.get_queryset", "kind": "repo", "share": 0.1},
+        )
+    )
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+    # A middleware whose own time is no request chain is a driver as before.
+    by_id = _paperless_chain(({"name": "re.compile", "kind": "library", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+
+
+def test_a_middleware_whose_callee_list_is_cut_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # Its callees on record hold 80% of its time: the function may be in the rest.
+    by_id = _paperless_chain(
+        ({"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 0.8},)
+    )
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+
+
+def test_a_driver_whose_time_is_a_repo_function_named_like_the_chain_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # ``jobs.Worker.dispatch`` is repo code, never the framework's request chain.
+    by_id = _paperless_chain(({"name": "jobs.Worker.dispatch", "kind": "repo", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+
+
+def test_a_middleware_whose_list_misses_a_few_percent_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # 4% of its time is in callees the stored list cut: a direct call may be there.
+    by_id = _paperless_chain(
+        (
+            {"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 0.94},
+            {"name": "re.compile", "kind": "library", "share": 0.02},
+        )
+    )
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )
+    # A library's own ``dispatch`` is no request chain.
+    by_id = _paperless_chain(({"name": "celery.dispatch", "kind": "library", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )

@@ -331,6 +331,29 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
+def _ends_the_statement(text: str, at: int) -> bool:
+    """Whether, from *at*, *text* holds nothing but one balanced ``(...)`` (it
+    may span lines) and then the end of the line or a comment."""
+    if text.startswith("(", at):
+        depth = 0
+        for index in range(at, len(text)):
+            char = text[index]
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                at = index + 1
+                break
+        else:
+            return False
+    rest = text[at:].split("\n", 1)[0].strip()
+    return not rest or rest.startswith("#")
+
+
+def _rebinds_global(text: str, name: str) -> bool:
+    """Whether a ``global`` statement in Python *text* names *name*: a function
+    may rebind the module's name to anything."""
+    return re.search(rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(name)}\b", text, re.M) is not None
+
+
 class ReceiverTypingMixin(
     JavaTypeVisibility,
     PythonReturnTypes,
@@ -771,6 +794,9 @@ class ReceiverTypingMixin(
             return self._framework_typed_call(caller_id, sym_id, tier, call.line)
         if scope == "field":
             return self._field_typed_call(caller_id, sym_id, tier, call.line)
+        if scope == "imported":
+            # The instance came in through an import, so the edge is an import's.
+            return self._body_typed_call(caller_id, sym_id, "import", call.line)
         return self._body_typed_call(caller_id, sym_id, tier, call.line)
 
     def _receiver_type_and_scope(
@@ -826,8 +852,162 @@ class ReceiverTypingMixin(
             type_name = self._framework_receiver_type(file_path, caller_id, language, receiver_name)
             if type_name is not None:
                 return type_name, "framework", file_path
+        return self._module_scope_type(file_path, caller_id, language, receiver_name, line)
+
+    def _module_scope_type(
+        self, file_path: str, caller_id: str, language: str, receiver_name: str, line: int | None
+    ) -> tuple[str | None, str, str]:
+        """The type a module-scope declaration gives *receiver_name*: this file's
+        own, else in Python the instance an import binds it to (``imported``)."""
         type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
+        if type_name is None and language == "python":
+            imported = self._imported_instance_type(file_path, caller_id, receiver_name, line)
+            if imported is not None:
+                return imported[0], "imported", imported[1]
         return type_name, "body", file_path
+
+    def _imported_instance_type(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> tuple[str, str, str] | None:
+        """The type of the module-level instance ``from pkg.loader import name``
+        binds, and the file declaring it: ``connection_loader =
+        PluginLoader(...)`` read in ``pkg/loader.py``, so
+        ``connection_loader.all()`` reaches ``PluginLoader.all``.
+
+        Only a name (aliased or not) this file binds once, at module scope, from a
+        repository file (or the package re-exporting it) that declares it once
+        at module scope and never rebinds it through ``global``. A name the
+        caller or this file binds itself refuses. Ceiling: Python only; a
+        chained ``loader.connection_loader.all()`` and JS/TS ``import {
+        client }`` stay unresolved until each gets its own precision check.
+        """
+        binding = self._imported_name_binding(file_path, caller_id, name, line)
+        if binding is None:
+            return None
+        exported = binding.exported_name or name
+        source = self._instance_file(binding.source_file or "", exported, file_path)
+        if source is None:
+            return None
+        type_name = self._module_types_in(source, "python").get(exported)
+        if type_name is None:
+            type_name = self._assigned_class(source, exported)
+        if type_name is None or _rebinds_global(self._text_of(source), exported):
+            return None
+        return type_name, source, exported
+
+    def _assigned_class(self, source: str, name: str) -> str | None:
+        """The class *source* assigns to *name*: an instance of it
+        (``cache_loader = _CacheLoader(...)``) or the class itself
+        (``chord = _chord``), when the class is declared in *source*. The scan
+        behind :meth:`_module_types_in` reads only a capitalised constructor.
+
+        Only when the file binds *name* once, at any indentation and by no
+        ``for``, ``as`` or import, at column 0, and the right side is the bare
+        class or one call of it with nothing after (``Cls().build()``, ``Cls()
+        if c else D()`` and ``Cls() or x`` are not the class's).
+        """
+        text = self._text_of(source)
+        word = re.escape(name)
+        binds = re.findall(rf"^[ \t]*{word}[ \t]*(?::[^=\n]+)?=(?!=)", text, re.M)
+        if len(binds) != 1 or re.search(
+            rf"\bas[ \t]+{word}\b|^[ \t]*for[ \t]+{word}\b|^[ \t]*(?:from|import)\b[^\n]*\b{word}\b",
+            text,
+            re.M,
+        ):
+            return None
+        match = re.search(rf"^{word}[ \t]*(?::[^=\n]+)?=[ \t]*([A-Za-z_]\w*)[ \t]*", text, re.M)
+        if match is None or not _ends_the_statement(text, match.end()):
+            return None
+        symbol = self._symbols_by_id.get(f"{source}::{match.group(1)}")
+        return match.group(1) if symbol is not None and symbol.kind == "class" else None
+
+    def _imported_class_member(
+        self, imported: tuple[str, str, str], call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """The method *call* names on the class *imported* reads, declared or the
+        one its ancestors declare. Reached where the typed tier declines a
+        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``),
+        and only for a value its file builds from that class, never one an
+        annotation alone types (``current_app: FlaskProxy = LocalProxy(...)``)."""
+        type_name, source, exported = imported
+        if self._assigned_class(source, exported) != type_name:
+            return None
+        found = self._class_named(source, type_name, caller_id)
+        if found is None:
+            return None
+        class_id = found[1]
+        method = self._declares(class_id, call.target_name) or self._ancestor_method(
+            class_id, call.target_name, caller_id
+        )
+        if method is None or method == caller_id:
+            return None
+        return self._body_typed_call(caller_id, method, "import", call.line)
+
+    def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* imports *name* more than once, or it or the file
+        the import reads rebinds it through ``global``."""
+        parsed = self._parsed_files.get(file_path)
+        imports = parsed.imports if parsed else ()
+        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
+            return True
+        if _rebinds_global(self._text_of(file_path), name):
+            return True
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        source = binding.source_file if binding is not None else None
+        exported = (binding.exported_name if binding is not None else None) or name
+        return bool(source) and _rebinds_global(self._text_of(source), exported)
+
+    def _imports_a_module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path*'s ``from x import name`` binds a value its repository
+        file assigns at module scope (an instance, a constant), not a module,
+        class or function: no symbol of that file is its attribute."""
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return False
+        exported = binding.exported_name or name
+        return self._instance_file(binding.source_file, exported, file_path) is not None
+
+    def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
+        """The repository file declaring *exported* at module scope, as an import
+        from *source* reads it (a package re-export followed), or None.
+
+        ``from . import cli`` binds the submodule ``cli.py``, even when that
+        module also declares a ``cli = Group()`` of its own, so it is none.
+        """
+        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
+            f"{exported}/__init__.py"
+        ):
+            return None
+        if not self._module_value(source, exported):
+            source = self._barrel_origins.get(source, {}).get(exported) or ""
+        if source in ("", file_path) or not self._module_value(source, exported):
+            return None
+        return source
+
+    def _module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* assigns *name* at module scope (a variable or a
+        constant symbol), whatever its type."""
+        symbol = self._symbols_by_id.get(f"{file_path}::{name}")
+        return symbol is not None and symbol.kind in ("variable", "constant")
+
+    def _imported_name_binding(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> NamedBinding | None:
+        """The ``from x import name`` binding *name* reads at *line*: the file's
+        only import of the name, of a name (not a module), that neither the
+        caller, this file's module scope nor a ``global`` in this file rebinds."""
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return None
+        if self._imported_name_ambiguous(file_path, name):
+            return None
+        if self._import_maps.source_at(file_path, name, line) != binding.source_file:
+            return None
+        if name in self._module_types_in(file_path, "python"):
+            return None
+        if self._binds_locally(file_path, caller_id, "python", name):
+            return None
+        return binding
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool
@@ -1168,7 +1348,10 @@ class ReceiverTypingMixin(
             return None
         if type_name is not None and language == "python" and "::" in type_name:
             return self._located(file_path, type_name)  # typed from a call
-        return None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        found = None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        if found is not None and scope == "imported":
+            return found[0], found[1], "import"
+        return found
 
     def _chain_hop(
         self, found: tuple[str, str, str], field: str, language: str
