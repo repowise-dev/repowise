@@ -842,10 +842,13 @@ being named. A many-to-many's own lazy load (`FROM t, s WHERE $1 =
 s.owner_col AND t.id = s.target_col`, either table first, the target's
 joined loads and the relationship's `order_by=` included) names the one
 relationship through that association table and columns, when every
-relationship onto the target says its join and no select site other than an
-ORM query (literal SQL, a table known only at run time) may name either
-table: a query the code builds compares a column with a value, never the
-parameter first. A subquery-eager load (`lazy="subquery"` or `subqueryload`:
+relationship onto the target says its join (an unread `order_by=` on a twin
+leaves it unnamed) and no select site other than an ORM query (literal SQL,
+a scheduled job, a table known only at run time) may name either table: a
+query the code builds compares a column with a value, never the parameter
+first. Production code that names the association table itself (beyond its
+`Table(...)` and `secondary=`) or calls `with_parent` can build that text,
+so the index then reads the join as unread. A subquery-eager load (`lazy="subquery"` or `subqueryload`:
 `SELECT ... FROM (SELECT <owner ids> ...) AS anon_1 JOIN <association> AS
 <association>_1 ON ... JOIN <target> ON ...`) names the one relationship onto
 that target whose join is that chain (association table and columns, or the

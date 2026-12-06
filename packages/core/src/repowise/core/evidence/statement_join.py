@@ -1138,19 +1138,18 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
             return None
         # A many-to-many or many-to-one load filters otherwise: never this text.
         if rel.key_filter is not None and _loads_it(rel, shape):
-            keys.add(rel.key)
+            if rel.order is None:
+                return None  # an order_by the reader could not read may be this one
+            if rel.order == shape.lazy_order:
+                keys.add(rel.key)
     return next(iter(keys)) if len(keys) == 1 else None
 
 
 def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
     """Whether *rel*'s own load says what *shape* says: its key filter (the whole
-    ``WHERE``), its ``order_by=``, its target's columns."""
+    ``WHERE``) and its target's columns. Its ``order_by=`` is compared apart."""
     assert rel.key_filter is not None and shape.columns is not None
-    return (
-        rel.key_filter.agrees(frozenset({shape.lazy_key}))
-        and rel.order == shape.lazy_order
-        and rel.loads <= shape.columns
-    )
+    return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
 
 
 def _through_relationship(
@@ -1164,8 +1163,11 @@ def _through_relationship(
     and its columns. Only an ORM query the code builds (``model``, ``open``)
     may also select either table: it compares a column with a value
     (``s.owner_col = $1``), never the parameter first. Any other select
-    site that may name either table (literal SQL, a name known only at run
-    time) may spell any text, so it leaves the statement open."""
+    site that may name either table (literal SQL, a schedule's job, a name
+    known only at run time) may spell any text, so it leaves the statement
+    open. Code that names the association table itself or calls
+    ``with_parent`` leaves its join unread at the reader
+    (:mod:`repowise.core.workspace.orm_queries`)."""
     found = shape.lazy_through
     if found is None or shape.columns is None:
         return None
@@ -1175,8 +1177,14 @@ def _through_relationship(
     on_target = [s for s in sites if s.via == "lazy" and s.name == table]
     if any(_unread_load(s) for s in on_target):
         return None
+    joined = [
+        s for s in on_target if s.relationship and _goes_through(s.relationship, shape, found)
+    ]
+    # An order_by the reader could not read may be this one.
+    if any(s.relationship and s.relationship.order is None for s in joined):
+        return None
     return _one_named(
-        [s for s in on_target if s.relationship and _goes_through(s.relationship, shape, found)]
+        [s for s in joined if s.relationship and s.relationship.order == shape.lazy_order]
     )
 
 
@@ -1218,7 +1226,6 @@ def _spells_any(site: StatementSite, tables: tuple[str, ...]) -> bool:
         and site.target == "table"
         and site.verb in ("select", None)
         and site.via not in _ORM_VIA
-        and not site.scheduled
         and site.name in (*tables, None)
     )
 
@@ -1227,13 +1234,12 @@ def _goes_through(
     rel: SiteRelationship, shape: StatementShape, found: tuple[str, str, str, str]
 ) -> bool:
     """Whether *rel*'s own lazy load is *shape*'s many-to-many text (*found*):
-    the same association table and columns, ``order_by=`` and columns."""
+    the same association table and columns, and columns (``order_by=`` apart)."""
     assert shape.columns is not None
     columns = frozenset(c.lower() for c in shape.columns)
     return (
         rel.through is not None
         and tuple(c.lower() for c in rel.through) == found[1:]
-        and rel.order == shape.lazy_order
         and frozenset(c.lower() for c in rel.loads) <= columns
     )
 

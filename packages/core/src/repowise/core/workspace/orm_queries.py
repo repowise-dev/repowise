@@ -845,6 +845,8 @@ class _Reader:
         self.repo = repo
         self.calls = calls
         self.models = Models(repo)
+        #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
+        self._built_tables: dict[str, bool] = {}
         self.sites: set[StatementSite] = set()
         #: Builder nodes the reader read, with the module holding each.
         self.built: dict[ast.AST, tuple[_Module, _Value]] = {}
@@ -1073,12 +1075,40 @@ class _Reader:
             for target in self.models.targets(rel.path, rel.target):
                 keyed = hidden is not None and not {model.name, target.name} & hidden
                 reads = self.models.reads_of(rel)
-                secondary = self.models.secondary(rel)
+                secondary = self._unbuilt(self.models.secondary(rel))
                 out.append(_lazy_site(model, rel, target, reads, keyed=keyed, secondary=secondary))
         for model in self.models.by_key.values():
             if model.mapped:
                 out.extend(_load_sites(model))
         return out
+
+    def _unbuilt(self, table: Model | None) -> Model | None:
+        """*table* (a ``secondary=`` association table) when only the ORM's own
+        loads go through it: no production code names it (its Python name, or
+        its table name as a string) beyond its declaration and ``secondary=``,
+        and none calls ``with_parent``. Code that does may build the text a
+        relationship's own load writes (``bindparam(...) == t.c.col``), so a
+        many-to-many through it is never named (its join reads unread)."""
+        if table is None:
+            return None
+        if table.table not in self._built_tables:
+            self._built_tables[table.table] = self._names_table(table)
+        return None if self._built_tables[table.table] else table
+
+    def _names_table(self, table: Model) -> bool:
+        """Whether production code names *table* beyond its declaration and
+        ``secondary=``, or calls ``with_parent``."""
+        name, spelled = re.escape(table.name), re.escape(table.table)
+        declared = re.compile(
+            rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
+            rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
+        )
+        named = re.compile(rf"\b{name}\b|[\"']{spelled}[\"']|\bwith_parent\b")
+        return any(
+            named.search(declared.sub(" ", text))
+            for path, text in self.repo.texts.items()
+            if path.endswith(".py") and self.repo.origin(path) == "production"
+        )
 
     def _hidden_relationships(self) -> set[str] | None:
         """The model class names a relationship the reader cannot place may

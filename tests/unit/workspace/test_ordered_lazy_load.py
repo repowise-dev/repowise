@@ -159,3 +159,13 @@ def test_an_order_round_trips_through_json_and_none_writes_nothing_new() -> None
         raw = rel.as_json()
         assert SiteRelationship.from_json(raw) == rel
         assert ("order" in raw) == (rel.order != ())
+
+
+def test_a_twin_whose_order_by_the_reader_cannot_read_leaves_it_unnamed() -> None:
+    # ``older`` may send the same text (its order_by may be the same expression).
+    twin = MODELS.replace(
+        '    notes = db.relationship("Note"',
+        '    older = db.relationship("Salary", order_by=salary_order, viewonly=True)\n'
+        '    notes = db.relationship("Note"',
+    )
+    assert _match(SALARIES, twin).issuer != "relationship"
