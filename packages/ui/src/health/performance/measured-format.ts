@@ -42,7 +42,7 @@ export function constructedClass(row: Pick<MeasuredRow, "symbol_id" | "construct
  * `database_words`): `its statements took 87% of the "db" window's statement
  * time (2 statements, 1,302 calls, 142 ms mean)`. Beside the CPU share, never
  * in it: a CPU profile does not see the wait. A window that stored no
- * statement time gives the milliseconds instead of a share.
+ * statement time has no share and no figure to quote, so it says so.
  */
 export function databaseText(db: NonNullable<MeasuredRow["database"]>): string {
   const counts = [
@@ -50,11 +50,10 @@ export function databaseText(db: NonNullable<MeasuredRow["database"]>): string {
     plural(db.calls, "call"),
     db.mean_ms != null ? `${Number(db.mean_ms.toPrecision(3))} ms mean` : null,
   ].filter(Boolean);
-  const took =
-    db.share != null
-      ? `${formatPercent(db.share)} of the "${db.workload_name}" window's statement time`
-      : `${formatNumber(Math.round(db.total_ms))} ms in the "${db.workload_name}" window`;
-  return `its statements took ${took} (${counts.join(", ")})`;
+  const where = `the "${db.workload_name}" window`;
+  return db.share != null
+    ? `its statements took ${formatPercent(db.share)} of ${where}'s statement time (${counts.join(", ")})`
+    : `its statements ran in ${where}, which stored no statement time (${counts.join(", ")})`;
 }
 
 /** What a verdict's kind says first: "Covered", "Waits", ... */

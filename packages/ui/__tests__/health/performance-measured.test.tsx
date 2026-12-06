@@ -714,13 +714,13 @@ describe("buildMeasuredFunctionsPrompt", () => {
     };
     const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ database })] });
     expect(prompt).toContain(
-      `- Database, beside its CPU share: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
+      `- Database: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
     );
     const unshared = buildMeasuredFunctionsPrompt({
       run: measuredRun(),
-      rows: [measuredRow({ database: { ...database, share: null, calls: 1, statements: 1, mean_ms: null, total_ms: 12.4 } })],
+      rows: [measuredRow({ database: { ...database, share: null, calls: 1, statements: 1, mean_ms: null, total_ms: 0 } })],
     });
-    expect(unshared).toContain(`its statements took 12 ms in the "db" window (1 statement, 1 call)`);
+    expect(unshared).toContain(`its statements ran in the "db" window, which stored no statement time (1 statement, 1 call)`);
     expect(buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow()] })).not.toContain("Database");
   });
 

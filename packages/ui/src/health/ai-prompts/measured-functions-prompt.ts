@@ -90,7 +90,7 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (row.database) {
     // Beside the share, never in it: the profile does not see the wait.
-    lines.push(`   - Database, beside its CPU share: ${databaseText(row.database)}`);
+    lines.push(`   - Database: ${databaseText(row.database)}`);
   }
   if (row.callers.length > 0) lines.push(`   - Production callers: ${callersText(row)}`);
   if (row.tests && row.tests.length > 0) {
