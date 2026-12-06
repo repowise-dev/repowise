@@ -219,7 +219,8 @@ async def load_activity(session: Any, repository_id: str, files: list[str]) -> A
     """Recent commit activity on *files*, and every author the index knows."""
     from datetime import timedelta
 
-    from repowise.core.analysis.owners import ACTIVITY_WINDOW_DAYS, as_utc
+    from repowise.core.analysis.owners import ACTIVITY_WINDOW_DAYS
+    from repowise.core.utc import as_utc
 
     authors = (
         await session.execute(

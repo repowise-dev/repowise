@@ -47,6 +47,7 @@ Paths are relative to `packages/core/src/repowise/core/`.
 | `file_owners` | `{path: tuple[unit id, ...]}`, sorted |
 | `unit(unit_id)` | The unit, or `None` |
 | `units_owning(path)` | The units owning `path`, sorted by id. A path the index never saw is answered by the deepest unit root above it |
+| `units_owning_dir(directory, language)` | The units owning `directory`'s code in `language` (a registry tag), sorted by id: those at the deepest unit root holding it, by the rule an unlisted file of that language goes by. One answer per directory and language, for a Go `main` package or every file of one language in a folder |
 | `dependents(unit_id)` | The units listing `unit_id` in their `deps` |
 | `from_units(units, paths, explicit, failed_ecosystems)` | Builds an index, assigning ownership as described below |
 | `failed_ecosystems` | Ecosystems whose reader failed in this collection run. Left out of equality, so an index read back from the store equals the one written |

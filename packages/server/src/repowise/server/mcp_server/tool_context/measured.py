@@ -52,7 +52,7 @@ from repowise.core.persistence.crud import (
     production_window_claims,
     step_findings,
 )
-from repowise.core.persistence.crud.repository import as_utc
+from repowise.core.utc import as_utc
 
 _log = logging.getLogger("repowise.mcp.context")
 

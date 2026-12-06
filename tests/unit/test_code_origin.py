@@ -1519,6 +1519,20 @@ def test_code_about_webpack_is_not_a_chunk(text: str) -> None:
     assert code_origin("src/loader.ts", text) == "production"
 
 
+def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
+    # open-webui's swagger-ui bundle, reformatted onto short lines after the build.
+    head = (
+        "/*! For license information please see swagger-ui-bundle.js.LICENSE.txt */\n"
+        "!(function webpackUniversalModuleDefinition(s, o) {\n"
+        "\t'object' == typeof exports && 'object' == typeof module\n"
+        "\t\t? (module.exports = o())\n"
+    )
+    assert code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head) == "generated"
+    # Only as the file's opening comment: code that mentions it, or another note, stays ours.
+    assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
+    assert code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n") == "production"
+
+
 def test_cocoapods_target_support_files_are_generated() -> None:
     path = "ios/Pods/Target Support Files/Pods-Runner/Pods-Runner-dummy.m"
     assert code_origin(path) == "generated"

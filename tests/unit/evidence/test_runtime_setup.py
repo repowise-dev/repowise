@@ -291,8 +291,12 @@ def test_pytest_benchmark_counts_only_when_a_manifest_declares_it(tmp_path: Path
     _python(tmp_path, extra='# pytest-benchmark once lived here\ndependencies = ["pytest-benchmark-hooks"]\n')
 
     assert "benchmark" not in [t["class"] for t in _targets(tmp_path)]
-    (tmp_path / "requirements-dev.txt").write_text("pytest-benchmark[histogram]>=4\n")
-    assert "benchmark" in [t["class"] for t in _targets(tmp_path)]
+    # A requirements file's declaration is read from the stored external systems.
+    stored = RuntimeInputs(pytest_benchmark_in=frozenset({"requirements-dev.txt"}))
+    assert "benchmark" in [t["class"] for t in _targets(tmp_path, stored)]
+    # A nested unit's declaration is not the root unit's.
+    nested = RuntimeInputs(pytest_benchmark_in=frozenset({"tools/requirements-dev.txt"}))
+    assert "benchmark" not in [t["class"] for t in _targets(tmp_path, nested)]
 
 
 def test_pytest_benchmark_runs_in_the_units_environment(tmp_path: Path) -> None:
@@ -513,6 +517,48 @@ def test_the_build_units_say_which_unit_a_file_is(tmp_path: Path) -> None:
     # By stack root alone, both files sit under a deeper unit.
     assert entries(None) == []
     assert entries(units) == ["python -m native.tool"]
+
+
+def test_the_build_units_say_which_unit_a_go_main_package_is(tmp_path: Path) -> None:
+    from repowise.core.build_units.model import BuildUnit, BuildUnitIndex
+
+    _go(tmp_path)
+    (stack,) = detect_repo_stacks(tmp_path)
+    go = BuildUnit("go:example.com/fx", "go", "fx", "", "go.mod", "go")
+
+    def mains(*others: BuildUnit) -> list[str]:
+        units = BuildUnitIndex(units={u.id: u for u in (go, *others)})
+        targets = runtime_targets(stack, tmp_path, RuntimeInputs(), SHA, ["cmd/fx"], {""}, units)
+        return [t["workload"] for t in targets if t["class"] == "entry_point"]
+
+    # A CMake unit builds no Go: the package stays the Go module's.
+    assert mains(BuildUnit("cmake:fx", "cmake", "fx", "cmd/fx", "cmd/fx/CMakeLists.txt", "cmake")) == [
+        "go run ./cmd/fx"
+    ]
+    # A package a deeper unit holds is that unit's.
+    assert mains(BuildUnit("npm:ui", "npm", "ui", "cmd", "cmd/package.json", "npm")) == []
+
+
+def test_the_build_units_say_which_unit_times_a_file(tmp_path: Path) -> None:
+    from repowise.core.build_units.model import BuildUnit, BuildUnitIndex
+    from repowise.core.evidence.setup import timed_targets
+
+    _python(tmp_path, extra='dependencies = ["pytest-benchmark"]\n')
+    app = BuildUnit("python:app", "pypi", "app", "", "pyproject.toml", "python")
+
+    def timed(*others: BuildUnit) -> list[str]:
+        units = BuildUnitIndex(units={u.id: u for u in (app, *others)})
+        paths = ["native/x.py", "web/x.py"]
+        return sorted(timed_targets(tmp_path, paths, units=units, runtime=RuntimeInputs()))
+
+    # Without units, the deepest Python stack holding the file times it.
+    assert sorted(timed_targets(tmp_path, ["web/x.py"], units=None, runtime=RuntimeInputs())) == [
+        "web/x.py"
+    ]
+    # With them, a CMake unit passes a Python file up; a JS package keeps its own.
+    native = BuildUnit("cmake:native", "cmake", "native", "native", "native/CMakeLists.txt", "cmake")
+    web = BuildUnit("npm:web", "npm", "web", "web", "web/package.json", "npm")
+    assert timed(native, web) == ["native/x.py"]
 
 
 def test_paths_a_shell_would_misread_never_reach_a_command(tmp_path: Path) -> None:
@@ -884,6 +930,7 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.models import (
         EvidenceRun,
+        ExternalSystem,
         GraphNode,
         HealthFileMetric,
         Repository,
@@ -918,6 +965,15 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
                                    ("pkg/gen_test.go", "BenchmarkGen")):
                     session.add(WikiSymbol(repository_id="r1", file_path=path, symbol_id=f"{path}::{name}",
                                            name=name, qualified_name=name, kind="function"))
+                # pytest-benchmark by any spelling, in Python manifests only.
+                for name, declared_in, ecosystem in (
+                    ("pytest_benchmark", "requirements-dev.txt", "pypi"),
+                    ("pytest-benchmark", "svc/pyproject.toml", "pypi"),
+                    ("pytest-benchmark-hooks", "tools/pyproject.toml", "pypi"),
+                    ("pytest-benchmark", "web/package.json", "npm"),
+                ):
+                    session.add(ExternalSystem(repository_id="r1", name=name, ecosystem=ecosystem,
+                                               declared_in=declared_in))
                 await session.flush()
                 first = await load_runtime_inputs(session, "r1")
                 # A test run is measured but leads no speed answer; a run of the program does.
@@ -948,6 +1004,7 @@ def test_runtime_inputs_come_from_the_store(tmp_path: Path) -> None:
     assert inputs.entry_files == ("app/__main__.py",)
     assert inputs.benchmarks == (("work/work_test.go", "BenchmarkCrunch"),)
     assert inputs.test_files == ("work/work_test.go",)
+    assert inputs.pytest_benchmark_in == frozenset({"requirements-dev.txt", "svc/pyproject.toml"})
     assert [i.leads for i in (inputs, *seen)] == [False, False, True, True]
     assert seen[0].measured == frozenset({("t", SHA)})
     # Only the entry point's profile is a run of the program.

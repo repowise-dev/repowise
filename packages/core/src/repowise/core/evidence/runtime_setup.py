@@ -38,7 +38,7 @@ from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
 
 if TYPE_CHECKING:
-    from ..build_units.model import BuildUnitIndex
+    from ..build_units.model import BuildUnit, BuildUnitIndex
 
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
@@ -156,6 +156,8 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
+    #: The stored Python manifests (``external_systems.declared_in``) that declare pytest-benchmark.
+    pytest_benchmark_in: frozenset[str] = frozenset()
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -185,9 +187,10 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     """The stored entry points, benchmark functions and test files of a repository."""
     from sqlalchemy import or_, select
 
+    from ..analysis.external_systems.pypi_imports import pypi_dist_key
     from ..generation.entry_points import rank_entry_point_paths
     from ..persistence.crud import list_evidence_runs
-    from ..persistence.models import GraphNode
+    from ..persistence.models import ExternalSystem, GraphNode
     from .hotness import LEAD_CLASSES
     from .ingest import load_origins
 
@@ -208,6 +211,11 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
     # A copied library's or a generator's tests and benchmarks measure code nobody here maintains.
     ours = {p for p, origin in origins.items() if origin not in _NOT_OURS}
     runs = await list_evidence_runs(session, repository_id)
+    declared = await session.execute(
+        select(ExternalSystem.name, ExternalSystem.declared_in).where(
+            ExternalSystem.repository_id == repository_id, ExternalSystem.ecosystem == "pypi"
+        )
+    )
     return RuntimeInputs(
         entry_files=tuple(
             rank_entry_point_paths(p for p in entries if origins.get(p) == "production")
@@ -221,6 +229,9 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
             if run.kind == "profile" and run.workload_class in _ENTRY_RUN_CLASSES
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
+        pytest_benchmark_in=frozenset(
+            row.declared_in for row in declared if pypi_dist_key(row.name) == "pytest-benchmark"
+        ),
     )
 
 
@@ -301,23 +312,33 @@ def _owners(roots: Collection[str], units: BuildUnitIndex | None) -> _Owners:
     return _Owners(frozenset(roots), units if units is not None and units.units else None)
 
 
-def _elsewhere(root: str, owners: _Owners, path: str, directory: bool) -> bool:
+def _elsewhere(root: str, owners: _Owners, path: str, dir_language: str | None) -> bool:
     """Whether *path*, under *root*, belongs to another unit (see :func:`_owned`)."""
-    held = owners.units.units_owning(path) if owners.units is not None and not directory else ()
+    held: tuple[BuildUnit, ...] = ()
+    if owners.units is not None:
+        held = (
+            owners.units.units_owning(path)
+            if dir_language is None
+            else owners.units.units_owning_dir(path, dir_language)
+        )
     if held:
         return not any(unit.root == root for unit in held)
     return any(r != root and _within(root, r) and _within(r, path) for r in owners.roots)
 
 
-def _owned(root: str, owners: _Owners, path: str, *, directory: bool = False) -> str | None:
+def _owned(
+    root: str, owners: _Owners, path: str, *, dir_language: str | None = None
+) -> str | None:
     """*path* relative to the unit *root*; None outside it, in a deeper unit, or unsafe to print.
 
-    A file's unit is the build units' answer (:meth:`BuildUnitIndex.units_owning`)
-    when they name one: the file is the stack's when a unit owning it has the
-    stack's root. Without stored units, for a file they do not place, and for
-    a *directory* (a Go ``main`` package), the deepest stack root holding it.
+    *path* is a file, or with *dir_language* a directory of that language's
+    code (a Go ``main`` package). Its unit is the build units' answer
+    (:meth:`BuildUnitIndex.units_owning`, :meth:`BuildUnitIndex.units_owning_dir`)
+    when they name one: *path* is the stack's when a unit owning it has the
+    stack's root. Without stored units, or for a path they do not place, the
+    deepest stack root holding it.
     """
-    if not _within(root, path) or _elsewhere(root, owners, path, directory):
+    if not _within(root, path) or _elsewhere(root, owners, path, dir_language):
         return None
     if not _SAFE_PATH.fullmatch(path) or ".." in path.split("/"):
         return None
@@ -580,7 +601,7 @@ def _python_targets(
     out += _served_apps(stack, repo_root, inputs, commit, owners)
     out = out[:PER_CLASS]
 
-    if _declares_pytest_benchmark(repo_root, root):
+    if _declares_pytest_benchmark(repo_root, root, inputs):
         out.append(_pytest_benchmark(stack, repo_root, commit))
     if stack.test:
         # The paths the unit's coverage command runs (``tests/unit`` beside
@@ -735,23 +756,27 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
     )
 
 
-def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
-    """Whether the unit's ``pyproject.toml`` or ``requirements*.txt`` declares
-    pytest-benchmark, as the package layer's Python manifest reader reads them.
+def _declares_pytest_benchmark(repo_root: Path, root: str, inputs: RuntimeInputs) -> bool:
+    """Whether a manifest at the unit's root declares pytest-benchmark: a stored
+    declaration (:attr:`RuntimeInputs.pytest_benchmark_in`, from its
+    ``pyproject.toml`` or a ``requirements*.txt``), else a PEP 735 group of its
+    ``pyproject.toml``, which the package layer reads but does not store.
 
     Ceiling: a benchmark file alone is not enough, since asv and plain scripts
     use the same names and ``--benchmark-only`` needs the plugin. A declaration
     the reader does not parse (a tool's own environment table) is not seen.
+    Upgrade path: once stored declarations carry ``[dependency-groups]``
+    (F-L61-4, an owner decision for the registry, unit deps and advisories),
+    the ``pyproject.toml`` read goes.
     """
+    if any(posixpath.dirname(path) == root for path in inputs.pytest_benchmark_in):
+        return True
     from ..analysis.external_systems.pypi_imports import pypi_dist_key
     from ..ingestion.external_systems import pypi
 
-    base = repo_root / root
-    manifests = [base / "pyproject.toml", *sorted(base.glob("requirements*.txt"))]
-    return any(
+    manifest = repo_root / root / "pyproject.toml"
+    return manifest.is_file() and any(
         pypi_dist_key(record.name) == "pytest-benchmark"
-        for manifest in manifests
-        if manifest.is_file()
         for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
 
@@ -828,7 +853,7 @@ def _go_targets(
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
     for main in mains:
-        rel = "" if main == root else _owned(root, owners, main, directory=True)
+        rel = "" if main == root else _owned(root, owners, main, dir_language="go")
         if rel is None:
             continue
         workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
@@ -1196,23 +1221,26 @@ def timed_target(
 ) -> dict[str, Any] | None:
     """The workload ``perf measure`` times for a change to *path*, or None.
 
-    The first benchmark :func:`runtime_targets` lists for the deepest unit of
-    *path*'s language that holds it, without the profiler:
+    The first benchmark :func:`runtime_targets` lists for the unit of *path*'s
+    language that owns its directory, without the profiler:
     ``{workload, class, command, cwd}``, *cwd* repo-relative (``""`` the root).
-    Which unit holds *path* is read by directory (``timed_targets`` caches by
-    it); *units* place the files the targets name (:func:`runtime_targets`).
+    The owner is read by directory and language
+    (:meth:`BuildUnitIndex.units_owning_dir`, through :func:`_owned`), since
+    ``timed_targets`` caches by both; without stored units, or where they place
+    nothing, the deepest stack of that language holding it. *units* also place
+    the files the targets name (:func:`runtime_targets`).
     """
     from ..analysis.health.refactoring.language_family import language_family
+    from ..build_units.model import path_language
 
     family = language_family(path)
     candidates = [
         s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)
     ]
-    if not candidates:
-        return None
-    root = max(len(s.root) for s in candidates)
+    directory, language = posixpath.dirname(path), path_language(path)
+    held = _owners({s.root for s in candidates}, units)
     owners = _owners({s.root for s in stacks}, units)
-    for stack in (s for s in candidates if len(s.root) == root):
+    for stack in (s for s in candidates if not _elsewhere(s.root, held, directory, language)):
         for target in _unit_targets(stack, repo_root, inputs, None, go_mains, owners):
             if target["class"] in TIMED_CLASSES and target.get("timed"):
                 cwd = Path(target["cwd"]).relative_to(repo_root).as_posix()

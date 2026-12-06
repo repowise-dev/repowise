@@ -21,6 +21,7 @@ from sqlalchemy import Table, delete, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....evidence.kinds import STORE_TABLES, evidence_kinds
+from ....utc import as_utc
 from ...models import (
     Base,
     EvidenceBenchmarkResult,
@@ -34,7 +35,6 @@ from ...models import (
     _now_utc,
 )
 from .._shared import _BATCH_SIZE
-from ..repository import as_utc
 
 if TYPE_CHECKING:
     from ....evidence.hotness import CostFacts, RunFacts
