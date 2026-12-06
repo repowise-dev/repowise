@@ -43,7 +43,8 @@ from dataclasses import dataclass
 
 from repowise.core.pyparse import parse_python
 
-from .next_step import DOMINANT, Silence
+from .format_v1 import template_row_line
+from .next_step import DOMINANT, TEMPLATE_COUNT, Silence
 
 #: The frame Jinja's attribute access runs under, as profiles name it.
 ATTRIBUTE_ACCESS = frozenset({"Environment.getattr", "jinja2.environment.Environment.getattr"})
@@ -68,6 +69,26 @@ _BINDS_RE = re.compile(
 _IMPORT_AS_RE = re.compile(r"\{%-?\s*(?:import\s+\S+\s+as|from\s+\S+\s+import)\s+([^%]*)%\}")
 _WITH_RE = re.compile(r"\{%-?\s*with\b(.*?)-?%\}", re.S)
 _KWARG_RE = re.compile(r"(\w+)\s*=(?!=)")
+#: A count of a query's rows: ``item.attr.all()|length`` (or ``|count``), or
+#: ``item.attr.count()`` (group 3).
+_COUNT_RE = re.compile(
+    r"(?<![\w.'\"])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\.\s*"
+    r"(?:all\s*\(\s*\)\s*\|\s*(?:length|count)\b|(count)\s*\(\s*\))"
+)
+#: The block tags a loop's scope reads: ``for`` / ``endfor``, ``if`` / ``endif``
+#: (whose ``else`` is not the loop's) and ``else``.
+_BLOCK_TAG_RE = re.compile(r"\{%[-+]?\s*(for|endfor|if|endif|else)\b(.*?)[-+]?%\}", re.S)
+_RAW_RE = re.compile(r"\{%[-+]?\s*raw\s*[-+]?%\}.*?\{%[-+]?\s*endraw\s*[-+]?%\}", re.S)
+_IF_RE = re.compile(r"\bif\b")
+#: A call: a name or dotted path, then ``(``.
+_CALL_RE = re.compile(r"(?<![\w.])([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\(")
+#: What comes right before a filter's or a test's name.
+_FILTER_OR_TEST_RE = re.compile(r"(?:\||\bis(?:\s+not)?)\s*$")
+#: Calls a template line makes that send no query: URL building and translation.
+_NO_QUERY_CALLS = frozenset(
+    {"url_for", "_", "gettext", "ngettext", "pgettext", "npgettext", "range", "dict"}
+)
+_FOR_TARGET_RE = re.compile(r"\s*(.*?)\s+in\b", re.S)
 #: The calls that render a template by name.
 _RENDER_CALLS = frozenset({"render_template", "render", "TemplateResponse", "stream_template"})
 #: Calls that load one row of the class their first argument names.
@@ -295,6 +316,126 @@ def look_through(found: Silence, load: RelationshipLoad) -> str:
     )
 
 
+def template_count_fact(symbol_id: str, lines: Sequence[str]) -> dict[str, object] | None:
+    """The fact that template row *symbol_id*'s line counts a query's rows once
+    per item of its ``{% for %}`` loop, read from the template's *lines* as the
+    run measured them (``next_step.TEMPLATE_COUNT``); None otherwise.
+
+    Precision first, so all of these must hold on the line:
+
+    * exactly one count, ``item.attr.all()|length`` (or ``|count``: it loads
+      every row to count them) or ``item.attr.count()`` (one count query),
+      inside a Jinja expression or tag that starts on the line and holds no
+      ``if`` (a conditional may skip it);
+    * every other call on the line is one that sends no query
+      (:data:`_NO_QUERY_CALLS`; filters and tests are no calls), so the
+      line's database time is the count's;
+    * ``item`` is a target of a ``{% for %}`` open there (not in its
+      ``{% else %}`` branch), and no ``{% set %}``, ``{% with %}``, macro,
+      ``call`` or import in the template binds that name.
+
+    Comments, ``{% raw %}`` blocks and string literals never count.
+    Ceiling: a count inside a macro the loop calls is never read. Upgrade
+    path: follow the macro call."""
+    number = template_row_line(symbol_id) or 0
+    if not 0 < number <= len(lines):
+        return None
+    text = _scan_text(lines)
+    starts = [0]
+    for line in text.split(NEWLINE):
+        starts.append(starts[-1] + len(line) + 1)
+    found = _one_count(text, starts[number - 1], starts[number])
+    if found is None:
+        return None
+    at, count = found
+    item = count.group(1)
+    if item not in _loop_targets(text, at) or item in _bound_by_tags(text):
+        return None
+    return {
+        "kind": TEMPLATE_COUNT,
+        "symbol": symbol_id,
+        "file_path": symbol_id.partition("::")[0],
+        "line": number,
+        "receiver": item,
+        "attr": count.group(2),
+        "loads_rows": count.group(3) is None,
+    }
+
+
+def _one_count(text: str, low: int, high: int) -> tuple[int, re.Match[str]] | None:
+    """The one count in the Jinja that starts between offsets *low* and *high*
+    of *text*, and its offset: None for none or several, a count under an
+    ``if``, or another call on the line that may send a query."""
+    counts: list[tuple[int, re.Match[str]]] = []
+    others: list[str] = []
+    for found in _JINJA_RE.finditer(text):
+        if not low <= found.start() < high:
+            continue
+        group = 1 if found.group(1) is not None else 2
+        code = found.group(group)
+        hits = list(_COUNT_RE.finditer(code))
+        if hits and _IF_RE.search(code):
+            return None
+        counts += [(found.start(group) + c.start(), c) for c in hits]
+        others += _other_calls(code, hits)
+    if len(counts) != 1 or any(name not in _NO_QUERY_CALLS for name in others):
+        return None
+    return counts[0]
+
+
+def _scan_text(lines: Sequence[str]) -> str:
+    """The template with comments and ``{% raw %}`` blocks blanked (their lines
+    kept) and every string inside Jinja blanked to its own length."""
+    text = _COMMENT_RE.sub(lambda m: NEWLINE * m.group().count(NEWLINE), NEWLINE.join(lines))
+    text = _RAW_RE.sub(lambda m: NEWLINE * m.group().count(NEWLINE), text)
+    return _JINJA_RE.sub(lambda m: _STRING_RE.sub(lambda q: " " * len(q.group()), m.group()), text)
+
+
+def _other_calls(code: str, counts: Sequence[re.Match[str]]) -> list[str]:
+    """The last name of each call in *code* outside the *counts*; a filter
+    (``|name(...)``) or a test (``is name(...)``) is no call."""
+    out = []
+    for call in _CALL_RE.finditer(code):
+        if any(c.start() <= call.start() < c.end() for c in counts):
+            continue
+        if _FILTER_OR_TEST_RE.search(code[: call.start()]):
+            continue
+        out.append(re.split(r"\s*\.\s*", call.group(1))[-1])
+    return out
+
+
+def _loop_targets(text: str, at: int) -> set[str]:
+    """The names the ``{% for %}`` loops open at offset *at* of *text* bind (a
+    loop's ``{% else %}`` branch binds none)."""
+    open_tags: list[tuple[str, set[str]]] = []
+    for tag in _BLOCK_TAG_RE.finditer(text):
+        if tag.start() >= at:
+            break
+        kind = tag.group(1)
+        if kind in ("endfor", "endif"):
+            if open_tags:
+                open_tags.pop()
+        elif kind == "else":
+            if open_tags and open_tags[-1][0] == "for":
+                open_tags[-1] = ("for", set())
+        elif kind == "if":
+            open_tags.append(("if", set()))
+        else:
+            target = _FOR_TARGET_RE.match(tag.group(2))
+            names = set(re.findall(r"[A-Za-z_]\w*", target.group(1))) if target else set()
+            open_tags.append(("for", names))
+    return set().union(*(names for _, names in open_tags))
+
+
+def _bound_by_tags(text: str) -> set[str]:
+    """The names a template's tags bind other than a ``{% for %}`` target."""
+    bound = [g for m in _BINDS_RE.finditer(text) for g in m.groups()[1:] if g]
+    bound += [m.group(1) for m in _IMPORT_AS_RE.finditer(text)]
+    for tag in _WITH_RE.finditer(text):
+        bound += [k.group(1) for k in _KWARG_RE.finditer(tag.group(1))]
+    return set(re.findall(r"[A-Za-z_]\w*", " ".join(bound)))
+
+
 def window_loads(
     rows: Iterable[tuple[str, int, float | None, str | None]], on_access: Iterable[str]
 ) -> list[RelationshipLoad]:
@@ -314,5 +455,6 @@ __all__ = [
     "read_through",
     "reads_attribute_access",
     "rebinds",
+    "template_count_fact",
     "window_loads",
 ]

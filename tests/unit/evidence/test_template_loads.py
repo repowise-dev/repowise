@@ -12,6 +12,7 @@ from repowise.core.evidence.template_loads import (
     read_through,
     reads_attribute_access,
     rebinds,
+    template_count_fact,
     window_loads,
 )
 
@@ -169,3 +170,93 @@ def test_a_line_or_view_that_may_read_another_object_names_nothing() -> None:
     assert not binds(other, "list_officer", TEMPLATE, "department", "Department")
     assert rebinds('{% import "cards.html" as department %}', "department")
     assert rebinds('{% from "m.html" import card as department %}', "department")
+
+
+SIDEBAR = """{% for element in sidebar %}
+  <li>{{ element.name }}</li>
+{% endfor %}
+{% for shelf in g.shelves_access %}
+  <li><a href="{{ url_for('shelf', shelf_id=shelf.id) }}">{{ shelf.name }} <span>{{shelf.books.all()|length}}</span></a></li>
+  <li>{{ shelf.books.count() }}</li>
+{% endfor %}
+<p>{{ user.books.all()|length }}</p>
+{# {{ shelf.books.all()|length }} #}
+"""
+T = "app/templates/layout.html"
+
+
+def _count(line: int, text: str = SIDEBAR) -> dict | None:
+    return template_count_fact(f"{T}::<template>:{line}", text.splitlines())
+
+
+def test_a_count_of_a_loop_items_relationship_is_a_fact() -> None:
+    assert _count(5) == {
+        "kind": "template_count",
+        "symbol": f"{T}::<template>:5",
+        "file_path": T,
+        "line": 5,
+        "receiver": "shelf",
+        "attr": "books",
+        "loads_rows": True,
+    }
+    fact = _count(6)
+    assert fact is not None and (fact["receiver"], fact["loads_rows"]) == ("shelf", False)
+
+
+def test_a_count_outside_a_loop_or_of_another_name_is_no_fact() -> None:
+    # ``user`` is no loop target; the loops closed before line 8.
+    assert _count(8) is None
+    assert _count(5, SIDEBAR.replace("{% for shelf in", "{% for item in")) is None
+    # A count inside a comment, or a line with no count.
+    assert _count(9) is None
+    assert _count(2) is None
+
+
+def test_two_counts_on_one_line_or_a_count_in_a_string_are_no_fact() -> None:
+    two = SIDEBAR.replace(
+        "{{ shelf.books.count() }}", "{{ shelf.books.count() }} {{ shelf.tags.count() }}"
+    )
+    assert _count(6, two) is None
+    lines = ["{% for shelf in shelves %}", "{{ 'shelf.books.count()' }}", "{% endfor %}"]
+    assert template_count_fact(f"{T}::<template>:2", lines) is None
+
+
+def test_a_loop_opened_and_counted_on_one_line_is_a_fact() -> None:
+    text = "{% for s in shelves %}{{ s.books.count() }}{% endfor %}"
+    fact = template_count_fact(f"{T}::<template>:1", [text])
+    assert fact is not None and fact["receiver"] == "s"
+    # Counted after the loop closed on the same line.
+    after = "{% for s in shelves %}{% endfor %}{{ s.books.count() }}"
+    assert template_count_fact(f"{T}::<template>:1", [after]) is None
+
+
+def _one(lines: list[str], line: int) -> dict | None:
+    return template_count_fact(f"{T}::<template>:{line}", lines)
+
+
+def test_another_call_or_a_conditional_on_the_line_is_no_fact() -> None:
+    loop = "{% for s in shelves %}"
+    # url_for and gettext send no query; another call may.
+    ok = "<a href=\"{{ url_for('x', id=s.id) }}\">{{ _('n') }} {{ s.books.count() }}</a>"
+    assert _one([loop, ok, "{% endfor %}"], 2) is not None
+    assert _one([loop, "{{ load(s) }} {{ s.books.count() }}", "{% endfor %}"], 2) is None
+    # Filters and tests are no calls.
+    assert _one([loop, "{{ s.name|truncate(9) }} {{ s.books.count() }}", "{% endfor %}"], 2)
+    assert _one([loop, "{{ s.books.count() if s.big else 0 }}", "{% endfor %}"], 2) is None
+
+
+def test_a_loops_else_branch_raw_blocks_and_rebinding_tags_are_no_fact() -> None:
+    lines = ["{% for s in shelves %}", "{% else %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(lines, 3) is None
+    # An if/else inside the loop keeps the loop's name.
+    lines = ["{% for s in xs %}", "{% if a %}{% else %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(lines, 3) is not None
+    raw = ["{% raw %}{% for s in xs %}{% endraw %}", "{{ s.books.count() }}"]
+    assert _one(raw, 2) is None
+    quoted = ["{{ '{% for s in xs %}' }}", "{{ s.books.count() }}"]
+    assert _one(quoted, 2) is None
+    rebound = ["{% for s in xs %}", "{% set s = top %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(rebound, 3) is None
+    # ``{%+`` closes a loop like ``{%``.
+    closed = ["{% for s in xs %}{%+ endfor %}", "{{ s.books.count() }}"]
+    assert _one(closed, 2) is None

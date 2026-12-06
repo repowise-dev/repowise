@@ -72,6 +72,17 @@ only then, so a lone ``obj.fk`` read stays silent. A static finding on the
 function itself becomes the "why" only when its boundary agrees with the
 dominant callee family.
 
+A Python cache lookup that asks a cache server (a Flask-Caching ``memoize`` or
+``cached`` wrapper, a Redis or memcached backend's ``get``) whose heaviest leaf
+is the network says "read it once per request" only when the run measured at
+least :data:`_CACHE_CALLERS` callers of the function holding :data:`ALSO` of
+its time each; with one, that caller may read it once per request already,
+so the row reads as it did before the rule. A template line speaks only as a
+per-item count (:data:`COUNT_PER_ITEM`): Jinja's call frame holds
+:data:`DOMINANT` of the line with a database leaf, and the host read the line
+as one ``item.attr.all()|length`` or ``item.attr.count()`` of a ``{% for %}``
+loop's item (a :data:`TEMPLATE_COUNT` fact).
+
 Ceiling: one leaf per callee (``profile_convert`` keeps the heaviest), so a
 template engine whose leaves split between file reads and path checks is read
 by whichever leads. Upgrade path: keep the top leaves per callee.
@@ -122,6 +133,16 @@ PACKAGE_CALLS = "package_calls"
 CALLED_KINDS = frozenset({"function", "method"})
 #: The :func:`next_step` *findings* kind of a :func:`grouped_read_fact`.
 GROUPED_READ = "grouped_read"
+#: The :func:`next_step` *findings* kind of a template line that counts a
+#: query's rows once per item of its ``{% for %}`` loop
+#: (``template_loads.template_count_fact``), and the rule of its step.
+TEMPLATE_COUNT = "template_count"
+COUNT_PER_ITEM = "count_per_item"
+#: The rule of a cache lookup that is a network round trip on every call.
+CACHE_ROUND_TRIP = "cache_round_trip"
+#: Callers of a cache round trip the run must measure, each holding at least
+#: :data:`ALSO` of its time, before "read it once per request" is named.
+_CACHE_CALLERS = 2
 #: Functions a step names before it counts them instead.
 _NAMED_CALLERS = 3
 
@@ -556,6 +577,40 @@ _JVM_DB_RECEIVERS = frozenset(
 )
 _JVM_DB_VERBS = frozenset(
     {"find", "getResultList", "getSingleResult", "list", "uniqueResult", "executeQuery", "query"}
+)
+# A cache lookup that asks a cache server: Flask-Caching's ``memoize`` / ``cached``
+# wrappers and the cache backends' reads (Flask-Caching, cachelib, Django).
+_CACHE_WRAPPER = re.compile(r"(?:^|\.)Cache\.(?:memoize|cached)\.<locals>\.")
+_CACHE_READS = frozenset(
+    {
+        f"{backend}.{verb}"
+        for backend in (
+            "Cache", "RedisCache", "RedisClusterCache", "RedisSentinelCache", "MemcachedCache",
+            "PyMemcacheCache", "PyLibMCCache", "BaseMemcachedCache",
+        )
+        for verb in ("get", "get_many", "get_dict", "has")
+    }
+)  # fmt: skip
+# A leaf that is a read from or a write to the network (the cache server's reply).
+_NETWORK_IO = frozenset(
+    {"recv", "recv_into", "_read_from_socket", "read_response", "sendall", "_recv"}
+)
+# The frame Jinja runs a call of a template expression under (``x.y()``).
+_TEMPLATE_CALL = frozenset({"Context.call", "SandboxedEnvironment.call"})
+# A database leaf under a template's call: the call ran a query.
+_DB_LEAVES = frozenset(
+    {
+        "DefaultDialect.do_execute",
+        "DefaultDialect.do_executemany",
+        "DefaultDialect.do_execute_no_params",
+        "CursorFetchStrategy.fetchall",
+        "CursorFetchStrategy.fetchone",
+        "CursorFetchStrategy.fetchmany",
+        "Cursor.execute",
+        "Cursor.fetchall",
+        "Cursor.fetchone",
+        "Cursor.fetchmany",
+    }
 )
 # A function whose own name says it ends a transaction: its SQL time is a commit.
 _TRANSACTION_NAME = re.compile(r"(?i)_?(?:atomic|transaction|commit|savepoint|release_savepoint)")
@@ -1015,6 +1070,7 @@ def explain(
     """
     inside = _items(row.get("inside"))
     symbol = row.get("symbol_id") or ""
+    findings = list(findings)
     if row.get("workload_class") not in STEP_CLASSES:
         return None
     if not inside:
@@ -1024,14 +1080,79 @@ def explain(
         silent = Silence(IMPORT_TIME, str(lead.get("name") or ""), lead.get("share"))
         return _unused_import(row, inside, findings) or silent
     if template_row_line(symbol) is not None:
-        # A template line: every step is worded for a function, so none speaks;
-        # the verdict names what its time went to.
+        # A template line: only the per-item count speaks (the function steps are
+        # worded for a function); otherwise the verdict names what its time went to.
         lead = _lead(inside)
-        return Silence(UNNAMED, str(lead.get("name") or ""), lead.get("share"), lead.get("kind"))
+        return _count_per_item(row, symbol, lead, findings) or Silence(
+            UNNAMED, str(lead.get("name") or ""), lead.get("share"), lead.get("kind")
+        )
     lang = _family(language)
     if lang in _NO_LEXICON:
         return Silence(NO_LEXICON)
-    return _read_time(row, symbol, inside, lang, list(findings))
+    return _read_time(row, symbol, inside, lang, findings)
+
+
+def _count_per_item(
+    row: Mapping[str, Any],
+    symbol: str,
+    lead: Mapping[str, Any],
+    findings: Sequence[Mapping[str, Any]],
+) -> NextStep | None:
+    """The step of a template line whose time is a query its loop runs per item
+    to count rows: Jinja's call frame (:data:`_TEMPLATE_CALL`) holds
+    :data:`DOMINANT` of the line, its heaviest leaf is the database
+    (:data:`_DB_LEAVES`), and the host read the line as one count of a loop
+    variable's relationship (a :data:`TEMPLATE_COUNT` fact)."""
+    leaf = _template_query_leaf(lead)
+    fact = next(
+        (f for f in findings if f.get("kind") == TEMPLATE_COUNT and f.get("symbol") == symbol),
+        None,
+    )
+    if leaf is None or fact is None:
+        return None
+    share = float(lead.get("share") or 0.0)
+    item, attr = str(fact["receiver"]), str(fact["attr"])
+    expr = f"{item}.{attr}.all()|length" if fact.get("loads_rows") else f"{item}.{attr}.count()"
+    does = (
+        f"loads every row of {item}.{attr} to count them"
+        if fact.get("loads_rows")
+        else f"sends one count query for {item}.{attr}"
+    )
+    return NextStep(
+        rule=COUNT_PER_ITEM,
+        why=(
+            f"{_pct(share)} of its time is Jinja's call ({_short(str(lead.get('name')))}) running "
+            f"`{expr}`, a database read ({leaf}), which {does} once per {item} of its for loop"
+        ),
+        next=(
+            f"N+1: count every {item}'s {attr} in one grouped query for the page "
+            f"(GROUP BY the {item} key, over every {item} the loop lists, 0 for one with none) "
+            "and read each count from it"
+        ),
+        verify=row_verify_command(row),
+        callee=str(lead.get("name") or ""),
+        share=round(share, 4),
+        leaf=leaf,
+    )
+
+
+def template_query_line(inside: Any) -> bool:
+    """Whether a template row's measured ``inside`` may take the per-item count
+    step: Jinja's call frame leads it with a database leaf. The host reads the
+    template's source only for such a row."""
+    items = _items(inside)
+    return bool(items) and _template_query_leaf(_lead(items)) is not None
+
+
+def _template_query_leaf(lead: Mapping[str, Any]) -> str | None:
+    """The database leaf of a template line's lead callee, when that callee is
+    Jinja's call frame holding :data:`DOMINANT` of the line; None otherwise."""
+    leaf = lead.get("leaf") if isinstance(lead.get("leaf"), Mapping) else {}
+    leaf_name = str(leaf.get("name") or "")
+    called = bool(_names(str(lead.get("name") or "")) & _TEMPLATE_CALL)
+    if not called or float(lead.get("share") or 0.0) < DOMINANT:
+        return None
+    return _short(leaf_name) if _names(leaf_name) & _DB_LEAVES else None
 
 
 def _read_time(
@@ -1046,11 +1167,11 @@ def _read_time(
     if eager is not None:
         return eager
     own_static = [f for f in findings if _on(f, symbol)]
-    picked = _dominant(inside, lang, own_static, symbol)
+    drivers = _items(row.get("drivers"))
+    picked = _picked(inside, lang, own_static, symbol, drivers)
     if isinstance(picked, Silence):
         return picked
     family, share, group = picked
-    drivers = _items(row.get("drivers"))
     family, loop = _refine(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
@@ -1274,14 +1395,16 @@ def _dominant(
     lang: str,
     own_static: Sequence[Mapping[str, Any]],
     symbol: str,
+    cache: bool = True,
 ) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
     """The callee family holding :data:`DOMINANT` of the time, its share and callees;
     a :class:`Silence` for own code, an unknown callee, no family that large, or a
-    thin wrapper named like its callee."""
+    thin wrapper named like its callee. *cache* False reads a cache round trip
+    as the callee of its own it was before that rule."""
     families: dict[str, float] = {}
     members: dict[str, list[Mapping[str, Any]]] = {}
     for callee in inside:
-        family = _classify(callee, lang, own_static)
+        family = _classify(callee, lang, own_static, cache)
         families[family] = families.get(family, 0.0) + float(callee.get("share") or 0.0)
         members.setdefault(family, []).append(callee)
     family, share = max(families.items(), key=lambda kv: (kv[1], kv[0]))
@@ -1295,6 +1418,27 @@ def _dominant(
         # A thin wrapper: the cost belongs to whoever calls it.
         return Silence(WRAPPER, lead, round(share, 4), top.get("kind"))
     return family, share, members[family]
+
+
+def _picked(
+    inside: Sequence[Mapping[str, Any]],
+    lang: str,
+    own_static: Sequence[Mapping[str, Any]],
+    symbol: str,
+    drivers: Sequence[Mapping[str, Any]],
+) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
+    """:func:`_dominant` as it read before the cache round trip rule, unless
+    that rule names the time and the run measured at least
+    :data:`_CACHE_CALLERS` callers of it (one caller may read it once per
+    request already). Any other outcome, a silence included, is the old one,
+    so two cache callees pooled into one family never move another row."""
+    before = _dominant(inside, lang, own_static, symbol, cache=False)
+    if len(_cache_callers(drivers)) < _CACHE_CALLERS:
+        return before
+    picked = _dominant(inside, lang, own_static, symbol)
+    if isinstance(picked, Silence) or picked[0] != CACHE_ROUND_TRIP:
+        return before
+    return picked
 
 
 def _unnamed_reason(family: str, share: float) -> str | None:
@@ -1548,6 +1692,13 @@ def _cgo_callee(c: _Callee) -> bool:
     return c.name == _GO_CGO or (c.lang == "go" and c.leaf == _GO_CGO and c.leaf_leads)
 
 
+def _cache_round_trip_callee(c: _Callee) -> bool:
+    """A cache lookup whose heaviest leaf is the network: each call asks the
+    cache server, a hit included."""
+    lookup = bool(_CACHE_WRAPPER.search(c.name)) or bool(c.names & _CACHE_READS)
+    return c.lang == "python" and lookup and _last(c.leaf) in _NETWORK_IO
+
+
 #: The lexicon, in order: the first rule that holds names a callee's family.
 #: ``other`` keeps the callee as a family of its own (its own row, or rendering).
 _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
@@ -1558,6 +1709,7 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     # A child-process wait, when a static finding says the function spawns one.
     ("subprocess", lambda c: c.kind == "wait" and c.spawns and _last(c.name) in _CHILD_WAITS),
     ("wait", lambda c: c.kind == "wait"),
+    (CACHE_ROUND_TRIP, _cache_round_trip_callee),
     # Before the name sets: a V8 pattern's source can end in any word (``\/end``).
     ("regex_match", _regex_match_callee),
     ("spine", lambda c: bool(c.names & _SPINE)),
@@ -1593,11 +1745,24 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
 )
 
 
-def _classify(callee: Mapping[str, Any], lang: str, own_static: Sequence[Mapping[str, Any]]) -> str:
+def _classify(
+    callee: Mapping[str, Any],
+    lang: str,
+    own_static: Sequence[Mapping[str, Any]],
+    cache: bool = True,
+) -> str:
     """The lexicon family of one ``inside`` item; ``other:<name>`` when none fits."""
     c = _read_callee(callee, lang, own_static)
-    family = next((family for family, holds in _RULES if holds(c)), "other")
+    family = next(
+        (f for f, holds in _RULES if (cache or f != CACHE_ROUND_TRIP) and holds(c)), "other"
+    )
     return f"other:{c.name}" if family == "other" else family
+
+
+def _cache_callers(drivers: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The measured callers holding at least :data:`ALSO` of the time, largest first."""
+    held = [d for d in drivers if (d.get("share") or 0.0) >= ALSO]
+    return sorted(held, key=lambda d: -(d.get("share") or 0.0))
 
 
 def _database(name: str, lang: str) -> bool:
@@ -1980,6 +2145,17 @@ def _db_write_loop(ctx: _Ctx) -> tuple[str, str]:
     )
 
 
+def _cache_round_trip(ctx: _Ctx) -> tuple[str, str]:
+    callers = len(_cache_callers(ctx.drivers))
+    return (
+        f"{ctx.pct} of it is a cache lookup ({ctx.callee}) that asks the cache server over the "
+        f"network ({ctx.leaf}) on every call, a cache hit included; the run measured "
+        f"{callers} callers of it",
+        "read each value once per request and reuse it (pass it down or keep it on the "
+        "request) instead of a round trip per call",
+    )
+
+
 def _subprocess_words(ctx: _Ctx) -> tuple[str, str]:
     return (
         f"{ctx.pct} of it starts or waits on another process ({ctx.callee})",
@@ -2062,6 +2238,7 @@ _WORDS = {
     "hash": _hash,
     "db_read": _db_read,
     "db_write_loop": _db_write_loop,
+    CACHE_ROUND_TRIP: _cache_round_trip,
     "subprocess": _subprocess_words,
     "regex_match": _regex_match,
     "sleep": _simple(
@@ -2095,11 +2272,13 @@ _WORDS = {
 }
 
 #: Rules whose callee's leaf is part of what the row says.
-_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read"})
+_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read", CACHE_ROUND_TRIP})
 
 
 __all__ = [
+    "CACHE_ROUND_TRIP",
     "CALLED_KINDS",
+    "COUNT_PER_ITEM",
     "DOMINANT",
     "EAGER_DEFAULT",
     "GROUPED_READ",
@@ -2111,6 +2290,7 @@ __all__ = [
     "PACKAGE_CALLS",
     "SPREAD",
     "STEP_CLASSES",
+    "TEMPLATE_COUNT",
     "UNNAMED",
     "WRAPPER",
     "NextStep",
@@ -2124,6 +2304,7 @@ __all__ = [
     "reads_at_import",
     "row_verify_command",
     "static_finding",
+    "template_query_line",
     "verify_command",
     "workload_command",
 ]
