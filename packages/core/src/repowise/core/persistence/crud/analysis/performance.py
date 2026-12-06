@@ -2591,12 +2591,9 @@ async def run_cost_shares(
     if run is None or run.kind != "profile" or not run.total_value:
         return None
     cost = await session.get(EvidenceSymbolCost, (run_id, symbol_id))
-    counts = await session.scalar(
-        select(EvidenceSymbolCost.symbol_id)
-        .where(EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.call_count.is_not(None))
-        .limit(1)
-    )
-    if cost is None or cost.self_value is None or cost.total_value is None or counts:
+    if cost is None or cost.self_value is None or cost.total_value is None:
+        return None
+    if await _counts_calls(session, run_id):
         return None
     driven = await _driven_costs(session, run_id, symbol_id)
     fresh = await _fresh_bodies(session, repository_id, run, [cost, *driven])
@@ -2612,6 +2609,18 @@ async def run_cost_shares(
             if c.symbol_id in fresh
         },
     )
+
+
+async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
+    """Whether *run_id* counts calls (a tracer's): its rows only order."""
+    from ...models import EvidenceSymbolCost
+
+    found = await session.scalar(
+        select(EvidenceSymbolCost.symbol_id)
+        .where(EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.call_count.is_not(None))
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _driven_costs(session: AsyncSession, run_id: str, caller: str) -> dict[Any, float]:
