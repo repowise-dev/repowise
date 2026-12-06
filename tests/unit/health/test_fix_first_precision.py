@@ -660,12 +660,16 @@ def test_a_span_that_awaits_is_extracted_into_an_awaited_async_helper() -> None:
 def _hotspot(opp: str, fn: str, share: float, step: bool) -> dict:
     from tests.unit.health.fix_first_rows import _perf
 
+    # Stored as finalize stores it: ``investigate`` with no step, else the
+    # step's rule at the top level (``crud.agent_hidden``).
     row = _perf(opp, "", biomarker_type="measured_hotspot", boundary_kind=None,
                 execution_role="unknown", fix_strategy="reduce_measured_self_time",
                 intervention_symbol=f"src/repo.py::{fn}", affected_call_sites_total=1,
-                affected_files_total=1)
+                affected_files_total=1,
+                actionability_state="plan_ready" if step else "investigate")
     row["details"] = {
         **row["details"],
+        **({"measured_step": "filesystem"} if step else {}),
         "facets": {"confirmed": "measured", "measured": "serve", "loop_magnitude": "unknown",
                    "actionability_confidence": "high"},
         "may_lead": step,

@@ -720,7 +720,13 @@ async def test_a_measured_function_no_static_cause_owns_becomes_one_item(async_s
         "reduce_measured_self_time",
         "proven",
     )
-    assert item.queue_eligible
+    # No step a rule fired on: stored ``investigate``, out of the default
+    # queue (``now``) as ``no_strategy``, while Fix first lists it.
+    assert (item.actionability_state, item.queue_eligible, item.queue_reason) == (
+        "investigate",
+        False,
+        "no_strategy",
+    )
     assert json.loads(item.details_json)["facets"]["confirmed"] == "measured"
 
     queue = await load_fix_first(async_session, repo.id, limit=None)

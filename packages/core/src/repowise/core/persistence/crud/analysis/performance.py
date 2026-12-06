@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import case, delete, false, func, literal, not_, or_, select, text, update
+from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...batches import chunked
@@ -91,6 +91,8 @@ def opportunity_details(
     the payload cannot drift into disagreeing about the same fact. *plan* is
     the stored plan's validation and economics, resolved once at finalize.
     """
+    from ....analysis.health.perf.actionability import LEADS_WITH_STEP
+
     return {
         **({"plan": plan} if plan else {}),
         "biomarker_types": list(opportunity.biomarker_types),
@@ -119,12 +121,6 @@ def opportunity_details(
     }
 
 
-#: The ``details_json`` key a measured hotspot (or a database loop cause a
-#: production statement row confirms) that may lead stores its next step's
-#: rule under; absent on every other cause.
-LEADS_WITH_STEP = "measured_step"
-
-
 def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
     """A measured row's next step when the item may lead with it."""
     if not opportunity.may_lead or opportunity.measured_row is None:
@@ -134,18 +130,23 @@ def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
 
 def agent_hidden(model: Any = PerformanceOpportunity) -> Any:
     """SQL: a cause the agent surfaces leave out, a measured hotspot with no
-    next step to lead with (``perf.opportunities._measured_hotspot``). One that
-    leads Fix first with a next step and a verify command is work an agent can
-    do, so ``get_health`` (Fix first, the perf page, the headline counts) and
-    ``get_overview``'s Do next keep it. A hotspot stored before hotspots
-    carried a row reads as hidden until the next update."""
-    from ....analysis.health.perf.actionability import MEASURED_HOTSPOT
+    next step to lead with, stored ``investigate`` at finalize
+    (``perf.opportunities._measured_hotspot``; Python twin
+    ``perf.actionability.to_investigate``). One that leads Fix first with a
+    next step and a verify command is work an agent can do, so ``get_health``
+    (Fix first, the perf page, the headline counts) and ``get_overview``'s Do
+    next keep it. A hotspot stored before the state was (``plan_ready``, no
+    step stored) reads as hidden until the next update."""
+    from ....analysis.health.perf.actionability import LEADS_WITH_STEP, MEASURED_HOTSPOT
 
     # CASE, so PostgreSQL parses the details of measured hotspots only.
     return case(
         (
             model.biomarker_type == MEASURED_HOTSPOT,
-            json_text(model.details_json, LEADS_WITH_STEP).is_(None),
+            or_(
+                model.actionability_state == "investigate",
+                json_text(model.details_json, LEADS_WITH_STEP).is_(None),
+            ),
         ),
         else_=false(),
     )
@@ -931,9 +932,10 @@ class PerformanceHeadline(NamedTuple):
     per_10k_loc: float | None
     """Every cause per 10K lines a performance detector ran on; ``None`` with none."""
     investigate: int = 0
-    """Causes in the default queue a person reads before acting: measured
-    hotspots with no next step (:func:`agent_hidden`), which Fix first labels
-    ``investigate``. Not in ``now``; 0 on a surface that leaves them out."""
+    """Causes the queue holds that a person reads before acting: measured
+    hotspots with no next step, stored ``investigate`` (:func:`agent_hidden`),
+    which Fix first labels ``investigate``. Not in ``now``; 0 on a surface
+    that leaves them out."""
 
     def as_dict(self) -> dict[str, Any]:
         out = self._asdict()
@@ -972,25 +974,50 @@ async def measured_hotspot_ids(
     return frozenset(result.scalars().all())
 
 
-async def measured_hotspot_counts(
-    session: AsyncSession, repository_id: str, *, include_unverified: bool = False
-) -> tuple[int, int]:
-    """``(open, in the default queue)`` over the causes an agent surface
-    leaves out (:func:`agent_hidden`) that a language gate does not hold
-    back, to take out of a stored rollup. One aggregate."""
+class MeasuredHotspotCounts(NamedTuple):
+    """The causes an agent surface leaves out (:func:`agent_hidden`) that a
+    language gate does not hold back."""
 
+    open: int
+    queued: int
+    """In the default queue: only a row stored before the state moved."""
+    held: int
+    """Stored ``investigate``, so out of the default queue under
+    ``no_strategy`` while Fix first lists them."""
+
+    @property
+    def investigate(self) -> int:
+        """What the headline and the Performance view count ``investigate``."""
+        return self.queued + self.held
+
+
+async def measured_hotspot_counts(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    include_unverified: bool = False,
+    file_paths: tuple[str, ...] | None = None,
+) -> MeasuredHotspotCounts:
+    """:class:`MeasuredHotspotCounts`, to take out of a stored rollup and to
+    count ``investigate`` apart from ``now``. One aggregate."""
+    p = PerformanceOpportunity
     row = (
         await session.execute(
             select(
                 func.count(),
-                func.count().filter(PerformanceOpportunity.queue_eligible.is_(True)),
+                func.count().filter(p.queue_eligible.is_(True)),
+                func.count().filter(
+                    p.queue_eligible.is_not(True), p.actionability_state == "investigate"
+                ),
             ).where(
-                *_predicates(repository_id, include_unverified=include_unverified),
+                *_predicates(
+                    repository_id, include_unverified=include_unverified, file_paths=file_paths
+                ),
                 agent_hidden(),
             )
         )
     ).one()
-    return int(row[0]), int(row[1])
+    return MeasuredHotspotCounts(int(row[0]), int(row[1]), int(row[2]))
 
 
 async def performance_headline(
@@ -1007,9 +1034,9 @@ async def performance_headline(
     grouped aggregate, so a headline never states a number that view
     contradicts. *covered_nloc* is the caller's ``PerfCoverage.covered_nloc``.
     ``include_measured_hotspots=False`` leaves out the causes an agent surface
-    does not show (:func:`agent_hidden`). Otherwise the default queue's such
-    causes are counted as ``investigate``, not ``now``, as Fix first labels
-    them; ``production`` and ``all`` still count them.
+    does not show (:func:`agent_hidden`). Otherwise those the queue holds are
+    counted as ``investigate`` (their stored state keeps them out of
+    ``now``), as Fix first labels them; ``production`` and ``all`` count them.
     """
     from ....analysis.health.perf.serving import scope_counts
     from .queue_counts import any_unjudged
@@ -1026,16 +1053,23 @@ async def performance_headline(
         )
         return scope_counts(groups, judged=judged)
 
+    # ``now`` without them: the same count once stored ``investigate``, and
+    # right on a store from before the state moved (still ``plan_ready``).
     leading = await scopes_of(False)
     scopes = await scopes_of(True) if include_measured_hotspots else leading
+    investigate = 0
+    if include_measured_hotspots:
+        counts = await measured_hotspot_counts(
+            session, repository_id, include_unverified=include_unverified
+        )
+        investigate = counts.investigate
     every = scopes["all"]
     return PerformanceHeadline(
         now=leading["now"],
         production=scopes["production"],
         all=every,
         per_10k_loc=round(10000.0 * every / covered_nloc, 2) if covered_nloc > 0 else None,
-        # Two reads: a write between them must not make the difference negative.
-        investigate=max(0, scopes["now"] - leading["now"]),
+        investigate=investigate,
     )
 
 
@@ -1047,25 +1081,15 @@ async def performance_area_counts(
     **filters: Any,
 ) -> list[tuple[str, str, int]]:
     """``(file_path, actionability_state, count)`` over the rows *filters*
-    (the serving layer's ``store_filters``) list, for the area facet. A
-    measured hotspot with no next step (:func:`agent_hidden`) counts as
-    ``investigate``, as its row is marked, not as the state its generic plan
-    stored."""
-    state = case(
-        (agent_hidden(), literal("investigate")),
-        else_=PerformanceOpportunity.actionability_state,
-    )
-    # Grouped over a subquery's columns: a CASE with bound values repeated in
-    # GROUP BY is not the select's expression to PostgreSQL.
-    rows = (
-        select(PerformanceOpportunity.file_path, state.label("state"))
-        .where(*_predicates(repository_id, include_unverified=include_unverified, **filters))
-        .subquery()
-    )
+    (the serving layer's ``store_filters``) list, for the area facet."""
     result = await session.execute(
-        select(rows.c.file_path, rows.c.state, func.count()).group_by(
-            rows.c.file_path, rows.c.state
+        select(
+            PerformanceOpportunity.file_path,
+            PerformanceOpportunity.actionability_state,
+            func.count(),
         )
+        .where(*_predicates(repository_id, include_unverified=include_unverified, **filters))
+        .group_by(PerformanceOpportunity.file_path, PerformanceOpportunity.actionability_state)
     )
     return [(row[0], row[1], int(row[2])) for row in result.all()]
 
@@ -2711,7 +2735,6 @@ def _window_row(
 
 
 __all__ = [
-    "LEADS_WITH_STEP",
     "PerformanceHeadline",
     "agent_hidden",
     "driven_through",

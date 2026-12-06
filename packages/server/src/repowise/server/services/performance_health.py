@@ -51,7 +51,10 @@ from repowise.core.persistence.crud import (
     performance_area_counts,
     performance_facet_counts,
 )
-from repowise.core.persistence.crud.analysis.performance import measured_hotspot_counts
+from repowise.core.persistence.crud.analysis.performance import (
+    MeasuredHotspotCounts,
+    measured_hotspot_counts,
+)
 from repowise.core.persistence.crud.analysis.queue_counts import any_unjudged, unit_counts
 
 from ..mcp_server._references import refactoring_plan_id
@@ -71,8 +74,9 @@ class PerformancePage:
     #: Open opportunities a language gate held back, ``{language: {count, ...}}``.
     gated: dict[str, dict] = field(default_factory=dict)
     #: Causes per dashboard scope (``now``, ``production``, ``all``) before the
-    #: narrowing filters, and ``investigate``: how many of ``now`` are measured
-    #: hotspots with no next step (only when some are). Only with scoped facets.
+    #: narrowing filters, and ``investigate``: the measured hotspots with no
+    #: next step the queue holds, stored ``investigate`` and so not in ``now``
+    #: (only when some are). Only with scoped facets.
     scopes: dict[str, int] = field(default_factory=dict)
     #: The query's causes by area (``serving.area_facet``). Only with scoped facets.
     areas: dict[str, Any] = field(default_factory=dict)
@@ -272,19 +276,19 @@ class PerformanceHealthService:
         queue_judged = not await any_unjudged(self._session, self._repository_id, "causes")
         scopes = scope_counts(whole, judged=queue_judged)
         if self._include_measured_hotspots:
-            # Of ``now``, the measured hotspots with no next step, which the
-            # headline counts to investigate (``crud.performance_headline``).
-            leading = await performance_facet_counts(
+            # The measured hotspots with no next step the queue holds: stored
+            # ``investigate``, so out of ``now``, and counted apart as the
+            # headline counts them (``crud.performance_headline``).
+            counts = await measured_hotspot_counts(
                 self._session,
                 self._repository_id,
-                file_paths=query.file_paths,
                 include_unverified=self._include_unverified,
-                include_measured_hotspots=False,
-                scoped=True,
+                file_paths=query.file_paths,
             )
-            investigate = scopes["now"] - scope_counts(leading, judged=queue_judged)["now"]
-            if investigate > 0:
-                scopes["investigate"] = investigate
+            # One stored before the state moved is still queued: counted once.
+            scopes["now"] -= counts.queued
+            if counts.investigate > 0:
+                scopes["investigate"] = counts.investigate
         return (
             fold_scoped_facets(grouped, query, judged=judged),
             scopes,
@@ -328,19 +332,15 @@ class PerformanceHealthService:
         base = summary_payload(await get_performance_summary(self._session, self._repository_id))
         if base["status"] == "unavailable":
             return base
-        hidden, queued = (0, 0)
+        hidden = 0
         if not self._include_measured_hotspots:
-            hidden, queued = await measured_hotspot_counts(
+            counts = await measured_hotspot_counts(
                 self._session, self._repository_id, include_unverified=self._include_unverified
             )
+            hidden = counts.open
             base["total"] -= hidden
             if "default_queue" in base:
-                # Ceiling: a minted cause the queue left out stays in its
-                # exclusion count; one is plan ready, so it is queued.
-                base["default_queue"] = {
-                    **base["default_queue"],
-                    "total": base["default_queue"]["total"] - queued,
-                }
+                base["default_queue"] = _without_hidden(base["default_queue"], counts)
         base["repository_total"] = base["total"]
         gated = await self.gated()
         if contexts is None and not gated and not hidden:
@@ -417,6 +417,20 @@ class PerformanceHealthService:
             total=total,
         )
         return [evidence_payload(row) for row in rows], total
+
+
+def _without_hidden(queue: dict[str, Any], counts: MeasuredHotspotCounts) -> dict[str, Any]:
+    """The stored default queue's counts without the measured hotspots an
+    agent surface leaves out: one queued (stored before the state moved)
+    leaves the total, one stored ``investigate`` leaves ``no_strategy``.
+
+    Ceiling: a minted cause the queue left out for another reason stays in
+    its exclusion count."""
+    out = {**queue, "total": queue["total"] - counts.queued}
+    excluded = queue.get("excluded")
+    if counts.held and isinstance(excluded, dict) and "no_strategy" in excluded:
+        out["excluded"] = {**excluded, "no_strategy": excluded["no_strategy"] - counts.held}
+    return out
 
 
 __all__ = [
