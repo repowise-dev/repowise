@@ -1346,11 +1346,12 @@ is counted there as `unplaced`.
   `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
   its file's end and whose method no name singles out), `nested_def` (below),
   `unmapped_template` (below).
-- **Closures that outlive their function.** A closure, lambda or nested
+- **Closures that run outside their function.** A closure, lambda or nested
   function the index has no symbol for is charged to the function whose span
-  holds it. When it runs after that function returned (a callback a library
-  calls later, a decorator's wrapper, an async continuation, a goroutine),
-  the function's own frame is nowhere on its stacks, so its time is not that
+  holds it. When it runs while that function is not running (a callback a
+  library calls later, a decorator's wrapper, a returned handler, an async
+  continuation, a goroutine, work handed to a thread pool), the function's
+  own frame is nowhere on its stacks, so its time is not that
   function's work. In JavaScript, Python and Go (where only nested functions
   fold), each `inside` item then carries `closure`: the share of the
   function's time that reached it from such a closure, with the closure's
@@ -1360,7 +1361,8 @@ is counted there as `unplaced`.
   the closure (`src/vanilla.ts setState, a closure defined in createStoreImpl
   (line 66)`, or `closures defined in createStoreImpl`; `label` and `closure`
   in JSON, `label` in MCP) and add the line `closure: 99% of its time runs in
-  the closure after the function that defines it returned, ...`. A closure that runs while its function is still
+  the closure while the function that defines it is not running ...`. A
+  closure that runs while its function is still
   on the stack (`items.map(x => ...)`) stays that function's own time.
 - **Template lines are rows.** A Python profiler names a compiled Jinja
   template's code by the template's file and the compiled function's name

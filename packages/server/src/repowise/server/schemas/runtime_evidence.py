@@ -285,7 +285,7 @@ class MeasuredVerdict(_Strict):
 
 
 class MeasuredClosure(_Strict):
-    """Most of a measured function's time ran in closures it defines, after it returned."""
+    """Most of a measured function's time ran in closures it defines, outside its own run."""
 
     #: Share of the function's time (with callees) the closures hold.
     share: float
@@ -357,7 +357,7 @@ class MeasuredRow(_Strict):
     #: ``template line 27`` on a template line's, the closures on a row whose
     #: ``closure`` is set; absent on any other function's row.
     label: str | None = None
-    #: Most of its time ran in closures it defines, after it returned
+    #: Most of its time ran in closures it defines, outside its own run
     #: (``evidence.action_row.row_closure``); ``label`` then names them. Absent otherwise.
     closure: MeasuredClosure | None = None
     #: Whether to act on it (``evidence.verdict``), on a row of a run that

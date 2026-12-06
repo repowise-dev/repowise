@@ -1283,10 +1283,10 @@ class _Tally:
 
         One when *sid*'s outermost frame (position *at*) is a frame folded into
         it (a closure, lambda or nested function with no symbol of its own) and
-        the function's own frame is nowhere on the stack: it runs after the
-        function that wrote it returned (a callback a library calls, a
-        decorator's wrapper, an async continuation, a goroutine), so its time is
-        not that function's work. *line* is the closure's start where the format
+        the function's own frame is nowhere on the stack: it runs while the
+        function that wrote it is not running (after it returned, as a callback
+        a library calls, a decorator's wrapper or a goroutine, or on another
+        thread or task while it waits), so its time is not that function's work. *line* is the closure's start where the format
         records it (a V8 frame's line, Go's ``s=``), *name* its own name when it
         has one (``setState``, ``wrapper``; not ``func1`` or ``<lambda>``).
         Only JavaScript, Python and Go fold nothing but nested functions; a
@@ -1383,7 +1383,7 @@ class _Tally:
 
     def _closure_item(self, sid: str, key: tuple[Any, ...]) -> dict[str, Any] | None:
         """The ``closure`` of *sid*'s callee *key*: the share of *sid*'s time that
-        reached it from closures running after *sid* returned (:meth:`_closure`),
+        reached it from closures running while *sid* is not (:meth:`_closure`),
         with the closure's ``line`` and ``name`` when one closure holds it all and
         they are known, ``several`` when more than one does."""
         closures = self._closures.get((sid, key))

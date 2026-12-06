@@ -3310,7 +3310,7 @@ export interface MeasuredChangedIn {
   pr: number | null;
 }
 
-/** Most of a measured function's time ran in closures it defines, after it returned. */
+/** Most of a measured function's time ran in closures it defines, outside its own run. */
 export interface MeasuredClosure {
   share: number;
   line?: number | null;

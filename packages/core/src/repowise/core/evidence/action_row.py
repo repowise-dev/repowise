@@ -247,7 +247,7 @@ class ActionRow:
     #: load sent (:func:`relationship_facts`): ``symbol_id`` is then the
     #: relationship's key, not a function. ``None`` on every other row.
     relationship: dict[str, Any] | None = None
-    #: Most of its time ran in a closure it defines, after it returned
+    #: Most of its time ran in a closure it defines, outside its own run
     #: (:func:`row_closure`): ``share`` and the closure's ``line`` and ``name``
     #: when known. ``None`` on every other row.
     closure: dict[str, Any] | None = None
@@ -440,7 +440,7 @@ def action_row(
 def row_closure(inside: Sequence[Any] | None) -> dict[str, Any] | None:
     """The closures most of a row's time ran in, from its run's ``inside``: the
     items' ``closure`` shares summed (time that reached each callee from a closure
-    the function defines, running after the function returned), when they hold
+    the function defines, running while the function itself is not), when they hold
     more than :data:`.next_step.DOMINANT` of it. The closure's ``line`` and
     ``name`` when every item names the same one, ``several`` when the items
     name more than one. None otherwise: the function's own run holds most of
@@ -498,8 +498,8 @@ def _closure_words(row: Mapping[str, Any]) -> str | None:
         return None
     return (
         f"closure: {_pct(closure.get('share'))} of its time runs in "
-        f"{'closures' if closure.get('several') else 'the closure'} after the "
-        "function that defines it returned, not in that function's own run"
+        f"{'closures' if closure.get('several') else 'the closure'} while the function "
+        "that defines it is not running (after it returned, or on another thread or task)"
     )
 
 

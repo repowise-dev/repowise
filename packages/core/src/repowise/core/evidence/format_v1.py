@@ -55,7 +55,7 @@ item, ``"called": false`` when the run loaded that package and never ran it;
 an item may carry ``closure`` (``share``, optional ``line`` and ``name``, or
 ``several``):
 the share of ``total`` that reached the callee from a closure the function
-defines, running after the function returned;
+defines, running while the function itself is not;
 and ``drivers``, up to three callers by
 ``function`` (with ``path`` and ``line`` when the caller is repo code). A bad
 item is dropped; the entry stays.

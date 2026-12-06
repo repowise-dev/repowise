@@ -331,7 +331,7 @@ def test_a_row_whose_time_ran_in_its_closure_is_named_as_that_closure() -> None:
     assert row["label"] == "setState, a closure defined in _index_storage_bytes (line 66)"
     assert row["sources"]["closure"] == "run_inside"
     text = row_text(row)
-    assert text[2].startswith("closure: 55% of its time runs in the closure after the function")
+    assert text[2].startswith("closure: 55% of its time runs in the closure while the function")
     assert row_compact(row)["label"] == row["label"]
     assert any(p.startswith("closure: 55%") and p.endswith(f" - {row['label']}") for p in row_why_drivers(row))
 
@@ -364,7 +364,7 @@ def test_several_closures_are_never_named_as_one() -> None:
 
     assert row["closure"] == {"share": 0.51, "several": True}
     assert row["label"] == "closures defined in _index_storage_bytes"
-    assert row_text(row)[2].startswith("closure: 51% of its time runs in closures after")
+    assert row_text(row)[2].startswith("closure: 51% of its time runs in closures while")
 
 
 def test_exactly_half_in_closures_is_not_most() -> None:
