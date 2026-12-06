@@ -2047,19 +2047,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first (when no row is for it, `asked_route` says so in one clause before
-  the run's rows, and `answer` opens with it: `` `GET /api/recipes` joined no
-  handler (no route the index read matches it), so the rows are the whole
-  run's``, or that several handlers serve it, its handler is inline, it
-  joined none when its window was stored, or no stored route window holds
-  it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
+  first (when no row is for it, `measured` is `{asked_route, more}` alone and
+  `answer` opens with that clause: `` `GET /api/recipes` joined no handler (no
+  route the index read matches it), so no measured row is known to be under it``, or that
+  several handlers serve it, its handler is inline, it joined none when its
+  window was stored, no stored route window holds it, or it joined a handler
+  whose row is not among the rows read; two routes at most, the rest counted.
+  The run's other rows never stand in for the route; a `scope` that leaves its
+  handler out keeps the scope's rows, the clause ending "so the rows are the
+  scope's"), then only the rows that route's handler drives (at least half of a
   row's time over the run's stored caller paths, or a tenth or more of a row
   whose self time under the handler is a tenth or more of the handler's time, such as
   an ORM event listener every statement runs: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a
-  template line it drives reads through to that relationship's lazy load),
-  then a function it names, and a file it names kept among the 3, with the runs
+  template line it drives reads through to that relationship's lazy load)
+  and a function it names; without a route, a function it names, then a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
