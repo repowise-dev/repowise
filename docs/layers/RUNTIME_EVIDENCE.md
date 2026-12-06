@@ -844,7 +844,23 @@ when only one does and no other of them defines or imports that name. A helper c
 re-export: `from app.db import paginate` where `app/db/__init__.py` imports it
 from `app/db/meta.py`) is placed from the stored code graph when its call edge
 was resolved through an import, a package or an ancestor (confidence 0.85 or
-higher), never from a name match alone. A model whose base class comes from
+higher), never from a name match alone. A helper's callers include its calls
+under another name: an import alias (`from app.db import paginate as page`) and
+a module-level `functools.partial(helper, key=...)` (funcy's `partial` is a
+re-export of it; another library's is not followed, and a parameter the partial
+sets is never read as the helper's default). A call the helper's signature could
+not take (`rows.all()` for `all(cls, org, user_id)`) is not one of its calls,
+and a word in a comment or a string is not a reference to it. A classmethod or
+staticmethod called through the class that defines it (`models.Dashboard.all(...)`)
+is followed. A method's call of another method on `self` is followed when, for
+its class and every repo subclass, the method Python's MRO finds is that same
+one, no class hooks attribute access and no code stores an attribute of that
+name. A generic repository that keeps the model its constructor receives
+(`self.model = model`, then `select(self.model)`) is read once per model: the
+models every construction of the class, and of its repo subclasses, passes as a
+literal class; a construction that passes anything else, the class handed
+around as a value, or the attribute stored anywhere else leaves the model
+unread. A model whose base class comes from
 outside the repo reads its own columns as a floor. Whatever the index cannot
 follow keeps an open site where the query was built (its table only): a query
 stored on an object, handed to a library, returned to a caller it cannot place,
