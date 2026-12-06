@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from repowise.core.ingestion.framework_routes import RouteMatch
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
@@ -113,7 +114,7 @@ def routes_from_contracts(
         framework = str(meta.get("framework") or "")
         expr = meta.get("handler")
         if expr is None and framework in _JS_ROUTERS and read_file is not None:
-            expr = _js_handler_expression(read_file(c.file_path), c.line, str(path))
+            expr = _js_handler_expression(read_file(c.file_path), c.line, str(path), str(method))
         symbol_id = _handler_symbol(c, framework, expr, index, go_walk)
         route = Route(
             method=str(method),
@@ -338,34 +339,68 @@ def _js_import(index: RepoIndex, file_path: str, local: str) -> tuple[str, str] 
     return (matches[0], spec[1]) if len(matches) == 1 else None
 
 
-def _js_handler_expression(content: str | None, line: int, path: str) -> str | None:
+def _js_handler_expression(content: str | None, line: int, path: str, method: str) -> str | None:
     """The last argument of the router call on *line*, when it names a function.
 
     Express runs a route's arguments as a middleware chain and the last one
     answers the request, so that is the handler. An inline function, a call
-    (``wrap(fn)``) or anything but a name or member chain gives None. Two calls
-    on one line are told apart by *path*, the contract's (mounted) path.
+    (``wrap(fn)``) or anything but a name or member chain gives None. A chained
+    ``router.route('/x').get(h)`` call carries no path argument, so its one
+    argument may be the handler.
     """
     if not content:
         return None
-    from repowise.core.ingestion.framework_routes import express_routes
-
-    from .extractors.base import line_at
-    from .extractors.http.paths import normalize_http_path
     from .extractors.strings import call_arguments
 
-    on_line = [r for r in express_routes(content) if line_at(content, r.offset) == line]
-    if len(on_line) > 1:
-        on_line = [r for r in on_line if r.path and path.endswith(normalize_http_path(r.path))]
-    if len(on_line) != 1:
+    found = _js_route_call(content, line, path, method)
+    if found is None:
         return None
-    args = call_arguments(content, on_line[0].paren_offset)
+    route, min_args = found
+    args = call_arguments(content, route.paren_offset)
     if args and not args[-1]:
         args = args[:-1]  # a trailing comma
-    if not args or len(args) < 2:
+    if not args or len(args) < min_args:
         return None
     last = args[-1].strip()
     return last if _HANDLER_EXPR_RE.fullmatch(last) else None
+
+
+def _js_route_call(
+    content: str, line: int, path: str, method: str
+) -> tuple[RouteMatch, int] | None:
+    """The one router call on *line* serving *method* *path*, with the fewest
+    arguments it must take to name a handler; None when it is not one call.
+
+    Two calls on one line are told apart by *path*, the contract's (mounted)
+    path, then by *method* (two verbs of one ``route()`` chain share a path).
+    """
+    from .extractors.http.paths import normalize_http_path
+
+    calls = _js_route_calls_on(content, line)
+    if len(calls) > 1:
+        calls = [c for c in calls if c[0].path and path.endswith(normalize_http_path(c[0].path))]
+    if len(calls) > 1:
+        calls = [c for c in calls if _JS_VERB_ALIASES.get(c[0].verb, c[0].verb) == method]
+    return calls[0] if len(calls) == 1 else None
+
+
+def _js_route_calls_on(content: str, line: int) -> list[tuple[RouteMatch, int]]:
+    """Every router call on *line*, each with the arguments it needs to name a
+    handler: a path and the handler, or the handler alone for a chained verb."""
+    from repowise.core.ingestion.framework_routes import (
+        express_route_chains,
+        express_routes,
+    )
+
+    from .extractors.base import line_at
+
+    calls = [(r, 2) for r in express_routes(content) if line_at(content, r.offset) == line]
+    calls += [(r, 1) for r in express_route_chains(content) if line_at(content, r.offset) == line]
+    return calls
+
+
+#: koa-router's (and Express 3's) ``del`` registers DELETE.
+_JS_VERB_ALIASES = {"DEL": "DELETE"}
 
 
 def _read(path: Path) -> str | None:

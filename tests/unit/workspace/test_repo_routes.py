@@ -143,6 +143,71 @@ def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) ->
     assert (wrapped.handler, wrapped.handler_symbol_id) == (None, None)
 
 
+def _chain_routes(tmp_path: Path, files: dict[str, str]) -> list[Route]:
+    """Rows for *files* through the HTTP extractor and the handler read."""
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    return routes_from_contracts(contracts, None, lambda rel: (tmp_path / rel).read_text())
+
+
+def test_a_route_chain_serves_each_verb_under_the_routers_mount(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const express = require('express');\n"
+                "const app = express();\n"
+                "app.use('/v1/users', require('./routes/user.route'));\n"
+            ),
+            "routes/user.route.js": (
+                "const express = require('express');\n"
+                "const userController = require('../controllers/user');\n"
+                "const router = express.Router();\n"
+                "router\n"
+                "  .route('/')\n"
+                "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+                "  .get(auth('getUsers'), userController.getUsers);\n"
+                "router.route('/:userId').all(mw).get(userController.getUser).patch(\n"
+                "  (req, res) => res.send('x'));\n"
+                "// router.route('/old').get(userController.old);\n"
+                "/* router.route('/older').get(userController.older); */\n"
+                "module.exports = router;\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.line, r.handler) for r in rows] == [
+        ("POST", "/v1/users", 6, "userController.createUser"),
+        ("GET", "/v1/users", 7, "userController.getUsers"),
+        ("GET", "/v1/users/{param}", 8, "userController.getUser"),
+        # Two verbs on one line: each takes its own call's last argument, and
+        # an inline function names none.
+        ("PATCH", "/v1/users/{param}", 8, None),
+    ]
+    assert {r.framework for r in rows} == {"express"}
+
+
+def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const app = require('express')();\n"
+                "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
+                "app.route('/x', sub);\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.handler) for r in rows] == [
+        ("GET", "/a", "listA"),
+        ("GET", "/b", "listB"),
+        ("POST", "/a", "createA"),
+    ]
+
+
 def test_an_annotation_stack_binds_the_method_it_annotates() -> None:
     # Java and C# spans open at the first annotation, above the route's own.
     index = _index(_sym("api/Users.java", "list", 4, 12))

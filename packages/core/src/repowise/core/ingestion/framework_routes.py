@@ -236,6 +236,49 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
         )
 
 
+# router.route('/users/:id') — exactly one string literal, then the closing
+# paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
+# is Fastify's `instance.route({...})`; neither matches.
+_EXPRESS_ROUTE_HEAD_RE = re.compile(
+    r"""(?<![\w@])(?P<receiver>\w+)\s*\.\s*route\s*\(\s*(?P<q>['"])(?P<path>[^'"]*)(?P=q)\s*(?P<close>\))"""
+)
+# One `.name(` link of the chain hanging off it.
+_EXPRESS_CHAIN_LINK_RE = re.compile(r"\s*(?P<dot>\.)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?P<paren>\()")
+# Express's Route methods; the contract consumer drops `all`, `options` and
+# `head` through HTTP_METHODS, as it does for `router.all('/x', ...)`.
+_EXPRESS_CHAIN_VERBS = frozenset(
+    {"get", "post", "put", "delete", "patch", "options", "head", "all"}
+)
+
+
+def express_route_chains(content: str) -> Iterator[RouteMatch]:
+    """``router.route('/path').get(h).post(h2)`` chains in *content*, one match per verb.
+
+    ``offset`` and ``paren_offset`` are the chained verb call's, so its line is
+    the route's and its argument list holds only the middleware chain (the
+    path is the head's). Any other link is stepped over; the chain stops at
+    anything that is not a ``.name(...)`` call with balanced parens, including
+    a comment between links. ``handler`` is None as for :func:`express_routes`.
+    """
+    for m in _EXPRESS_ROUTE_HEAD_RE.finditer(content):
+        end = m.end("close")
+        while (link := _EXPRESS_CHAIN_LINK_RE.match(content, end)) is not None:
+            paren = link.start("paren")
+            close = match_paren(content, paren)
+            if close == -1:
+                break
+            if link.group("name") in _EXPRESS_CHAIN_VERBS:
+                yield RouteMatch(
+                    verb=link.group("name").upper(),
+                    path=m.group("path"),
+                    receiver=m.group("receiver"),
+                    handler=None,
+                    offset=link.start("dot"),
+                    paren_offset=paren,
+                )
+            end = close + 1
+
+
 # ---------------------------------------------------------------------------
 # Shared scanning
 # ---------------------------------------------------------------------------
