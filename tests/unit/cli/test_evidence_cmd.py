@@ -1493,3 +1493,16 @@ def test_a_cold_start_run_with_enough_samples_gets_no_short_run_warning() -> Non
     assert _short_run_warning(samples=None, total=4.0) == []
     assert _short_run_warning(samples=None, kind="cpu") == []
     assert _short_run_warning("unit_test", samples=3) == []
+
+
+def test_the_conversion_line_names_idle_threads_only_when_some_idled() -> None:
+    from rich.console import Console
+
+    from repowise.cli.commands.evidence_cmd import _report_conversion
+
+    base = {"total": 10.0, "unit": "s", "skip_rate": 0.0, "skipped_share_by_reason": {},
+            "repo_self_share": 0.01, "wait_share": 0.0, "library_share": 0.23}
+    for summary, shown in (({**base, "idle_share": 0.75}, True), (base, False)):
+        console = Console(record=True, width=200)
+        _report_conversion(console, "speedscope", summary, 1)
+        assert ("idle threads 75%" in console.export_text()) is shown

@@ -823,13 +823,7 @@ async def store_evidence(
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
-        copy = await _installed_copy(session, repo.id, prepared.run, summary["conversion"])
-        # An installed copy explains a run with no repo frame; the server-master
-        # reading of it would be a second, wrong remedy.
-        warning = _unprofiled_children(
-            summary, prepared.profiles, stored_outside=outside and copy is None
-        )
-        warnings += [w for w in (warning, copy) if w is not None]
+        warnings += await _conversion_warnings(session, repo.id, prepared, summary, outside)
     if stored_class == "production":
         summary["window"] = _window(doc)
         if prepared.commit is None:
@@ -1268,6 +1262,20 @@ def _window(doc: EvidenceDocument) -> dict[str, Any]:
         "end": doc.window_end.isoformat() if doc.window_end else None,
         "base_commit_sha": doc.base_commit_sha,
     }
+
+
+async def _conversion_warnings(
+    session: Any, repo_id: str, prepared: PreparedEvidence, summary: Mapping[str, Any], outside: bool
+) -> list[dict[str, Any]]:
+    """What a converted profile warns about: an installed copy of the repo's own
+    package (:func:`_installed_copy`) and processes it did not profile
+    (:func:`_unprofiled_children`). An installed copy explains a run with no
+    repo frame, so the server-master reading of it would be a second, wrong remedy."""
+    copy = await _installed_copy(session, repo_id, prepared.run, summary["conversion"])
+    children = _unprofiled_children(
+        summary, prepared.profiles, stored_outside=outside and copy is None
+    )
+    return [w for w in (children, copy) if w is not None]
 
 
 def _unprofiled_children(

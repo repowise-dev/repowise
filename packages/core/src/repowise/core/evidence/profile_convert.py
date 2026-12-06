@@ -1079,18 +1079,7 @@ class _Tally:
         at = next(
             (k for k in range(len(frames) - 1, -1, -1) if not self._unmaintained[frames[k]]), None
         )
-        if (
-            at is None
-            and frames
-            and self._idle_leaf[frames[-1]]
-            and any(self._python[i] for i in frames)
-            and not any(self._child[i] or self._awaits[i] for i in frames)
-        ):
-            # A Python thread parked waiting for work, no repo frame on it (a
-            # server's master, an idle pool worker): no request waited on it. One
-            # waiting on another process or for a result in flight (a future, a
-            # join) stays a wait, and so does V8's ``(idle)``
-            # or a parked goroutine, which can be the program awaiting its own I/O.
+        if at is None and self._is_idle(frames):
             self.idle += weight
             return
         tail = frames if at is None else frames[at + 1 :]
@@ -1188,6 +1177,18 @@ class _Tally:
         if above < 0 or not self._imports_through(frames[above + 1 : k]):
             return None
         return above
+
+    def _is_idle(self, frames: tuple[int, ...]) -> bool:
+        """Whether a stack with no repo frame is a Python thread parked waiting for
+        work (a server's master, an idle pool worker): no request waited on it.
+        One waiting on another process or for a result in flight (a future, a
+        join) stays a wait, and so does V8's ``(idle)`` or a parked goroutine,
+        which can be the program awaiting its own I/O."""
+        if not frames or not self._idle_leaf[frames[-1]]:
+            return False
+        return any(self._python[i] for i in frames) and not any(
+            self._child[i] or self._awaits[i] for i in frames
+        )
 
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""
