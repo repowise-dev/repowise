@@ -57,7 +57,11 @@ def test_render_never_references_repowise_repo_paths(gen):
 
     data = _full_health(_health_block(6.4))
     result = gen.render(data)
-    for repo_relative in ("docs/layers/CODE_HEALTH.md", "docs/agent/MCP_TOOLS.md", "docs/agent/DISTILL.md"):
+    for repo_relative in (
+        "docs/layers/CODE_HEALTH.md",
+        "docs/agent/MCP_TOOLS.md",
+        "docs/agent/DISTILL.md",
+    ):
         assert repo_relative not in result
 
 
@@ -350,9 +354,7 @@ def test_render_surfaces_performance_when_present(gen):
     result = gen.render(data)
     # Leads with the causes worth fixing now, production and overall as context;
     # the bounded [9,10] average and coverage % are deliberately not rendered.
-    assert (
-        "performance 1 cause worth fixing now (7 open in production code, 12 overall)" in result
-    )
+    assert "performance 1 cause worth fixing now (7 open in production code, 12 overall)" in result
     assert "N+1" not in result
 
 
@@ -528,7 +530,9 @@ def test_render_hotspot_section_no_longer_claims_to_rank_by_churn(gen):
     # get_risk, a defect tool. The list and its own instruction disagreed.
     import dataclasses
 
-    data = dataclasses.replace(_minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"}, hotspots=[_hotspot("src/a.py")])
+    data = dataclasses.replace(
+        _minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"}, hotspots=[_hotspot("src/a.py")]
+    )
     result = gen.render(data)
     assert "high churn" not in result
     assert "get_risk" in result
@@ -538,7 +542,8 @@ def test_render_hotspot_row_leads_with_fix_history(gen):
     import dataclasses
 
     data = dataclasses.replace(
-        _minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"},
+        _minimal_data(),
+        sections=DEFAULT_SECTIONS | {"hotspots"},
         hotspots=[_hotspot("src/a.py", fix_count=5, bug_magnet=True, last_fix_date="2026-03-14")],
     )
     result = gen.render(data)
@@ -549,7 +554,8 @@ def test_render_hotspot_row_singularizes_one_fix(gen):
     import dataclasses
 
     data = dataclasses.replace(
-        _minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"},
+        _minimal_data(),
+        sections=DEFAULT_SECTIONS | {"hotspots"},
         hotspots=[_hotspot("src/a.py", fix_count=1, last_fix_date="2026-03-27")],
     )
     result = gen.render(data)
@@ -562,7 +568,9 @@ def test_render_hotspot_row_falls_back_to_churn_without_fix_history(gen):
     # everywhere. The section must still render, on churn alone.
     import dataclasses
 
-    data = dataclasses.replace(_minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"}, hotspots=[_hotspot("src/a.py")])
+    data = dataclasses.replace(
+        _minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"}, hotspots=[_hotspot("src/a.py")]
+    )
     result = gen.render(data)
     assert "- `src/a.py`: 28 commits/90d" in result
     assert "bug fix" not in result
@@ -574,7 +582,8 @@ def test_render_never_shows_a_fix_count_without_its_age(gen):
     import dataclasses
 
     data = dataclasses.replace(
-        _minimal_data(), sections=DEFAULT_SECTIONS | {"hotspots"},
+        _minimal_data(),
+        sections=DEFAULT_SECTIONS | {"hotspots"},
         hotspots=[_hotspot("src/a.py", fix_count=9, bug_magnet=True, last_fix_date=None)],
     )
     result = gen.render(data)
@@ -607,3 +616,48 @@ def test_write_keeps_an_lf_files_line_endings(gen, tmp_path):
     gen.write(tmp_path, _minimal_data())
 
     assert b"\r" not in (tmp_path / "TEST.md").read_bytes()
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+def test_write_appends_without_stripping_the_users_trailing_whitespace(gen, tmp_path, eol):
+    """The append branch keeps the user's text byte for byte.
+
+    A trailing double space is a Markdown hard break and trailing blank lines are
+    the author's spacing; ``rstrip()`` used to remove both on first install, which
+    showed up as an unexplained diff inside the user's own text.
+    """
+    user = eol.join([b"# Notes", b"", b"End with a hard break  ", b"", b""])
+    target = tmp_path / "TEST.md"
+    target.write_bytes(user)
+
+    gen.write(tmp_path, _minimal_data())
+
+    written = target.read_bytes()
+    marker = b"<!-- REPOWISE:START"
+    assert written.startswith(user)
+    # The user's text ends with a blank line already, so nothing is inserted
+    # between it and the section.
+    assert written[len(user) :].startswith(marker), written[len(user) :][:24]
+
+
+def test_write_appends_exactly_one_blank_line_after_text_without_a_newline(gen, tmp_path):
+    target = tmp_path / "TEST.md"
+    target.write_text("# Notes\nno trailing newline", encoding="utf-8")
+
+    gen.write(tmp_path, _minimal_data())
+
+    written = target.read_text(encoding="utf-8")
+    # The user's last line is untouched and only one line ending is added before
+    # the blank line that separates it from the managed section.
+    assert written.startswith("# Notes\nno trailing newline\n\n<!-- REPOWISE:START")
+    assert "\n\n\n" not in written.split("<!-- REPOWISE:START")[0]
+
+
+def test_render_full_keeps_the_users_trailing_whitespace_too(gen, tmp_path):
+    user = "# Notes\n\nEnd with a hard break  \n\n\n"
+    (tmp_path / "TEST.md").write_text(user, encoding="utf-8")
+
+    preview = gen.render_full(tmp_path, _minimal_data())
+
+    assert preview.startswith(user)
+    assert preview[len(user) :].startswith("<!-- REPOWISE:START")
