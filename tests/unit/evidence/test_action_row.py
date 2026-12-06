@@ -315,3 +315,40 @@ def test_a_caller_constructing_the_class_is_labelled_on_its_constructor() -> Non
     # No constructing caller: the row and its JSON are as before.
     plain = _row(constructors=()).as_dict()
     assert "constructed_by" not in plain and plain == _row().as_dict()
+
+
+def test_a_profile_rows_database_time_reads_as_its_own_line_and_never_in_mcp() -> None:
+    """A profile row's ``database`` is one text line beside its self share; the
+    MCP form leaves it out (the statement group lists the same function)."""
+    measured = NS(
+        symbol_id=FN, run_id="r1", rank=3, self_share=0.05, share_low=0.05, share_high=0.05,
+        total_share=0.05, samples=756, freshness="current",
+    )
+    database = {
+        "run_id": "s1", "workload_name": "db", "share": 0.87, "calls": 1,
+        "total_ms": 41.8, "mean_ms": None, "statements": 1,
+    }
+    row = action_row(measured, database=database).as_dict()
+    assert row["database"] == database and row["sources"]["database"] == "statement_stats"
+    assert row_text(row)[0] == (
+        "database: its statements took 87% of the \"db\" window's statement time "
+        "(1 statement, 1 call)"
+    )
+    assert "database" not in row_compact(row)
+    plain = action_row(measured).as_dict()
+    assert "database" not in plain and not any(t.startswith("database") for t in row_text(plain))
+
+
+def test_a_measured_items_why_puts_its_database_time_before_the_missing_rule() -> None:
+    from repowise.core.analysis.health.fix_first.perf_units import _row_fields
+
+    row = {"share": 0.05, "database": {"workload_name": "db", "share": 0.004}}
+    out = _row_fields(row, "api")
+    assert out["why"] == (
+        '5% of the "api" run is self time here; its statements took under 1% of the "db" '
+        "window's statement time; no rule names what it repeats."
+    )
+    # A window that stored no statement time says nothing.
+    none = _row_fields({"share": 0.05, "database": {"workload_name": "db", "share": None}}, "api")
+    assert none["why"] == '5% of the "api" run is self time here; no rule names what it repeats.'
+    assert [f.label for f in none["facts"]] == ["self time"]
