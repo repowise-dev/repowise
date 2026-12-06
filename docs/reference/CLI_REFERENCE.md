@@ -1669,6 +1669,12 @@ repowise perf measure --against before -- mytool build
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
   of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
   languages (`evidence setup` prints their recipe; `evidence add` stores the profile).
+- pytest-xdist runs tests in worker processes, which the in-process recipe (pyinstrument, for `python -m
+  pytest`) never sees. There, a `-n` in the root pytest config's `addopts` (`pytest.toml`, `pytest.ini`,
+  `pyproject.toml`, `tox.ini`, `setup.cfg`) gets `-n0` (before any `--`) for the profiled run and the baseline,
+  with a note, and a `-n` typed in the command is refused with the line to run instead. `-n0`, `-p no:xdist`,
+  `--collect-only` or a config of the command's own (`-c`) leave it as typed; py-spy (bare `pytest`) follows
+  the workers with `--subprocesses` and runs it as typed.
 - The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.
