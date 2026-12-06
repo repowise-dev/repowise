@@ -1195,7 +1195,11 @@ def _no_step(
     drivers: Sequence[Mapping[str, Any]],
 ) -> bool:
     """A silent family, or a database read nothing shows repeating: no loop, no
-    per-row lazy load and no middleware driver (module docstring)."""
+    per-row lazy load and no middleware driver (module docstring). Ceiling: a
+    loop in the function itself stays silent too, since the stored finding does
+    not say whether it already reads in chunks (an ``IN`` over 500 ids per pass);
+    upgrade path: carry the finding's ``chunked_iteration`` into
+    :func:`static_finding` and name an own unchunked loop as the N+1."""
     if family == "db_read":
         return not (loop or lazy or _middleware(drivers))
     return family in _SILENT
@@ -2264,9 +2268,8 @@ _WORDS = {
     ),
     "deep_copy": _simple(
         "{pct} of it deep-copies data ({split})",
-        "find what the copy protects: a value built for this call alone (not cached or shared) "
-        "needs no copy; where a cache or caller keeps it, copy only what changes, or share an "
-        "immutable value, instead of a deep copy per call",
+        "skip the copy when nothing else keeps the original (no cache, caller or later code reads "
+        "it); otherwise copy only what changes, or share an immutable value",
     ),
     "reflection": _simple(
         "{pct} of it is reflection ({split})",

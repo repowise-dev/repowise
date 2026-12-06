@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from repowise.core.evidence.next_step import (
+    NextStep,
     eager_default_fact,
     explain,
     grouped_read_fact,
@@ -476,10 +477,10 @@ def test_lexicon_entries(
 
 
 def test_a_deep_copy_step_skips_the_copy_of_a_value_nothing_else_holds() -> None:
-    # The copy protects a cache or a caller's value; one built for this call needs none (F-HO-AN-3).
+    # The copy protects a value something else keeps; one nothing else reads needs none (F-HO-AN-3).
     row = _row("conf.py::snapshot", [_c("deepcopy", "library", 0.8)], klass="entry_point")
     step = next_step(row, "python")
-    assert "not cached or shared" in step.next and "needs no copy" in step.next
+    assert step.next.startswith("skip the copy when nothing else keeps the original")
 
 
 # Irreducible work (F-NS-2, F-NS-4): decoding the run's input, plugin discovery.
@@ -558,9 +559,11 @@ def _counts_row(inside: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _read_as(row: dict[str, Any], language: str, findings: list[dict[str, Any]] = ()) -> str:
-    """The rule a row's step names, or the reason it is silent."""
+    """``step:<rule>`` for a row with a step, ``silent:<reason>`` for one without."""
     found = explain(row, language, findings)
-    return getattr(found, "rule", None) or found.reason
+    if isinstance(found, NextStep):
+        return f"step:{found.rule}"
+    return f"silent:{found.reason}"
 
 
 GORM_FIND = _c("gorm.io/gorm.(*DB).Find", "library", 0.9956, ("runtime.cgocall", "native", 0.9356))
@@ -588,26 +591,27 @@ def test_one_grouped_read_is_silent() -> None:
     assert next_step(in_list, "python") is None
 
 
-def test_a_read_without_a_grouping_builder_keeps_its_step() -> None:
+def test_a_read_without_a_grouping_builder_is_no_grouped_read() -> None:
     # The run did not sample a builder: nothing says the query is grouped.
-    assert _read_as(_counts_row([GORM_FIND]), "go") == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go") == "silent:db_read"
     # A Group from a package that is not a database driver says nothing.
     other = _c("example.com/stats.(*Agg).Group", "library", 0.01)
-    assert _read_as(_counts_row([GORM_FIND, other]), "go") == "db_read"
+    assert _read_as(_counts_row([GORM_FIND, other]), "go") == "silent:db_read"
     # A dataframe group_by, or the repo's own group_by, is no query builder.
     for name, kind in (("DataFrame.group_by", "library"), ("report.group_by", "repo")):
         row = _row("report.py::rows", [_c("Session.execute", "library", 0.9), _c(name, kind, 0.03)])
-        assert _read_as(row, "python") == "db_read", name
+        assert _read_as(row, "python") == "silent:db_read", name
 
 
-def test_a_grouped_read_beside_another_query_or_in_a_loop_keeps_its_step() -> None:
+def test_a_grouped_read_beside_another_query_or_in_a_loop_is_no_grouped_read() -> None:
     count = _c("gorm.io/gorm.(*DB).Count", "library", 0.2, ("runtime.cgocall", "native", 0.2))
     find = _c("gorm.io/gorm.(*DB).Find", "library", 0.78, ("runtime.cgocall", "native", 0.7))
-    assert _read_as(_counts_row([find, count, GORM_GROUP]), "go") == "db_read"
+    assert _read_as(_counts_row([find, count, GORM_GROUP]), "go") == "silent:db_read"
     # A second read, however small its share, is a second query.
     tiny = _c("gorm.io/gorm.(*DB).Count", "library", 0.005)
-    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP, tiny]), "go") == "db_read"
-    # A loop in the function itself repeats the grouped read.
+    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP, tiny]), "go") == "silent:db_read"
+    # A loop in the function itself repeats the grouped read. It stays silent
+    # as a read: the finding does not say whether that loop reads in chunks.
     own = static_finding(
         "articles/models.go",
         "BatchGetFavoriteCounts",
@@ -615,17 +619,17 @@ def test_a_grouped_read_beside_another_query_or_in_a_loop_keeps_its_step() -> No
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]) == "db_read"
+    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]) == "silent:db_read"
     # A loop in the function over some other I/O does not repeat the read.
     http = {**own, "boundary": "network", "sink": "http.Get"}
     assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [http]) is None
     # Nor does a loop over another database call, one the run never measured.
     count = {**own, "sink": "Count"}
     assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [count]) is None
-    # A loop whose sink is the grouped read, or names none, keeps the step.
+    # A loop whose sink is the grouped read, or names none, makes it a read again.
     for sink in ("db.Find(&rows)", None):
         found = {**own, "sink": sink}
-        assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found]) == "db_read"
+        assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found]) == "silent:db_read"
     loop = static_finding(
         "articles/serializers.go",
         "Response",
@@ -866,7 +870,7 @@ def test_django_queryset_evaluation_is_database_work() -> None:
     found = explain(row, "python")
     assert found.reason == "db_read" and found.share == pytest.approx(0.938)
     for name in ("QuerySet.__len__", "QuerySet.__bool__", "QuerySet.iterator"):
-        assert _read_as(_row("a.py::f", [_c(name, "library", 0.9)]), "python") == "db_read"
+        assert _read_as(_row("a.py::f", [_c(name, "library", 0.9)]), "python") == "silent:db_read"
 
 
 @pytest.mark.parametrize(
@@ -1324,10 +1328,10 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert _read_as(_counts_row([GORM_FIND]), "go", [fact, own]) == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go", [fact, own]) == "silent:db_read"
     # A fact about another function says nothing about this one.
     other = grouped_read_fact("articles/models.go::Other", _COUNTS_SOURCE)
-    assert _read_as(_counts_row([GORM_FIND]), "go", [other]) == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go", [other]) == "silent:db_read"
 
 
 @pytest.mark.parametrize(

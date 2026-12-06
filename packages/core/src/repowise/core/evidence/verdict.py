@@ -203,8 +203,8 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
     ),
     "db_read": (
         INVESTIGATE,
-        "{pct} of its time is a database read ({callee}), and nothing in the run shows how often "
-        "one request runs it",
+        "{pct} of its time is database work ({callee} leads), and nothing in the run shows "
+        "that it repeats",
     ),
     "db_grouped": (
         INVESTIGATE,
