@@ -20,7 +20,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.frame_resolver import ProfileFrame, dirty_path_checker, frame_paths
 
 from .format_v1 import EvidenceFormatError
-from .profile_formats.model import ProfileRun
+from .profile_formats.model import ProfileRun, frame_language
 
 _COMMENT = re.compile(r"^\s*//[#@]\s*sourceMappingURL=(\S+)\s*$")
 _DIGITS = {c: i for i, c in enumerate(
@@ -204,8 +204,8 @@ def _read_map(
     return map_path, _decode("\n".join(map_lines), map_path, exists)
 
 
-def _position(frame: ProfileFrame, lines: list[list[_Position]]) -> _Position | None:
-    """The original position of *frame*, or None where the map gives it none.
+def _position(line: int, column: int | None, lines: list[list[_Position]]) -> _Position | None:
+    """The original position of generated *line* and 1-based *column*, or None where the map gives it none.
 
     A generated position the map leaves unmapped (tsc's shebang line, a helper
     the compiler wrote) has no original source; the frame is skipped, not the
@@ -213,19 +213,102 @@ def _position(frame: ProfileFrame, lines: list[list[_Position]]) -> _Position | 
     refused, since it cannot say which one ran; so is a line past the map's
     end, which says the map was not built from this bundle.
     """
-    if not 1 <= frame.line <= len(lines):
+    if not 1 <= line <= len(lines):
         # Past the map's last line: the map was not built from this bundle.
         raise _refuse("the frame's line is outside the map")
-    positions = lines[frame.line - 1]
+    positions = lines[line - 1]
     if all(p.source is None for p in positions):
         return None
-    if frame.column is None:
+    if column is None:
         if len(positions) != 1 or positions[0].column != 0:
             raise _refuse("the frame has no column to distinguish mapped positions")
         position: _Position | None = positions[0]
     else:
-        position = next((p for p in reversed(positions) if p.column < frame.column), None)
+        position = next((p for p in reversed(positions) if p.column < column), None)
     return position if position is not None and position.source is not None else None
+
+
+#: Maps one frame is followed through after its bundle's own: a facade package
+#: that re-bundles another package's ``dist`` needs one, a deeper build a few
+#: more. Past this the chain is treated as a loop.
+MAX_CHAINED_MAPS = 8
+
+#: An inner bundle on a chain: its lines' lengths (UTF-16, as maps count
+#: columns) and its map's decoded lines.
+_Link = tuple[list[int], list[list[_Position]]]
+
+
+def _inside(widths: list[int], position: _Position) -> bool:
+    """Whether *position* lies within a file whose lines are *widths* long."""
+    return 1 <= position.line <= len(widths) and position.original_column <= widths[position.line - 1] + 1
+
+
+def _follow(position: _Position, load: Callable[[str], _Link | None]) -> _Position | None:
+    """*position* carried through the maps its source names in turn, or None.
+
+    A package that re-bundles another's build (a facade over a ``dist/*.mjs``
+    that has its own map) maps a frame into JavaScript that is itself
+    compiled, so its position is looked up again in that file's map, the way
+    a source map composer does. *load* returns the map a source names, None
+    when it names none (the chain ends at that source), and raises when it
+    names one that cannot be used. Any link that does not hold (an unusable
+    map, a position past the inner bundle's text or one its map leaves
+    unmapped or does not reach, a cycle, more than :data:`MAX_CHAINED_MAPS`
+    maps) gives None: the frame stays unjoined rather than land on a guessed
+    position.
+    """
+    seen: set[str] = set()
+    while position.source is not None:
+        try:
+            mapping = load(position.source)
+        except EvidenceFormatError:
+            return None
+        if mapping is None:
+            return position
+        if position.source in seen or len(seen) >= MAX_CHAINED_MAPS:
+            return None
+        seen.add(position.source)
+        widths, lines = mapping
+        if not _inside(widths, position):
+            return None  # The outer map was not built from this inner bundle.
+        try:
+            inner = _position(position.line, position.original_column, lines)
+        except EvidenceFormatError:
+            return None
+        if inner is None:
+            return None
+        # The innermost map's name wins; the outer one names the inner bundle's identifier.
+        position = replace(inner, name=inner.name or position.name)
+    return None
+
+
+def _chained_map(
+    source: str,
+    read_lines: Callable[[str], Sequence[str] | None],
+    exists: Callable[[str], bool],
+    is_dirty: Callable[[str], bool],
+    origins: Mapping[str, str] | None,
+) -> _Link | EvidenceFormatError | None:
+    """The map a mapped *source* names, None when the chain ends there, else the error.
+
+    Only checkout JavaScript is followed; a dependency or a source in another
+    language ends the chain as it is. A source or map that differs from the
+    indexed commit is an error, as for the bundle itself.
+    """
+    if frame_language(source) != "javascript":
+        return None
+    if ((origins or {}).get(source) or path_origin(source)) == "vendored":
+        return None
+    try:
+        mapping = _read_map(source, read_lines, exists)
+    except EvidenceFormatError as exc:
+        return exc
+    if mapping is None:
+        return None
+    if is_dirty(source) or is_dirty(mapping[0]):
+        return _refuse("the bundle or map differs from the indexed commit")
+    text = read_lines(source) or ()
+    return [len(line.encode("utf-16-le")) // 2 for line in text], mapping[1]
 
 
 def remap_profile(
@@ -256,6 +339,17 @@ def remap_profile(
         return known[path]
 
     is_dirty = dirty_path_checker(root, dirty_paths)
+    chained: dict[str, _Link | EvidenceFormatError | None] = {}
+
+    def load_chained(source: str) -> _Link | None:
+        # A mapped source that is JavaScript naming its own map (a facade's inner bundle).
+        if source not in chained:
+            chained[source] = _chained_map(source, read_lines, exists, is_dirty, origins)
+        found = chained[source]
+        if isinstance(found, EvidenceFormatError):
+            raise found
+        return found
+
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -274,9 +368,11 @@ def remap_profile(
         if is_dirty(rel) or is_dirty(map_path):
             raise _refuse("the bundle or map differs from the indexed commit")
         try:
-            position = _position(frame, lines)
+            position = _position(frame.line, frame.column, lines)
         except EvidenceFormatError as exc:
             raise _named(exc, rel) from None
+        if position is not None:
+            position = _follow(position, load_chained)
         base = root.replace("\\", "/").rstrip("/") + "/"
         if position is None or position.source is None:
             # A path that is never a checkout file: the frame counts as

@@ -618,7 +618,13 @@ migration.
   start on the line a function of that name starts on. At least two agree and
   none lies outside every function of its name (a multi-line signature, where
   the runtime reports the parameter list's line, decides nothing), or the
-  whole profile is refused with the recipe that works: `repowise perf profile
+  whole profile is refused with the recipe that works (unless those frames
+  are charged under 10% of the run, counting the stacks on which one is the
+  innermost frame of code maintained here, so a dependency's time goes to it
+  and checkout modules it imports keep their own; under that share repo code
+  moves a run little, so a config file a JavaScript CLI loads through its
+  TypeScript loader is skipped as `unsupported_language`, its time left
+  unattributed, and the rest joins): `repowise perf profile
   -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later, with a
   script that calls the code. Files that differ from the index and
   dependencies are not read for the check, and a format without columns
@@ -631,7 +637,12 @@ migration.
   deepest directory above the map where the file exists; a webpack module
   that names no file (`webpack://_N_E/?3f2a`) stays unjoined. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
-  libraries. A bundle with no `sourceMappingURL` comment joins at its own
+  libraries. A map whose source is itself JavaScript naming its own map (a
+  facade package that re-bundles another package's `dist/*.mjs`) is followed
+  into that map, up to 8 maps after the bundle's own; a link that does not
+  hold there (a missing or unusable map, a position it leaves unmapped or
+  does not reach, an edited file, a cycle) leaves that frame `not_indexed`
+  instead of refusing the profile. A bundle with no `sourceMappingURL` comment joins at its own
   positions. When a bundle's comment points at a map that cannot be used
   (missing, inline `data:`, remote, indexed, or with sources outside the
   checkout or in another scheme), a generated bundle stays a library frame,

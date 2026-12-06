@@ -1581,6 +1581,31 @@ TS_PROFILE_RECIPE = (
 )
 
 
+def _charged_share(
+    run: ProfileRun, root: str, compiled: Collection[int], origins: Mapping[str, str] | None
+) -> float:
+    """The share of *run*'s weight whose innermost maintained frame is one of *compiled*; 1 when it has none.
+
+    That is the time the converter would charge those frames as their own (a
+    dependency's time goes to its caller; checkout code they call keeps its
+    own), which a skipped frame leaves unattributed.
+    """
+    total = sum(s.weight for s in run.stacks)
+    if total <= 0:
+        return 1.0
+    maintained = set()
+    for i, frame in enumerate(run.frames):
+        rel = next(iter(frame_paths([frame], root=root)), None)
+        if rel is not None and ((origins or {}).get(rel) or path_origin(rel)) not in ("vendored", "generated"):
+            maintained.add(i)
+    charged = 0.0
+    for stack in run.stacks:
+        inner = next((i for i in reversed(stack.frames) if i in maintained), None)
+        if inner in compiled:
+            charged += stack.weight
+    return charged / total
+
+
 def refuse_compiled_positions(
     run: ProfileRun,
     root: str,
@@ -1590,7 +1615,14 @@ def refuse_compiled_positions(
     """Refuse a run whose checkout frames carry positions in compiled code.
 
     A run none of whose TypeScript files :func:`accept_source_positions`
-    accepted has its lines and columns in compiled JavaScript, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
+    accepted has its lines and columns in compiled JavaScript, unless those
+    frames are charged under ``status.REPO_BOUND`` of it (:func:`_charged_share`):
+    below that share, repo code moves a run little, so the frames are skipped
+    (``unsupported_language``, their time unattributed) and the rest joins. A
+    TypeScript config a JavaScript CLI loads (Prisma 8's ``prisma.config.ts``,
+    5% of ``contract emit``, all of it the modules its top level imports) is
+    under it; a Vitest, Jest or ts-node run, whose checkout code is all
+    compiled TypeScript, is charged nearly the whole run and refused. And a JavaScript file that names a source map (``//# sourceMappingURL=``) is
     build output: a bundle or a compiler's, whose positions belong to other
     files. Source maps are not read, so either refuses the run. A dependency
     (``node_modules``, a vendored or generated file by its stored
@@ -1598,8 +1630,12 @@ def refuse_compiled_positions(
     caller and never checked. *read_lines* reads a repo-relative file;
     without it only TypeScript is checked.
     """
-    typescript = [f for f in run.frames if f.language == "typescript"]
-    if typescript and frame_paths(typescript, root=root) and not _read_typescript(run, root):
+    from .status import REPO_BOUND
+
+    compiled = {i for i, f in enumerate(run.frames)
+                if f.language == "typescript" and frame_paths([f], root=root)}
+    if (compiled and not _read_typescript(run, root)
+            and _charged_share(run, root, compiled, origins) >= REPO_BOUND):
         raise EvidenceFormatError(
             "the profile names TypeScript files of this checkout, and too few of its functions "
             "start on the lines the index has to read its positions as the source's: a compiler "
