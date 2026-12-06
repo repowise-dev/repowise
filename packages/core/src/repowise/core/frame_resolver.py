@@ -372,11 +372,16 @@ def _relative_path(frame: ProfileFrame) -> str | None:
 
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
+    from repowise.core.analysis.security.masking import source_lines
+
     base = Path(root)
 
     def read_lines(rel: str) -> list[str] | None:
+        # Split where git and compilers do: ``str.splitlines`` also breaks on a
+        # form feed, which C sources hold between sections, and shifts every
+        # later line off the profile's.
         try:
-            return (base / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            return source_lines((base / rel).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             return None
 

@@ -9,6 +9,7 @@ from repowise.core.frame_resolver import (
     ProfileFrame,
     WorkingTreeFile,
     anchor_relative_frames,
+    checkout_reader,
     relative_frame_paths,
     resolve_frames,
 )
@@ -806,6 +807,13 @@ def test_cpp_bare_operator_call_outside_any_lambda_is_a_mismatch(line: int) -> N
 def test_cpp_bare_operator_call_without_source_is_a_mismatch() -> None:
     resolution = _resolve(_cpp(13, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=None)
     assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+def test_checkout_reader_numbers_lines_as_git_does_past_a_form_feed(tmp_path) -> None:
+    # C sources put a form feed between sections; the profile's line numbers do not break there.
+    (tmp_path / "a.c").write_bytes(b"int a;\n\x0c\nint f(void) {\r\n  return 1;\n}\n")
+    lines = checkout_reader(tmp_path)("a.c")
+    assert lines is not None and lines[2] == "int f(void) {" and lines[3] == "  return 1;"
 
 
 CPP_VALUE = _sym("lib/vfvalue.h", "lib.vfvalue.Value", 48, 90, "class")
