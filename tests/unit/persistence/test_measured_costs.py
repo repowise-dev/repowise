@@ -2000,6 +2000,51 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
 
 
+async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
+    async_session,
+) -> None:
+    """``rows_driven_by``: an ORM event listener every route's statements run is
+    driven under half by any one handler, yet reads as under the handler whose
+    time it holds a tenth or more of; a handler it is a sliver of reads none."""
+    from repowise.core.persistence.crud import rows_driven_by
+
+    repo = await insert_repo(async_session)
+    async_session.add(_run(repo.id, "r1"))
+
+    def cost(name: str, own: float, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=own, total_value=total,
+            drivers_json=json.dumps([{"symbol": f"{APP}::{d}", "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all([
+        cost("dashboard", 0.0, 260.0),
+        cost("alerts", 250.0, 300.0),
+        cost("serialize", 30.0, 230.0, ("dashboard", 0.99)),
+        cost("query", 40.0, 90.0, ("alerts", 1.0)),
+        cost("after_execute", 20.0, 250.0, ("serialize", 0.25), ("query", 0.05)),
+        cost("table_names", 230.0, 230.0, ("after_execute", 1.0)),
+    ])
+    await async_session.flush()
+
+    asked = [("r1", f"{APP}::table_names")]
+    # 0.25 * 0.99 of it under the dashboard: 230 * 0.2475 / 260 = 22% of the handler.
+    assert await rows_driven_by(async_session, asked, {f"{APP}::dashboard"}) == set(asked)
+    # 0.05 of it under alerts: 230 * 0.05 / 300 = 4% of that handler.
+    assert await rows_driven_by(async_session, asked, {f"{APP}::alerts"}) == set()
+    # A small handler a sliver of a shared helper reaches: 230 * 0.05 / 20 is
+    # over half its time by the estimate, but it drives under a tenth of the row.
+    async_session.add_all([cost("health", 0.0, 20.0), cost("probe", 0.0, 12.5, ("health", 1.0))])
+    hook = await async_session.get(EvidenceSymbolCost, ("r1", f"{APP}::after_execute"))
+    hook.drivers_json = json.dumps(
+        [{"symbol": f"{APP}::{d}", "share": s} for d, s in
+         (("serialize", 0.25), ("query", 0.05), ("probe", 0.05))]
+    )
+    await async_session.flush()
+    assert await rows_driven_by(async_session, asked, {f"{APP}::health"}) == set()
+
+
 async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
     async_session,
 ) -> None:

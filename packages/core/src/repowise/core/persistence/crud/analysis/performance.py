@@ -2526,12 +2526,15 @@ async def rows_driven_by(
 ) -> set[tuple[str, str]]:
     """Of *rows* (``(run id, symbol id)`` of ranked profile rows), those one of
     *callers* drives at least ``evidence.covering.DRIVES`` of, over the stored
-    driver paths (``evidence.covering.driven_share``). Each run's functions are
+    driver paths (``evidence.covering.driven_share``), or drives at least
+    ``evidence.covering.HOLDS_PART`` of and whose self time under it holds that
+    share of the caller's inclusive time
+    (``evidence.covering.part_under``: a cost every request runs, such as an ORM
+    event listener, that this caller drives part of). Each run's functions are
     read with :func:`_run_cost_rows` at its least floor (``_WALK_FLOOR`` of the
     run): a row or a function on its path cheaper than that ends the path, so
     such a row reads as under no caller. The route row and the profile rows
     may come from different runs: the handler's code is what drives them."""
-    from ....evidence.covering import DRIVES, driven_share
     from ...models import EvidenceRun
 
     by_run: dict[str, list[str]] = {}
@@ -2546,11 +2549,20 @@ async def rows_driven_by(
         costs, _ = await _run_cost_rows(session, run, [])
         by_id = {c.symbol_id: c for c in costs}
         out.update(
-            (run_id, sid)
-            for sid in symbol_ids
-            if any(driven_share(sid, caller, by_id) >= DRIVES for caller in callers)
+            (run_id, sid) for sid in symbol_ids if any(_under(sid, c, by_id) for c in callers)
         )
     return out
+
+
+def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:
+    """Whether *caller* drives most of *symbol_id* or a part of its own time
+    (:func:`rows_driven_by`)."""
+    from ....evidence.covering import DRIVES, HOLDS_PART, driven_share, part_under
+
+    driven = driven_share(symbol_id, caller, by_id)
+    return driven >= DRIVES or (
+        driven >= HOLDS_PART and part_under(symbol_id, caller, by_id, driven) >= HOLDS_PART
+    )
 
 
 async def driven_through(

@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from repowise.core.evidence.covering import DRIVES, CostRow, covering_callers, driven_share
+from repowise.core.evidence.covering import (
+    DRIVES,
+    HOLDS_PART,
+    CostRow,
+    covering_callers,
+    driven_share,
+    part_under,
+)
 from repowise.core.evidence.verdict import (
     ACT,
     COVERED,
@@ -261,6 +268,40 @@ def test_driven_share_sums_every_path_up_to_the_caller() -> None:
     # Another route's share of the same rows stays under the bar.
     assert driven_share(f"{P}::get_plugins", f"{P}::projects_v2", by_id) < DRIVES
     assert driven_share(caller, caller, by_id) == 1.0
+
+
+def _listener() -> dict[str, CostRow]:
+    """An ORM event listener every statement runs (Redash's ``after_execute``
+    hook): each route's queries drive part of it, none most of it."""
+    rows = [
+        _row("dashboard", 0.26, 0.0, [("dispatch", 1.0)]),
+        _row("alerts", 0.30, 0.25, [("dispatch", 1.0)]),
+        _row("serialize_dashboard", 0.23, 0.03, [("dashboard", 0.99)]),
+        _row("serialize_query", 0.09, 0.04, [("serialize_dashboard", 0.6), ("alerts", 0.4)]),
+        _row("paginate", 0.17, 0.11, [("list", 1.0)]),
+        _row("list", 0.20, 0.0, [("dispatch", 1.0)]),
+        _row("after_execute", 0.25, 0.02,
+             [("paginate", 0.22), ("serialize_query", 0.18), ("serialize_dashboard", 0.14)]),
+        _row("table_names", 0.23, 0.23, [("after_execute", 1.0)]),
+    ]
+    return {r.symbol_id: r for r in rows}
+
+
+def test_a_cost_every_request_runs_reads_under_a_caller_it_holds_a_part_of() -> None:
+    by_id = _listener()
+    row, dashboard = f"{P}::table_names", f"{P}::dashboard"
+    driven = driven_share(row, dashboard, by_id)
+    # 0.14 * 0.99 + 0.18 * 0.6 * 0.99 of the listener under the dashboard: under DRIVES.
+    assert round(driven, 4) == round(0.14 * 0.99 + 0.18 * 0.6 * 0.99, 4) < DRIVES
+    # Yet its self time there is a fifth of the dashboard handler's own time.
+    assert round(part_under(row, dashboard, by_id, driven), 3) == round(driven * 0.23 / 0.26, 3)
+    assert part_under(row, dashboard, by_id, driven) >= HOLDS_PART
+    # Through alerts it is 0.18 * 0.4 of it, under a tenth of that handler's time.
+    alerts = f"{P}::alerts"
+    assert part_under(row, alerts, by_id, driven_share(row, alerts, by_id)) < HOLDS_PART
+    # A caller or a row the read does not hold has no part.
+    assert part_under(row, f"{P}::gone", by_id, 1.0) == 0.0
+    assert part_under(f"{P}::gone", dashboard, by_id, 1.0) == 0.0
 
 
 def test_driven_share_is_zero_off_the_callers_paths() -> None:
