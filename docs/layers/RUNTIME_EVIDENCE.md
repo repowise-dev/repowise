@@ -1617,8 +1617,9 @@ is counted there as `unplaced`.
   no repo frame at all (work a library resumes after an `await`, its own
   callbacks) is on no row, so `add` names the package holding at least 10% of
   the run that way, up to three, by the outermost frame that names an installed
-  package (`node_modules`, pnpm's store included, `site-packages`, a JVM
-  frame's Java package outside the JDK): `prettier 46% of the run, with no
+  package (`node_modules`, pnpm's store included, `site-packages`, the Java
+  package of a JVM frame that names its source file, outside the JDK; a pathless
+  JVM frame may be this checkout's own unplaced class, so it names none): `prettier 46% of the run, with no
   repo function on its stacks` (`unowned_libraries` in the JSON payload's
   `conversion`, only when one does). Vendored and generated files under the
   checkout (a `node_modules` beside the code) are no repo frames: the skip rate

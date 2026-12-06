@@ -310,7 +310,9 @@ def library_package(frame: ProfileFrame) -> str | None:
     ``@ark/util``, pnpm's store included), Python's from ``site-packages``
     (:func:`package_name`), and a JVM frame's Java package outside the JDK
     (``com.fasterxml.jackson.databind``: a JVM profile names classes, not jars),
-    the Kotlin and Scala standard libraries left out as well.
+    the Kotlin and Scala standard libraries left out as well. Read only for frames
+    the split calls library code: a pathless JVM frame may be this checkout's own
+    class left unplaced, so it names none.
     """
     path = frame.path.replace("\\", "/")
     npm = [m["top"] for m in _NODE_MODULES_RE.finditer(path)]
@@ -818,8 +820,8 @@ class _Tally:
         # Per library frame, the installed package it names (any language), for
         # the library time no repo frame holds.
         self._library_package = [
-            library_package(f) if lib or self._jvm_dependency(f, r) else None
-            for f, lib, r in zip(frames, self._library, self._reasons, strict=True)
+            library_package(f) if lib else None
+            for f, lib in zip(frames, self._library, strict=True)
         ]
         self.unowned_libraries: Counter[str] = Counter()
         self._copies = [
@@ -1362,13 +1364,6 @@ class _Tally:
             # owner, so the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
-
-    @staticmethod
-    def _jvm_dependency(frame: ProfileFrame, reason: SkipReason | None) -> bool:
-        """A JVM frame outside the checkout with no file (a jar's class): the index
-        would have placed a class of this checkout, so it names a dependency's
-        package, though the split cannot call a pathless frame library code."""
-        return reason == "outside_root" and frame.language in ("java", "kotlin") and not frame.path
 
     def _charge_unowned(self, frames: tuple[int, ...], weight: float) -> None:
         """Library time with no repo frame, to the outermost frame's installed

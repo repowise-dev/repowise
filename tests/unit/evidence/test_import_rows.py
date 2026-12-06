@@ -588,12 +588,14 @@ def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
     assert "pkg/db.py" not in named, why
 
 
-def test_a_pathless_jvm_dependency_names_library_time_with_no_repo_frame() -> None:
+def test_a_pathless_jvm_frame_names_no_package() -> None:
     from tests.unit.evidence.test_profile_formats import _convert as convert_run
 
+    # A pathless class may be this checkout's own, unplaced: the split never calls it
+    # library code, so no package is named for it.
     data = b"java/lang/Thread.run;com/google/gson/Gson.fromJson 10\njava/lang/Thread.run 1\n"
     conv = convert_run(profile_formats.get("collapsed").read(data))
-    assert conv.summary()["unowned_libraries"] == {"com.google.gson": 0.9091}
+    assert "unowned_libraries" not in conv.summary()
 
 
 def test_unowned_libraries_cut_on_the_exact_share_and_cap_at_three() -> None:
