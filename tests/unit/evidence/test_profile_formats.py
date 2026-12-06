@@ -375,6 +375,19 @@ def test_an_unsymbolized_address_in_a_shared_library_is_that_library_file() -> N
     ]
 
 
+def test_an_executable_listed_after_a_library_never_reads_as_a_library() -> None:
+    # A converter that lists the vdso first: the executable's own address keeps no file.
+    data = _pprof(
+        samples=[([1, 2], [1, 10])],
+        locations={1: [], 2: [(1, 7)]},
+        functions={1: ("main", "/work/app/main.c", 3)},
+        mappings={1: "[vdso]", 2: "/work/app/app"},
+        location_mappings={1: 2, 2: 2},
+    )
+    run = profile_formats.get("pprof").read(data)
+    assert [run.frames[s.frames[-1]].path for s in run.stacks] == [""]
+
+
 def test_a_real_go_profile_reads_cpu_time_with_inlined_frames_innermost_last() -> None:
     run = profile_formats.get("pprof").read((PPROF_DIR / "cpu.pprof").read_bytes())
     assert (run.unit, run.value_kind) == ("ns", "cpu")

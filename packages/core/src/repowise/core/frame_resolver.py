@@ -2025,6 +2025,16 @@ _CPP_LAMBDA_HEAD_RE = re.compile(
     r"(?<!operator)\[[^\[\];{}]*\]\s*(?:<[^;{}]*>\s*)?(?:\([^;{}]*\)\s*)?"
     r"(?:(?:mutable|constexpr|consteval|static|noexcept(?:\([^;{}]*\))?)\s*|->[^;{}]*)*$"
 )
+# What may stand right before a lambda's ``[``: anything but a name, ``]`` or
+# ``)``, which make it a subscript or an array (``a[3]{1, 2}``,
+# ``new int[n]{}``), unless the name is a keyword that starts an expression.
+_CPP_SUBSCRIPTED_RE = re.compile(r"[\w\])]$")
+_CPP_EXPRESSION_KEYWORD_RE = re.compile(r"\b(?:return|co_return|co_yield|throw|else|do|case)$")
+# Source the brace count cannot read: a raw string, or ``#if`` arms that may
+# each open a brace.
+_CPP_UNSCANNABLE_RE = re.compile(r'\bR"|^[ \t]*#[ \t]*(?:if|el)', re.MULTILINE)
+# A preprocessor line, blanked with the comments (``#error don't`` holds a quote).
+_CPP_DIRECTIVE_RE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 # A comment or a string/character literal, blanked before braces are counted.
 _CPP_NOISE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
 # The members a compiler writes for a class that declares none: constructors,
@@ -2153,24 +2163,43 @@ def _cpp_implicit_owner(
         return owner
     text = lines()
     head = text[line - 1] if text is not None and line <= len(text) else ""
-    declares = re.search(rf"\b(?:class|struct)\b[^;{{}}()]*\b{re.escape(cls)}\b", head)
+    declares = re.match(
+        rf"\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:\w+\s+)*{re.escape(cls)}\b(?!\s*[;*&])",
+        head,
+    )
     return owner if declares else None
+
+
+def _cpp_opens_lambda(source: str, start: int, brace: int) -> bool:
+    """Whether the ``{`` at *brace* opens a lambda's body: a lambda head
+    (:data:`_CPP_LAMBDA_HEAD_RE`) runs from after the last ``; { }`` up to it, and
+    its ``[`` follows no name, ``]`` or ``)`` (:data:`_CPP_SUBSCRIPTED_RE`)."""
+    head = _CPP_LAMBDA_HEAD_RE.search(source, start, brace)
+    if head is None:
+        return False
+    before = source[start : head.start()].rstrip()
+    return not _CPP_SUBSCRIPTED_RE.search(before) or bool(_CPP_EXPRESSION_KEYWORD_RE.search(before))
 
 
 def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> bool:
     """Whether *line* of *symbol* lies in the body of a lambda written in it: a
     lambda's ``{`` is open on that line, by the braces from the symbol's first
-    line through *line*, comments and literals blanked."""
+    line through *line*, comments, literals and directives blanked. A span with a
+    raw string or ``#if`` arms is not read: no."""
     if text is None or not symbol.start_line <= line <= min(symbol.end_line, len(text)):
         return False
     before = "\n".join(text[symbol.start_line - 1 : line - 1])
-    source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), f"{before}\n{text[line - 1]}")
+    source = f"{before}\n{text[line - 1]}"
+    if _CPP_UNSCANNABLE_RE.search(source):
+        return False
+    source = _CPP_DIRECTIVE_RE.sub(lambda m: " " * len(m[0]), source)
+    source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
     on_line = len(before) + 1
     open_lambdas: list[bool] = []
     start = 0
     for i, c in enumerate(source):
         if c == "{":
-            open_lambdas.append(bool(_CPP_LAMBDA_HEAD_RE.search(source, start, i)))
+            open_lambdas.append(_cpp_opens_lambda(source, start, i))
         elif c == "}" and open_lambdas:
             if i >= on_line and open_lambdas[-1]:
                 return True

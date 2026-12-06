@@ -804,6 +804,42 @@ def test_cpp_bare_operator_call_outside_any_lambda_is_a_mismatch(line: int) -> N
     assert resolution.skipped == {"second_signal_mismatch": 1}
 
 
+def _find_body(*body: str) -> dict[str, list[str]]:
+    """FindPairs (lines 10-40) whose body starts at line 11."""
+    return {"src/tree.cpp": [""] * 9 + ["void Tree::FindPairs(int n) {", *body] + [""] * 30}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("  int a[3]{", "    1,", "    2};"),  # an array's brace initializer
+        ("  auto* p = new int[3]{", "    1,", "    2};"),
+        ('  auto s = R"(x [&]{ y)";', "  int b = 0;", "  run(b);"),  # a raw string
+        ("#if FAST", "  auto f = [&] {", "#else", "  auto f = [=] {", "#endif", "  };"),
+    ],
+)
+def test_cpp_bare_operator_call_where_the_scan_cannot_see_a_lambda_is_a_mismatch(body) -> None:
+    resolution = _resolve(
+        _cpp(12, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=_find_body(*body).get
+    )
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("  return [&](int x) {", "    return x + n;", "  };"),
+        ("  #define STEP 2  // don't", "  run([&] {", "    step(STEP);", "  });"),
+    ],
+)
+def test_cpp_bare_operator_call_in_a_returned_or_passed_lambda_folds(body) -> None:
+    line = 12 if len(body) == 3 else 13
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=_find_body(*body).get
+    )
+    assert _one(resolution) is CPP_FIND
+
+
 def test_cpp_bare_operator_call_without_source_is_a_mismatch() -> None:
     resolution = _resolve(_cpp(13, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=None)
     assert resolution.skipped == {"second_signal_mismatch": 1}

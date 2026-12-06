@@ -48,6 +48,8 @@ _PROFILE_WIRE = {
     13: _REPEATED_INT,
 }
 _INT64_SIGN = 1 << 63
+# A shared library's file name: ``libz.so.1.2.13``, ``libfoo.dylib``, ``foo.dll``.
+_SHARED_LIBRARY_RE = re.compile(r"\.so(?:\.\d+)*$|\.dylib$|\.dll$", re.IGNORECASE)
 
 
 def sniff(head: bytes) -> bool:
@@ -138,13 +140,16 @@ class _Profile:
     def _shared_object(self, loc_id: int) -> str:
         """The library file an unsymbolized address was mapped from (``libz.so.1``),
         so the split counts its time as a library's, not as the repo caller's own;
-        empty for the profiled executable itself and for a mapping with no file
-        (``[vdso]``)."""
+        empty for the profiled executable itself (the first mapping), for a
+        mapping with no file (``[vdso]``) and for any file that is not a shared
+        library by its name, so a converter that lists mappings in another
+        order never makes the executable a library."""
         mapping = self.location_mappings.get(loc_id)
         if mapping is None or mapping == self.main_mapping:
             return ""
         path = self._string(self.mappings.get(mapping, 0))
-        return path if path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path) else ""
+        absolute = path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path)
+        return path if absolute and _SHARED_LIBRARY_RE.search(path) else ""
 
     def _string(self, index: int) -> str:
         return self.strings[index] if 0 <= index < len(self.strings) else ""
