@@ -1096,9 +1096,7 @@ class _Tally:
                 key, kind = self._imported(frames, first[sid])
             else:
                 key, kind = self._callee(frames, k, below[k])
-                closure = self._closure(frames, sid, first[sid])
-                if closure is not None:
-                    self._closures.setdefault((sid, key), Counter())[closure] += weight
+                self._note_closure(frames, sid, first[sid], key, weight)
             self._inside.setdefault(sid, Counter())[key] += weight
             self._inside_kinds.setdefault((sid, key), Counter())[kind] += weight
             # A module's imports are named by package, a repo module a function
@@ -1271,6 +1269,14 @@ class _Tally:
             h is not None and not h.folded and h.symbol is not None and h.symbol.symbol_id == symbol.symbol_id
             for h in hits
         )
+
+    def _note_closure(
+        self, frames: tuple[int, ...], sid: str, at: int, key: tuple[Any, ...], weight: float
+    ) -> None:
+        """*weight* to the closure *sid*'s callee *key* ran in on this stack, if any."""
+        closure = self._closure(frames, sid, at)
+        if closure is not None:
+            self._closures.setdefault((sid, key), Counter())[closure] += weight
 
     def _closure(self, frames: tuple[int, ...], sid: str, at: int) -> tuple[Any, ...] | None:
         """The closure *sid*'s time ran in on this stack, as ``(line, name)``, or None.
