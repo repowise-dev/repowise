@@ -331,6 +331,23 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
+def _ends_the_statement(text: str, at: int) -> bool:
+    """Whether, from *at*, *text* holds nothing but one balanced ``(...)`` (it
+    may span lines) and then the end of the line or a comment."""
+    if text.startswith("(", at):
+        depth = 0
+        for index in range(at, len(text)):
+            char = text[index]
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                at = index + 1
+                break
+        else:
+            return False
+    rest = text[at:].split("\n", 1)[0].strip()
+    return not rest or rest.startswith("#")
+
+
 def _rebinds_global(text: str, name: str) -> bool:
     """Whether a ``global`` statement in Python *text* names *name*: a function
     may rebind the module's name to anything."""
@@ -879,20 +896,30 @@ class ReceiverTypingMixin(
         return type_name, source, exported
 
     def _assigned_class(self, source: str, name: str) -> str | None:
-        """The class *source* assigns to *name* once, at column 0: an instance of
-        it (``cache_loader = _CacheLoader(...)``) or the class itself
+        """The class *source* assigns to *name*: an instance of it
+        (``cache_loader = _CacheLoader(...)``) or the class itself
         (``chord = _chord``), when the class is declared in *source*. The scan
-        behind :meth:`_module_types_in` reads only a capitalised constructor."""
-        found = re.findall(
-            rf"^{re.escape(name)}\s*(?::[^=\n]+)?=\s*([A-Za-z_]\w*)\s*(\(|$)",
-            self._text_of(source),
+        behind :meth:`_module_types_in` reads only a capitalised constructor.
+
+        Only when the file binds *name* once, at any indentation and by no
+        ``for``, ``as`` or import, at column 0, and the right side is the bare
+        class or one call of it with nothing after (``Cls().build()``, ``Cls()
+        if c else D()`` and ``Cls() or x`` are not the class's).
+        """
+        text = self._text_of(source)
+        word = re.escape(name)
+        binds = re.findall(rf"^[ \t]*{word}[ \t]*(?::[^=\n]+)?=(?!=)", text, re.M)
+        if len(binds) != 1 or re.search(
+            rf"\bas[ \t]+{word}\b|^[ \t]*for[ \t]+{word}\b|^[ \t]*(?:from|import)\b[^\n]*\b{word}\b",
+            text,
             re.M,
-        )
-        assigned = re.findall(rf"^{re.escape(name)}\s*(?::[^=\n]+)?=[^=]", self._text_of(source), re.M)
-        if len(found) != 1 or len(assigned) != 1:
+        ):
             return None
-        symbol = self._symbols_by_id.get(f"{source}::{found[0][0]}")
-        return found[0][0] if symbol is not None and symbol.kind == "class" else None
+        match = re.search(rf"^{word}[ \t]*(?::[^=\n]+)?=[ \t]*([A-Za-z_]\w*)[ \t]*", text, re.M)
+        if match is None or not _ends_the_statement(text, match.end()):
+            return None
+        symbol = self._symbols_by_id.get(f"{source}::{match.group(1)}")
+        return match.group(1) if symbol is not None and symbol.kind == "class" else None
 
     def _imported_class_member(
         self, imported: tuple[str, str, str], call: CallSite, caller_id: str

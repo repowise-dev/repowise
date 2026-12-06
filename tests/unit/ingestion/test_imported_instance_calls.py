@@ -299,3 +299,27 @@ def test_a_capitalised_imported_value_reaches_its_class_or_ancestor_method(tmp_p
         ("pkg/clean.py::use", "pkg/utils.py::CachedDnsName::get_fqdn"),
         ("pkg/clean.py::use", "pkg/utils.py::MeasureBase::unit_attname"),
     }
+
+
+def test_an_assignment_that_is_not_the_class_alone_types_nothing(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/loader.py": (
+                "class _Loader:\n    def get(self):\n        return 1\n"
+                "    def build(self):\n        return self\n"
+                "class Other:\n    def get(self):\n        return 2\n"
+                "chained = _Loader().build()\n"
+                "either = _Loader() if True else Other()\n"
+                "rebound = _Loader()\n"
+                "if True:\n    rebound = Other()\n"
+            ),
+            "pkg/clean.py": (
+                "from pkg.loader import chained, either, rebound\n"
+                "def use():\n    chained.get()\n    either.get()\n    rebound.get()\n"
+            ),
+        },
+    )
+
+    assert calls == set()
