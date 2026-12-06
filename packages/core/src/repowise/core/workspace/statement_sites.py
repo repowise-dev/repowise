@@ -2720,13 +2720,9 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
-        if _go_input(path):
-            # A module's requirements decide whether it is read at all.
-            if path in files or posixpath.basename(path) == "go.mod":
-                return True
-            if inputs.get("go") and path.lower().endswith(".sql"):
-                return True  # a statement a Go module may embed or load
-        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",) + (_GO_SUFFIX,)):
+        if _touches_go(repo_path, path, inputs):
+            return True
+        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
             continue
         if path in files:
             return True
@@ -2745,10 +2741,6 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
-        if path.endswith(_GO_SUFFIX) and (
-            _GO_PREFILTER_RE.search(text) or names & set(_WORD_RE.findall(text))
-        ):
-            return True
         # TypeScript and JavaScript issue sites only beside a Prisma schema.
         if path.lower().endswith(".prisma") or (
             inputs.get("prisma")
@@ -2757,6 +2749,25 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
         ):
             return True
     return False
+
+
+def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Go site: a ``go.mod`` (its requirements
+    decide whether the module is read), a Go file the read parsed or one that
+    now holds SQL or reads a SQL constant, or a ``.sql`` file beside a Go module
+    (a statement it may embed or load)."""
+    if posixpath.basename(path) == "go.mod" or path in set(inputs.get("files") or ()):
+        return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
+    if path.lower().endswith(".sql"):
+        return bool(inputs.get("go"))
+    if not path.endswith(_GO_SUFFIX):
+        return False
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False  # gone, and the read never used it
+    names = set(inputs.get("names") or ())
+    return bool(_GO_PREFILTER_RE.search(text) or names & set(_WORD_RE.findall(text)))
 
 
 def sites_fingerprint(repo_path: Path) -> str:

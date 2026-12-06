@@ -305,3 +305,9 @@ def test_a_changed_go_file_or_go_mod_refreshes_the_sites(tmp_path) -> None:
     assert _touches(tmp_path, ["go.mod"], used)
     assert _touches(tmp_path, ["store/new.go"], used)
     assert not _touches(tmp_path, ["store/plain.go"], used)
+
+
+def test_a_new_sql_file_beside_a_go_module_refreshes_the_sites(tmp_path) -> None:
+    used = {"files": ["store/q.go"], "names": [], "go": ["module"]}
+    assert _touches(tmp_path, ["store/queries/new.sql"], used)
+    assert not _touches(tmp_path, ["store/queries/new.sql"], {"files": [], "names": []})

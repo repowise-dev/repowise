@@ -1062,6 +1062,28 @@ string or template literal in a function is read as Python's literal SQL is;
 a table glued to an interpolation that no model's table starts with
 (`level${n}`, a CTE) is none of the schema's. Prisma 8's query builder (`db.orm.public.User.where(...).all()`, `db.sql.public.user`) writes other text and is not read yet: each such chain leaves the tables its model reaches open, so none of its statements is named.
 
+In a Go module (a directory with a `go.mod`), literal SQL in the Go files
+issues sites too (`database/sql`, `lib/pq`, `pgx`, `sqlx`): a string, strings
+glued with `+` to values only known at run time, a `fmt.Sprintf` format, or a
+package-level constant, read as Python's literal SQL is. The function holding
+the text is its site only while the text stays there: held in its locals,
+reshaped by `fmt.Sprintf`, `+=` or `sqlx.Rebind`/`In`, and handed to a send
+(`Query`, `QueryRow`, `Exec`, their `Context` forms, sqlx's `Get`, `Select`,
+`Named*`) the module does not define itself. A text that goes anywhere else
+(returned, stored in a field, a map or a struct literal, handed to a function
+of the module or to `Prepare`, which runs it later from wherever the
+statement is kept) is an open site, and so is a constant read at package
+level, and each statement of a `.sql` file in the module (embedded or loaded
+by name): they can make a statement ambiguous, never named. A module that
+requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
+goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
+stay unjoined.
+
+A `SELECT f(...)` of a PostgreSQL function that drivers and libraries call by
+themselves (`set_config`, which psycopg runs on every connection,
+`current_setting`, `version`, advisory locks) is read as no statement: code
+holding the same call never proves it sent this one.
+
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
 channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain

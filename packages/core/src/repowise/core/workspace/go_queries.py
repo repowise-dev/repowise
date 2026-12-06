@@ -180,20 +180,27 @@ class _Reader:
     def _constants_named(self, file: _File, node: Any) -> list[tuple[_File, Any]]:
         """The package-level SQL constants *node* may read."""
         if node.type == "identifier":
-            parent = node.parent
-            if parent is not None and parent.type == "selector_expression":
-                return []  # ``x.q``: q is a field or a package member, read below
-            found = self.constants.get((file.package_dir, file.text(node)), [])
-            if not found or _declares(node) or _shadowed(file, node):
-                return []
-            return found
-        if node.type != "selector_expression":
+            return self._local_constant(file, node)
+        if node.type == "selector_expression":
+            return self._package_constant(file, node)
+        return []
+
+    def _local_constant(self, file: _File, node: Any) -> list[tuple[_File, Any]]:
+        """``q``: a constant of *file*'s own package, unless a local binds the name."""
+        parent = node.parent
+        if parent is not None and parent.type == "selector_expression":
+            return []  # ``x.q``: q is a field or a package member, read below
+        found = self.constants.get((file.package_dir, file.text(node)), [])
+        if not found or _declares(node) or _shadowed(file, node):
             return []
+        return found
+
+    def _package_constant(self, file: _File, node: Any) -> list[tuple[_File, Any]]:
+        """``pkg.Query``: the constants of that name in packages of that directory name."""
         field = node.child_by_field_name("field")
         operand = node.child_by_field_name("operand")
         if field is None or operand is None or operand.type != "identifier":
             return []
-        # ``pkg.Query``: a constant of that name in a package of that directory name.
         pkg, name = file.text(operand), file.text(field)
         return [
             v for (d, n), vs in self.constants.items()
@@ -237,12 +244,17 @@ class _Reader:
         return site if self._stays(file, node, fn) else replace(site, via="open")
 
     def _note_constants(self, file: _File, node: Any, into: set[int]) -> None:
-        for part in file.walk(node):
-            if part.type in ("identifier", "selector_expression"):
-                for const_file, val in self._constants_named(file, part):
-                    if val.id not in into:
-                        into.add(val.id)
-                        self._note_constants(const_file, val, into)
+        """Add every constant the text at *node* reads, through constants, to *into*."""
+        reads = (
+            (f, v)
+            for part in file.walk(node)
+            if part.type in ("identifier", "selector_expression")
+            for f, v in self._constants_named(file, part)
+        )
+        for const_file, val in reads:
+            if val.id not in into:
+                into.add(val.id)
+                self._note_constants(const_file, val, into)
 
     def _stays(self, file: _File, node: Any, fn: Any) -> bool:
         """Whether the text at *node* is sent from *fn* itself: it flows only
@@ -460,15 +472,10 @@ def _module_of(path: str, modules: Mapping[str, bool]) -> str | None:
     return best
 
 
-def read_go_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
-) -> list[StatementSite]:
-    """Every literal SQL site of the Go files of *texts* (``rel path -> source``),
-    and each statement of a ``.sql`` file in a Go module. Pure; no
-    ``symbol_id`` attached. *inputs*, when given, gains the files read."""
-    modules = _modules(texts)
-    if not modules:
-        return []
+def _go_texts(
+    texts: Mapping[str, str], modules: Mapping[str, bool]
+) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """The Go files of each module that may be read, and their ``.sql`` files."""
     by_module: dict[str, dict[str, str]] = {}
     sql_files: list[str] = []
     for path in sorted(texts):
@@ -479,6 +486,19 @@ def read_go_sites(
             by_module.setdefault(root, {})[path] = texts[path]
         elif path.lower().endswith(".sql"):
             sql_files.append(path)
+    return by_module, sql_files
+
+
+def read_go_sites(
+    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+) -> list[StatementSite]:
+    """Every literal SQL site of the Go files of *texts* (``rel path -> source``),
+    and each statement of a ``.sql`` file in a Go module. Pure; no
+    ``symbol_id`` attached. *inputs*, when given, gains the files read."""
+    modules = _modules(texts)
+    if not modules:
+        return []
+    by_module, sql_files = _go_texts(texts, modules)
     out: list[StatementSite] = []
     read: list[str] = []
     names: set[str] = set()
@@ -490,7 +510,7 @@ def read_go_sites(
     for path in sql_files:
         out.extend(sql_file_sites(path, texts[path]))
     if inputs is not None:
-        mods = [posixpath.join(root, "go.mod") if root else "go.mod" for root in modules]
+        mods = [posixpath.join(root, "go.mod") for root in modules]
         inputs["files"] = sorted({*inputs.get("files", ()), *read, *sql_files, *mods})
         # A file that comes to read a constant is a new place it is sent from.
         inputs["names"] = sorted({*inputs.get("names", ()), *names})
