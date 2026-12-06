@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..analysis.published_packages import go_imports_pprof, go_serves
 from ..code_origin import is_benchmark_function
 from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
@@ -834,57 +835,6 @@ GO_PPROF_ADDR = "localhost:6060"
 GO_PPROF_SECONDS = 120
 
 
-#: A blank import of net/http/pprof, which registers its handlers on the default mux.
-_PPROF_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?_\s+"net/http/pprof"')
-#: A Go program serving requests: an HTTP listener or a server's accept loop.
-_GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve\(")
-
-
-def _go_sources(directory: Path, recursive: bool) -> Iterable[tuple[Path, str]]:
-    """Each non-test ``.go`` file under *directory* (outside ``vendor``) with its text."""
-    from ..fs_walk import iter_glob
-
-    for path in iter_glob(directory, "*.go") if recursive else directory.glob("*.go"):
-        if path.name.endswith("_test.go") or "vendor" in path.relative_to(directory).parts:
-            continue
-        try:
-            yield path, path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-
-
-def _code(text: str) -> str:
-    """Go *text* without its comments (a string holding ``//`` or ``/*`` is cut
-    too, which only hides a match)."""
-    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
-
-
-def _serves_pprof(main_dir: Path) -> bool:
-    """Whether a file of the ``main`` package at *main_dir* that every build
-    compiles (no ``//go:build`` line) blank-imports net/http/pprof.
-
-    Ceiling: an import in another package the program links is not seen, so
-    such a program is told to add the listener it already has.
-    """
-    return any(
-        "//go:build" not in text and _PPROF_IMPORT.search(_code(text))
-        for _, text in _go_sources(main_dir, recursive=False)
-    )
-
-
-def _go_unit_serves(unit_dir: Path) -> bool:
-    """Whether the unit's code starts a server (:data:`_GO_SERVES`), so its
-    ``main`` packages get the recipe for a server under load. Ceiling: a
-    server started only through a framework's own method name (``r.Run()``)
-    is read as a program that exits."""
-    return any(_GO_SERVES.search(_code(text)) for _, text in _go_sources(unit_dir, recursive=True))
-
-
-def _go_main_serves(main_dir: Path) -> bool:
-    """Whether a file of the ``main`` package at *main_dir* starts a server."""
-    return any(_GO_SERVES.search(_code(text)) for _, text in _go_sources(main_dir, recursive=False))
-
-
 def _go_run_target(root: str, rel: str, cwd: str, commit: str | None) -> dict[str, Any]:
     """A Go ``main`` package of a unit that serves nothing: no profiler flag, so no command."""
     workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
@@ -917,7 +867,7 @@ def _go_server_target(
         f"go tool pprof -proto -seconds {GO_PPROF_SECONDS} -output {_from(root, profile)} "
         f"http://{GO_PPROF_ADDR}/debug/pprof/profile"
     )
-    if _serves_pprof(main_dir):
+    if go_imports_pprof(main_dir):
         serve = (
             f"It imports net/http/pprof: start it with pprof served on {GO_PPROF_ADDR} (or put "
             "the address it uses in the command; on a mux of its own, pprof answers where the "
@@ -972,9 +922,9 @@ def _go_targets(
     # A main package serves when its own files start a server; the one main
     # package of a unit also when the unit's code does (miniflux starts it in
     # internal/). Of several, one serving tells nothing about its siblings.
-    sole_serves = len(owned) == 1 and _go_unit_serves(repo_root / root)
+    sole_serves = len(owned) == 1 and go_serves(repo_root / root, recursive=True)
     for main, rel in owned:
-        serves = sole_serves or _go_main_serves(repo_root / main)
+        serves = sole_serves or go_serves(repo_root / main, recursive=False)
         out.append(
             _go_server_target(root, repo_root / main, rel, cwd, commit)
             if serves
