@@ -297,18 +297,15 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
         await session.commit()
     base = f"/api/repos/{repo_id}/evidence/functions"
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
-    assert load["next_step"]["rule"] == "db_read"
-    assert "N+1" not in load["next_step"]["next"]
-    assert load["next_step"]["verify"].startswith(
-        "repowise perf measure --save before -- <command that runs w-r1>"
-    )
+    # No production loop: nothing shows the read repeat, so no step.
+    assert load["next_step"] is None
 
     async with session_factory() as session:
         session.add(finding("src/jobs.py", ["src/jobs.py::sync_all", "src/api.py::list_users"]))
         await session.commit()
     # A production loop that never ran in the measured run repeats nothing there.
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
-    assert "N+1" not in load["next_step"]["next"]
+    assert load["next_step"] is None
 
     from repowise.core.persistence.models import EvidenceSymbolCost
 
@@ -320,7 +317,11 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
         )
         await session.commit()
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
+    assert load["next_step"]["rule"] == "db_read"
     assert "loop in sync_all (N+1)" in load["next_step"]["next"]
+    assert load["next_step"]["verify"].startswith(
+        "repowise perf measure --save before -- <command that runs w-r1>"
+    )
 
 
 @pytest.mark.parametrize(

@@ -1562,15 +1562,20 @@ is counted there as `unplaced`.
   (`verify`), read from the callee family holding at least half of its time and
   that callee's leaf (a stat per entry in a directory walk, a file type check
   then a stat per path, templates read and compiled per render, an ETag hash
-  per response, an ORM read per call, and so on). It is null when the profile
+  per response, an ORM read the run shows repeating, and so on). It is null when the profile
   does not say: no dominant callee, its own code, a wait, the framework spine,
   a module import inside the function (moving it saves time only when nothing
   later in the run loads the same modules, which a profile cannot show), a
   response write (a bare `end` or `write`
   counts only when its time ends in a socket write, since file and archive
   writers share the names), a template engine statting template files on
-  disk at each render (an include's path or a cached template's freshness), a database write per request, or
-  `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
+  disk at each render (an include's path or a cached template's freshness), a database write per request,
+  `runtime.cgocall` time with no database call above it, or a database read
+  that nothing shows repeating. A profile has no call counts, so a page query a
+  request runs once and a read it runs per row look the same: a read gets a step
+  only from a loop or lazy load below, or a middleware driver (it runs on every
+  request: cache the row by key, or carry what the handlers need in the session
+  or token). A database step says "N+1" only when a static
   `io_in_loop` finding in production code loops over the function or its main
   driver and the loop's function has a row in every run the rows come from (a
   loop that never ran in the window repeats nothing there, and one run never
@@ -2054,7 +2059,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule, a template engine statting its files at each render, a module import
+    rule, a database read nothing shows repeating, a template engine statting its files at each render, a module import
     inside the function). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
