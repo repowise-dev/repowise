@@ -92,6 +92,15 @@ def test_a_static_route_list_mounts_each_router_under_its_path(tmp_path: Path, l
         + "defaultRoutes.forEach(r => other.use(r.path, r.route));\n",
         # A commented-out loop mounts nothing.
         _LIST + "// defaultRoutes.forEach(r => router.use(r.path, r.route));\n",
+        # A parameter that shadows the list: its forEach is not the list's.
+        _LIST
+        + "function mountAll(defaultRoutes) {\n"
+        + "  defaultRoutes.forEach(r => router.use(r.path, r.route));\n}\n",
+        # The literal is not the whole value.
+        _LIST.replace("];", "].slice(1);")
+        + "defaultRoutes.forEach(r => router.use(r.path, r.route));\n",
+        _LIST.replace("];", "]\n  .filter(Boolean);")
+        + "defaultRoutes.forEach(r => router.use(r.path, r.route));\n",
     ],
 )
 def test_a_list_or_loop_that_is_not_fully_static_mounts_nothing(

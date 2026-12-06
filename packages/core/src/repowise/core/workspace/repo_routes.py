@@ -217,13 +217,17 @@ def _resolve_named(
     """
     parts = _QUALIFIER_RE.split(expr)
     name = parts[-1]
+    if framework == "next-app":
+        # A name an export list binds is declared at the top of the route file
+        # itself, never a method or nested function that shares it.
+        top = (
+            s for s in index.symbols_for_file(file_path) if s.symbol_id == f"{file_path}::{name}"
+        )
+        return _named_in(top, name) if len(parts) == 1 else None
     if len(parts) == 1:
         local = _named_in(index.symbols_for_file(file_path), name)
         if local is not None:
             return local
-    if framework == "next-app":
-        # A name an export list binds is declared in the route file itself.
-        return None
     if framework in _JS_ROUTERS:
         # Only what a relative import names is followed: `mod.fn` off a whole
         # module, or `fn` imported by name. A package or aliased spec is no answer.
@@ -397,16 +401,16 @@ def _js_route_call(
     """The one router call on *line* serving *method* *path*, with the fewest
     arguments it must take to name a handler; None when it is not one call.
 
-    Two calls on one line are told apart by *path*, the contract's (mounted)
-    path, then by *method* (two verbs of one ``route()`` chain share a path).
+    Two calls on one line are told apart by *method*, then by *path*, the
+    contract's (mounted) path: the call serving the route has both.
     """
     from .extractors.http.paths import normalize_http_path
 
     calls = _js_route_calls_on(content, line)
     if len(calls) > 1:
-        calls = [c for c in calls if c[0].path and path.endswith(normalize_http_path(c[0].path))]
-    if len(calls) > 1:
         calls = [c for c in calls if _JS_VERB_ALIASES.get(c[0].verb, c[0].verb) == method]
+    if len(calls) > 1:
+        calls = [c for c in calls if c[0].path and path.endswith(normalize_http_path(c[0].path))]
     return calls[0] if len(calls) == 1 else None
 
 
@@ -435,6 +439,7 @@ def _next_listed_handler(content: str | None, line: int, method: str) -> str | N
     if not content:
         return None
     from repowise.core.ingestion.framework_routes import next_listed_handlers
+    from repowise.core.ingestion.framework_routes_js import js_imports
 
     from .extractors.base import line_at
 
@@ -443,7 +448,12 @@ def _next_listed_handler(content: str | None, line: int, method: str) -> str | N
         for verb, local, offset in next_listed_handlers(content)
         if verb == method and line_at(content, offset) == line
     }
-    return found.pop() if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    (local,) = found
+    # An imported local is another module's function, which the route file
+    # does not declare: a symbol of the same name here is not it.
+    return None if local in js_imports(content) else local
 
 
 def _read(path: Path) -> str | None:

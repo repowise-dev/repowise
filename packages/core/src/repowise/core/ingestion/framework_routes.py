@@ -258,9 +258,16 @@ def express_route_chains(content: str) -> Iterator[RouteMatch]:
     the route's and its argument list holds only the middleware chain (the
     path is the head's). Any other link is stepped over; the chain stops at
     anything that is not a ``.name(...)`` call with balanced parens, including
-    a comment between links. ``handler`` is None as for :func:`express_routes`.
+    a comment between links. A head inside a string or a comment is not a
+    route. ``handler`` is None as for :func:`express_routes`.
     """
-    for m in _EXPRESS_ROUTE_HEAD_RE.finditer(content):
+    heads = list(_EXPRESS_ROUTE_HEAD_RE.finditer(content))
+    if not heads:
+        return
+    code = {i for i, _c, _d in scan_code(content)}
+    for m in heads:
+        if m.start() not in code:
+            continue
         end = m.end("close")
         while (link := _EXPRESS_CHAIN_LINK_RE.match(content, end)) is not None:
             paren = link.start("paren")
@@ -1469,7 +1476,8 @@ def next_route_verbs(content: str) -> list[tuple[str, int]]:
 # One entry of an export list: `GET`, or `handler as GET`.
 _NEXT_LIST_ENTRY_RE = re.compile(rf"(?:(?P<local>[\w$]+)\s+as\s+)?(?P<verb>{_NEXT_VERBS})")
 _NEXT_LIST_HEAD_RE = re.compile(r"export\s*\{")
-_FROM_RE = re.compile(r"\s*from\b")
+# Comments may sit between an export list and its `from`.
+_FROM_RE = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*)*from\b", re.DOTALL)
 # `export const PUT = PATCH;`: a verb exported as another name of the module.
 _NEXT_ALIAS_RE = re.compile(
     rf"^[^\S\n]*(?P<export>export)\s+(?:const|let|var)\s+(?P<verb>{_NEXT_VERBS})"

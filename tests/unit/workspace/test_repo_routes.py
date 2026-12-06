@@ -198,6 +198,17 @@ def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Pa
                 "const app = require('express')();\n"
                 "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
                 "app.route('/x', sub);\n"
+                "app.use('/users', require('./u'));\n"
+                # A chain in a string or a trailing comment is no route and
+                # leaves the live call's handler alone.
+                "const docs = \"app.route('/ghost').get(fake)\";\n"
+                "app.get('/d', live); // app.route('/d').get(dead);\n"
+            ),
+            # A mounted root GET beside a POST on the path the mount ends in.
+            "u.js": (
+                "const router = require('express').Router();\n"
+                "router.route('/').get(home); router.route('/users').post(create);\n"
+                "module.exports = router;\n"
             ),
         },
     )
@@ -205,6 +216,9 @@ def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Pa
         ("GET", "/a", "listA"),
         ("GET", "/b", "listB"),
         ("POST", "/a", "createA"),
+        ("GET", "/d", "live"),
+        ("GET", "/users", "home"),
+        ("POST", "/users/users", "create"),
     ]
 
 
@@ -633,8 +647,16 @@ def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) ->
             "export { GET };\n"
             "export const { PUT } = handlers;\n"
         ),
-        # The local is declared elsewhere: never bound by its name repo-wide.
-        "app/api/d/route.ts": "import { other } from './x';\nexport { other as GET };\n",
+        # The local is declared elsewhere: never bound by its name repo-wide,
+        # nor to a method here that shares it.
+        "app/api/d/route.ts": (
+            "import { other } from './x';\nclass Foo { other() {} }\nexport { other as GET };\n"
+        ),
+        "app/api/g/route.ts": "class Bar { handler() {} }\nexport { handler as GET };\n",
+        # A re-export with a comment before its `from` is still a re-export.
+        "app/api/h/route.ts": (
+            "const handler = () => {};\nexport { handler as GET } /* fwd */ from './o';\n"
+        ),
         "app/api/e/route.ts": 'export { GET } from "../c/route";\n',
         "lib/other.ts": "export function other() {}\n",
         # An alias of another verb, and an export list above a function it
@@ -655,6 +677,9 @@ def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) ->
         _sym("lib/other.ts", "other", 1, 1),
         _sym("app/api/f/route.ts", "PATCH", 1, 1),
         _sym("app/api/f/route.ts", "helper", 4, 4),
+        _method("app/api/d/route.ts", "Foo", "other", 2),
+        _method("app/api/g/route.ts", "Bar", "handler", 1),
+        _sym("app/api/h/route.ts", "handler", 1, 1),
         root=tmp_path,
     )
     contracts = HttpExtractor().extract(tmp_path, "api")
@@ -665,9 +690,25 @@ def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) ->
         ("POST", "/api/a", "handler", "app/api/a/route.ts::handler"),
         ("GET", "/api/c", "GET", "app/api/c/route.ts::GET"),
         ("PUT", "/api/c", None, None),
-        ("GET", "/api/d", "other", None),
+        ("GET", "/api/d", None, None),
         ("GET", "/api/e", None, None),
         ("PATCH", "/api/f", None, "app/api/f/route.ts::PATCH"),
         ("PUT", "/api/f", "PATCH", "app/api/f/route.ts::PATCH"),
         ("GET", "/api/f", None, None),
+        ("GET", "/api/g", "handler", None),
+        ("GET", "/api/h", None, None),
     ]
+
+
+def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
+    return IndexedSymbol(
+        symbol_id=f"{path}::{owner}.{name}",
+        name=name,
+        qualified_name=f"{owner}.{name}",
+        kind="method",
+        signature="",
+        file_path=path,
+        start_line=line,
+        end_line=line,
+        visibility="public",
+    )

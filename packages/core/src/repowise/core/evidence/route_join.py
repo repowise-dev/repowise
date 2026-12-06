@@ -40,7 +40,7 @@ from typing import Any, NamedTuple
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z_]\w*(?:\([^<>]*\))?:)?[A-Za-z_]\w*>")
 #: A Next.js catch-all segment, ``[...slug]`` or the optional ``[[...slug]]``
 #: (one parameter, as the stored file route reads it).
-_CATCH_ALL_RE = re.compile(r"(?<=/)\[\[?\.\.\.[^\[\]/]+\]\]?(?=/|$)")
+_CATCH_ALL_RE = re.compile(r"(?<=/)(?:\[\.\.\.[^\[\]/]+\]|\[\[\.\.\.[^\[\]/]+\]\])(?=/|$)")
 #: Stored methods of a route that serves every method (a Django view,
 #: ``app.all``, a Spring ``@RequestMapping`` naming none).
 ANY_METHODS = ("*", "ALL")

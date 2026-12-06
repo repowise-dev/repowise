@@ -52,6 +52,13 @@ _USE_RE = re.compile(
     r"\s*(?P<path>[\w$.\s]+?)\s*,\s*(?P<route>[\w$.\s]+?)\s*\)\s*;?\s*"
 )
 _SPACE_RE = re.compile(r"\s+")
+# What may follow the list's `]` (TypeScript's `as const` aside): a `;`, or a
+# line end before a statement that does not continue the expression
+# (`.slice(1)`, `|| other` on the next line).
+_STATEMENT_END_RE = re.compile(
+    r"[ \t]*(?:as[ \t]+const[ \t]*)?"
+    r"(?:;|\r?\n(?![ \t\r\n]*[.\[(?:+\-*/%&|,=<>!]|[ \t\r\n]*as\b))"
+)
 
 
 def route_list_mounts(ctx: ScanContext) -> list[tuple[str, str, str, int]]:
@@ -74,7 +81,9 @@ def route_list_mounts(ctx: ScanContext) -> list[tuple[str, str, str, int]]:
 def _list_mounts(code: str, bare: str, decl: re.Match[str]) -> list[tuple[str, str, str, int]]:
     """The mounts of the one list *decl* declares, or none when any part is unread."""
     close = match_paren(code, decl.end() - 1)
-    entries = _entries(code[decl.end() : close]) if close != -1 else None
+    if close == -1 or not _STATEMENT_END_RE.match(code, close + 1):
+        return []  # the literal is not the whole value (`[...].slice(1)`, `[...] || x`)
+    entries = _entries(code[decl.end() : close])
     if not entries:
         return []
     receivers: set[str] = set()
