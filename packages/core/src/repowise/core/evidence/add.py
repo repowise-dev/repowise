@@ -167,13 +167,17 @@ def _unquoted_shell_syntax(command: str) -> list[str] | None:
     """The shell syntax (:data:`_SHELL_SYNTAX`) *command* holds outside quotes, and
     what it holds inside double quotes that a shell still expands there; None
     when a quote is left open. Single quotes keep everything literal, so a jq
-    filter or an awk program (``jq '.[] | select(.a)' f``) is one argument."""
+    filter or an awk program (``jq '.[] | select(.a)' f``) is one argument. A
+    backslash keeps a quote from closing, but never makes shell syntax safe:
+    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``."""
     found: set[str] = set()
     quote = ""
     escaped = False
     for c in command:
         if escaped:
             escaped = False
+            if c in (_DOUBLE_QUOTED_SYNTAX if quote else _SHELL_SYNTAX):
+                found.add(c)
         elif quote == "'":
             quote = "" if c == "'" else quote
         elif c == "\\":

@@ -457,6 +457,8 @@ _C_HEAD_KEYWORDS = frozenset(
     b"__restrict __restrict__ __extension__".split()
 )
 _C_TAG_KEYWORDS = frozenset({b"struct", b"union", b"enum"})
+# A name that reads as a calling convention or attribute macro, not a type.
+_C_CALLING_CONVENTION_RE = re.compile(rb"[A-Z][A-Z0-9_]*|__\w+")
 # A restrict macro after a pointer's ``*`` in a parameter (``b2Vec2* B2_RESTRICT v``,
 # ``CacheView *magick_restrict view``): the grammar reads it as the parameter's
 # name and loses the definition.
@@ -475,8 +477,11 @@ def _c_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
     allows one type, so every name but the last is a macro the grammar cannot
     see expanded. The grammar takes the first for the type, fails on the
     second and loses the definition. A struct, union or enum tag belongs to its
-    keyword, so ``struct node *f()`` has one type name. Only a definition (its
-    parameters close and ``{`` follows) is touched, at column 0 and in code.
+    keyword, so ``struct node *f()`` has one type name. A head whose last name
+    is a calling convention (all capitals or ``__``: ``png_voidp PNGAPI f(``,
+    ``HRESULT __stdcall f(``) is the type then that macro, which the grammar
+    reads already, so it is left alone. Only a definition (its parameters
+    close and ``{`` follows) is touched, at column 0 and in code.
     """
     spans: list[tuple[int, int]] = []
     for m in _C_DEFINITION_HEAD_RE.finditer(source):
@@ -493,7 +498,9 @@ def _c_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
                 if not tagged:
                     names.append(word)
                 tagged = False
-        if len(names) < 2 or not _opens_definition(source, m.end() - 1):
+        if len(names) < 2 or _C_CALLING_CONVENTION_RE.fullmatch(names[-1].group()):
+            continue
+        if not _opens_definition(source, m.end() - 1):
             continue
         if not _is_code_line(source, m.start(), m.end()):
             continue
@@ -529,12 +536,17 @@ def prepare_c_source(source: bytes) -> bytes:
 
 
 def _restrict_macro_spans(source: bytes) -> list[tuple[int, int]]:
-    """Restrict macros after a pointer's ``*`` (:data:`_C_RESTRICT_MACRO_RE`), in code."""
-    return [
-        m.span(1)
-        for m in _C_RESTRICT_MACRO_RE.finditer(source)
-        if _is_code_line(source, m.start(1), m.end(1))
-    ]
+    """Restrict macros after a pointer's ``*`` (:data:`_C_RESTRICT_MACRO_RE`), in
+    code and outside a string literal or a line comment on their line."""
+    spans = []
+    for m in _C_RESTRICT_MACRO_RE.finditer(source):
+        if not _is_code_line(source, m.start(1), m.end(1)):
+            continue
+        before = source[source.rfind(b"\n", 0, m.start()) + 1 : m.start()]
+        if b"//" in before or (before.count(b'"') - before.count(b'\\"')) % 2:
+            continue
+        spans.append(m.span(1))
+    return spans
 
 
 def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:

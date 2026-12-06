@@ -668,6 +668,16 @@ def test_a_pytest_ini_comes_before_pyproject_as_pytest_reads_them(tmp_path: Path
     assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
 
 
+def _elf(p_type: int = 3, tail: bytes = b"") -> bytes:
+    """A little-endian ELF64 with one program header of *p_type* (3: PT_INTERP, dynamically linked)."""
+    head = bytearray(64)
+    head[:6] = b"\x7fELF\x02\x01"
+    head[0x20:0x28] = (64).to_bytes(8, "little")
+    head[0x36:0x38] = (56).to_bytes(2, "little")
+    head[0x38:0x3A] = (1).to_bytes(2, "little")
+    return bytes(head) + p_type.to_bytes(4, "little") + bytes(52) + tail
+
+
 def _native(tmp_path: Path, content: bytes, on_path: tuple[str, ...], monkeypatch, lib: bool = True):
     import repowise.core.evidence.profile_command as pc
 
@@ -685,7 +695,7 @@ def _native(tmp_path: Path, content: bytes, on_path: tuple[str, ...], monkeypatc
 
 
 def test_a_c_or_cpp_binary_built_in_the_checkout_runs_under_gperftools(tmp_path: Path, monkeypatch) -> None:
-    plan = _native(tmp_path, b"\x7fELF\x02\x01\x01" + b"\0" * 64, ("pprof",), monkeypatch)
+    plan = _native(tmp_path, _elf(), ("pprof",), monkeypatch)
 
     assert isinstance(plan, ProfilePlan)
     assert (plan.language, plan.profiler, plan.input_format, plan.value_kind) == (
@@ -702,16 +712,26 @@ def test_a_c_or_cpp_binary_built_in_the_checkout_runs_under_gperftools(tmp_path:
 
 @pytest.mark.parametrize("marker", [b"\xff Go buildinf:", b"/rustc/1.80/library/std"])
 def test_a_go_or_rust_binary_is_not_read_as_c(tmp_path: Path, monkeypatch, marker: bytes) -> None:
-    plan = _native(tmp_path, b"\x7fELF\x02\x01" + b"\0" * 32 + marker, ("pprof",), monkeypatch)
+    plan = _native(tmp_path, _elf(tail=marker), ("pprof",), monkeypatch)
     assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
 
 
+def test_a_statically_linked_c_binary_is_refused_with_the_link_line(tmp_path: Path, monkeypatch) -> None:
+    plan = _native(tmp_path, _elf(p_type=1), ("pprof",), monkeypatch)
+    assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
+    assert "statically linked" in plan.message and "-lprofiler" in plan.message
+
+
 def test_a_c_binary_without_gperftools_or_pprof_names_the_install_lines(tmp_path: Path, monkeypatch) -> None:
-    no_pprof = _native(tmp_path, b"\x7fELF" + b"\0" * 64, (), monkeypatch)
-    no_lib = _native(tmp_path, b"\x7fELF" + b"\0" * 64, ("pprof",), monkeypatch, lib=False)
+    no_pprof = _native(tmp_path, _elf(), (), monkeypatch)
+    no_lib = _native(tmp_path, _elf(), ("pprof",), monkeypatch, lib=False)
 
     assert isinstance(no_pprof, ProfileRefusal) and no_pprof.status == "profiler_missing"
     assert no_pprof.message.startswith("pprof not found")
-    assert any("libgoogle-perftools-dev" in line for line in no_pprof.install)
-    assert any("google/pprof" in line for line in no_pprof.install)
+    # Only what is missing gets an install line.
+    assert [line.split("#")[0].strip() for line in no_pprof.install] == [
+        "go install github.com/google/pprof@latest"
+    ]
     assert isinstance(no_lib, ProfileRefusal) and no_lib.message.startswith("libprofiler.so not found")
+    assert any("libgoogle-perftools-dev" in line for line in no_lib.install)
+    assert not any("google/pprof" in line for line in no_lib.install)

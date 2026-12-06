@@ -21,7 +21,7 @@ def _functions(source: bytes, path: str = "src/a.c", language: str = "c") -> lis
     [
         (b"MagickExport MagickBooleanType GetImageStatistics(const Image *image,\n  ExceptionInfo *e)", "GetImageStatistics"),
         (b"PNG_EXPORT png_uint_32 png_get_x(png_structp p)", "png_get_x"),
-        (b"ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *buf)", "crc32"),
+        (b"ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *buf)", "crc32"),  # parses as it is
         (b"MagickExport MagickBooleanType\nGetY(Image *image)", "GetY"),
         (b"static MagickExport struct node *make_node(int v)", "make_node"),
         (b"void b2Scatter(b2BodyState* B2_RESTRICT states, int n)", "b2Scatter"),
@@ -53,12 +53,23 @@ def test_a_definition_behind_an_export_or_restrict_macro_is_indexed(head: bytes,
         b"/*\nMagickExport MagickBooleanType Get(Image *image)\n{\n*/\n",
         # Indented: inside a body, never a definition head.
         b"int f(void)\n{\n  foo bar(x) { }\n}\n",
-        # A restrict macro not after a pointer's star.
+        # A restrict macro not after a pointer's star, or in a string or a comment.
         b"void f(int B2_RESTRICT)\n{\n}\n",
+        b'const char *s = "* B2_RESTRICT v";\n',
+        b"int x; // a * B2_RESTRICT b\n",
+        # A type then a calling convention: the grammar reads it, and the type stays.
+        b"png_voidp PNGAPI png_malloc(png_structrp p)\n{\n  return 0;\n}\n",
+        b"HRESULT __stdcall Foo(int x)\n{\n  return 0;\n}\n",
+        b"ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *buf)\n{\n  return 0;\n}\n",
     ],
 )
 def test_other_heads_are_left_as_they_are(source: bytes) -> None:
     assert prepare_c_source(source) == source
+
+
+def test_only_the_macro_ahead_of_the_type_is_blanked() -> None:
+    source = b"MagickExport MagickBooleanType Get(Image *image)\n{\n  return 1;\n}\n"
+    assert prepare_c_source(source) == b"             MagickBooleanType Get(Image *image)\n{\n  return 1;\n}\n"
 
 
 def test_a_cpp_restrict_macro_parameter_is_blanked() -> None:

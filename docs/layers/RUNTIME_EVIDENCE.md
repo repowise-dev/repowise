@@ -158,8 +158,10 @@ repowise perf measure --against before -- mytool build
 
 A missing profiler is named with its install line, and nothing is installed.
 A C or C++ binary (an ELF file in the checkout that no Go or Rust toolchain
-built) runs with gperftools' `libprofiler.so` preloaded into the program only
-(`env LD_PRELOAD=... CPUPROFILE=... CPUPROFILE_FREQUENCY=100`), and `pprof
+built) runs with gperftools' `libprofiler.so` preloaded into the program, not
+into a launcher before it (`env LD_PRELOAD=... CPUPROFILE=...
+CPUPROFILE_FREQUENCY=100`); a program it starts inherits the profiler and
+writes the same file, so profile the program that does the work. `pprof
 -proto -symbolize=local` turns the recording into a pprof profile whose frames
 carry file, line and inlined functions. It needs no `perf_event_open`, so it
 samples in a container or sandbox that blocks Linux perf. Build with `-g` and

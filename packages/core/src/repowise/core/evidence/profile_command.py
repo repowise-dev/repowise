@@ -1386,11 +1386,15 @@ def _rust_plan(
     )
 
 
-_GPERF_INSTALL = (
+_LIBPROFILER_INSTALL = (
     "sudo apt-get install libgoogle-perftools-dev  # Debian, Ubuntu: libprofiler.so",
     "sudo dnf install gperftools-devel  # Fedora",
+)
+_PPROF_INSTALL = (
     "go install github.com/google/pprof@latest  # pprof, which symbolises the profile (Go 1.22+)",
 )
+#: ``PT_INTERP``: the program header a dynamically linked ELF names its loader in.
+_PT_INTERP = 3
 # Markers a Go or Rust toolchain leaves in every binary it links: the Go build
 # info header and the Rust standard library's source path.
 _OTHER_TOOLCHAINS = (b"\xff Go buildinf:", b"/rustc/")
@@ -1407,6 +1411,28 @@ def _native_built(path: Path, repo_root: Path) -> bool:
     except (OSError, ValueError):
         return False
     return not any(mark in data for mark in _OTHER_TOOLCHAINS)
+
+
+def _elf_dynamic(path: Path) -> bool:
+    """Whether the ELF at *path* is dynamically linked (has a ``PT_INTERP`` program
+    header), so the loader honours ``LD_PRELOAD``. A static binary never loads
+    gperftools that way."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(64)
+            wide, order = head[4] == 2, "little" if head[5] == 1 else "big"
+            at, size, count = (0x20, 0x36, 0x38) if wide else (0x1C, 0x2A, 0x2C)
+            offset = int.from_bytes(head[at : at + (8 if wide else 4)], order)
+            entry = int.from_bytes(head[size : size + 2], order)
+            entries = int.from_bytes(head[count : count + 2], order)
+            f.seek(offset)
+            table = f.read(entry * entries)
+    except (OSError, IndexError):
+        return False
+    return any(
+        int.from_bytes(table[i : i + 4], order) == _PT_INTERP
+        for i in range(0, len(table) - 3, max(entry, 1))
+    )
 
 
 def _libprofiler(platform: str) -> Path | None:
@@ -1454,10 +1480,19 @@ def _native_plan(
             "profiler_missing",
             f"{missing} not found: a C or C++ binary is profiled with gperftools' "
             f"{LIBPROFILER} and symbolised with pprof; install them, then run this again",
-            install=_GPERF_INSTALL,
+            install=(_LIBPROFILER_INSTALL if lib is None else ()) + (() if pprof else _PPROF_INSTALL),
             language="native",
         )
-    binary = which(rest[0]) or rest[0]
+    # Absolute, so pprof finds the binary whatever directory it converts from.
+    binary = os.path.abspath(which(rest[0]) or rest[0])
+    if not _elf_dynamic(Path(binary)):
+        return ProfileRefusal(
+            "unsupported",
+            f"`{rest[0]}` is statically linked, so gperftools cannot be preloaded into it: "
+            "link it dynamically, or link it with -lprofiler and run it with "
+            "CPUPROFILE=<file>, then store the pprof profile with `repowise evidence add`",
+            language="native",
+        )
     workload = " ".join([name, *_name_words(rest[1:])])
     recording = f"{PROFILE_DIR}/{_slug(workload)}.gperf.prof"
     data = str(repo_root / recording)

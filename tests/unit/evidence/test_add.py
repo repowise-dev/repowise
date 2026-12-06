@@ -162,6 +162,8 @@ def test_a_run_without_a_command_reads_as_before(indexed) -> None:
         "black $(id)", "black `id`", "app <args>",
         # Double quotes still expand $ and backticks; an open quote is no argument.
         'jq ".[] | $x" f', "jq '.a f", "app it\\",
+        # A backslash never makes $ safe: PowerShell expands it after the backslash.
+        'app "\\$env:PATH"', "app \\$HOME", "app \\;",
     ],
 )
 def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
