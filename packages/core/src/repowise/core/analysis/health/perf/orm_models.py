@@ -686,20 +686,26 @@ class DjangoModels:
         modelish = False
         unknown = False
         for base in cls.bases:
-            parent = self.named(base)
-            if base == "Model" and cls.django_file and parent is None:
-                modelish = True
-            elif parent is not None and parent is not cls:
-                modelish |= self.kind(parent) is not None
-            elif base in _DJANGO_LIBRARY_MODELS:
-                modelish = True
-            elif base not in _PLAIN_BASES:
-                unknown = True
+            says = self._base_says(cls, base)
+            modelish |= says is True
+            unknown |= says is None
         # A library's model base: fields spelled ``models.X`` say it is a model.
         declares = any(f.model_field for f in cls.fields)
         if not modelish and not (unknown and cls.django_file and declares):
             return None
         return "abstract" if cls.meta.get("abstract") is True else "model"
+
+    def _base_says(self, cls: DjangoClass, base: str) -> bool | None:
+        """Whether *base* makes *cls* a model: True, False, or None when it is
+        a base the repo does not declare (a library's, maybe a model)."""
+        parent = self.named(base)
+        if base == "Model" and cls.django_file and parent is None:
+            return True
+        if parent is not None and parent is not cls:
+            return self.kind(parent) is not None
+        if base in _DJANGO_LIBRARY_MODELS:
+            return True
+        return False if base in _PLAIN_BASES else None
 
     def _lineage(self, cls: DjangoClass) -> tuple[list[DjangoClass], DjangoClass | None, bool]:
         """*cls*'s abstract repo ancestors (nearest first, *cls* first), the
@@ -709,7 +715,7 @@ class DjangoModels:
         for base in cls.bases:
             parent = self.named(base)
             if parent is None or parent is cls:
-                unread |= base not in _PLAIN_BASES and not (base == "Model" and cls.django_file)
+                unread |= self._unread_base(cls, base)
                 continue
             kind = self.kind(parent)
             if kind == "abstract":
@@ -720,6 +726,11 @@ class DjangoModels:
             elif kind == "model":
                 concrete = concrete or parent
         return chain, concrete, unread
+
+    @staticmethod
+    def _unread_base(cls: DjangoClass, base: str) -> bool:
+        """Whether *base*, not a repo class, may add to *cls* (``models.Model`` adds nothing)."""
+        return base not in _PLAIN_BASES and not (base == "Model" and cls.django_file)
 
     def label(self, path: str) -> str | None:
         """The app label of the module at *path*: ``Meta.app_label`` aside, the

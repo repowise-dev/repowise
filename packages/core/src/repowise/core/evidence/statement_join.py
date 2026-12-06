@@ -500,14 +500,22 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
         clauses = _form(text, source.start(), columns, derived=False)
     if channel != "sql":
         return StatementShape(channel, "select", name, schema, columns, filters, clauses)
-    order = lazy_order(text)
-    key = lazy_key(text) if order is not None else None
-    through = lazy_through(text) if order is not None else None
+    order, key, through, key_column = _lazy_reads(text)
     return StatementShape(
         channel, "select", name, schema, columns, filters, clauses, key,
-        lazy_order=order or (), lazy_through=through,
-        column_key=column_key(text) if order is not None else None,
+        lazy_order=order or (), lazy_through=through, column_key=key_column,
     )  # fmt: skip
+
+
+def _lazy_reads(
+    text: str,
+) -> tuple[tuple[str, ...] | None, str | None, tuple[str, str, str, str] | None, str | None]:
+    """What a SQL select says as a lazy load: its ``ORDER BY``, and only when
+    it ends with one its key, its many-to-many join and its column-first key."""
+    order = lazy_order(text)
+    if order is None:
+        return None, None, None, None
+    return order, lazy_key(text), lazy_through(text), column_key(text)
 
 
 def select_list(text: str) -> str | None:
