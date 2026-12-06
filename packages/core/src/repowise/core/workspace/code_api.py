@@ -40,7 +40,12 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.fsutils import repo_relative
 from repowise.core.pyparse import parse_python
-from repowise.core.workspace.origins import ContractOrigin, origin_confidence
+from repowise.core.workspace.origins import (
+    EXTRACTION_LAYER_KEY,
+    LAYER_INDEX,
+    ContractOrigin,
+    origin_confidence,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -509,7 +514,6 @@ def build_code_surface(
     reusing a repo's stored rows needs none built for it.
     """
     from repowise.core.workspace.contracts import Contract
-    from repowise.core.workspace.extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_INDEX
 
     surface = CodeSurface()
     if workspace_index is None:

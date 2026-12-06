@@ -34,6 +34,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
+
 from .http.dialect import build_provider_contract
 from .http.fastapi import mount_prefix, router_bindings
 from .http.flask import flask_file
@@ -49,15 +51,6 @@ if TYPE_CHECKING:
     from .base import ScanContext
 
 _log = logging.getLogger(__name__)
-
-# Recorded on every contract as ``meta[EXTRACTION_LAYER_KEY]`` so the coverage
-# metric can report which layer produced it. Deliberately not ``meta["source"]``:
-# eleven gRPC dialects already use that key for *dialect* provenance
-# ("py_servicer", "go_client", "proto", ...), and reusing it would have left
-# every gRPC contract classified as neither index- nor regex-sourced.
-EXTRACTION_LAYER_KEY = "extraction_layer"
-LAYER_INDEX = "index"
-LAYER_REGEX = "regex"
 
 # ---------------------------------------------------------------------------
 # Decorator parsing
