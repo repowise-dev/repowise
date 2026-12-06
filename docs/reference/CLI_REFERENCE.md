@@ -1672,6 +1672,15 @@ repowise perf measure --against before -- mytool build
 - The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.
+- A short pyinstrument run is sampled again. pyinstrument samples every 10 ms, so a CLI's 0.5 s start holds
+  about 50 samples, fewer than one function needs to rank (`evidence.rank_min_samples`, 30). A run of 10 s or
+  less whose profile holds under 3,000 samples runs again, sampled every 1 ms, until those runs hold 3,000
+  samples, at most 20 runs while they fit in about 30 s. The stored profile merges those runs as one average
+  run: every sample counts toward each share and its interval, and times read as one run's. The notes say how
+  many runs were merged. When any repeat fails (or runs past 30 s, where it is stopped), the 10 ms profile is
+  stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
+  same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
+  other profilers run once.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
   text it becomes is the stored profile. `perf record` follows every process the command starts, so a process
   none of whose frames lies in the checkout (cargo before it starts the program, the compiler) and a build script are left out of the profile and named in

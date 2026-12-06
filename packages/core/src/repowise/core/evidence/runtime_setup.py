@@ -83,10 +83,11 @@ _LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pdm", "run"), ("hatch", "run")
 # ``sys.excepthook`` hides its crashes, one that installs its own SIGINT or
 # SIGTERM handler loses the partial profile, and Windows delivers no SIGTERM
 # on a kill. Double quotes outside, single inside: one spelling for sh and
-# PowerShell.
+# PowerShell. ``perf profile`` profiles a run too short to rank at 10 ms again
+# every 1 ms (:data:`FINE_INTERVAL_S`).
 _PYINSTRUMENT = (
     "import sys,os,atexit,signal,json;from pyinstrument import Profiler,__version__ as V;"
-    "p=Profiler(interval=0.01);"
+    "p=Profiler(interval={interval});"
     "o=os.path.abspath('{out}');os.makedirs(os.path.dirname(o),exist_ok=True);"
     "os.path.exists(o) and os.remove(o);f=[];c=[0];i=[];n=[];F={{}};"
     "sys.excepthook=(lambda h:lambda *a:(f.append(1),h(*a)))(sys.excepthook);"
@@ -110,6 +111,9 @@ _PYINSTRUMENT = (
 #: usage error, no tests) and any crash are refused, unless the recipe's own
 #: Ctrl-C or SIGTERM handler saw the run stopped.
 _CLEAN_EXITS = "(None,0)"
+#: The recipe's sampling interval, and the finer one for a short run (seconds).
+INTERVAL_S = 0.01
+FINE_INTERVAL_S = 0.001
 _TEST_EXITS = "(None,0,1)"
 #: How the Python suite recipe may be cut short. A Windows kill delivers no
 #: SIGTERM, so only Ctrl-C is promised everywhere.
@@ -489,12 +493,15 @@ def _python_launcher(stack: Stack) -> tuple[str, list[str]]:
     return python, [*stack.requires, f"{python} -m pip install pyinstrument"]
 
 
-def pyinstrument_code(out: str, run: str, ok: str = _CLEAN_EXITS) -> str:
+def pyinstrument_code(
+    out: str, run: str, ok: str = _CLEAN_EXITS, interval: float = INTERVAL_S
+) -> str:
     """The pyinstrument recipe as the code ``python -c`` runs: *run* (Python
-    source, one line) under the sampler, the profile written to *out*."""
+    source, one line) under the sampler every *interval* seconds, the profile
+    written to *out*."""
     # *run* sits in a single-quoted literal that ``exec`` reads.
     quoted = run.replace("\\", "\\\\").replace("'", "\\'")
-    return _PYINSTRUMENT.format(out=out, run=quoted, ok=ok)
+    return _PYINSTRUMENT.format(out=out, run=quoted, ok=ok, interval=f"{interval:g}")
 
 
 def _pyinstrument(launcher: str, out: str, run: str, ok: str = _CLEAN_EXITS) -> str:

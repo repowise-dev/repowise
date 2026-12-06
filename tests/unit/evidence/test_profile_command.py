@@ -12,7 +12,9 @@ from repowise.core.evidence.profile_command import (
     ProfilePlan,
     ProfileRefusal,
     command_tokens,
+    merge_repeated_runs,
     plan_profile,
+    profile_samples,
     stored_command,
 )
 
@@ -55,6 +57,46 @@ def test_a_console_script_runs_in_process_under_pyinstrument() -> None:
     assert plan.profile == ".repowise/app-build.speedscope.json"
     # pyinstrument says its clock (wall) in the file.
     assert plan.value_kind is None and plan.exit_file is None
+    # The same run sampled every 1 ms, for a run too short to rank at 10 ms.
+    assert "p=Profiler(interval=0.01)" in plan.run[2]
+    assert plan.fine_run[2] == plan.run[2].replace("interval=0.01)", "interval=0.001)")
+    assert plan.fine_run[:2] == plan.run[:2] and plan.fine_run[3:] == plan.run[3:]
+
+
+def test_only_pyinstrument_runs_again_at_a_finer_interval() -> None:
+    assert _plan("pytest", "-q", "tests/unit").fine_run == ()
+
+
+def _speedscope(frames: list[str], samples: list[list[int]], weight: float) -> dict:
+    return {
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "pyinstrument@5.0.0",
+        "shared": {"frames": [{"name": n, "file": "app.py", "line": 1} for n in frames]},
+        "profiles": [
+            {
+                "type": "sampled",
+                "unit": "seconds",
+                "startValue": 0,
+                "endValue": weight * len(samples),
+                "samples": samples,
+                "weights": [weight] * len(samples),
+            }
+        ],
+    }
+
+
+def test_repeated_runs_merge_as_their_average_run_with_every_sample() -> None:
+    first = _speedscope(["main", "build"], [[0, 1], [0]], 0.002)
+    second = _speedscope(["main", "load", "build"], [[0, 2], [0, 1], [0, 1]], 0.002)
+
+    merged = merge_repeated_runs([first, second])
+
+    assert [f["name"] for f in merged["shared"]["frames"]] == ["main", "build", "load"]
+    assert [p["samples"] for p in merged["profiles"]] == [[[0, 1], [0]], [[0, 1], [0, 2], [0, 2]]]
+    assert profile_samples(merged) == 5
+    # Five samples of 2 ms over two runs: one average run of 5 ms.
+    assert sum(sum(p["weights"]) for p in merged["profiles"]) == pytest.approx(0.005)
+    assert [p["endValue"] for p in merged["profiles"]] == [pytest.approx(0.002), pytest.approx(0.003)]
 
 
 def test_a_script_and_a_module_keep_their_interpreter() -> None:

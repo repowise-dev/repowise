@@ -41,10 +41,12 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
+from typing import Any
 
 from .runtime_setup import (
     _LAUNCHERS,
     _MODULE,
+    FINE_INTERVAL_S,
     PROFILE_DIR,
     _slug,
     console_script_run,
@@ -157,6 +159,10 @@ class ProfilePlan:
     #: Whether *convert* writes ``perf script`` text, folded into collapsed stacks
     #: (:func:`~.perf_script_fold.fold_perf_script`) before it is stored.
     fold_perf_script: bool = False
+    #: The argv of the profiled run sampling every 1 ms, writing the same profile:
+    #: what ``perf profile`` repeats when a run is too short to rank at the
+    #: default interval. pyinstrument only; empty otherwise.
+    fine_run: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -523,8 +529,10 @@ def _pyinstrument_plan(
             "carry; profile with --profiler py-spy",
             language="python",
         )
-    run = (*launcher, "-c", pyinstrument_code(out, run_code), *rest[1 + _code_skip(name, rest) :])
-    return replace(base, run=run, profile=profile)
+    args = rest[1 + _code_skip(name, rest) :]
+    run = (*launcher, "-c", pyinstrument_code(out, run_code), *args)
+    fine = (*launcher, "-c", pyinstrument_code(out, run_code, interval=FINE_INTERVAL_S), *args)
+    return replace(base, run=run, profile=profile, fine_run=fine)
 
 
 def _code_skip(name: str, rest: tuple[str, ...]) -> int:
@@ -1145,6 +1153,51 @@ def is_root_user() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+def profile_samples(doc: Mapping[str, Any]) -> int:
+    """How many samples a speedscope document's sampled profiles hold."""
+    return sum(
+        len(p.get("samples") or ())
+        for p in doc.get("profiles") or ()
+        if isinstance(p, Mapping) and p.get("type") == "sampled"
+    )
+
+
+def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Speedscope documents of one command run several times, as one document of
+    its average run.
+
+    The frames the runs share become one frame, and every run's samples are
+    kept (one profile per run, which the speedscope reader adds up), each
+    weighted by the wall time it covered over the number of runs. So a share
+    has the samples of every run behind it, while a time (a run's length, a
+    function's self seconds) reads as one run's, as a single profile of the
+    command would. The documents are the pyinstrument recipe's
+    (:func:`~.runtime_setup.pyinstrument_code`): one sampled profile each.
+    """
+    index: dict[tuple[Any, Any, Any], int] = {}
+    frames: list[Mapping[str, Any]] = []
+    profiles: list[dict[str, Any]] = []
+    runs = len(docs)
+    for doc in docs:
+        local = []
+        for raw in doc["shared"]["frames"]:
+            key = (raw.get("name"), raw.get("file"), raw.get("line"))
+            if key not in index:
+                index[key] = len(frames)
+                frames.append(raw)
+            local.append(index[key])
+        for profile in doc["profiles"]:
+            profiles.append(
+                {
+                    **profile,
+                    "samples": [[local[i] for i in stack] for stack in profile["samples"]],
+                    "weights": [w / runs for w in profile["weights"]],
+                    "endValue": (profile.get("endValue") or 0) / runs,
+                }
+            )
+    return {**docs[0], "shared": {"frames": frames}, "profiles": profiles}
+
+
 __all__ = [
     "ASPROF",
     "EXIT_WRAPPER",
@@ -1157,7 +1210,9 @@ __all__ = [
     "ProfileRefusal",
     "command_tokens",
     "is_root_user",
+    "merge_repeated_runs",
     "plan_profile",
+    "profile_samples",
     "program_name",
     "stored_command",
 ]
