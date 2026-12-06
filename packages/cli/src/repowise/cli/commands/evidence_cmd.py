@@ -567,6 +567,10 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
         return
     rate = summary["skip_rate"]
     split = split_words(summary) or "repo code itself unknown"
+    idle = summary.get("idle_share")
+    if idle and round(idle, 2) > 0:
+        # Threads parked waiting for work, no repo frame on them: neither waits nor libraries.
+        split += f", idle threads {idle:.0%}"
     skipped = "no repo frames" if rate is None else f"{rate:.0%} of repo frame time skipped"
     reasons = ", ".join(
         f"{reason} {part:.0%}" for reason, part in summary["skipped_share_by_reason"].items()

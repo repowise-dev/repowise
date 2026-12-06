@@ -24,7 +24,7 @@ Per symbol the run gets both views:
 The run's time is split four ways, each stack into exactly one:
 
 - ``waits``: blocked in a wait frame below its innermost maintained repo frame
-  (or anywhere, with no repo frame);
+  (or anywhere, with no repo frame, unless the thread is idle: below);
 - ``libraries``: not waiting, and a library frame (:func:`is_library_frame`:
   a dependency or the standard library, GOROOT, CPython's ``Lib``, the JDK and
   Node's ``node:`` modules included) runs below its innermost repo frame, or
@@ -34,6 +34,13 @@ The run's time is split four ways, each stack into exactly one:
   built-ins and runtime it called included;
 - the rest: test or tooling code, module bodies, unresolved frames, and
   stacks with no repo frame that run only the runtime.
+
+A Python stack with no repo frame whose innermost frame parks a thread waiting for
+work (:func:`is_idle_leaf`: a wait frame, or a frame a sampler shows above
+such a C call, :data:`IDLE_LEAVES`) and that waits on no other process is
+``idle``: a prefork server's master, a pool's idle workers, an event hub with
+nothing to run. No request waited on it, so it is not a wait; it is counted
+apart (``idle_share`` in :meth:`ProfileConversion.summary`) with the rest.
 
 Import time is a row of its own. A Python module body (``<module>``: a
 file's top level, run when it is imported) is the row ``<path>::<module>``
@@ -181,6 +188,18 @@ WAIT_FUNCTIONS = frozenset(
     }
 )  # fmt: skip
 
+#: Frames a sampler without native frames (py-spy's default) shows as the leaf
+#: of a thread parked waiting for work, by path suffix and last name segment:
+#: the blocking call below them is C (a ``SimpleQueue.get``, a ``select``, the
+#: event hub's loop). Read only as a stack's leaf with no repo frame on it
+#: (:meth:`_Tally._charge`): a pool worker running work has more below it.
+IDLE_LEAVES: dict[str, frozenset[str]] = {
+    "concurrent/futures/thread.py": frozenset({"_worker"}),
+    "gunicorn/arbiter.py": frozenset({"sleep", "wait_for_signals"}),
+    "gevent/hub.py": frozenset({"run"}),
+    "gevent/_threading.py": frozenset({"acquire_with_timeout"}),
+}
+
 
 #: Frames that start or wait on another process, whose own work a profile of
 #: this process does not hold: by the standard-library path (a fragment of it)
@@ -238,6 +257,15 @@ def package_name(path: str) -> str:
         parts = norm.rsplit("/", 2)
         top = parts[-2] if parts[-1] == "__init__.py" and len(parts) > 1 else parts[-1]
     return top.removesuffix(".py") or top
+
+
+def installed_module_path(path: str) -> str | None:
+    """Where an installed Python module file sits inside its installer's
+    directory (``.../site-packages/pkg/mod.py`` -> ``pkg/mod.py``); None for a
+    path in no ``site-packages`` or ``dist-packages``."""
+    norm = path.replace("\\", "/")
+    match = _INSTALLED_RE.search(norm)
+    return norm[match.start("top") :] if match else None
 
 
 def _written_name(name: str) -> str:
@@ -378,6 +406,18 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
     ) and not is_vendored_or_generated_path(path)
 
 
+def is_idle_leaf(frame: ProfileFrame) -> bool:
+    """Whether *frame*, as a stack's innermost frame, is a thread parked waiting
+    for work: a wait frame (:func:`is_wait_frame`) or one of :data:`IDLE_LEAVES`."""
+    if is_wait_frame(frame):
+        return True
+    path = _rooted(frame.path)
+    name = frame.function.rsplit(".", 1)[-1]
+    return any(
+        name in names and path.endswith("/" + suffix) for suffix, names in IDLE_LEAVES.items()
+    )
+
+
 @dataclass(frozen=True)
 class ProfileConversion:
     """The v1 document for one run and how its frames joined."""
@@ -403,6 +443,9 @@ class ProfileConversion:
     #: frame (:func:`is_child_process_frame`): that process's own work is not in
     #: this profile. Overlaps ``waits``; not part of the four-way split.
     child_processes: float = 0.0
+    #: Weight of threads parked waiting for work with no repo frame on the stack
+    #: (a server's master, pool workers): in none of the three buckets.
+    idle: float = 0.0
 
     @property
     def explained_share(self) -> float | None:
@@ -446,6 +489,7 @@ class ProfileConversion:
             "wait_share": self.share(self.waits),
             "library_share": self.share(self.libraries),
             "child_process_share": self.share(self.child_processes),
+            "idle_share": self.share(self.idle),
             "explained_share": None if share is None else round(share, 4),
             "skip_rate": None if rate is None else round(rate, 4),
             "skipped_share_by_reason": skipped,
@@ -551,6 +595,7 @@ def convert_profile(
         tally.buckets["waits"],
         tally.buckets["libraries"],
         tally.child_processes,
+        tally.idle,
     )
 
 
@@ -568,6 +613,7 @@ class _Tally:
         self._unmaintained = [r in _UNMAINTAINED for r in self._reasons]
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
         self._wait = [is_wait_frame(f) for f in frames]
+        self._idle_leaf = [is_idle_leaf(f) for f in frames]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
@@ -624,6 +670,7 @@ class _Tally:
         #: The run's weight in ``repo_self``, ``waits`` and ``libraries``.
         self.buckets: Counter[str] = Counter({"repo_self": 0.0, "waits": 0.0, "libraries": 0.0})
         self.child_processes = 0.0
+        self.idle = 0.0
         self.total = 0.0
         self.explained = 0.0
         self.samples = 0
@@ -1003,6 +1050,19 @@ class _Tally:
         at = next(
             (k for k in range(len(frames) - 1, -1, -1) if not self._unmaintained[frames[k]]), None
         )
+        if (
+            at is None
+            and frames
+            and self._idle_leaf[frames[-1]]
+            and any(self._python[i] for i in frames)
+            and not any(self._child[i] for i in frames)
+        ):
+            # A Python thread parked waiting for work, no repo frame on it (a
+            # server's master, an idle pool worker): no request waited on it. One
+            # waiting on another process stays a wait, and so does V8's ``(idle)``
+            # or a parked goroutine, which can be the program awaiting its own I/O.
+            self.idle += weight
+            return
         tail = frames if at is None else frames[at + 1 :]
         # Only under a repo frame: a worker's own idle stacks (parked in its
         # pool's queue, no repo frame) are not this process waiting on another.
@@ -1327,6 +1387,7 @@ __all__ = [
     "ProfileConversion",
     "accept_source_positions",
     "convert_profile",
+    "installed_module_path",
     "is_child_process_frame",
     "is_import_frame",
     "is_library_frame",

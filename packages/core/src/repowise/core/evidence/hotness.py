@@ -550,13 +550,15 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
     check there) are both named. In a run whose unit is ``samples`` (each
     sample one tick of a rate sampler) its share of the run's samples must
     reach :data:`HotnessRules.min_samples`, as a self rank must. A run in a
-    time unit is not held to it: such a sampler (a pyinstrument profile)
-    charges each sample the time since the last, so a blocking call is one or
-    two samples carrying its measured length, and ``hermes --version`` holds
-    22 samples of which 4 time 1.2 s of ``git`` waits. Ceiling: a wait two
+    time unit is held to it as a whole run, not in its waits: such a sampler (a
+    pyinstrument profile) charges each sample the time since the last, so a
+    blocking call is one or two samples carrying its measured length, but a
+    run of fewer samples than one function needs to rank ranks no wait owner
+    either: ``pre-commit run`` holds 27 samples, ``browser-use --help`` 9, and
+    neither says which of its calls are typical. Ceiling: a wait two
     calls below it, under another repo function, is that function's. A
-    function the per-run cap dropped cannot own one. A time-unit run whose
-    sampler ticks evenly (a wall-clock pprof) is not held to the floor either.
+    function the per-run cap dropped cannot own one. A time-unit run that
+    counted no samples is not held to the floor.
     """
     run = rows[0].run if rows else None
     if run is None or not run.total_value or not run.wait_value:
@@ -582,8 +584,12 @@ def _owned_waits(row: _Row, n: int | None, rules: HotnessRules) -> float:
 
 
 def _wait_floor(run: RunFacts, share: float, n: int | None, floor: int) -> bool:
-    """A run in ticks (unit ``samples``) holds *floor* of them in the waits."""
-    return n is None or run.unit != "samples" or share * n >= floor
+    """A run in ticks (unit ``samples``) holds *floor* of them in the waits; a
+    run in a time unit that counted its samples holds *floor* in all, the bar
+    under which the whole run is too short to rank (``evidence add`` warns)."""
+    if n is None:
+        return True
+    return share * n >= floor if run.unit == "samples" else n >= floor
 
 
 def _own_waits(cost: CostFacts) -> float:

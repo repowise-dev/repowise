@@ -825,6 +825,9 @@ async def store_evidence(
         warning = _unprofiled_children(summary, prepared.profiles, stored_outside=outside)
         if warning is not None:
             warnings.append(warning)
+        copy = await _installed_copy(session, repo.id, prepared.run, summary["conversion"])
+        if copy is not None:
+            warnings.append(copy)
     if stored_class == "production":
         summary["window"] = _window(doc)
         if prepared.commit is None:
@@ -1010,10 +1013,6 @@ async def _names_repo_files(
     Ceiling: a library file that shares a root-level file's name (a vendored
     ``utils.py`` beside the repo's own) reads as this code too, and the run is
     refused as it was before, never stored wrongly."""
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import WikiSymbol
-
     frames = {
         f.path.replace("\\", "/").casefold()
         for f in run.frames
@@ -1021,6 +1020,18 @@ async def _names_repo_files(
     }
     if not frames:
         return False
+    indexed, tails = await _indexed_paths(session, repository_id)
+    names = _names_by_short_path if short_python else _names_indexed_file
+    return any(names(frame, indexed, tails) for frame in frames)
+
+
+async def _indexed_paths(session: Any, repository_id: str) -> tuple[set[str], set[str]]:
+    """The repository's indexed file paths without case, and every tail of each
+    on a segment boundary: ``a/b/c.py`` gives ``a/b/c.py``, ``b/c.py`` and ``c.py``."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
     indexed = {
         path.casefold()
         for path in (
@@ -1031,11 +1042,55 @@ async def _names_repo_files(
             )
         ).scalars()
     }
-    # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
-    # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
     tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
-    names = _names_by_short_path if short_python else _names_indexed_file
-    return any(names(frame, indexed, tails) for frame in frames)
+    return indexed, tails
+
+
+async def _installed_copy(
+    session: Any, repository_id: str, run: Any, conversion: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """A warning when this repository's own Python code ran from an installed
+    copy (``site-packages/<pkg>/...``, a non-editable install) for
+    :data:`~.status.HOLDS` or more of a run that spent under
+    :data:`~.status.REPO_BOUND` in the checkout's code: those frames are not
+    the checkout's files, so none of them joined. A frame is a copy when the
+    path below ``site-packages`` is a package module (``pkg/mod.py``, not a
+    lone ``mod.py``) that ends an indexed path. Read only for such a run, so
+    the one statement runs rarely. Ceiling: an installed library that shares a
+    package and module name with one this repository holds reads as a copy."""
+    from .profile_convert import installed_module_path
+    from .status import HOLDS, outside_repo_code
+
+    if not conversion.get("total") or not outside_repo_code(conversion):
+        return None
+    below = {
+        i: tail.casefold()
+        for i, f in enumerate(run.frames)
+        if f.language == "python"
+        and (tail := installed_module_path(f.path)) is not None
+        and "/" in tail
+    }
+    if not below:
+        return None
+    _indexed, tails = await _indexed_paths(session, repository_id)
+    copies = {i for i, tail in below.items() if tail in tails}
+    weight = sum(s.weight for s in run.stacks if copies.intersection(s.frames))
+    share = weight / conversion["total"]
+    if share < HOLDS:
+        return None
+    package = below[min(copies)].split("/", 1)[0]
+    return {
+        "code": "installed_copy",
+        "installed_copy_share": round(share, 4),
+        "message": (
+            f"{share:.0%} of this run ran this repository's own code from an installed "
+            f"copy (site-packages/{package}), not from the checkout, so none of it joined."
+        ),
+        "remedy": (
+            "Install the package editable (pip install -e ., uv pip install -e .) or run "
+            "it from the checkout, then profile again."
+        ),
+    }
 
 
 def _names_indexed_file(frame: str, indexed: set[str], tails: set[str]) -> bool:

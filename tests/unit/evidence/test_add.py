@@ -399,6 +399,35 @@ def test_a_profile_of_a_server_master_alone_says_to_profile_its_workers(indexed)
     assert "calling them less" not in payload["unranked"]
 
 
+def test_a_run_of_the_repos_own_code_from_an_installed_copy_says_to_install_it_editable(
+    indexed,
+) -> None:
+    root, head = indexed
+    # The package installed non-editable: its frames are site-packages copies of src/app.py.
+    copy = "/venv/lib/python3.12/site-packages/src/app.py"
+    lone = "/venv/lib/python3.12/site-packages/app.py"  # a lone module names no package
+    payload = _ingest(
+        root,
+        _sampled(root, [[copy], [lone]], [3.0, 1.0]),
+        workload="app",
+        workload_class="entry_point",
+        commit=head,
+    )
+    (warning,) = payload["warnings"]
+    assert (warning["code"], warning["installed_copy_share"]) == ("installed_copy", 0.75)
+    assert "site-packages/src" in warning["message"] and "editable" in warning["remedy"]
+    # Under a quarter of the run, or a run whose time is in the checkout's own code: no warning.
+    for stacks, weights in (([[copy], [lone]], [1.0, 4.0]), ([["build"], [copy]], [3.0, 1.0])):
+        quiet = _ingest(
+            root,
+            _sampled(root, stacks, weights),
+            workload="app",
+            workload_class="entry_point",
+            commit=head,
+        )
+        assert "warnings" not in quiet
+
+
 def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     root, head = indexed
     files = [("parent.json", _parent(root)), ("w1.json", _worker(root)), ("w2.json", _worker(root, 2.0))]

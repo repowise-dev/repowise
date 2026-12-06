@@ -28,6 +28,7 @@ from urllib.parse import unquote
 
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
+from repowise.core.fs_walk import INSTALLED_DIRS
 from repowise.core.jinja_setup import ALL_LAYOUTS, JinjaSetup, Layout, run_layouts
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
@@ -50,7 +51,9 @@ JVM_SOURCE_SUFFIXES = (".java", ".kt")
 
 #: Why a frame was not joined. A frame is counted under exactly one.
 SkipReason = Literal[
-    "outside_root",  # not under the checkout root: runtime, dependency, other checkout
+    # not under the checkout root (runtime, dependency, other checkout), or in an
+    # installed environment inside it (a ``.venv``, ``node_modules``)
+    "outside_root",
     "unsupported_language",
     "bad_line",  # no 1-based line
     "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
@@ -2429,7 +2432,13 @@ class _PathMap:
         prefix = self._root if self._root.endswith("/") else self._root + "/"
         if not self._key(path).startswith(self._key(prefix)):
             return None
-        return path[len(prefix) :] or None
+        rel = path[len(prefix) :]
+        # An installed environment inside the checkout (the app's ``.venv``,
+        # ``node_modules``: :data:`~repowise.core.fs_walk.INSTALLED_DIRS`)
+        # holds installed dependencies, outside the repo's code as anywhere else.
+        if any(self._key(part) in INSTALLED_DIRS for part in rel.split("/")[:-1]):
+            return None
+        return rel or None
 
     def indexed(self, rel: str) -> str | None:
         if rel in self._files:

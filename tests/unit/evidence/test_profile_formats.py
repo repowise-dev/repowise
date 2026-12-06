@@ -550,13 +550,74 @@ def test_waits_charge_no_self_time_and_libraries_stay_with_their_caller() -> Non
         "pkg.app.App.load", "pkg.app.App.run",
     ]
     # The split counts the standard library (json) as a library, like sqlalchemy.
-    assert (conv.repo_self, conv.waits, conv.libraries) == (0, 6, 4)
+    # A thread parked with no repo frame on it (the last stack) is idle, not a wait.
+    assert (conv.repo_self, conv.waits, conv.libraries, conv.idle) == (0, 5, 4, 1)
     summary = conv.summary()
-    assert (summary["repo_self_share"], summary["wait_share"], summary["library_share"]) == (
-        0.0, 0.6, 0.4,
-    )
-    assert (conv.document["repo_self"], conv.document["waits"]) == (0, 6)
-    assert parse_evidence(json.dumps(conv.document)).waits == 6
+    assert (
+        summary["repo_self_share"],
+        summary["wait_share"],
+        summary["library_share"],
+        summary["idle_share"],
+    ) == (0.0, 0.5, 0.4, 0.1)
+    assert (conv.document["repo_self"], conv.document["waits"]) == (0, 5)
+    assert parse_evidence(json.dumps(conv.document)).waits == 5
+
+
+# A server sampled with py-spy: an idle gunicorn master, an idle pool worker
+# (its queue get is C, so ``_worker`` is the leaf), a pool worker running a
+# library call with no repo frame, a request in App.run, and a launcher
+# waiting on its child.
+IDLE = {
+    **PYSPY,
+    "shared": {
+        "frames": [
+            {
+                "name": "Arbiter.run",
+                "file": "/venv/site-packages/gunicorn/arbiter.py",
+                "line": 1,
+            },  # 0
+            {
+                "name": "Arbiter.sleep",
+                "file": "/venv/site-packages/gunicorn/arbiter.py",
+                "line": 2,
+            },  # 1
+            {
+                "name": "Thread._bootstrap",
+                "file": "/usr/lib/python3.12/threading.py",
+                "line": 3,
+            },  # 2
+            {
+                "name": "_worker",
+                "file": "/usr/lib/python3.12/concurrent/futures/thread.py",
+                "line": 4,
+            },  # 3
+            {"name": "execute", "file": "/venv/site-packages/sa/engine.py", "line": 5},  # 4
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 5
+            {"name": "Popen.wait", "file": "/usr/lib/python3.12/subprocess.py", "line": 6},  # 6
+            {"name": "Condition.wait", "file": "/usr/lib/python3.12/threading.py", "line": 7},  # 7
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [[0, 1], [2, 3], [2, 3, 4], [5, 4], [6], [2, 7]],
+            "weights": [4, 2, 1, 1, 1, 1],
+        }
+    ],
+}
+
+
+def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
+    conv = _convert(profile_formats.get("speedscope").read(_bytes(IDLE)))
+    # The master's sleep, the worker parked in its queue and the thread in
+    # Condition.wait are idle; the worker running a library call is library
+    # time, and a launcher waiting on its child still waits.
+    assert (conv.idle, conv.waits, conv.libraries) == (7, 1, 2)
+    summary = conv.summary()
+    assert (summary["idle_share"], summary["wait_share"]) == (0.7, 0.1)
+    # Idle time is in the run's total, so no row's share grows.
+    assert conv.total == 10
 
 
 def test_a_wait_is_a_runtime_or_standard_library_frame_only() -> None:
@@ -712,3 +773,45 @@ def test_a_pyinstrument_file_names_the_script_it_ran(exporter, name, command) ->
     )
     assert run.command == command
     assert profile_formats.get("speedscope").read(_bytes(PYINSTRUMENT)).command is None
+
+
+def test_a_wait_through_library_frames_is_the_repo_callers_wait_with_a_wait_leaf() -> None:
+    # crewAI's token count: a repo function -> the client library's retry loop ->
+    # time.sleep. The library frames between pass the wait to the repo caller, as
+    # the wait-owner rule (evidence.hotness) reads it.
+    doc = {
+        **PYSPY,
+        "shared": {
+            "frames": [
+                {"name": "App.load", "file": _f("pkg/app.py"), "line": 25},  # 0
+                {
+                    "name": "SyncAPIClient.request",
+                    "file": "/venv/site-packages/openai/_base_client.py",
+                    "line": 1,
+                },  # 1
+                {
+                    "name": "SyncAPIClient._sleep_for_retry",
+                    "file": "/venv/site-packages/openai/_base_client.py",
+                    "line": 2,
+                },  # 2
+                {"name": "time.sleep", "file": "<built-in>", "line": 0},  # 3
+            ]
+        },
+        "profiles": [
+            {
+                "type": "sampled",
+                "unit": "seconds",
+                "samples": [[0, 1, 2, 3], [0, 1]],
+                "weights": [9, 1],
+            }
+        ],
+    }
+    conv = _convert(profile_formats.get("speedscope").read(_bytes(doc)))
+    (item,) = _entries(conv)["pkg.app.App.load"]["inside"]
+    assert (item["kind"], item["share"]) == ("wait", 1.0)
+    assert (item["leaf"]["name"], item["leaf"]["kind"], item["leaf"]["share"]) == (
+        "time.sleep",
+        "wait",
+        0.9,
+    )
+    assert (conv.waits, conv.libraries) == (9, 1)

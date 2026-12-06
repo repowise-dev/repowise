@@ -51,6 +51,7 @@ log = structlog.get_logger(__name__)
 
 __all__ = [
     "INDEX_BLOCKED_DIRS",
+    "INSTALLED_DIRS",
     "POLICY_BLOCKED_DIRS",
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
@@ -74,6 +75,15 @@ __all__ = [
 # A walk that needs more (``bin`` for .NET, ``bazel-out`` for Bazel) adds its
 # own extras on top of one of these sets instead of re-listing them.
 
+# Directory basenames an installer fills with other people's code: virtualenvs
+# (uv's and venv's default names), tox and nox environments, setuptools'
+# fetched eggs, site-packages and node_modules. Code that runs from one inside
+# a checkout is an installed dependency, not the repository's (profile frames
+# read it as outside the repo). Part of :data:`PRUNED_DIRS`.
+INSTALLED_DIRS: frozenset[str] = frozenset(
+    {".venv", "venv", ".env", ".tox", ".nox", ".eggs", "site-packages", "node_modules"}
+)
+
 # Directory basenames that can NEVER hold first-party source or manifests:
 # VCS metadata, package/venv caches, and tool caches. Pruned at every level
 # of the walk. Keep this list strictly to never-source names: anything a
@@ -83,26 +93,18 @@ __all__ = [
 # and ambiguous names (``bin``, ``obj``, ``lib``, ``target``) stay out of
 # both; callers post-filter (dotnet skips ``bin``/``obj``). ``vendor`` is
 # real code the index skips by policy, so it is in POLICY_BLOCKED_DIRS.
-PRUNED_DIRS: frozenset[str] = frozenset(
+PRUNED_DIRS: frozenset[str] = INSTALLED_DIRS | frozenset(
     {
         # VCS / metadata
         ".git",
         ".hg",
         ".svn",
-        # Python environments / caches
-        ".venv",
-        "venv",
-        ".env",
+        # Python caches (environments: INSTALLED_DIRS)
         "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
-        ".tox",
-        ".nox",
-        ".eggs",
-        "site-packages",
         # JS / TS
-        "node_modules",
         ".next",
         ".nuxt",
         ".turbo",

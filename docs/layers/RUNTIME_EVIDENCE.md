@@ -1260,10 +1260,28 @@ is counted there as `unplaced`.
   innermost repo frame somebody here maintains. Built-ins, the standard
   library and dependencies below it (outside the checkout, or vendored and
   generated files inside it) count as its own, so I/O, a C extension or a
-  library call stays with the code that made it. A **wait** does not: a stack
+  library call stays with the code that made it. An installed environment
+  inside the checkout (the app's `.venv` or `venv`, a tox or nox environment,
+  `site-packages`, `node_modules`) is outside the repo's code like one
+  anywhere else, so its frames count as libraries and never as repo frame time
+  skipped. A **wait** does not: a stack
   blocked below it in an event loop's select or turn, a thread or process join,
   a queue get, a future's result, a subprocess wait or a sleep charges it
   nothing. Functions are ranked by self time.
+- **Idle threads.** A Python stack with no repo frame whose innermost frame parks a
+  thread waiting for work is idle, not a wait: a prefork server's master
+  (gunicorn's arbiter asleep), a thread pool's workers waiting on their queue,
+  gevent's hub with nothing to run, any thread blocked in a wait with no repo
+  frame on it. No request waited on it, so it counts in none of the run's
+  buckets (repo code, waits, libraries) and `evidence add` names its share
+  (`idle threads 49%`). A stack that waits on another process stays a wait.
+  On a Dify profile the idle gunicorn master had read as 49% libraries, and on
+  Open WebUI idle pool threads as 52% waits.
+- **An installed copy of the repo's own package.** When a quarter or more of a
+  run that spent under 10% in the checkout's code ran this repository's own
+  modules from `site-packages` (a non-editable install), `evidence add` says so
+  and how to fix it: install the package editable, or run it from the
+  checkout.
 - **Inclusive** time (every stack a function is on, once per stack even when
   it recurses) is kept as context. It never ranks: an entry function or a
   dispatcher is on every stack and costs nothing itself.
@@ -1692,10 +1710,14 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     and its verdict (`waits`) or next step (for a subprocess it starts: run
     one process for many inputs, or cache the output) says the time is a
     wait. In a run counted in samples its share of them must reach
-    `evidence.rank_min_samples`. A run in a time unit (pyinstrument) is not
-    held to it, since that sampler puts a long wait in one or two samples
-    carrying its measured length. `hermes --version` (Hermes Agent, 1.8 s,
-    22 samples, 90% waits) ranked nothing. It now ranks
+    `evidence.rank_min_samples`. A run in a time unit (pyinstrument) must hold
+    `evidence.rank_min_samples` samples in all, not in its waits, since that
+    sampler puts a long wait in one or two samples carrying its measured
+    length; a shorter run ranks no wait owner, as it ranks no function
+    (`pre-commit run`, 27 samples, ranked `cmd_output_b` from 1). Library frames
+    between the function and the wait (a client's retry loop and its sleep)
+    pass the wait to the function. `hermes --version` (Hermes Agent, 1.8 s,
+    90% waits) ranked nothing. Profiled with enough samples it ranks
     `version_info.py::_run_git`, 64% of the run waiting on `git`, driven by
     `_git_version_info`, with the step to run one process or cache the output.
   - **Driven by, along one path**: when a listed caller drives 90% or more of

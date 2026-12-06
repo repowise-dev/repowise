@@ -167,7 +167,8 @@ def test_node_internals_and_node_modules_are_charged_to_the_repo_caller() -> Non
     conv = _convert(read(data))
     entry = conv.document["symbols"][0]
     assert (entry["function"], entry["self_samples"]) == ("app.hashAll", 3)
-    assert conv.document["skipped"] == {"outside_repo": 1, "vendored": 1}
+    # node_modules inside the checkout is installed code, outside the repo like Node's own.
+    assert conv.document["skipped"] == {"outside_repo": 2}
     # Node's own modules count as libraries in the run's split, like node_modules.
     assert (conv.libraries, conv.repo_self) == (conv.total, 0)
 
