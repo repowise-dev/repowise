@@ -182,7 +182,9 @@ class HttpExtractor:
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path))
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path)
+            )
             # Python sits in both sets now, so one test covers the provider
             # pass (which reads the declarations above a span) and the consumer
             # pass (which reads the span itself).

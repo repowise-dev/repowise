@@ -39,7 +39,7 @@ Measured (entry_point "repowise status" at 3f9c2b7, 0 days old: repo code itself
      next: walk with os.scandir and use each entry's is_file() and stat(), which reuse the directory read, instead of a Path.is_file or stat per path
      why: 96% of it is filesystem metadata calls during a directory walk (57% is_file, 25% select_recursive, 15% stat): a stat per entry
      driven by: status_cmd.py::_workspace_rows 100%
-     self 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · owner Ada · last changed 2026-10-03 (abcdef1, #42) · test that ran it tests/unit/cli/test_status_storage.py::test_sums
+     self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · owner Ada · last changed 2026-10-03 (abcdef1, #42) · test that ran it tests/unit/cli/test_status_storage.py::test_sums
      verify: repowise perf measure --save before --check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status before the change, then --against before after it
 ```
 
@@ -178,18 +178,26 @@ A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
 stored as one average run with every sample behind its shares; the notes say
 how many ran. A longer run keeps its 10 ms profile, since the 1 ms hook weighs
 on functions that make many calls and reorders near-tied rows.
-pyinstrument samples the main thread alone. A run it shows waiting most of
-the time (half or more) in an event loop's select or on work in flight on
-another thread (a future's result, a join: `asyncio.to_thread`, an executor)
+pyinstrument samples the main thread alone. A run it shows handing a tenth
+of its time or more to other threads or processes (waiting in an event loop's
+select, on a future's result, a join or a new thread's start: `asyncio.to_thread`,
+an executor, a pool started per call; or starting and waiting on worker processes)
 runs again under `py-spy record --idle --subprocesses`, which samples every
-thread at every tick on the same wall clock, and that profile is stored with a
-note: py-spy's own wrapper process is left out, the threads fold into one run,
-and a thread parked waiting for work counts as idle; its times add up every
-thread's, as any py-spy profile's do. When no thread but the
+thread of every process at every tick on the same wall clock, and that profile
+is stored with a note: py-spy's own wrapper process is left out, the threads
+and processes fold into one run, a thread parked waiting for work counts as
+idle, and a wait on work the run sampled on another thread or process counts
+in no bucket (it is that work, seen twice); its times add up every thread's,
+as any py-spy profile's do. A run too short to rank at 10 ms (its first profile
+under 600 samples) is sampled every 1 ms without pausing the program
+(`--nonblocking`): paused that often, a benchmark ran 4.7 times slower and its
+imports took 17 times their share. When no thread but the
 main one ran work (a loop awaiting its own I/O), py-spy is missing, or its run
 fails, the main thread's profile is stored and the note says why. On crewAI's
 `test_project.py` the main thread showed only `Flow::kickoff` waiting in the
-event loop; the worker threads hold the provider token-count retries.
+event loop; the worker threads hold the provider token-count retries. On
+ansible-playbook the main process showed only its forks (18% of its run); its
+workers hold `iter_stack`'s `inspect.stack()`, which the stored run ranks first (11% to 16% of all threads' time).
 When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
@@ -299,6 +307,14 @@ read, a program with no profiler flag).
   (not npm, pnpm, Yarn or Bun) gets one note saying so and no install step:
   install the dependencies with that tool. The test command runs the runner
   through `npx --no`, which stops at once when the runner is not installed.
+- A .NET unit gets one `dotnet run` target for the agent to start, never a
+  step: `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format
+  Speedscope -o .repowise/dotnet-run.nettrace`, attached to the program while
+  it serves real requests, after `dotnet tool install --global dotnet-trace`.
+  Its reason holds the ingest line (`--class load_test`), and for a program
+  that runs and exits, `repowise perf profile -- dotnet <bin>/<app>.dll
+  <args>` instead: `dotnet run` and `dotnet test` start the program in a child
+  process the trace would miss.
 - `repowise coverage setup` prints the same plan with the coverage part only.
 
 ### Python example
@@ -387,6 +403,14 @@ takes no profiler flag; profile this program through a benchmark or test."),
   ]
 }
 ```
+
+When the module starts a server (`http.ListenAndServe`, an `http.Server`, a
+`.Serve(` accept loop), `go run ./cmd/fx` instead records the server under load
+through net/http/pprof: `go tool pprof -proto -seconds 120 -output
+.repowise/go-run-cmd-fx.pprof http://localhost:6060/debug/pprof/profile`. When the
+package does not import net/http/pprof, the reason says how to serve it for the run (a
+file behind `//go:build pprof`, started with `go run -tags pprof ./cmd/fx`) and holds
+the ingest line, so the target never leads `next_call`.
 
 `go bench results ./work` runs the same benchmarks without the profiler and
 saves what `go test` prints, so allocations per operation are stored as a
@@ -601,7 +625,7 @@ migration.
 | `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
 | `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
 | `cpuprofile` | `node --cpu-prof`, as `setup` prints, `bun --cpu-prof` (`perf profile -- bun <script>.ts`), or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. Bun's `(module)` frame is a file's top level, as V8's unnamed one is. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
-| `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
+| `speedscope` from `dotnet-trace` | `perf profile -- dotnet <app>.dll` (launched under `dotnet-trace collect --format Speedscope`), or `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope -o run.nettrace` attached to a server under load, as `setup` prints | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (thread time: the sampler stops every managed thread once a millisecond, waiting ones too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory. A thread's intervals are runs of 1 ms samples, so it counts one sample per millisecond of its time (the sampler's default rate; a rate changed with `DOTNET_EventPipeThreadSamplingRate` would count wrong). A thread blocked in a monitor, wait handle, semaphore, sleep, blocking task wait or the socket engine's poll is a wait; with no repo frame on it, blocked in native code below the wait, it is an idle thread, out of the run's total (below). Lock contention and a thread with a frame of the checkout's own assemblies are never idle. Frames of an assembly none of the checkout's frames joined from (`System.Private.CoreLib`, `Microsoft.EntityFrameworkCore`) are libraries. The share of the run on the export's `CPU_TIME` leaves is printed as `managed code running` (its other leaf, `UNMANAGED_CODE_TIME`, is native code, computing or blocked) |
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
@@ -799,6 +823,34 @@ bases include a class the repo does not define (a third-party mixin), or that
 the registration wraps in a call, stores no route, and so does a verb the class
 binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
 reads like `methods=["GET"]`.
+
+A Django REST framework router names the method each verb runs. A viewset
+registered with `router.register("tags", TagViewSet)` stores `GET` and `POST`
+on `tags/` (`list`, `create`), `GET`, `PUT`, `PATCH` and `DELETE` on
+`tags/{pk}/` (`retrieve`, `update`, `partial_update`, `destroy`), only for the
+actions the viewset has and the verbs its `http_method_names` allows, and one
+route per `@action` (`tags/{pk}/notes/` for `detail=True`, with the verbs of
+`methods=` and of `@notes.mapping.<verb>`). A Django class-based view in a
+URLconf (`path("stats/", StatsView.as_view())`) stores one route per verb
+method it has. Each verb binds the first method Python finds for it in the
+view's bases (C3 order, across files); when that is Django's or DRF's own
+(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler. A
+router's routes are served where its `urls` reach the URLconf in the same file:
+`include(router.urls)`, `include((router.urls, "app"))`,
+`urlpatterns += router.urls`, or `*router.urls` in a URL list. A URL list an
+`include()` takes inline (`re_path("^api/", include([...]))`), or a module list
+named only by its `include()`, puts its prefix on every entry inside it,
+nested lists stacking. What this cannot read stores no route: a base the repo
+does not define and that is not one of Django's or DRF's view classes, a
+`dispatch` override that never calls `super().dispatch`, an
+`http_method_names` or `@action` argument that is not a literal, a prefix that
+is a regex matching many paths, a router subclass that overrides how DRF
+builds routes (one that only adds verbs to the list or detail route in
+`__init__`, as `self.routes[0].mapping.update({...})`, is read), and a router
+whose `urls` its file never serves. A class-based view whose `as_view()` takes
+arguments, or that cannot be read, keeps its one `*` route. Views a project
+registers through its own registry (NetBox's `register_model_view` with
+`get_model_urls`) store no route.
 
 The object a route hangs off is often bound in another module, and its routes
 are served where that object is:
@@ -1053,6 +1105,30 @@ code names sends nothing. A `$queryRaw` tagged template or the text of
 string or template literal in a function is read as Python's literal SQL is;
 a table glued to an interpolation that no model's table starts with
 (`level${n}`, a CTE) is none of the schema's. Prisma 8's query builder (`db.orm.public.User.where(...).all()`, `db.sql.public.user`) writes other text and is not read yet: each such chain leaves the tables its model reaches open, so none of its statements is named.
+
+In a Go module (a directory with a `go.mod`), literal SQL in the Go files
+issues sites too (`database/sql`, `lib/pq`, `pgx`, `sqlx`): a string, strings
+glued with `+` to values only known at run time, a `fmt.Sprintf` format, or a
+package-level constant, read as Python's literal SQL is. The function holding
+the text is its site only while the text stays there: held in its locals,
+reshaped by `fmt.Sprintf`, `+=` or `sqlx.Rebind`/`In`, and handed to a send
+(`Query`, `QueryRow`, `Exec`, their `Context` forms, sqlx's `Get`, `Select`,
+`Named*`) the module does not define itself. A text that goes anywhere else
+(returned, stored in a field, a package variable, a map or a struct literal,
+handed to a function of the module or to `Prepare`, which runs it later from
+wherever the statement is kept, sent from a closure that is not called where
+it is written) is an open site, and so is a constant read at package level,
+every text of a module that prepares statements (a `stmt.Exec(...)` takes
+bind values), and each statement of a `.sql` file in the module (embedded or
+loaded by name): they can make a statement ambiguous, never named. A module that
+requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
+goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
+stay unjoined.
+
+A `SELECT f(...)` of a PostgreSQL function that drivers and libraries call by
+themselves (`set_config`, which psycopg runs on every connection,
+`current_setting`, `version`, advisory locks) is read as no statement: code
+holding the same call never proves it sent this one.
 
 The join reads the statement's whole text (the stored text is cut short) and
 keeps a site only when nothing it says contradicts the statement: the same
@@ -1483,12 +1559,29 @@ is counted there as `unplaced`.
 - **Idle threads.** A Python stack with no repo frame whose innermost frame parks a
   thread waiting for work is idle, not a wait: a prefork server's master
   (gunicorn's arbiter asleep), a thread pool's workers waiting on their queue,
-  a thread blocked in a lock, queue or sleep with no repo frame on it. It
-  counts in none of the run's buckets (repo code, waits, libraries) and
-  `evidence add` names its share (`idle threads 49%`). A stack that waits on
-  another process or for a result in flight (a future's result, a join,
-  pytest-xdist's controller waiting on its workers) stays a wait, and so does an event loop's select, where a coroutine may be awaiting
-  its query with no repo frame on the stack.
+  a thread blocked in a lock, queue or sleep with no repo frame on it. A .NET
+  stack from `dotnet-trace` with no repo frame, blocked in native code under a
+  wait (a thread-pool worker on its semaphore, the socket engine's poll, a
+  timer or logging thread on its monitor, a file watcher's read, the finalizer
+  between finalizations) is idle too, unless it waits on a contended lock or a
+  frame of the checkout's own assemblies is on it: an ASP.NET Core request
+  awaits its I/O without holding a thread. An idle stack is left out of the
+  run's total, so it dilutes no function's share, and counts in none of its
+  buckets (repo code, waits, libraries); `evidence add` names it as a share of
+  all the time recorded (`idle threads left out: 49% of the time recorded`). A
+  stack that waits on another process or for a result in flight (a future's
+  result, a join, a blocking wait on a .NET task, pytest-xdist's controller
+  waiting on its workers) stays a wait, and so does an event loop's select,
+  where a coroutine may be awaiting its query with no repo frame on the stack.
+  Except when the run sampled that work: in a py-spy profile (every thread of
+  a process) a wait on another thread's result (a future's result, a join,
+  `Thread.start`), and in a profile of several processes (py-spy
+  `--subprocesses`, or several files) a wait on a Python worker process
+  (multiprocessing's pools, queues and pipes, a process pool, pytest-xdist),
+  counts in no bucket, since the other thread's or process's stacks hold the
+  same time as work. A wait on a `subprocess` (any program, which py-spy does
+  not sample), I/O, a lock, a thread's `queue.Queue` or a sleep stays a wait. Such a file also
+  gets no warning about processes it did not profile.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
   same way is idle too: a stack whose one repo frame is the function a thread
@@ -1497,7 +1590,10 @@ is counted there as `unplaced`.
   frames only (a queue `get`, an event or condition wait; never a `put`), or
   the leaf on a line of that function calling `time.sleep(` (below). Such a
   stack adds to no row. Work the loop runs has a frame below it and counts as
-  before.
+  before. Such a loop is left out of the run's total like any idle thread.
+  On a Jellyfin load window (dotnet-trace, 23 threads) idle threads were 75%
+  of the time recorded, and `UserManager::GetUserById` read as 5% of the run
+  where it holds 19% of the request threads' time; it now reads 19%.
 - **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
   frame for a C call, so a thread asleep in `time.sleep` called from a repo
   function shows that function as the stack's leaf, on the line of the call. In
@@ -1604,7 +1700,14 @@ is counted there as `unplaced`.
   since that import is the function's own time on its row and moving it is a
   change to repo code), or none of them (test or
   tooling code, module bodies no function's import owns, unjoined frames, stacks with no repo frame that
-  run only the runtime). A run stored by 0.62 or earlier counts the standard
+  run only the runtime). A library such a Python module body imports itself
+  (the import machinery right below it) is in none of them either, not
+  `libraries`: that time loads the library, so calling it less moves none of
+  it. A library the module body calls (`re.compile` at its top level) stays
+  in `libraries`. On aws-cli v2, `aws --version` read "libraries 76%" with a
+  note to call them less, where top-level imports of `urllib3`, `awscrt` and
+  `docutils` held the time; it reads "libraries 13%" and names start-up and
+  imports. A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame
   time that did not join, broken down by reason. `explained` (a production
@@ -2052,19 +2155,22 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first (when no row is for it, `asked_route` says so in one clause before
-  the run's rows, and `answer` opens with it: `` `GET /api/recipes` joined no
-  handler (no route the index read matches it), so the rows are the whole
-  run's``, or that several handlers serve it, its handler is inline, it
-  joined none when its window was stored, or no stored route window holds
-  it; two routes at most, the rest counted), then the rows that route's handler drives (at least half of a
+  first (when no row is for it, `measured` is `{asked_route, more}` alone and
+  `answer` opens with that clause: `` `GET /api/recipes` joined no handler (no
+  route the index read matches it), so no measured row is known to be under it``, or that
+  several handlers serve it, its handler is inline, it joined none when its
+  window was stored, no stored route window holds it, or it joined a handler
+  whose row is not among the rows read; two routes at most, the rest counted.
+  The run's other rows never stand in for the route; a `scope` that leaves its
+  handler out keeps the scope's rows, the clause ending "so the rows are the
+  scope's"), then only the rows that route's handler drives (at least half of a
   row's time over the run's stored caller paths, or a tenth or more of a row
   whose self time under the handler is a tenth or more of the handler's time, such as
   an ORM event listener every statement runs: where the route's time
   goes), with the production statement rows its requests send (a function's
   when the handler is that function or drives it, a relationship's when a
-  template line it drives reads through to that relationship's lazy load),
-  then a function it names, and a file it names kept among the 3, with the runs
+  template line it drives reads through to that relationship's lazy load)
+  and a function it names; without a route, a function it names, then a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a

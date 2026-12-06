@@ -36,8 +36,9 @@ The run's time is split four ways, each stack into exactly one:
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies no function's import
-  owns, unresolved frames, and stacks with no repo frame that run only the
-  runtime.
+  owns (the libraries they import included: that time loads them, it does
+  not call them), unresolved frames, and stacks with no repo frame that run
+  only the runtime.
 
 A Python stack with no repo frame whose innermost frame parks a thread waiting for
 work (:func:`is_idle_leaf`: a wait frame, or a frame a sampler shows above
@@ -138,7 +139,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
-from repowise.core.frame_resolver import frame_paths, resolve_frames
+from repowise.core.frame_resolver import frame_paths, parse_clr_frame, resolve_frames
 
 from .format_v1 import (
     _LONG_TEXT,
@@ -223,18 +224,121 @@ THREAD_STARTS: dict[str, frozenset[str]] = {
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
 #: ``poll`` built-in) while a coroutine awaits a query. Never idle.
 _LOOP_WAITS = frozenset({"select", "run_forever", "_run_once", "poll", "control"})
-#: Waits for a result another thread or process is computing (a future's
-#: result, a thread or process join, a pool's ``get``): a caller awaiting work
-#: in flight, never a thread parked for work, wherever they sit on the stack.
-_RESULT_WAITS: dict[str, frozenset[str]] = {
+#: Waits for a result another thread is computing (a future's result, a
+#: thread's join): a caller awaiting work in flight, never a thread parked for
+#: work, wherever they sit on the stack. ``Thread.start`` waits until the new
+#: thread runs, which under the GIL lasts until that thread lets go of it: an
+#: executor that starts a thread per task (a pool per call) holds its caller
+#: there while the task runs.
+_THREAD_RESULT_WAITS: dict[str, frozenset[str]] = {
     "concurrent/futures/_base.py": frozenset({"result", "exception", "wait", "as_completed"}),
-    "threading.py": frozenset({"join", "_wait_for_tstate_lock"}),
+    "threading.py": frozenset({"join", "_wait_for_tstate_lock", "start"}),
+}
+#: The same, and a process pool's ``get``, ``wait`` and ``join``.
+_RESULT_WAITS: dict[str, frozenset[str]] = {
+    **_THREAD_RESULT_WAITS,
     "multiprocessing/pool.py": frozenset({"get", "wait", "join"}),
 }
 #: Libraries that run work in other processes and wait on them by path
 #: fragment: pytest-xdist's controller and its execnet channels wait on test
 #: workers, never for work of their own.
 _PROCESS_WAIT_PATHS = ("/xdist/", "/execnet/")
+#: Frames that start or wait on Python worker processes, which py-spy
+#: ``--subprocesses`` samples (a ``subprocess`` may run any program, which it does not).
+_PYTHON_WORKER_PATHS = ("/multiprocessing/", "/concurrent/futures/process.py", *_PROCESS_WAIT_PATHS)
+
+#: .NET frames that block, by type (``Namespace.Type+Nested``, as
+#: :attr:`~repowise.core.frame_resolver.ClrFrameName.type_name` spells it) and
+#: method: a monitor, a wait handle, a semaphore or event, a sleep, a join, a
+#: blocking wait on a task, and the socket engine's poll. ``dotnet-trace``
+#: samples every managed thread, a blocked one too, as the method it blocks in.
+CLR_WAITS: dict[str, frozenset[str]] = {
+    "System.Threading.Monitor": frozenset({"Wait", "ObjWait", "Enter", "ReliableEnter"}),
+    "System.Threading.WaitHandle": frozenset(
+        {"WaitOne", "WaitOneNoCheck", "WaitOneCore", "WaitAny", "WaitAll", "WaitMultiple",
+         "WaitMultipleIgnoringSyncContext"}
+    ),
+    "System.Threading.Thread": frozenset({"Sleep", "SleepInternal", "Join"}),
+    "System.Threading.LowLevelLifoSemaphore": frozenset({"Wait", "WaitForSignal", "WaitCore", "WaitNative"}),
+    "System.Threading.LowLevelMonitor": frozenset({"Wait", "WaitCore"}),
+    "System.Threading.LowLevelLock": frozenset({"WaitAndAcquire"}),
+    "System.Threading.SemaphoreSlim": frozenset({"Wait", "WaitUntilCountOrTimeout"}),
+    "System.Threading.ManualResetEventSlim": frozenset({"Wait"}),
+    "System.Threading.WaitSubsystem": frozenset({"Wait", "Sleep"}),
+    "System.Threading.Tasks.Task": frozenset(
+        {"Wait", "InternalWait", "InternalWaitCore", "SpinThenBlockingWait", "WaitAll", "WaitAny"}
+    ),
+    "System.Runtime.CompilerServices.TaskAwaiter": frozenset({"GetResult"}),
+    "Interop+Sys": frozenset({"WaitForSocketEvents"}),
+    "Interop+Kernel32": frozenset(
+        {"WaitForSingleObject", "WaitForMultipleObjects", "WaitForMultipleObjectsEx", "SleepEx"}
+    ),
+}  # fmt: skip
+#: .NET waits for a result another thread computes (a task's, a thread's
+#: end): a caller awaiting work in flight, never a thread parked for work.
+_CLR_RESULT_WAITS: dict[str, frozenset[str]] = {
+    "System.Threading.Thread": frozenset({"Join"}),
+    "System.Threading.Tasks.Task": CLR_WAITS["System.Threading.Tasks.Task"],
+    "System.Runtime.CompilerServices.TaskAwaiter": frozenset({"GetResult"}),
+}
+#: .NET runtime threads that wait for events in a loop of their own, by the
+#: frame they wait in: the socket engine's epoll loop, a file watcher's inotify
+#: read and the finalizer thread between finalizations. Idle when nothing
+#: managed runs below that frame (:meth:`_Tally._is_idle`).
+_CLR_PARKS: dict[str, frozenset[str]] = {
+    "System.Net.Sockets.SocketAsyncEngine": frozenset({"EventLoop"}),
+    "System.IO.FileSystemWatcher+RunningInstance": frozenset({"TryReadEvent"}),
+    "System.GC": frozenset({"RunFinalizers"}),
+}
+#: .NET lock contention: a thread waiting for a lock another thread holds,
+#: which a request can be doing with no repo frame on its stack. Never idle.
+_CLR_CONTENTION: dict[str, frozenset[str]] = {
+    "System.Threading.Monitor": frozenset({"Enter", "ReliableEnter", "TryEnter"}),
+    "System.Threading.Lock": frozenset({"Enter", "TryEnterSlow", "EnterAndGetCurrentThreadId"}),
+}
+#: The leaves ``dotnet-trace``'s thread-time export puts under every stack: the
+#: thread ran managed code (``CPU_TIME``) or was in native code, blocked or not
+#: (``UNMANAGED_CODE_TIME``).
+CLR_CPU_LEAF = "CPU_TIME"
+_CLR_TIME_LEAVES = frozenset({CLR_CPU_LEAF, "UNMANAGED_CODE_TIME"})
+
+
+def _clr_member(frame: ProfileFrame) -> tuple[str, str] | None:
+    """``(type_name, method)`` of a .NET frame, else None."""
+    if frame.language != "csharp":
+        return None
+    name = parse_clr_frame(frame.function)
+    return (name.type_name, name.method) if name is not None else None
+
+
+def _clr_in(frame: ProfileFrame, table: Mapping[str, frozenset[str]]) -> bool:
+    member = _clr_member(frame)
+    return member is not None and member[1] in table.get(member[0], ())
+
+
+def is_clr_time_leaf(frame: ProfileFrame) -> bool:
+    """Whether *frame* is a ``dotnet-trace`` thread-time leaf (:data:`_CLR_TIME_LEAVES`)."""
+    return not frame.path and frame.function in _CLR_TIME_LEAVES
+
+
+def _clr_parks(frame: ProfileFrame) -> bool:
+    """Whether *frame* is a .NET wait (:data:`CLR_WAITS`) or a runtime thread's
+    wait for events (:data:`_CLR_PARKS`)."""
+    return _clr_in(frame, CLR_WAITS) or _clr_in(frame, _CLR_PARKS)
+
+
+def _clr_managed_work(frame: ProfileFrame) -> bool:
+    """Whether *frame* runs managed code of its own: a .NET method other than a
+    P/Invoke stub (``Interop+Sys.Read``), which only enters native code."""
+    member = _clr_member(frame)
+    return member is not None and not member[0].startswith("Interop+")
+
+
+def clr_module(frame: ProfileFrame) -> str | None:
+    """The assembly a .NET frame names (``Calc`` of ``Calc!Shop.Cart.Total()``), else None."""
+    if frame.language != "csharp" or "!" not in frame.function:
+        return None
+    return frame.function.split("!", 1)[0]
 
 
 #: Frames that start or wait on another process, whose own work a profile of
@@ -427,12 +531,30 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         tests_failed=sum(failed) if failed else None,
         # A command only when every profile names the same one.
         command=runs[0].command if len({run.command for run in runs}) == 1 else None,
+        processes=sum(run.processes or 1 for run in runs),
     )
 
 
+def _with_clr_libraries(
+    frames: Sequence[ProfileFrame], reasons: Sequence[str | None], library: list[bool]
+) -> list[bool]:
+    """*library* with every .NET frame of an assembly none of the checkout's
+    code is in marked as a library: ``dotnet-trace`` writes no file, so the
+    assembly is what says a framework or package frame (``System.Private.CoreLib``,
+    ``Microsoft.EntityFrameworkCore``) from one of the repo's own types that
+    did not join (a closure the index has no type for)."""
+    own = {clr_module(f) for f, r in zip(frames, reasons, strict=True) if r != "outside_root"} - {
+        None
+    }
+    return [
+        lib or (r == "outside_root" and clr_module(f) is not None and clr_module(f) not in own)
+        for f, r, lib in zip(frames, reasons, library, strict=True)
+    ]
+
+
 def is_wait_frame(frame: ProfileFrame) -> bool:
-    """Whether *frame* blocks (:data:`WAIT_FRAMES`, :data:`WAIT_FUNCTIONS`)."""
-    if frame.function in WAIT_FUNCTIONS:
+    """Whether *frame* blocks (:data:`WAIT_FRAMES`, :data:`WAIT_FUNCTIONS`, :data:`CLR_WAITS`)."""
+    if frame.function in WAIT_FUNCTIONS or _clr_in(frame, CLR_WAITS):
         return True
     path = _rooted(frame.path)
     name = frame.function.rsplit(".", 1)[-1]
@@ -444,9 +566,9 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
 
 def awaits_result(frame: ProfileFrame) -> bool:
     """Whether *frame* waits for a result in flight elsewhere (:data:`_RESULT_WAITS`,
-    :data:`_PROCESS_WAIT_PATHS`)."""
+    :data:`_PROCESS_WAIT_PATHS`, :data:`_CLR_RESULT_WAITS`)."""
     path = _rooted(frame.path)
-    if any(part in path for part in _PROCESS_WAIT_PATHS):
+    if any(part in path for part in _PROCESS_WAIT_PATHS) or _clr_in(frame, _CLR_RESULT_WAITS):
         return True
     name = frame.function.rsplit(".", 1)[-1]
     return any(name in names and path.endswith("/" + s) for s, names in _RESULT_WAITS.items())
@@ -510,27 +632,34 @@ def _sleeping_frames(
 
 
 #: Least share of a main-thread profile handed off (:func:`handed_off_share`)
-#: for ``perf profile`` to sample every thread: most of the run.
-HANDED_OFF = 0.5
+#: for ``perf profile`` to sample every thread and process: a tenth of the run,
+#: work the size of a row worth reading that the main thread never ran. A
+#: process's share bounds nothing (its children run alongside it), so the floor
+#: is low. Ceiling: a fixed floor, set on two runs (a pool per call held 25% to
+#: 28% in ``Thread.start``, forked workers 19%); a run that only shells out to
+#: ``git`` past it costs one more run, and keeps its first profile.
+HANDED_OFF = 0.10
 
 
 def handed_off_share(run: ProfileRun) -> float:
-    """Share of *run*'s weight blocked in an event loop's select or turn, or on a
-    result in flight on another thread or process (:func:`awaits_result`).
+    """Share of *run*'s weight blocked in an event loop's select or turn, on a
+    result in flight on another thread or process (:func:`awaits_result`), or
+    starting or waiting on another process (:func:`is_child_process_frame`).
 
     A profiler that samples one thread (pyinstrument) shows such a run as the
-    loop or the wait; the work it waits on (``asyncio.to_thread``, an executor,
-    a worker) ran on threads it never sampled. Read off frame names alone, as
-    the conversion reads them, so it needs no index.
+    loop, the wait or the fork; the work it waits on (``asyncio.to_thread``, an
+    executor, a worker process) ran on threads and in processes it never
+    sampled. Read off frame names alone, as the conversion reads them, so it
+    needs no index.
     """
     loop = [
         is_wait_frame(f) and f.function.rsplit(".", 1)[-1] in _LOOP_WAITS for f in run.frames
     ]
-    awaits = [awaits_result(f) for f in run.frames]
+    elsewhere = [awaits_result(f) or is_child_process_frame(f) for f in run.frames]
     total = held = 0.0
     for stack in run.stacks:
         total += stack.weight
-        if stack.frames and (loop[stack.frames[-1]] or any(awaits[i] for i in stack.frames)):
+        if stack.frames and (loop[stack.frames[-1]] or any(elsewhere[i] for i in stack.frames)):
             held += stack.weight
     return held / total if total > 0 else 0.0
 
@@ -561,8 +690,12 @@ class ProfileConversion:
     #: this profile. Overlaps ``waits``; not part of the four-way split.
     child_processes: float = 0.0
     #: Weight of threads parked waiting for work with no repo frame on the stack
-    #: (a server's master, pool workers): in none of the three buckets.
+    #: (a server's master, pool workers): outside ``total`` and every bucket.
     idle: float = 0.0
+    #: Weight of stacks running managed code, from ``dotnet-trace``'s
+    #: ``CPU_TIME`` leaves (native code, running or blocked, is the export's
+    #: other leaf); None for a run without them.
+    managed: float | None = None
 
     @property
     def explained_share(self) -> float | None:
@@ -573,6 +706,10 @@ class ProfileConversion:
     def share(self, value: float) -> float | None:
         """*value* over the run's weight, rounded; None for an empty run."""
         return round(value / self.total, 4) if self.total is not None and self.total > 0 else None
+
+    def _idle_share(self) -> float | None:
+        recorded = (self.total or 0.0) + self.idle
+        return round(self.idle / recorded, 4) if self.total is not None and recorded > 0 else None
 
     @property
     def repo_frame_time(self) -> float:
@@ -606,8 +743,10 @@ class ProfileConversion:
             "wait_share": self.share(self.waits),
             "library_share": self.share(self.libraries),
             "child_process_share": self.share(self.child_processes),
-            # Only when some thread idled, so every other summary is unchanged.
-            **({"idle_share": self.share(self.idle)} if self.idle else {}),
+            # Only when some thread idled, so every other summary is unchanged:
+            # idle time over all the time recorded, idle threads included.
+            **({"idle_share": self._idle_share()} if self.idle else {}),
+            **({"managed_share": self.share(self.managed)} if self.managed is not None else {}),
             "explained_share": None if share is None else round(share, 4),
             "skip_rate": None if rate is None else round(rate, 4),
             "skipped_share_by_reason": skipped,
@@ -670,7 +809,13 @@ def convert_profile(
         jinja_setup=jinja_setup,
     )
     tally = _Tally(
-        run.frames, resolution, origins or {}, _sleeping_frames(run, resolution, read_lines)
+        run.frames,
+        resolution,
+        origins or {},
+        _sleeping_frames(run, resolution, read_lines),
+        # py-spy samples every thread of each process it reads.
+        threads_sampled=run.tool_name == "py-spy",
+        processes_sampled=(run.processes or 1) > 1,
     )
     for stack in run.stacks:
         tally.add(stack)
@@ -716,6 +861,7 @@ def convert_profile(
         tally.buckets["libraries"],
         tally.child_processes,
         tally.idle,
+        tally.managed if tally.thread_time else None,
     )
 
 
@@ -728,8 +874,16 @@ class _Tally:
         resolution: FrameResolution,
         origins: Mapping[str, str],
         sleeps: frozenset[int] = frozenset(),
+        *,
+        threads_sampled: bool = False,
+        processes_sampled: bool = False,
     ) -> None:
         self._reasons = resolution.reasons
+        #: Whether the run sampled every thread of its process (py-spy does), and
+        #: every process it started: a wait on their work is then not this run's
+        #: time spent waiting (:meth:`_handed_off`).
+        self._threads_sampled = threads_sampled
+        self._processes_sampled = processes_sampled
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
         self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
@@ -740,6 +894,24 @@ class _Tally:
         self._wait = [is_wait_frame(f) for f in frames]
         self._idle_leaf = [is_idle_leaf(f) for f in frames]
         self._awaits = [awaits_result(f) for f in frames]
+        self._clr_park = [_clr_parks(f) for f in frames]
+        self._clr_loop = [_clr_in(f, _CLR_PARKS) for f in frames]
+        self._clr_busy = [_clr_in(f, _CLR_CONTENTION) for f in frames]
+        self._clr_work = [_clr_managed_work(f) for f in frames]
+        # The thread-time leaves only in a run with .NET frames: another
+        # format's frame named ``CPU_TIME`` is that frame.
+        clr_run = any(f.language == "csharp" for f in frames)
+        self._time_leaf = [clr_run and is_clr_time_leaf(f) for f in frames]
+        self._library = _with_clr_libraries(frames, self._reasons, self._library)
+        # A .NET frame of one of the checkout's own assemblies, joined or not.
+        self._clr_own = [
+            clr_module(f) is not None and not lib
+            for f, lib in zip(frames, self._library, strict=True)
+        ]
+        self._awaits_thread = [_named_in(f, _THREAD_RESULT_WAITS) for f in frames]
+        self._python_worker = [
+            any(part in _rooted(f.path) for part in _PYTHON_WORKER_PATHS) for f in frames
+        ]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
@@ -797,6 +969,9 @@ class _Tally:
         self.buckets: Counter[str] = Counter({"repo_self": 0.0, "waits": 0.0, "libraries": 0.0})
         self.child_processes = 0.0
         self.idle = 0.0
+        #: Weight on ``dotnet-trace``'s ``CPU_TIME`` leaves, and whether any stack had a time leaf.
+        self.managed = 0.0
+        self.thread_time = False
         self.total = 0.0
         self.explained = 0.0
         self.samples = 0
@@ -830,20 +1005,35 @@ class _Tally:
                 rows[k] = module
         return rows
 
+    def _counted(self, stack: Stack) -> bool:
+        """Add *stack* to the run's total, or to ``idle`` when it is an idle thread
+        (:meth:`_idle_stack`) or a thread's own loop parked waiting for work
+        (:meth:`_parked_loop`): it ran nothing anybody asked for, so it is out
+        of the total and dilutes no share, and adds to no row."""
+        frames, weight = stack.frames, stack.weight
+        if self._idle_stack(frames) or self._parked_loop(frames):
+            self.idle += weight
+            return False
+        self.total += weight
+        self.samples += stack.samples or 0
+        if frames and self._time_leaf[frames[-1]]:
+            self.thread_time = True
+            self.managed += weight if self._frames[frames[-1]].function == CLR_CPU_LEAF else 0.0
+        return True
+
     def add(self, stack: Stack) -> None:
         weight, samples = stack.weight, stack.samples or 0
-        self.total += weight
-        self.samples += samples
+        if not self._counted(stack):
+            return
         # Per symbol on the stack: its outermost and innermost position.
         first: dict[str, int] = {}
         last: dict[str, int] = {}
         in_production = False
         rows = self._rows_on(stack.frames)
-        parked = self._parked_loop(stack.frames)
         for k, i in enumerate(stack.frames):
             hit = self._resolved.get(i)
             self.frame_time["resolved" if hit is not None else str(self._reasons[i])] += weight
-            if hit is None or parked:
+            if hit is None:
                 continue
             in_production = in_production or self._production(hit.path)
             sid = rows[k]
@@ -856,9 +1046,6 @@ class _Tally:
                         self._templates[sid] = hit.template_line
                     self._inclusive[sid] += weight
                     self._inclusive_n[sid] += samples
-        if parked:
-            self.idle += weight
-            return
         if in_production:
             self.explained += weight
         self._mark_calls(stack.frames, first)
@@ -946,7 +1133,7 @@ class _Tally:
             # imports by path; the frame an import ended in says nothing about
             # what to do.
             if kind != "own" and not module and key[0] != "imports":
-                leaf = self._leaf_key(frames[-1])
+                leaf = self._leaf_key(frames[self._innermost(frames)])
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
             prev = self._driver_at(frames, sid, above, above[k])
@@ -960,8 +1147,8 @@ class _Tally:
 
     def _callee(self, frames: tuple[int, ...], k: int, nxt: int) -> tuple[tuple[Any, ...], str]:
         """The callee below position *k* and its kind; *nxt* is the next repo frame below."""
-        if k == len(frames) - 1:
-            if frames[k] in self._sleeps:
+        if k >= self._innermost(frames):
+            if k == len(frames) - 1 and frames[k] in self._sleeps:
                 return self._sleep_key(), "wait"
             key = ("own",)
             self._named.setdefault(key, {"name": "(own code)"})
@@ -984,6 +1171,13 @@ class _Tally:
             self._named.setdefault(key, {"name": path})
             return key, "import"
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
+
+    def _innermost(self, frames: tuple[int, ...]) -> int:
+        """The position of the stack's innermost real frame: ``dotnet-trace``'s
+        ``CPU_TIME`` or ``UNMANAGED_CODE_TIME`` leaf says how the frame above it
+        ran, so that frame's time is its own."""
+        last = len(frames) - 1
+        return last - 1 if last > 0 and self._time_leaf[frames[last]] else last
 
     def _imported(self, frames: tuple[int, ...], k: int) -> tuple[tuple[Any, ...], str]:
         """What the import whose row is at position *k* spent this stack on: the
@@ -1073,7 +1267,11 @@ class _Tally:
         above it and keeps its own name; so does a closure the function returned.
         """
         nested = self._nested.get(frames[at])
-        if nested is not None and nested.symbol is not None and self._running(frames[:at], nested.symbol):
+        if (
+            nested is not None
+            and nested.symbol is not None
+            and self._running(frames[:at], nested.symbol)
+        ):
             return self._symbol_key(nested.path, nested.symbol)
         key, _ = self._repo_key(frames[at], callee=False)
         return key
@@ -1227,16 +1425,14 @@ class _Tally:
         at = next(
             (k for k in range(len(frames) - 1, -1, -1) if not self._unmaintained[frames[k]]), None
         )
-        if at is None and self._is_idle(frames):
-            self.idle += weight
-            return
         tail = frames if at is None else frames[at + 1 :]
         # Only under a repo frame: a worker's own idle stacks (parked in its
         # pool's queue, no repo frame) are not this process waiting on another.
         if at is not None and any(self._child[i] for i in tail):
             self.child_processes += weight
         if any(self._wait[i] for i in tail) or (frames and frames[-1] in self._sleeps):
-            self.buckets["waits"] += weight
+            if not self._handed_off(tail):
+                self.buckets["waits"] += weight
             return
         owner = None if at is None or rows[at] is None else self._import_owner(frames, at)
         bucket = self._bucket(frames, at, owner)
@@ -1259,6 +1455,25 @@ class _Tally:
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
 
+    def _handed_off(self, tail: Sequence[int]) -> bool:
+        """Whether a waiting stack waits on work the run sampled elsewhere: a result
+        another thread computes (:data:`_THREAD_RESULT_WAITS`) in a run of every
+        thread, or a Python worker process (:data:`_PYTHON_WORKER_PATHS`, a pool's
+        or pytest-xdist's wait on its workers) in a run of several processes. A
+        wait on a ``subprocess`` stays a wait: py-spy samples Python processes
+        only, so a ``git`` or a compiler it waits on is in no profile. That work
+        is on the other thread's or process's own stacks, so the wait counts in
+        no bucket: as a wait it would count the same time twice, and read as I/O.
+        A multiprocessing queue or pipe joins processes only, so in a run of
+        several processes its wait is on another process too. A wait on
+        anything else (I/O, a lock, a sleep, a thread's ``queue.Queue``) stays
+        a wait.
+        Ceiling: a future of a process pool reads as a thread's result, so a
+        py-spy run without ``--subprocesses`` leaves its wait out too."""
+        if self._threads_sampled and any(self._awaits_thread[i] for i in tail):
+            return True
+        return self._processes_sampled and any(self._python_worker[i] for i in tail)
+
     def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
         """The split bucket of a stack that waits on nothing, given its innermost
         maintained repo frame's position *at* and its import's *owner*
@@ -1268,10 +1483,15 @@ class _Tally:
         time on its row, so it is ``repo_self`` whatever it loads: through repo
         module bodies (*owner*), or straight from the function into the import
         machinery (a library it imports). Moving the import is a change to repo
-        code, not calling a library less.
+        code, not calling a library less. A library a module body no function
+        owns imports is that module's import time, counted with the module
+        bodies in the rest: the time loads the library, and calling it less
+        moves none of it.
         """
         if owner is not None or (at is not None and self._imports_from(frames, at)):
             return "repo_self"
+        if self._module_imports(frames, at):
+            return None
         tail = frames if at is None else frames[at + 1 :]
         if any(self._library[i] for i in tail):
             return "libraries"
@@ -1292,12 +1512,19 @@ class _Tally:
         past any built-ins (cProfile's ``builtins.__import__``), straight into the
         interpreter's import machinery (:meth:`_interpreter_import`): an import its
         call started."""
+        return self._imports_below(frames, at) and self._calls_imports(frames[at])
+
+    def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
+        """Whether the frame at *at* is a module body of this checkout whose stack
+        goes on straight into the import machinery: an import it runs itself."""
+        return at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at)
+
+    def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
+        """Whether the stack goes on from position *at*, past any built-ins
+        (cProfile's ``builtins.__import__``), straight into the interpreter's
+        import machinery (:meth:`_interpreter_import`)."""
         below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
-        return (
-            below is not None
-            and self._interpreter_import(below)
-            and self._calls_imports(frames[at])
-        )
+        return below is not None and self._interpreter_import(below)
 
     def _interpreter_import(self, index: int) -> bool:
         """Whether the frame at *index* is the interpreter's own import machinery:
@@ -1378,17 +1605,40 @@ class _Tally:
             return None
         return above
 
+    def _idle_stack(self, frames: tuple[int, ...]) -> bool:
+        """Whether *frames* holds no maintained repo frame and is an idle thread
+        (:meth:`_is_idle`)."""
+        return all(self._unmaintained[i] for i in frames) and self._is_idle(frames)
+
     def _is_idle(self, frames: tuple[int, ...]) -> bool:
-        """Whether a stack with no repo frame is a Python thread parked waiting for
-        work (a server's master, an idle pool worker): no request waited on it.
-        One waiting on another process or for a result in flight (a future, a
-        join) stays a wait, and so does V8's ``(idle)`` or a parked goroutine,
-        which can be the program awaiting its own I/O."""
-        if not frames or not self._idle_leaf[frames[-1]]:
+        """Whether a stack with no repo frame is a thread parked waiting for work
+        (a server's master, an idle pool worker): no request waited on it.
+
+        Python: its innermost frame parks it (:func:`is_idle_leaf`). .NET: it
+        waits (:data:`CLR_WAITS`, or a runtime thread's own loop,
+        :data:`_CLR_PARKS`) blocked in native code below the wait (a wait's
+        own managed spin is running; a runtime thread's loop is parked either
+        way), and no frame of the checkout's own assemblies (a closure
+        that did not join) or lock contention on the stack; an ASP.NET Core
+        request awaits its I/O without a thread, so such a thread serves no request. One waiting on another process or for a
+        result in flight (a future, a join, a task) stays a wait, and so does
+        V8's ``(idle)`` or a parked goroutine, which can be the program awaiting
+        its own I/O."""
+        if not frames or any(self._child[i] or self._awaits[i] for i in frames):
             return False
-        return any(self._python[i] for i in frames) and not any(
-            self._child[i] or self._awaits[i] for i in frames
-        )
+        if self._idle_leaf[frames[-1]]:
+            return any(self._python[i] for i in frames)
+        parked = [k for k, i in enumerate(frames) if self._clr_park[i]]
+        if not parked or any(self._clr_own[i] or self._clr_busy[i] for i in frames):
+            return False
+        # Blocked in native code below the wait, not running the wait's own
+        # managed spin; a runtime thread's own loop is parked either way.
+        blocked = not self._leaf_runs_managed(frames) or self._clr_loop[frames[parked[-1]]]
+        return blocked and not any(self._clr_work[i] for i in frames[parked[-1] + 1 :])
+
+    def _leaf_runs_managed(self, frames: tuple[int, ...]) -> bool:
+        """Whether *frames* ends in ``dotnet-trace``'s ``CPU_TIME`` leaf."""
+        return self._time_leaf[frames[-1]] and self._frames[frames[-1]].function == CLR_CPU_LEAF
 
     def _parked_loop(self, frames: tuple[int, ...]) -> bool:
         """Whether a Python stack is a thread's own loop parked waiting for work

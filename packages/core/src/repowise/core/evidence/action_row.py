@@ -567,7 +567,10 @@ def _facts(row: Mapping[str, Any]) -> str:
         interval = ""
         if row.get("share_low") is not None and row.get("share_high") is not None:
             interval = f" ({_pct(row['share_low'])} to {_pct(row['share_high'])})"
-        parts.append(f"self {_pct(row['share'])} of the run{interval}")
+        # The converter charges the libraries a function calls to it (profile_convert).
+        # Ceiling: a hand-written v1 document's self is taken as given; it carries no
+        # flag saying how it was counted, so it reads the same.
+        parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
     if row.get("samples") is not None:

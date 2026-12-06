@@ -1496,13 +1496,15 @@ writes nothing.
   whose dotted name leads to no single indexed file as `unplaced`).
 - A converted profile joins frames only under `--checkout-root`, each checked by a second signal,
   and prints where the run's time went (production repo code itself, waits such as event-loop
-  selects, joins and sleeps, and libraries, then idle threads when there are any: Python threads
-  parked waiting for work in a lock, queue or sleep with no repo frame on them, or in a thread's
-  own loop with nothing under it, in none of the three) and the share of repo frame
+  selects, joins and sleeps, and libraries, then `managed code running` for a `dotnet-trace` export, and the idle
+  threads left out of the run's total when there are any: Python threads parked waiting for work in a
+  lock, queue or sleep, or in a thread's own loop with nothing under it, or .NET threads blocked in a
+  wait, with no repo frame on them, in none of the three and named as a share of all the time
+  recorded) and the share of repo frame
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
   is outside the repo, never skipped repo frame time. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
-  (`idle_share` only when some thread idled).
+  (`idle_share` only when some thread idled, `managed_share` only for a `dotnet-trace` export).
 - When a quarter or more of a run that spent under 10% in the checkout's code ran two or more of
   this repository's production modules from `site-packages` (a non-editable install), a warning says to
   install it editable or run it from the checkout (`code: installed_copy` under `warnings`).
@@ -1572,8 +1574,10 @@ writes nothing.
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
-  no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  no `command`, no `ingest`, or something left to fill says why in `reason` (a Go `package main`
+  of a module that starts a server is recorded under load through net/http/pprof, with the file
+  that serves it for the run when it does not import it, and its ingest line; one that serves
+  nothing takes no profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
   `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
@@ -1637,6 +1641,7 @@ repowise perf profile -- node bin/cli.js build
 repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
+repowise perf profile -- dotnet bin/Release/net10.0/App.dll build
 # after the fix:
 repowise perf measure --against before -- mytool build
 ```
@@ -1651,6 +1656,7 @@ repowise perf measure --against before -- mytool build
 | `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
 | `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
 | A C or C++ binary the checkout built (an ELF file no Go or Rust toolchain linked; Linux) | gperftools: `libprofiler.so` preloaded into the program at 100 Hz, then `pprof -proto -symbolize=local` with the binary. Needs no `perf_event_open`; build with `-g -fno-omit-frame-pointer` | `cpu` |
+| `dotnet <app>.dll ...` or `dotnet exec <app>.dll ...` | `dotnet-trace collect --format Speedscope --show-child-io`, launching the program; the speedscope export beside the trace is stored, read as thread time (1 ms samples, idle threads left out) | `wall` |
 
 | Flag | What it does | Default |
 |------|--------------|---------|
@@ -1667,17 +1673,19 @@ repowise perf measure --against before -- mytool build
 - The profiler follows the command's shape, never what is installed, so one workload's runs keep one clock. A
   missing profiler is named with its install line (`python -m pip install pyinstrument` where the program
   runs, `python -m pip install py-spy`, `sudo apt-get install linux-perf` and its Ubuntu and Fedora lines for
-  Rust, a JDK 11 or later for `jfr`) and nothing runs; nothing is ever installed. On macOS py-spy needs
+  Rust, a JDK 11 or later for `jfr`, `dotnet tool install --global dotnet-trace` for .NET) and nothing runs; nothing is ever installed. On macOS py-spy needs
   root: run it with `sudo`, or use `--profiler pyinstrument`. Rust is profiled on Linux only (perf); elsewhere
   the refusal points to an in-process pprof profile and `evidence add`.
 - Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
   command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
   `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
-  it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
+  it through a test that runs its real work, or a server through `evidence setup`'s net/http/pprof recipe), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
   `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
-  of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
-  languages (`evidence setup` prints their recipe; `evidence add` stores the profile).
+  of your own, `cargo build` and other cargo commands that run no code of yours, `dotnet run`, `dotnet
+  test` and other `dotnet` commands that start the program in a child process (build it and profile
+  `dotnet <bin>/<app>.dll`; for a server, `evidence setup` prints the `dotnet-trace` line that attaches
+  to it), and other languages (record a profile with their own profiler; `evidence add` stores it).
 - pytest-xdist runs tests in worker processes, which the in-process recipe (pyinstrument, for `python -m
   pytest`) never sees. There, a `-n` in the root pytest config's `addopts` (`pytest.toml`, `pytest.ini`,
   `pyproject.toml`, `tox.ini`, `setup.cfg`) gets `-n0` (before any `--`) for the profiled run and the baseline,
@@ -1699,11 +1707,14 @@ repowise perf measure --against before -- mytool build
   stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
   same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
   other profilers run once.
-- pyinstrument samples the main thread alone. When half or more of its run waits in an event loop's select or
-  on a result in flight elsewhere (a future, a join: `asyncio.to_thread`, an executor), the command runs once
-  more under `py-spy record --idle --subprocesses` (every thread at every tick, `wall`), and that profile is
-  stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the threads
-  fold into one run, and threads parked waiting for work count as idle. When no thread but the main one ran
+- pyinstrument samples the main thread alone. When a tenth or more of its run waits in an event loop's select,
+  on a result in flight elsewhere (a future, a join, a new thread's start: `asyncio.to_thread`, an executor), or
+  starts and waits on other processes (forked workers), the command runs once more under
+  `py-spy record --idle --subprocesses` (every thread of every process at every tick, `wall`), and that
+  profile is stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the
+  threads and processes fold into one run, threads parked waiting for work count as idle, and a wait on work
+  another sampled thread or process ran counts in no bucket. When the first run held under 600 samples, py-spy
+  samples every 1 ms with `--nonblocking` (not pausing the program, which every 1 ms slows it several times). When no thread but the main one ran
   work, py-spy is missing (or needs root on macOS), or its run fails, the pyinstrument profile is stored and
   the note says why. `--profiler pyinstrument` keeps the main-thread profile.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
