@@ -213,15 +213,19 @@ function ShareMeter({
   );
 }
 
+/** "build, serve construct Foo": the callers that reach a constructor through `Foo(...)`, as CLI and MCP mark them. */
+function constructsPart(row: MeasuredRow): string | null {
+  const built = constructedClass(row);
+  if (!built) return null;
+  const by = (row.constructed_by ?? []).map(symbolSubject);
+  return `${by.join(", ")} ${by.length > 1 ? "construct" : "constructs"} ${built}`;
+}
+
 function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   const parts: string[] = [];
   if (row.callers_total != null) parts.push(plural(row.callers_total, "caller"));
-  const built = constructedClass(row);
-  if (built) {
-    // The callers that reach a constructor through `Foo(...)`, as CLI and MCP mark them.
-    const by = (row.constructed_by ?? []).map(symbolSubject);
-    parts.push(`${by.join(", ")} ${by.length > 1 ? "construct" : "constructs"} ${built}`);
-  }
+  const constructs = constructsPart(row);
+  if (constructs) parts.push(constructs);
   if (row.owner) {
     parts.push(
       row.owner.line_pct != null
