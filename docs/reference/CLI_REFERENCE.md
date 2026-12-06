@@ -1496,12 +1496,14 @@ writes nothing.
   whose dotted name leads to no single indexed file as `unplaced`).
 - A converted profile joins frames only under `--checkout-root`, each checked by a second signal,
   and prints where the run's time went (production repo code itself, waits such as event-loop
-  selects, joins and sleeps, and libraries, then idle threads when there are any: Python threads
-  parked waiting for work in a lock, queue or sleep with no repo frame on them, in none of the three) and the share of repo frame
+  selects, joins and sleeps, and libraries, then `managed code running` for a `dotnet-trace` export, and the idle
+  threads left out of the run's total when there are any: Python threads parked waiting for work in a
+  lock, queue or sleep, or .NET threads blocked in a wait, with no repo frame on them, in none of the
+  three and named as a share of all the time recorded) and the share of repo frame
   time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
   is outside the repo, never skipped repo frame time. Functions are stored and
   ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
-  (`idle_share` only when some thread idled).
+  (`idle_share` only when some thread idled, `managed_share` only for a `dotnet-trace` export).
 - When a quarter or more of a run that spent under 10% in the checkout's code ran two or more of
   this repository's production modules from `site-packages` (a non-editable install), a warning says to
   install it editable or run it from the checkout (`code: installed_copy` under `warnings`).
@@ -1636,6 +1638,7 @@ repowise perf profile -- node bin/cli.js build
 repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
+repowise perf profile -- dotnet bin/Release/net10.0/App.dll build
 # after the fix:
 repowise perf measure --against before -- mytool build
 ```
@@ -1650,6 +1653,7 @@ repowise perf measure --against before -- mytool build
 | `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
 | `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
 | A C or C++ binary the checkout built (an ELF file no Go or Rust toolchain linked; Linux) | gperftools: `libprofiler.so` preloaded into the program at 100 Hz, then `pprof -proto -symbolize=local` with the binary. Needs no `perf_event_open`; build with `-g -fno-omit-frame-pointer` | `cpu` |
+| `dotnet <app>.dll ...` or `dotnet exec <app>.dll ...` | `dotnet-trace collect --format Speedscope --show-child-io`, launching the program; the speedscope export beside the trace is stored, read as thread time (1 ms samples, idle threads left out) | `wall` |
 
 | Flag | What it does | Default |
 |------|--------------|---------|
@@ -1666,7 +1670,7 @@ repowise perf measure --against before -- mytool build
 - The profiler follows the command's shape, never what is installed, so one workload's runs keep one clock. A
   missing profiler is named with its install line (`python -m pip install pyinstrument` where the program
   runs, `python -m pip install py-spy`, `sudo apt-get install linux-perf` and its Ubuntu and Fedora lines for
-  Rust, a JDK 11 or later for `jfr`) and nothing runs; nothing is ever installed. On macOS py-spy needs
+  Rust, a JDK 11 or later for `jfr`, `dotnet tool install --global dotnet-trace` for .NET) and nothing runs; nothing is ever installed. On macOS py-spy needs
   root: run it with `sudo`, or use `--profiler pyinstrument`. Rust is profiled on Linux only (perf); elsewhere
   the refusal points to an in-process pprof profile and `evidence add`.
 - Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
@@ -1675,8 +1679,10 @@ repowise perf measure --against before -- mytool build
   it through a test that runs its real work), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
   `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
   take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
-  of your own, `cargo build` and other cargo commands that run no code of yours, and .NET and other
-  languages (`evidence setup` prints their recipe; `evidence add` stores the profile).
+  of your own, `cargo build` and other cargo commands that run no code of yours, `dotnet run`, `dotnet
+  test` and other `dotnet` commands that start the program in a child process (build it and profile
+  `dotnet <bin>/<app>.dll`; for a server, `evidence setup` prints the `dotnet-trace` line that attaches
+  to it), and other languages (record a profile with their own profiler; `evidence add` stores it).
 - pytest-xdist runs tests in worker processes, which the in-process recipe (pyinstrument, for `python -m
   pytest`) never sees. There, a `-n` in the root pytest config's `addopts` (`pytest.toml`, `pytest.ini`,
   `pyproject.toml`, `tox.ini`, `setup.cfg`) gets `-n0` (before any `--`) for the profiled run and the baseline,

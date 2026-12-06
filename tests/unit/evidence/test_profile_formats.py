@@ -599,7 +599,7 @@ def test_waits_charge_no_self_time_and_libraries_stay_with_their_caller() -> Non
         summary["wait_share"],
         summary["library_share"],
         summary["idle_share"],
-    ) == (0.0, 0.5, 0.4, 0.1)
+    ) == (0.0, 0.5556, 0.4444, 0.1)
     assert (conv.document["repo_self"], conv.document["waits"]) == (0, 5)
     assert parse_evidence(json.dumps(conv.document)).waits == 5
 
@@ -665,9 +665,10 @@ def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
     # and pytest-xdist's controller waiting on its test workers.
     assert (conv.idle, conv.waits, conv.libraries) == (7, 5, 2)
     summary = conv.summary()
-    assert (summary["idle_share"], summary["wait_share"]) == (0.5, 0.3571)
-    # Idle time is in the run's total, so no row's share grows.
-    assert conv.total == 14
+    assert (summary["idle_share"], summary["wait_share"]) == (0.5, 0.7143)
+    # Idle time is out of the run's total, so it dilutes no row's share; the
+    # idle share is of all the time recorded.
+    assert conv.total == 7
     # A run with no idle stack carries no idle_share: its summary is unchanged.
     assert "idle_share" not in _convert(
         profile_formats.get("speedscope").read(_bytes(PYSPY))

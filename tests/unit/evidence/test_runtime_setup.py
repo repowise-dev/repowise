@@ -1273,6 +1273,28 @@ def test_a_maven_unit_is_told_how_to_record_a_jvm_run_but_never_led_to_one(tmp_p
     assert all("jfr" not in s["run"] for s in (plan["next_call"] or {}).get("steps", ()))
 
 
+def test_a_dotnet_unit_is_told_how_to_trace_a_run_but_never_led_to_one(tmp_path: Path) -> None:
+    (tmp_path / "Api.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk.Web"></Project>')
+
+    (run,) = _targets(tmp_path)
+
+    assert (run["class"], run["workload"]) == ("entry_point", "dotnet run")
+    # Attached to the program while it serves; the export lands beside the trace.
+    assert run["command"] == (
+        "dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope "
+        "-o .repowise/dotnet-run.nettrace"
+    )
+    assert run["prerequisites"] == ["dotnet tool install --global dotnet-trace"]
+    assert "repowise perf profile -- dotnet <bin>/<app>.dll <args>` instead" in run["reason"]
+    # The ingest line goes with the attach command; perf profile stores its own run.
+    assert (
+        f'Then run: repowise evidence add .repowise/dotnet-run.speedscope.json --workload "dotnet run" '
+        f"--class load_test --commit {SHA}. For a program"
+    ) in run["reason"]
+    # Shown, not offered: the agent starts the program, so no step and no <args>.
+    assert run["ingest"] is None and ARGS_PLACEHOLDER not in run["command"]
+
+
 def test_an_entry_points_ingest_line_stores_its_program_without_the_profiler(tmp_path: Path) -> None:
     _python(tmp_path, scripts="")
     (tmp_path / "uv.lock").write_text("")

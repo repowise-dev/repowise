@@ -1542,4 +1542,8 @@ def test_the_conversion_line_names_idle_threads_only_when_some_idled() -> None:
     for summary, shown in (({**base, "idle_share": 0.75}, True), (base, False)):
         console = Console(record=True, width=200)
         _report_conversion(console, "speedscope", summary, 1)
-        assert ("idle threads 75%" in console.export_text()) is shown
+        assert ("idle threads left out: 75% of the time recorded" in console.export_text()) is shown
+    # dotnet-trace's thread time says how much of it ran managed code.
+    console = Console(record=True, width=200)
+    _report_conversion(console, "speedscope", {**base, "managed_share": 0.4}, 1)
+    assert "libraries 23%, managed code running 40% of 10 s;" in console.export_text()

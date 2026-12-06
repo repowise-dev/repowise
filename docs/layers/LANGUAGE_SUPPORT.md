@@ -275,7 +275,7 @@ Pascal, C# and C/C++ frames.
 | Go | `go test -coverprofile` | pprof (`go test -cpuprofile`) |
 | Java / Kotlin | Maven or Gradle with JaCoCo | JDK Flight Recorder (`jfr print` text), async-profiler collapsed stacks |
 | Rust | `cargo llvm-cov` | pprof (pprof-rs) |
-| C# | `dotnet test` with coverlet | Speedscope (`dotnet-trace collect --format speedscope`) |
+| C# | `dotnet test` with coverlet | Speedscope from `dotnet-trace` (`perf profile -- dotnet <app>.dll`, or attached to a server by the line `evidence setup` prints), read as thread time with idle threads left out |
 | Ruby | RSpec, Rails or Rake tests with SimpleCov | no |
 | PHP | PHPUnit or Pest | no |
 | Apex | none; the Salesforce CLI test-run JSON is read | no |

@@ -791,3 +791,46 @@ def test_the_thread_plan_takes_the_typed_workload_and_class() -> None:
     plan = _plan("app", "build", workload="nightly build", workload_class="load_test")
 
     assert (plan.threads.workload, plan.threads.workload_class) == ("nightly build", "load_test")
+
+
+def test_a_dotnet_dll_is_launched_under_dotnet_trace() -> None:
+    plan = _plan(
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast", on_path=("dotnet-trace",)
+    )
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format) == (
+        "dotnet",
+        "dotnet-trace",
+        "speedscope",
+    )
+    assert plan.workload == "dotnet bin/Release/net10.0/Calc.dll report"
+    # dotnet-trace writes the speedscope export beside the trace it names.
+    assert plan.profile == ".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.speedscope.json"
+    assert plan.scratch == (".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.nettrace",)
+    assert plan.run == (
+        "/usr/bin/dotnet-trace", "collect", "--format", "Speedscope", "--show-child-io",
+        "-o", str(ROOT / plan.scratch[0]), "--",
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast",
+    )  # fmt: skip
+    # The export says its clock (wall); the baseline times the program alone.
+    assert plan.value_kind is None
+    assert plan.timed == ("dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast")
+    assert isinstance(_plan("dotnet", "exec", "app.dll", on_path=("dotnet-trace",)), ProfilePlan)
+
+
+@pytest.mark.parametrize("tokens", [("dotnet", "run"), ("dotnet", "test"), ("dotnet",)])
+def test_a_dotnet_command_that_starts_a_child_names_the_dll_to_profile(
+    tokens: tuple[str, ...],
+) -> None:
+    refused = _plan(*tokens, on_path=("dotnet-trace",))
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "unsupported"
+    assert "repowise perf profile -- dotnet bin/Release/<tfm>/<app>.dll" in refused.message
+
+
+def test_a_missing_dotnet_trace_prints_its_install_line() -> None:
+    refused = _plan("dotnet", "app.dll", on_path=())
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "profiler_missing"
+    assert refused.install == ("dotnet tool install --global dotnet-trace",)
