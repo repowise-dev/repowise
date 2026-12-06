@@ -1156,10 +1156,16 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
     _refuse_nested(out, named)
-    # A list only a comment includes is served nowhere it says.
+    _refuse_commented(out, commented)
+    return out
+
+
+def _refuse_commented(
+    out: list[tuple[int, int, str | None]], commented: list[tuple[int, int]]
+) -> None:
+    """A list only a comment includes is served nowhere it says."""
     live = {(s, e) for s, e, _ in out}
     out.extend((s, e, None) for s, e in dict.fromkeys(commented) if (s, e) not in live)
-    return out
 
 
 def _refuse_nested(out: list[tuple[int, int, str | None]], named: list[tuple[int, int]]) -> None:
