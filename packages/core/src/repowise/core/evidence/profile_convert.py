@@ -119,7 +119,10 @@ a share of its inclusive weight, up to :data:`TOP_SPLIT` of each:
   ``go tool pprof -peek``'s callee list with the flat time as ``own``. A callee
   also names its heaviest ``leaf``, the frame its stacks end in (``name``,
   ``kind`` as above, ``share``), when that is not the callee itself: what a
-  library call spends its time on.
+  library call spends its time on. A stack that runs a deep copy below the
+  callee (``next_step.LIBRARY_COPIES``: ``deepClone``, ``cloneDeep``,
+  ``copy.deepcopy``) ends, for this, in the outermost such copy, since its last
+  frame is only the copy's own recursion (arktype's ``_clone``).
 - ``drivers``: the nearest maintained repo frame above the symbol's outermost
   occurrence (the code that drove it, through any library in between), else
   the frame directly above; a root frame has none. A Python def nested in an
@@ -138,7 +141,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
-from repowise.core.frame_resolver import frame_paths, resolve_frames
+from repowise.core.frame_resolver import frame_paths, parse_jvm_frame, resolve_frames
 
 from .format_v1 import (
     _LONG_TEXT,
@@ -149,7 +152,7 @@ from .format_v1 import (
     EvidenceFormatError,
     template_row_id,
 )
-from .next_step import CALLED_KINDS
+from .next_step import CALLED_KINDS, LIBRARY_COPIES
 
 if TYPE_CHECKING:
     from repowise.core.frame_resolver import (
@@ -264,6 +267,10 @@ TOP_SPLIT = MAX_SPLIT_ITEMS
 #: installer's directory, else after the standard library's.
 _INSTALLED_RE = re.compile(r"(?:^|/)(?:site|dist)-packages/(?P<top>[^/]+)")
 _STDLIB_RE = re.compile(r"(?:^|/)(?:Lib|lib(?:64)?/python\d+(?:\.\d+)?)/(?P<top>[^/]+)")
+#: Where an npm package's name starts: after a ``node_modules/``, scoped or not. The
+#: last one names the package (pnpm's ``.pnpm/<name>@<version>/node_modules/<name>``,
+#: a dependency's own nested ``node_modules``); ``.pnpm`` and ``.bin`` are no package.
+_NODE_MODULES_RE = re.compile(r"(?<![^/])node_modules/(?P<top>@[^/]+/[^/]+|[^/.@][^/]*)(?=/)")
 #: Import machinery, by path fragment: CPython's frozen importlib, Node's module loader.
 _IMPORT_PATHS = ("importlib._bootstrap", "node:internal/modules/")
 _IMPORT_FUNCTIONS = frozenset({"__import__", "importlib.import_module", "import_module"})
@@ -293,6 +300,31 @@ def package_name(path: str) -> str:
         parts = norm.rsplit("/", 2)
         top = parts[-2] if parts[-1] == "__init__.py" and len(parts) > 1 else parts[-1]
     return top.removesuffix(".py") or top
+
+
+def library_package(frame: ProfileFrame) -> str | None:
+    """The installed package a library frame runs in, as its package manager names
+    it; ``None`` for the standard library, the runtime, or a frame naming none.
+
+    npm's from the last ``node_modules/`` in the path (``prettier``,
+    ``@ark/util``, pnpm's store included), Python's from ``site-packages``
+    (:func:`package_name`), and a JVM frame's Java package outside the JDK
+    (``com.fasterxml.jackson.databind``: a JVM profile names classes, not jars),
+    the Kotlin and Scala standard libraries left out as well. Read only for frames
+    the split calls library code: a pathless JVM frame may be this checkout's own
+    class left unplaced, so it names none.
+    """
+    path = frame.path.replace("\\", "/")
+    npm = [m["top"] for m in _NODE_MODULES_RE.finditer(path)]
+    if npm:
+        return npm[-1]
+    if _INSTALLED_RE.search(path):
+        return package_name(path)
+    if frame.language in ("java", "kotlin") and not frame.function.startswith(_JDK_NAMES):
+        jvm = parse_jvm_frame(frame.function)
+        if jvm is not None and jvm.package and jvm.package[0] not in ("kotlin", "scala"):
+            return ".".join(jvm.package)
+    return None
 
 
 def installed_module_path(path: str) -> str | None:
@@ -509,6 +541,13 @@ def _sleeping_frames(
     return frozenset(out)
 
 
+#: Least share of the run a library must hold, with no repo frame on its stacks,
+#: for the summary to name it (:attr:`ProfileConversion.unowned_libraries`):
+#: ``status.REPO_BOUND``, the share under which faster code moves a run little.
+UNOWNED_NAMED = 0.10
+#: Packages the summary names at most.
+UNOWNED_NAMES = 3
+
 #: Least share of a main-thread profile handed off (:func:`handed_off_share`)
 #: for ``perf profile`` to sample every thread: most of the run.
 HANDED_OFF = 0.5
@@ -563,6 +602,10 @@ class ProfileConversion:
     #: Weight of threads parked waiting for work with no repo frame on the stack
     #: (a server's master, pool workers): in none of the three buckets.
     idle: float = 0.0
+    #: ``libraries`` weight on stacks with no repo frame at all, by the installed
+    #: package (:func:`library_package`) of the outermost frame that names one: time
+    #: no row holds (a library's own callbacks, work resumed after an ``await``).
+    unowned_libraries: dict[str, float] = field(default_factory=dict)
 
     @property
     def explained_share(self) -> float | None:
@@ -587,6 +630,19 @@ class ProfileConversion:
         repo = self.repo_frame_time
         return (repo - self.frame_time.get("resolved", 0.0)) / repo if repo > 0 else None
 
+    def _unowned_named(self) -> dict[str, float]:
+        """The packages holding :data:`UNOWNED_NAMED` of the run with no repo frame
+        on their stacks, costliest first, at most :data:`UNOWNED_NAMES`."""
+        if not self.total:
+            return {}
+        ranked = sorted(self.unowned_libraries.items(), key=lambda kv: (-kv[1], kv[0]))
+        # The cut on the exact share, so 9.996% is not rounded up into it.
+        return {
+            name: round(value / self.total, 4)
+            for name, value in ranked[:UNOWNED_NAMES]
+            if value / self.total >= UNOWNED_NAMED
+        }
+
     def summary(self) -> dict[str, Any]:
         repo = self.repo_frame_time
         skipped = (
@@ -608,6 +664,8 @@ class ProfileConversion:
             "child_process_share": self.share(self.child_processes),
             # Only when some thread idled, so every other summary is unchanged.
             **({"idle_share": self.share(self.idle)} if self.idle else {}),
+            # Only when a library holds that much with no repo frame, likewise.
+            **({"unowned_libraries": unowned} if (unowned := self._unowned_named()) else {}),
             "explained_share": None if share is None else round(share, 4),
             "skip_rate": None if rate is None else round(rate, 4),
             "skipped_share_by_reason": skipped,
@@ -716,6 +774,7 @@ def convert_profile(
         tally.buckets["libraries"],
         tally.child_processes,
         tally.idle,
+        dict(tally.unowned_libraries),
     )
 
 
@@ -758,6 +817,17 @@ class _Tally:
             )
         ]
         self._installed = {p for p in self._package if p is not None}
+        # Per library frame, the installed package it names (any language), for
+        # the library time no repo frame holds.
+        self._library_package = [
+            library_package(f) if lib else None
+            for f, lib in zip(frames, self._library, strict=True)
+        ]
+        self.unowned_libraries: Counter[str] = Counter()
+        self._copies = [
+            un and f.function.rsplit(".", 1)[-1] in LIBRARY_COPIES
+            for f, un in zip(frames, self._unmaintained, strict=True)
+        ]
         self._module_body = [f.function == MODULE_FUNCTION for f in frames]
         #: Packages some stack entered from code, not from the import loading them.
         self._called: set[str] = set()
@@ -946,7 +1016,7 @@ class _Tally:
             # imports by path; the frame an import ended in says nothing about
             # what to do.
             if kind != "own" and not module and key[0] != "imports":
-                leaf = self._leaf_key(frames[-1])
+                leaf = self._leaf_key(self._leaf_at(frames, k, below[k]))
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
             prev = self._driver_at(frames, sid, above, above[k])
@@ -984,6 +1054,40 @@ class _Tally:
             self._named.setdefault(key, {"name": path})
             return key, "import"
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
+
+    def _leaf_at(self, frames: tuple[int, ...], k: int, nxt: int) -> int:
+        """The frame the stack ends in for the callee of position *k*, or the deep
+        copy it runs (:meth:`_copy_below`)."""
+        copy = self._copy_below(frames, k, nxt)
+        return frames[-1] if copy is None else copy
+
+    def _copy_below(self, frames: tuple[int, ...], k: int, nxt: int) -> int | None:
+        """The outermost deep copy (``next_step.LIBRARY_COPIES``) the callee of position
+        *k* runs below itself, before the next repo frame *nxt*; ``None`` when there is
+        none. A recursive copy's stacks end in its own helpers (arktype's ``_clone``),
+        so the copy names the leaf instead. The callee's own recursion is not one, nor
+        is a copy whose stack goes on into repo code (a customizer it calls back)."""
+        segment = frames[k + 1 : nxt]
+        if len(segment) < 2 or nxt < len(frames):
+            return None
+        callee = self._frames[segment[0]]
+        copy = next(
+            (
+                i
+                for i in segment[1:]
+                if self._copies[i]
+                and (self._frames[i].function, self._frames[i].path)
+                != (callee.function, callee.path)
+            ),
+            None,
+        )
+        # Only when the stack ends in the copy's own file or a built-in: a callback
+        # into other code (another package's customizer, ``__deepcopy__``) is that
+        # code's time.
+        leaf = self._frames[frames[-1]]
+        if copy is None or not (leaf.path == self._frames[copy].path or self._native[frames[-1]]):
+            return None
+        return copy
 
     def _imported(self, frames: tuple[int, ...], k: int) -> tuple[tuple[Any, ...], str]:
         """What the import whose row is at position *k* spent this stack on: the
@@ -1243,6 +1347,8 @@ class _Tally:
         if bucket is not None:
             self.buckets[bucket] += weight
         if at is None:
+            if bucket == "libraries":
+                self._charge_unowned(frames, weight)
             return
         innermost = frames[at]
         hit = self._resolved.get(innermost)
@@ -1258,6 +1364,15 @@ class _Tally:
             # owner, so the split counts it with the rest.
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
+
+    def _charge_unowned(self, frames: tuple[int, ...], weight: float) -> None:
+        """Library time with no repo frame, to the outermost frame's installed
+        package: the library the program handed the work to, not the ones it
+        calls in turn; the runtime and standard library above it (a microtask
+        queue, ``Thread.run``) name no package."""
+        package = next((p for i in frames if (p := self._library_package[i]) is not None), None)
+        if package is not None:
+            self.unowned_libraries[package] += weight
 
     def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
         """The split bucket of a stack that waits on nothing, given its innermost
