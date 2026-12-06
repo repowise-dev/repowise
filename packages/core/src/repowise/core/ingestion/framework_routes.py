@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
 #: wider verb set (Express ``use``/``all``) filters against this.
@@ -1005,8 +1006,10 @@ _DJANGO_ENTRY_RE = re.compile(
     r"(?P<handler>[\w.]+)\s*(?P<after>[,)(])"
 )
 
+# `include("app.urls")`, `include(router.urls)`, and either as the first item of
+# an `(urlconf, app_name)` pair: `include(("app.urls", "app"))`.
 _DJANGO_INCLUDE_ARG_RE = re.compile(
-    r"""\s*(?:(?P<q>['"])(?P<mod>[^'"]+)(?P=q)|(?P<expr>[\w.]+))"""
+    r"""\s*(?:\(\s*)?(?:(?P<q>['"])(?P<mod>[^'"]+)(?P=q)|(?P<expr>[\w.]+))"""
 )
 
 
@@ -1049,13 +1052,100 @@ def django_routes(content: str) -> Iterator[RouteMatch]:
 
 def django_includes(content: str) -> Iterator[tuple[str, str]]:
     """``(prefix, module)`` per ``include(...)`` entry — dotted as written."""
+    for site in django_include_sites(content):
+        yield site.path, site.module
+
+
+class DjangoInclude(NamedTuple):
+    """One ``include(...)`` entry naming a module or an expression."""
+
+    offset: int
+    #: The pattern as :func:`django_includes` reads it.
+    path: str
+    #: :func:`django_prefix`'s reading: None for a regex matching many paths.
+    prefix: str | None
+    module: str
+
+
+def django_include_sites(content: str) -> Iterator[DjangoInclude]:
+    """:func:`django_includes` with each entry's offset, for the lists around it."""
     for m in _DJANGO_ENTRY_RE.finditer(content):
         if m.group("handler") != "include":
             continue
         arg = _DJANGO_INCLUDE_ARG_RE.match(content, m.end("after"))
         module = (arg.group("mod") or arg.group("expr")) if arg else None
         if module:
-            yield _django_path(m.group("path"), m.group("verb")), module
+            raw, verb = m.group("path"), m.group("verb")
+            yield DjangoInclude(m.start(), _django_path(raw, verb), django_prefix(raw, verb), module)
+
+
+#: What a ``re_path`` prefix may hold besides literal text and ``{name}``
+#: captures: anything here is a pattern, not one path.
+_REGEX_SYNTAX_RE = re.compile(r"[\\.*+?()\[\]|^$]")
+_PY_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def django_prefix(raw: str, verb: str) -> str | None:
+    """A URLconf entry's pattern as a path prefix, or None when it is a regex
+    that matches more than one path (``^v(\\d+)/``, ``^.*``)."""
+    path = _django_path(raw, verb)
+    return None if verb != "path" and _REGEX_SYNTAX_RE.search(path) else path
+
+
+def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
+    """``(start, end, prefix)`` of each URL list an ``include(...)`` in *content*
+    mounts: written inline (``include([...])``, ``include(([...], "ns"))``) or a
+    module-level name bound once to a list and named nowhere else
+    (``api = [...]`` ... ``include(api)``). *prefix* is :func:`django_prefix`'s.
+
+    Every entry in such a list is served under the prefix (and under the
+    prefixes of the lists around it), which is where a URLconf's own entries
+    are read from. A name used in any other place may be served elsewhere too,
+    so it is not followed.
+    """
+    out: list[tuple[int, int, str | None]] = []
+    for m in _DJANGO_ENTRY_RE.finditer(content):
+        if m.group("handler") != "include":
+            continue
+        prefix = django_prefix(m.group("path"), m.group("verb"))
+        span = _url_list_at(content, _skip_space(content, m.end("after")))
+        if span is not None:
+            out.append((*span, prefix))
+    return out
+
+
+def _skip_space(content: str, i: int) -> int:
+    while i < len(content) and content[i].isspace():
+        i += 1
+    return i
+
+
+def _url_list_at(content: str, i: int) -> tuple[int, int] | None:
+    """The span of the URL list ``include(`` takes at *i*, or None."""
+    if content.startswith("(", i):  # include(([...], "app_name"))
+        i = _skip_space(content, i + 1)
+    if content.startswith("[", i):
+        close = match_paren(content, i, quotes="'\"", hash_comments=True)
+        return (i, close) if close != -1 else None
+    name = _PY_NAME_RE.match(content, i)
+    after = _skip_space(content, name.end()) if name else -1
+    if name is None or not content.startswith((")", ","), after):
+        return None
+    uses = re.findall(rf"(?<![\w.]){name.group()}\b", content)
+    binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
+    if binding is None or len(uses) != 2:
+        return None
+    close = match_paren(content, binding.end() - 1, quotes="'\"", hash_comments=True)
+    return (binding.end() - 1, close) if close != -1 else None
+
+
+def django_nesting(lists: Iterable[tuple[int, int, str | None]], offset: int) -> list[str] | None:
+    """The prefixes of the :func:`django_url_lists` around *offset*, outermost
+    first; None when one of them is a regex this cannot read as a path."""
+    around = sorted((s, p) for s, e, p in lists if s < offset < e)
+    if any(p is None for _, p in around):
+        return None
+    return [p for _, p in around if p is not None]
 
 
 # ---------------------------------------------------------------------------

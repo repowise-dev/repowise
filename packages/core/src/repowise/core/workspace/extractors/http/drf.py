@@ -1,32 +1,48 @@
 """Django REST framework HTTP provider dialect: ``router.register(r"users", UserViewSet)``.
 
-A router publishes a list route (``users/``) and a detail route (``users/{pk}/``)
-per registration. Neither names a method, so both are recorded as ``*``, as
-:class:`.django.DjangoDialect` records a ``path()`` entry.
+A router publishes a list route (``users/``), a detail route (``users/{pk}/``)
+and one route per ``@action`` of the viewset. With the repo's index, each verb
+is its own row naming the method that answers it (:mod:`.django_views`): ``GET
+users/`` is ``list``, ``PATCH users/{pk}/`` is ``partial_update``, only for the
+actions the viewset has. A viewset or router class the index cannot read
+publishes nothing. Without an index the list and detail routes are recorded as
+``*``, as :class:`.django.DjangoDialect` records a ``path()`` entry.
 
-The real path is the registration's prefix under the mount the router's
-``urls`` reach a URLconf at: ``path("api/", include(router.urls))`` in the same
-file, ``urlpatterns += router.urls`` (no prefix), and the cross-file
-``include("app.urls")`` mount the Django dialect collects for the module.
+The real path is the registration's prefix under where the router's ``urls``
+reach a URLconf in the same file: ``path("api/", include(router.urls))``,
+``urlpatterns += router.urls`` (no prefix), or ``*router.urls`` inside
+``urlpatterns`` or inside an ``include([...])`` list, under the prefixes of the
+lists around it; then the cross-file ``include("app.urls")`` mount the Django
+dialect collects for the module. A router whose ``urls`` the file uses nowhere
+this reads is served where this cannot see, and publishes nothing.
 
-Ceilings: a router imported from another module and included there is read with
-no in-file mount; ``@action`` routes, format suffixes and nested routers add
-paths this does not publish.
+Ceilings: a router imported from another module and included there publishes
+nothing; format suffixes, the API root view and nested routers add paths this
+does not publish; a registration whose prefix is a regex matching many paths,
+or that is not a literal (a loop over names), is left out.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
-from repowise.core.ingestion.framework_routes import django_includes
+from repowise.core.ingestion.framework_routes import (
+    django_include_sites,
+    django_nesting,
+    django_prefix,
+    django_url_lists,
+    match_paren,
+)
 
 from ..base import line_at
 from ..calls import outside_comments
 from ..langs import PYTHON
 from .dialect import build_provider_contract
-from .django import _MOUNT_PREFIX, _module_suffixes
-from .mounts import compose_prefix
+from .django import file_mount, join_prefixes
+from .django_views import DjangoViews
+from .flask_views import _dotted, _string, parse
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -46,12 +62,18 @@ _REGISTER_RE = re.compile(
 
 # ``urlpatterns += router.urls`` and ``urlpatterns = router.urls``: no prefix.
 _BARE_URLS_RE = re.compile(r"urlpatterns\s*(?:\+)?=\s*(?P<var>[A-Za-z_]\w*)\.urls\b")
+# ``*router.urls`` spread into a URL list.
+_SPREAD_URLS_RE = re.compile(r"\*\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
+# ``urlpatterns = [`` at module level: the root URL list of the file.
+_URLPATTERNS_LIST_RE = re.compile(r"^urlpatterns[ \t]*(?::[^=\n]*)?\+?=[ \t]*\[", re.MULTILINE)
 
 
 class _Registration(NamedTuple):
     var: str
     prefix: str
     offset: int
+    #: The viewset as written (``views.UserViewSet``); None when not a name.
+    viewset: str | None = None
 
 
 def _routers(content: str) -> set[str]:
@@ -66,46 +88,159 @@ def _registrations(content: str, routers: set[str]) -> list[_Registration]:
     ]
 
 
-def _router_mounts(content: str, routers: set[str]) -> dict[str, str]:
-    """``{router variable: prefix}`` where this file's URLconf includes ``<router>.urls``."""
-    mounts = {m.group("var"): "" for m in _BARE_URLS_RE.finditer(content)}
-    for prefix, expr in django_includes(content):
-        var, _, attribute = expr.rpartition(".")
-        if attribute == "urls" and var in routers:
-            mounts[var] = prefix
-    return mounts
+def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
+    """``{router variable: [prefix, ...]}``: where this file's URLconf serves
+    ``<router>.urls``, every place it does (see the module docstring)."""
+    lists = django_url_lists(content)
+    roots = _root_lists(content)
+    mounts: dict[str, list[str]] = {}
+
+    def add(var: str, nesting: list[str] | None, own: str | None = "") -> None:
+        if var in routers and nesting is not None and own is not None:
+            mounts.setdefault(var, []).append(join_prefixes(*nesting, own))
+
+    for m in _BARE_URLS_RE.finditer(content):
+        add(m.group("var"), [])
+    for site in django_include_sites(content):
+        var, _, attribute = site.module.rpartition(".")
+        if attribute == "urls":
+            add(var, django_nesting(lists, site.offset), site.prefix)
+    for m in _SPREAD_URLS_RE.finditer(content):
+        nesting = django_nesting(lists, m.start())
+        in_list = bool(nesting) or any(s < m.start() < e for s, e in roots)
+        add(m.group("var"), nesting if in_list else None)
+    return {var: list(dict.fromkeys(found)) for var, found in mounts.items()}
+
+
+def _root_lists(content: str) -> list[tuple[int, int]]:
+    """Spans of the file's module-level ``urlpatterns = [...]`` lists."""
+    out = []
+    for m in _URLPATTERNS_LIST_RE.finditer(content):
+        close = match_paren(content, m.end() - 1, quotes="'\"", hash_comments=True)
+        if close != -1:
+            out.append((m.end() - 1, close))
+    return out
 
 
 class DrfDialect:
     name = "drf"
     extensions = PYTHON
-    requires = ("rest_framework",)
+    # A repo router subclass is imported from the repo, not from DRF; the
+    # index tells whether it is one, so the text gate only asks for a
+    # registration.
+    requires = ("rest_framework", "register")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        content = ctx.content
-        routers = _routers(content)
+        views = DjangoViews.of(ctx)
+        if views is None:
+            return _unindexed(ctx)
+        tree = parse(ctx.content) if ctx.has_any((".register",)) else None
+        routers = _indexed_routers(tree, views) if tree is not None else {}
         if not routers:
             return []
-        mounts = _router_mounts(content, routers)
-        file_mount = next(
-            (
-                p
-                for m in _module_suffixes(ctx.rel_path)
-                if (p := ctx.mounts.get(_MOUNT_PREFIX + m)) is not None
-            ),
-            "",
-        )
+        mounts = _router_mounts(ctx.content, set(routers))
+        base = file_mount(ctx)
         out: list[Contract] = []
-        for reg in outside_comments(ctx, _registrations(content, routers)):
-            base = compose_prefix(file_mount, compose_prefix(mounts.get(reg.var, ""), reg.prefix))
+        for reg in _registered(ctx.content, tree, set(mounts)) if tree is not None else ():
+            view = views.view(reg.viewset) if reg.viewset else None
+            routes = view.routes(routers[reg.var]) if view is not None else None
+            for mount in mounts[reg.var] if routes else ():
+                path = join_prefixes(base, mount, reg.prefix)
+                for rv in routes or ():
+                    c = build_provider_contract(
+                        ctx,
+                        method=rv.verb,
+                        path_raw=join_prefixes(path, rv.tail) if rv.tail else path,
+                        framework="drf",
+                        line=line_at(ctx.content, reg.offset),
+                        handler=rv.handler.expression,
+                    )
+                    if c is not None:
+                        # Resolved here, never by the line lookup.
+                        c.symbol_id = rv.handler.symbol_id
+                        out.append(c)
+        return out
+
+
+def _unindexed(ctx: ScanContext) -> list[Contract]:
+    """Every registration's list and detail routes as ``*``, naming no handler."""
+    content = ctx.content
+    routers = _routers(content) if "rest_framework" in content else set()
+    if not routers:
+        return []
+    mounts = _router_mounts(content, routers)
+    base = file_mount(ctx)
+    out: list[Contract] = []
+    for reg in outside_comments(ctx, _registrations(content, set(mounts))):
+        for mount in mounts[reg.var]:
+            path = join_prefixes(base, mount, reg.prefix)
             for tail in ("", "{pk}"):
                 c = build_provider_contract(
                     ctx,
                     method="*",
-                    path_raw=compose_prefix(base, tail) if tail else base,
+                    path_raw=join_prefixes(path, tail) if tail else path,
                     framework="drf",
                     line=line_at(content, reg.offset),
                 )
                 if c is not None:
                     out.append(c)
-        return out
+    return out
+
+
+def _indexed_routers(tree: ast.Module, views: DjangoViews) -> dict[str, dict[int, dict[str, str]]]:
+    """``{variable: verbs its router class adds}`` per module-level name bound
+    once, to a router class this reads."""
+    built: dict[str, list[ast.expr]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    built.setdefault(t.id, []).append(stmt.value)
+    out: dict[str, dict[int, dict[str, str]]] = {}
+    for var, values in built.items():
+        call = values[0] if len(values) == 1 else None
+        ctor = _dotted(call.func) if isinstance(call, ast.Call) else None
+        extra = views.router(ctor) if ctor else None
+        if extra is not None and not _touched(tree, var):
+            out[var] = extra
+    return out
+
+
+def _touched(tree: ast.Module, var: str) -> bool:
+    """Whether the file reaches into the router's ``routes`` (``router.routes...``)."""
+    return any(
+        isinstance(n, ast.Attribute) and n.attr == "routes" and _dotted(n.value) == var
+        for n in ast.walk(tree)
+    )
+
+
+def _registered(content: str, tree: ast.Module, routers: set[str]) -> list[_Registration]:
+    """``var.register("prefix", ViewSet, ...)`` calls on *routers*, prefix and
+    viewset read as written; a prefix that is no literal path is left out."""
+    starts = _line_starts(content)
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "register"):
+            continue
+        var = _dotted(func.value)
+        raw = _string(node.args[0]) if node.args else None
+        prefix = django_prefix(raw, "re_path") if raw is not None else None
+        if var not in routers or prefix is None or len(node.args) < 2:
+            continue
+        # The line's start: `col_offset` counts bytes, not characters.
+        offset = starts[node.lineno - 1]
+        out.append(_Registration(var, prefix.strip("/"), offset, _dotted(node.args[1])))
+    return sorted(out, key=lambda r: r.offset)
+
+
+def _line_starts(content: str) -> list[int]:
+    starts = [0]
+    starts.extend(i + 1 for i, c in enumerate(content) if c == "\n")
+    return starts
+
+
+__all__ = ["DrfDialect"]

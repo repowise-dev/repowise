@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import ast
 import posixpath
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
@@ -73,6 +73,9 @@ _FRAMEWORK_BASES = {
 }
 #: flask-restful's and flask-restx's ``Api``, which a repo class may extend.
 _API_BASES = frozenset({"flask_restful.Api", "flask_restx.Api", "flask_restx.api.Api"})
+#: Every outside class a Flask view or ``Api`` may extend, none with bases the
+#: walk reads.
+_FLASK_LIBRARY: dict[str, tuple[str, ...]] = dict.fromkeys((*_FRAMEWORK_BASES, *_API_BASES), ())
 #: ``Api`` methods that place a route: a subclass overriding one serves its
 #: routes where this cannot read, so it is no ``Api`` here.
 _API_PLACING = frozenset(
@@ -606,6 +609,12 @@ class ClassViews:
     index: RepoIndex
     root: Path | None
     current: tuple[str, str] = ("", "")
+    #: Classes outside the repository a view may extend, by the dotted name a
+    #: module imports them under, with their own bases (the same names, in
+    #: order); any other outside class ends the walk. *aliases* maps another
+    #: importable spelling of one onto it.
+    library: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _FLASK_LIBRARY)
+    aliases: Mapping[str, str] = field(default_factory=dict)
     _modules: dict[str, _Module | None] = field(default_factory=dict)
     _mros: dict[_Node, list[_Node] | None] = field(default_factory=dict)
 
@@ -624,7 +633,7 @@ class ClassViews:
             kind = "dispatch"
         else:
             return None
-        cls = self._class_symbol(node)
+        cls = self.class_symbol(node)
         if cls is None:
             return None
         return _View(self, cls, mro, kind)
@@ -664,9 +673,18 @@ class ClassViews:
         if target is None:
             return ("base", _OBJECT) if expr == _OBJECT else None
         dotted = f"{target}.{rest}" if rest else target
-        if dotted in _FRAMEWORK_BASES or dotted in _API_BASES:
+        dotted = self.aliases.get(dotted, dotted)
+        if dotted in self.library:
             return ("base", dotted)
         return self._repo_class(dotted)
+
+    def resolve(self, file_path: str, expr: str) -> tuple[_Node, list[_Node]] | None:
+        """The class *expr* names from *file_path* (a repo class or a
+        :attr:`library` one) and its method resolution order, or None when
+        either cannot be read."""
+        node = self._resolve(file_path, expr)
+        mro = self._mro(node, 0) if node is not None else None
+        return (node, mro) if node is not None and mro is not None else None
 
     # -- Api classes ----------------------------------------------------------
 
@@ -775,8 +793,12 @@ class ClassViews:
         ]
         return found[0] if len(found) == 1 else None
 
-    def _class_symbol(self, node: _Node) -> IndexedSymbol | None:
+    def class_symbol(self, node: _Node) -> IndexedSymbol | None:
         return self._member(node[1], node[2], None)
+
+    def member(self, node: _Node, name: str) -> IndexedSymbol | None:
+        """The indexed method *name* of repo class *node*, or None."""
+        return self._member(node[1], node[2], name)
 
     def _member(self, file_path: str, cls: str, name: str | None) -> IndexedSymbol | None:
         """The indexed class *cls* (``name`` None) or its method *name*, or None."""
@@ -795,7 +817,13 @@ class ClassViews:
 
     def _mro(self, node: _Node, depth: int) -> list[_Node] | None:
         if node[0] == "base":
-            return [node]
+            bases = [("base", b) for b in self.library.get(node[1], ())]
+            if not bases or depth > _MAX_DEPTH:
+                return [node]
+            seqs = [self._mro(b, depth + 1) for b in bases]
+            known = [s for s in seqs if s is not None]
+            merged = _c3([*known, bases]) if len(known) == len(seqs) else None
+            return None if merged is None else [node, *merged]
         if node in self._mros:
             return self._mros[node]
         self._mros[node] = None  # a cycle reads as unresolvable
@@ -816,7 +844,8 @@ class ClassViews:
             return None
         out: list[_Node] = []
         for base in cls.bases:
-            expr = _dotted(base)
+            # `ModelViewSet[Tag]`: a generic alias is its class.
+            expr = _dotted(base.value if isinstance(base, ast.Subscript) else base)
             resolved = self._resolve(node[1], expr) if expr else None
             if resolved is None:
                 return None
@@ -1047,7 +1076,9 @@ def _assigned(stmt: ast.stmt) -> list[str]:
 
 def _same_name(qualified: str, dotted: str) -> bool:
     """Whether a stored qualified name and an import's dotted name are one class,
-    allowing for a source root one of them leaves out (``src``)."""
+    allowing for a source root one of them leaves out (``src``) and for a
+    package's own module (``pkg.__init__.C`` is imported as ``pkg.C``)."""
+    qualified = qualified.replace(".__init__.", ".")
     return (
         qualified == dotted or qualified.endswith("." + dotted) or dotted.endswith("." + qualified)
     )
