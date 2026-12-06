@@ -2139,11 +2139,17 @@ def _cpp(
         return (owner, True) if owner is not None else "no_span"
     if _cpp_agrees(symbol, groups[-1]):
         return (symbol, _cpp_clone_base(frame.function)[1])
-    if any(_cpp_agrees(symbol, names) for names in groups[:-1]):
-        return (symbol, True)
-    if groups == [["operator()"]] and frame.line >= 1 and _cpp_in_lambda(lines(), symbol, frame.line):
-        return (symbol, True)
-    return "second_signal_mismatch"
+    folds = any(_cpp_agrees(symbol, names) for names in groups[:-1]) or _cpp_bare_lambda(
+        groups, frame.line, symbol, lines
+    )
+    return (symbol, True) if folds else "second_signal_mismatch"
+
+
+def _cpp_bare_lambda(
+    groups: list[list[str]], line: int, symbol: IndexedSymbol, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a frame named only ``operator()`` is a lambda written in *symbol* (:func:`_cpp_in_lambda`)."""
+    return groups == [["operator()"]] and line >= 1 and _cpp_in_lambda(lines(), symbol, line)
 
 
 def _cpp_implicit_owner(
@@ -2166,13 +2172,17 @@ def _cpp_implicit_owner(
     owner = symbol_at((s for s in symbols if s.kind in ("class", "struct") and s.name == cls), line)
     if owner is None or owner.start_line == line:
         return owner
-    text = lines()
+    return owner if _cpp_declares_class(lines(), line, cls) else None
+
+
+def _cpp_declares_class(text: list[str] | None, line: int, cls: str) -> bool:
+    """Whether *line* of *text* opens the definition of class or struct *cls*
+    (``class EXPORT Cls : Base {``), not a forward declaration or a pointer."""
     head = text[line - 1] if text is not None and line <= len(text) else ""
-    declares = re.match(
+    return bool(re.match(
         rf"\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:\w+\s+)*{re.escape(cls)}\b(?!\s*[;*&])",
         head,
-    )
-    return owner if declares else None
+    ))
 
 
 def _cpp_opens_lambda(source: str, start: int, brace: int) -> bool:
@@ -2199,7 +2209,12 @@ def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> 
         return False
     source = _CPP_DIRECTIVE_RE.sub(lambda m: " " * len(m[0]), source)
     source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
-    on_line = len(before) + 1
+    return _cpp_lambda_open_from(source, len(before) + 1)
+
+
+def _cpp_lambda_open_from(source: str, on_line: int) -> bool:
+    """Whether a lambda's body is open at any point from *on_line* (an offset in
+    *source*, already blanked) to its end, counting braces from the start."""
     open_lambdas: list[bool] = []
     start = 0
     for i, c in enumerate(source):
