@@ -409,3 +409,120 @@ def test_one_failing_repeat_discards_the_repeats_that_ran_clean(repo, monkeypatc
 
     assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [40]
     assert any("a run exited 1" in n for n in doc["notes"]), doc["notes"]
+
+
+# -- a pyinstrument run that waited on work other threads ran ---------------------
+
+#: A pyinstrument-shaped profile whose main thread waits in the event loop
+#: (``epoll.poll``) for all but *busy* of its 1,000 samples: ``<out> <busy> <app.py>``.
+_WRITE_LOOP = (
+    "import json,sys;o,b,f=sys.argv[1],int(sys.argv[2]),sys.argv[3];"
+    "json.dump({chr(36)+'schema':'https://www.speedscope.app/file-format-schema.json',"
+    "'exporter':'pyinstrument@5.0.0','profiles':[{'type':'sampled','name':'python','unit':'seconds',"
+    "'startValue':0,'endValue':10,'samples':[[0,1]]*(1000-b)+[[0,2]]*b,'weights':[0.01]*1000}],"
+    "'shared':{'frames':[{'name':'main','file':f,'line':1},{'name':'epoll.poll','file':'<built-in>',"
+    "'line':0},{'name':'build','file':f,'line':1}]}},open(o,'w'))"
+)
+#: A py-spy-shaped profile of two threads: the main one in the loop's select under
+#: ``main``, a worker in ``build``; then the program's exit code into the exit file:
+#: ``<out> <exit file> <code> <app.py>``.
+_WRITE_THREADS = (
+    "import json,sys;o,e,c,f=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4];"
+    "json.dump({chr(36)+'schema':'https://www.speedscope.app/file-format-schema.json',"
+    "'exporter':'py-spy@0.4.4','profiles':["
+    "{'type':'sampled','name':'Thread 1 \"MainThread\"','unit':'seconds','startValue':0,"
+    "'endValue':10,'samples':[[0,1]]*1000,'weights':[0.01]*1000},"
+    "{'type':'sampled','name':'Thread 2 \"asyncio_0\"','unit':'seconds','startValue':0,"
+    "'endValue':10,'samples':[[2,3]]*900,'weights':[0.01]*900}],"
+    "'shared':{'frames':[{'name':'main','file':f,'line':1},"
+    "{'name':'EpollSelector.select','file':'/usr/lib/python3.12/selectors.py','line':468},"
+    "{'name':'_worker','file':'/usr/lib/python3.12/concurrent/futures/thread.py','line':93},"
+    "{'name':'build','file':f,'line':1}]}},open(o,'w'));open(e,'w').write(c)"
+)
+
+
+def _handed_off(
+    monkeypatch: pytest.MonkeyPatch, root: Path, *, busy: int = 100, code: str = "0",
+    threads: ProfilePlan | ProfileRefusal | None = None,
+) -> Path:
+    """Plan a pyinstrument run busy for *busy* of 1,000 samples whose py-spy plan
+    of every thread exits *code*; return the profile's path."""
+    profile = ".repowise/app-build.speedscope.json"
+    out, app = str(root / profile), str(root / "src" / "app.py")
+    exit_file = str(root / ".repowise" / "app-build.exit")
+    spy = ProfilePlan(
+        language="python",
+        profiler="py-spy",
+        run=(sys.executable, "-c", _WRITE_THREADS, out, exit_file, code, app),
+        profile=profile,
+        input_format="speedscope",
+        value_kind="wall",
+        workload="app build",
+        workload_class="entry_point",
+        timed=(sys.executable, "-c", "pass"),
+        exit_file=exit_file,
+    )
+    plan = ProfilePlan(
+        language="python",
+        profiler="pyinstrument",
+        run=(sys.executable, "-c", _WRITE_LOOP, out, str(busy), app),
+        profile=profile,
+        input_format="speedscope",
+        value_kind=None,
+        workload="app build",
+        workload_class="entry_point",
+        timed=(sys.executable, "-c", "pass"),
+        threads=spy if threads is None else threads,
+    )
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: plan)
+    return root / profile
+
+
+def test_a_run_waiting_on_other_threads_is_profiled_again_on_every_thread(repo, monkeypatch) -> None:
+    path = _handed_off(monkeypatch, repo)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["status"] == "profiled", doc
+    # The stored run is py-spy's, its two threads folded into one run.
+    assert doc["profiler"] == "py-spy"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["exporter"] == "py-spy@0.4.4" and len(stored["profiles"]) == 2
+    assert any("90% of its run waited" in n and "2 threads" in n for n in doc["notes"]), doc
+    # The worker's function ranks: the main thread never ran it.
+    (row,) = doc["measured"]["measured"]["rows"]
+    assert row["symbol_id"] == "src/app.py::build"
+    assert not (repo / ".repowise" / "app-build.exit").exists()
+
+
+def test_a_run_mostly_busy_on_its_own_thread_runs_once(repo, monkeypatch) -> None:
+    path = _handed_off(monkeypatch, repo, busy=600)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["profiler"] == "pyinstrument"
+    assert json.loads(path.read_text())["exporter"] == "pyinstrument@5.0.0"
+    assert not any("every thread" in n for n in doc["notes"])
+
+
+def test_a_failed_thread_run_keeps_the_main_threads_profile(repo, monkeypatch) -> None:
+    path = _handed_off(monkeypatch, repo, code="1")
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["status"] == "profiled" and doc["profiler"] == "pyinstrument"
+    assert json.loads(path.read_text())["exporter"] == "pyinstrument@5.0.0"
+    assert any("failed (the command exited 1)" in n for n in doc["notes"]), doc["notes"]
+
+
+def test_without_py_spy_the_note_says_what_the_profile_misses(repo, monkeypatch) -> None:
+    missing = ProfileRefusal("profiler_missing", "py-spy is not on PATH; install it, then run this again")
+    _handed_off(monkeypatch, repo, threads=missing)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["profiler"] == "pyinstrument"
+    assert any(
+        "work other threads ran is not in this profile" in n and "py-spy is not on PATH" in n
+        for n in doc["notes"]
+    ), doc["notes"]

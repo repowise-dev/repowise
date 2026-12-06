@@ -666,3 +666,42 @@ def test_a_pytest_ini_comes_before_pyproject_as_pytest_reads_them(tmp_path: Path
     _config(tmp_path, "pyproject.toml", _AUTO)
     plan = _pyplan(tmp_path, "tests")
     assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
+
+
+def test_pyinstrument_carries_a_py_spy_plan_of_every_thread_for_handed_off_work() -> None:
+    plan = _plan("python", "-m", "app.tool", "sync")
+
+    threads = plan.threads
+    assert isinstance(threads, ProfilePlan)
+    # Every thread, idle ones included, on the wall clock pyinstrument samples too.
+    assert threads.profiler == "py-spy" and threads.value_kind == "wall"
+    assert threads.run[:2] == ("py-spy", "record") and "--idle" in threads.run
+    assert (threads.timed, threads.workload, threads.workload_class, threads.profile) == (
+        plan.timed,
+        plan.workload,
+        plan.workload_class,
+        plan.profile,
+    )
+    # A plain py-spy plan samples busy threads only: on-CPU time.
+    assert "--idle" not in _plan("pytest", "-q").run
+
+
+def test_no_thread_plan_when_the_profiler_was_named_and_a_refusal_without_py_spy() -> None:
+    assert _plan("app", "build", profiler="pyinstrument").threads is None
+    missing = _plan("app", "build", on_path=()).threads
+    assert isinstance(missing, ProfileRefusal) and missing.install
+    darwin = _plan("app", "build", platform="darwin").threads
+    assert isinstance(darwin, ProfileRefusal) and "root" in darwin.message
+
+
+def test_the_thread_plan_times_the_same_one_process_pytest_run(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -n auto\n", encoding="utf-8")
+    plan = plan_profile(
+        ("python", "-m", "pytest", "tests"),
+        repo_root=tmp_path,
+        which=lambda name: f"/usr/bin/{name}",
+        imports=lambda _launcher, _module: True,
+        platform="linux",
+    )
+
+    assert plan.threads.timed == plan.timed and "-n0" in " ".join(plan.timed)

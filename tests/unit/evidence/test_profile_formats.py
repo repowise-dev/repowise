@@ -828,3 +828,68 @@ def test_a_wait_through_library_frames_is_the_repo_callers_wait_with_a_wait_leaf
         0.9,
     )
     assert (conv.waits, conv.libraries) == (9, 1)
+
+
+def test_an_event_loop_or_a_result_in_flight_is_a_handed_off_share() -> None:
+    from repowise.core.evidence.profile_convert import handed_off_share
+
+    # The loop's select (2 of 14) and the future's result and xdist's wait on its
+    # workers (1 each); idle threads and a child-process wait are not handed off.
+    run = profile_formats.get("speedscope").read(_bytes(IDLE))
+    assert handed_off_share(run) == pytest.approx(4 / 14)
+    # pyinstrument shows the loop's select as the built-in it calls.
+    loop = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=3, language="python", function="App.run"),
+            ProfileFrame(path="<built-in>", line=0, language="python", function="epoll.poll"),
+        ),
+        stacks=(Stack((0, 1), 3.0, 3), Stack((0,), 1.0, 1)),
+        unit="s",
+        value_kind="wall",
+    )
+    assert handed_off_share(loop) == pytest.approx(0.75)
+    assert handed_off_share(replace(loop, stacks=())) == 0.0
+
+
+def _sleeping(tool: str | None, line_text: str):
+    """A py-spy-shaped run whose one stack ends in App.run at line 10, reading *line_text* there."""
+    lines = [""] * 40
+    lines[9] = line_text
+    run = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=10, language="python", function="App.run"),
+        ),
+        stacks=(Stack((0,), 2.0, 2),),
+        unit="s",
+        value_kind=None,
+        tool_name=tool,
+    )
+    return _convert(run, read_lines=lambda rel: lines if rel == "pkg/app.py" else None)
+
+
+def test_a_py_spy_leaf_on_a_line_that_calls_time_sleep_waits_in_c() -> None:
+    conv = _sleeping("py-spy", "            time.sleep(1)  # poll")
+    # py-spy without native frames shows App.run as the leaf: it sleeps, it does not run.
+    assert (conv.repo_self, conv.waits) == (0, 2)
+    row = _entries(conv)["pkg.app.App.run"]
+    assert row["self"] == 0
+    # Named as the sleep it is, as a sleep pyinstrument samples is (its own frame).
+    assert row["inside"] == [{"name": "time.sleep", "kind": "wait", "share": 1.0}]
+    assert _sleeping("py-spy", "        sleep(0.5)").waits == 2
+
+
+@pytest.mark.parametrize(
+    ("tool", "text"),
+    [
+        ("py-spy", "            self.step()"),
+        ("py-spy", "            await asyncio.sleep(1)"),
+        ("py-spy", "            x = 1  # time.sleep(1)"),
+        ("py-spy", "            self.sleep(1)"),
+        # pyinstrument's lines are the function's first; its sleep is a frame of its own.
+        ("pyinstrument", "            time.sleep(1)"),
+        (None, "            time.sleep(1)"),
+    ],
+)
+def test_only_a_py_spy_leaf_on_a_sleep_call_reads_as_sleeping(tool, text) -> None:
+    conv = _sleeping(tool, text)
+    assert (conv.repo_self, conv.waits) == (2, 0)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -320,7 +321,8 @@ class _Profile:
             job.refuse_failing_base(check, self.here)
         try:
             seconds = self._profile(profiled)
-            self._sample_finely(seconds)
+            if not self._sample_threads():
+                self._sample_finely(seconds)
         finally:
             # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
             # outlives the run, converted or not.
@@ -457,6 +459,96 @@ class _Profile:
             f"time{'s' if len(docs) != 1 else ''} sampled every 1 ms: the stored profile "
             f"merges those runs ({total:,} samples), its times averaged over them."
         )
+
+    def _sample_threads(self) -> bool:
+        """Profile the command again under py-spy across every thread when the
+        pyinstrument run mostly waited on work other threads ran; True when that
+        profile replaced the first.
+
+        pyinstrument samples the main thread alone, so a run that hands its work
+        to ``asyncio.to_thread`` or an executor shows only the loop or the wait
+        (:func:`~repowise.core.evidence.profile_convert.handed_off_share` at
+        :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` or more). py-spy
+        ``--idle`` samples every thread on the same wall clock; the speedscope
+        reader folds its threads into one run, and a thread parked waiting for
+        work with no repo frame counts as idle, never as a wait. When py-spy
+        cannot run or its run fails, the first profile is stored, with a note.
+        """
+        from repowise.core.evidence.format_v1 import EvidenceFormatError
+        from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
+        from repowise.core.evidence.profile_formats import speedscope
+        from repowise.core.git_head import read_head_commit
+
+        threads = self.plan.threads
+        path = self.root / self.plan.profile
+        if threads is None or not path.is_file():
+            return False
+        first = path.read_bytes()
+        try:
+            share = handed_off_share(speedscope.read(first))
+        except (EvidenceFormatError, ValueError):
+            return False  # ingest names what is wrong with it
+        if share < HANDED_OFF:
+            return False
+        said = (
+            f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited "
+            "on an event loop or on work in flight elsewhere"
+        )
+        if isinstance(threads, ProfileRefusal):
+            self.notes.append(
+                f"{said}; work other threads ran is not in this profile. {threads.message}"
+            )
+            return False
+        why = self._threads_run(threads)
+        if read_head_commit(self.checkout) != self.head:
+            self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
+        if why is not None:
+            path.write_bytes(first)
+            self.notes.append(
+                f"{said}; profiling every thread with py-spy failed ({why}), so the main "
+                "thread's profile is stored."
+            )
+            return False
+        count = _thread_count(path)
+        self.plan = replace(threads, notes=self.plan.notes)
+        self.notes.append(
+            f"{said}, so it ran again under py-spy sampling every thread, idle ones included: "
+            f"the stored profile folds its {count} thread{'s' if count != 1 else ''} into one "
+            "run, and threads parked waiting for work count as idle."
+        )
+        return True
+
+    def _threads_run(self, threads: ProfilePlan) -> str | None:
+        """Run *threads* (py-spy's plan); None when it ran clean and wrote a profile, else why not."""
+        from repowise.core.command_runner import (
+            UnrenderableCommandError,
+            render_command,
+            run_command,
+        )
+
+        try:
+            line = render_command(threads.run)
+        except UnrenderableCommandError as exc:
+            return str(exc)
+        path = self.root / threads.profile
+        path.unlink(missing_ok=True)
+        self.notices.print(
+            f"Profiling `{escape(' '.join(threads.timed))}` again with py-spy, every thread"
+        )
+        run = run_command(line, cwd=self.here, timeout=self.timeout)
+        exit_file = Path(threads.exit_file or "")
+        try:
+            code: int | None = int(exit_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            code = None
+        exit_file.unlink(missing_ok=True)
+        if run.timed_out:
+            return f"the run did not finish within {self.timeout:g} s"
+        if code is None:
+            return f"py-spy exited {run.exit_code} before the program's exit was recorded"
+        if code != 0:
+            return f"the command exited {code}"
+        return None if path.is_file() else "py-spy wrote no profile"
 
     def _fine_command(self, seconds: float) -> str | None:
         """The 1 ms run as a command line, when the profiled run of *seconds* may take one.
@@ -772,6 +864,16 @@ class _Profile:
         _render_measured_costs(measured)
         for line in _closing_lines(doc, measured):
             click.echo(line)
+
+
+def _thread_count(path: Path) -> int:
+    """How many profiles (py-spy writes one per thread) a speedscope file holds."""
+    import json
+
+    try:
+        return len(json.loads(path.read_bytes()).get("profiles") or ())
+    except (OSError, ValueError, AttributeError):
+        return 0
 
 
 def _fine_failure(run: Any, path: Path) -> str | None:

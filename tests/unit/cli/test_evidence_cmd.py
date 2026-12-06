@@ -208,6 +208,41 @@ def test_add_stores_the_time_measured_at_names(indexed) -> None:
     assert latest.measured_at >= before
 
 
+def test_add_stores_the_window_a_profile_covers(indexed) -> None:
+    root, head = indexed
+    base = [str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+            "--commit", head]
+
+    for bad in ("2026-12-05T09:00:00Z", "2026-12-05T09:02:00Z/2026-12-05T09:00:00Z",
+                "2026-12-05T09:00:00/2026-12-05T09:02:00Z"):
+        refused = _add(*base, "--window", bad)
+        assert refused.exit_code == 2 and "START/END" in refused.stderr, bad
+
+    result = _add(*base, "--window", "2026-12-05T09:00:00Z/2026-12-05T14:32:00+05:30")
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert (run.window_start, run.window_end) == (
+        datetime(2026, 12, 5, 9, 0), datetime(2026, 12, 5, 9, 2),
+    )
+    # Added again (the same run) under a corrected window: the stored run takes it.
+    again = _add(*base, "--window", "2026-12-05T08:59:00Z/2026-12-05T09:02:00Z")
+    assert again.exit_code == 0, again.output
+    (run,), _ = _stored(root)
+    assert run.window_start == datetime(2026, 12, 5, 8, 59)
+
+
+def test_a_file_that_states_its_window_refuses_another(indexed) -> None:
+    root, head = indexed
+    stated = _write(root, window={"start": "2026-12-05T09:00:00Z", "end": "2026-12-05T09:02:00Z"})
+
+    result = _add(str(stated), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--window", "2026-12-05T09:00:00Z/2026-12-05T09:05:00Z")
+
+    assert result.exit_code == 2
+    assert "states its own window" in result.stderr
+    assert _stored(root)[0] == []
+
+
 def test_measured_at_now_gives_way_to_the_time_the_file_records(indexed) -> None:
     root, head = indexed
     report = root / "junit.xml"

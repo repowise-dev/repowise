@@ -705,6 +705,16 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _window_fields(window: tuple[datetime, datetime] | None, doc: Any) -> dict[str, datetime]:
+    """``--window`` as the run's window fields; refused for a file that states its own."""
+    if window is None:
+        return {}
+    if doc.window_start or doc.window_end:
+        raise _bad_option("--window", "the file states its own window; leave --window out.")
+    start, end = (as_utc(at) for at in window)
+    return {"window_start": start, "window_end": end}
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -721,6 +731,7 @@ async def store_evidence(
     measured_at: datetime | None = None,
     command: str | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -733,6 +744,8 @@ async def store_evidence(
     records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
     caller ran the workload, ``perf profile``'s start); those only fill a time
     a re-added run lacks.
+    *window* (``--window``) is the wall-clock window a run whose file states
+    none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -778,6 +791,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
+    window_fields = _window_fields(window, doc)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -856,6 +870,7 @@ async def store_evidence(
     )
     if measured_at is not None:
         fields["measured_at"] = as_utc(measured_at)
+    fields.update(window_fields)
     write = await save_evidence_run(
         session,
         repo.id,

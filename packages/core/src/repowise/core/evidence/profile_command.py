@@ -15,7 +15,11 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   or a console script the repository's ``pyproject.toml`` declares; py-spy for
   any other Python command (``pytest``, an installed tool), or with
   ``profiler="py-spy"``. The choice follows the command's shape, never what
-  happens to be installed, so one workload's runs keep one clock.
+  happens to be installed, so one workload's runs keep one clock. pyinstrument
+  samples the main thread alone, so a run it shows mostly waiting on an event
+  loop or on work in flight (``asyncio.to_thread``, an executor) runs again
+  under py-spy sampling every thread (:attr:`ProfilePlan.threads`), on the
+  same wall clock.
 - Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
   profiler flag.
 - JavaScript: ``node --cpu-prof``.
@@ -163,6 +167,12 @@ class ProfilePlan:
     #: what ``perf profile`` repeats when a run is too short to rank at the
     #: default interval. pyinstrument only; empty otherwise.
     fine_run: tuple[str, ...] = ()
+    #: The same command under py-spy sampling every thread, idle ones included
+    #: (wall clock): what ``perf profile`` runs when the pyinstrument run, which
+    #: samples the main thread alone, spent most of it waiting on an event loop
+    #: or on work in flight elsewhere (:func:`~.profile_convert.handed_off_share`).
+    #: A refusal when py-spy cannot run here; None when ``--profiler`` named one.
+    threads: ProfilePlan | ProfileRefusal | None = None
 
 
 @dataclass(frozen=True)
@@ -549,10 +559,27 @@ def _python_plan(
         notes=notes,
     )
     if chosen == PYINSTRUMENT:
-        return _pyinstrument_plan(
+        plan = _pyinstrument_plan(
             base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
         )
+        if profiler is not None or isinstance(plan, ProfileRefusal):
+            return plan
+        return _with_threads(plan, base, repo_root, which, platform, is_root)
     return _pyspy_plan(base, repo_root, which, platform, is_root)
+
+
+def _with_threads(
+    plan: ProfilePlan,
+    base: ProfilePlan,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+    is_root: bool,
+) -> ProfilePlan:
+    """*plan* (pyinstrument's) with py-spy's plan of every thread (:attr:`ProfilePlan.threads`)."""
+    spy = replace(base, profiler=PYSPY)
+    threads = _pyspy_plan(spy, repo_root, which, platform, is_root, idle=True)
+    return replace(plan, threads=threads)
 
 
 @dataclass(frozen=True)
@@ -788,7 +815,11 @@ def _pyspy_plan(
     which: Callable[[str], str | None],
     platform: str,
     is_root: bool,
+    *,
+    idle: bool = False,
 ) -> ProfilePlan | ProfileRefusal:
+    """py-spy's plan; *idle* samples every thread, waiting ones included (``--idle``),
+    so the profile times the wall clock."""
     if not which(PYSPY):
         return ProfileRefusal(
             "profiler_missing",
@@ -812,6 +843,7 @@ def _pyspy_plan(
         "speedscope",
         "--full-filenames",
         "--subprocesses",
+        *(("--idle",) if idle else ()),
         "--rate",
         "100",
         "-o",
@@ -826,8 +858,10 @@ def _pyspy_plan(
         which(base.timed[0]) or base.timed[0],
         *base.timed[1:],
     )
-    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python example).
-    return replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
+    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python
+    # example); with --idle every thread at every tick: wall-clock time.
+    value_kind = "wall" if idle else "cpu"
+    return replace(base, run=run, profile=profile, value_kind=value_kind, exit_file=exit_file)
 
 
 # ---------------------------------------------------------------------------
