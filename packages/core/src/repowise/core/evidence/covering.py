@@ -72,11 +72,13 @@ _MAX_HOPS = 24
 #: Least share of a ranked row's time a caller drives (:func:`driven_share`)
 #: for the row to read as under that caller.
 DRIVES = 0.5
-#: Least share of a caller's own time a ranked row's self time under it holds
-#: (:func:`part_under`) for the row to read as under that caller, though the
-#: caller drives under :data:`DRIVES` of it: a cost every request runs (an
+#: Least share of a caller's inclusive time a ranked row's self time under it
+#: holds (:func:`part_under`) for the row to read as under that caller, though
+#: the caller drives under :data:`DRIVES` of it: a cost every request runs (an
 #: ORM event listener, a shared helper) is mostly driven elsewhere, yet a large
-#: part of this caller's time.
+#: part of this caller's time. The caller must also drive this share of the
+#: row itself, so a sliver of estimate through a shared function, scaled up by
+#: a small caller, never places a row.
 HOLDS_PART = 0.1
 
 
@@ -327,9 +329,10 @@ def part_under(symbol_id: str, caller: str, by_id: Mapping[str, CostRow], driven
     times the row's self share, over the caller's inclusive share. 0 when
     either function is not in *by_id*.
 
-    Ceiling: :func:`driven_share`'s per-function estimate, so a row the
-    stored drivers reach the caller from only through other callers' paths
-    reads low, never as more than the paths allow."""
+    Ceiling: :func:`driven_share`'s per-function estimate, which assumes each
+    caller of a shared function sent its part of that function's time alike,
+    so it can read high or low; the ratio scales that error by the row's size
+    over the caller's, which is why :data:`HOLDS_PART` also floors *driven*."""
     row, top = by_id.get(symbol_id), by_id.get(caller)
     if row is None or top is None or top.inclusive <= 0:
         return 0.0

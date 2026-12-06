@@ -730,6 +730,7 @@ class _Tally:
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
         self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
+        self._puts = [f.function.rsplit(".", 1)[-1] == "put" for f in frames]
         # Per frame, once: nobody here maintains it, it is a library, it blocks.
         self._unmaintained = [r in _UNMAINTAINED for r in self._reasons]
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
@@ -1353,9 +1354,13 @@ class _Tally:
         """Whether a Python stack is a thread's own loop parked waiting for work
         (module docstring): its one maintained repo frame sits directly below a
         thread or greenlet start, and either a wait for work ends the stack below
-        it (as :meth:`_is_idle` reads one) or it is the leaf on a line calling a
-        sleep (:func:`_sleeping_frames`). Work under the loop has another repo frame or a
-        non-wait leaf, so it never reads as parked."""
+        it (as :meth:`_is_idle` reads one) through wait frames only, or it is
+        the leaf on a line calling a sleep (:func:`_sleeping_frames`). Work
+        under the loop has another repo frame, a library frame or a non-wait
+        leaf, and a ``put`` blocked on a full queue is backpressure, so neither
+        reads as parked. Ceiling: a thread function that hands work to another
+        thread and waits for the answer on a queue or an event of its own (not
+        a future's result or a join) reads as parked too."""
         repo = [k for k, i in enumerate(frames) if not self._unmaintained[i]]
         if len(repo) != 1 or repo[0] == 0:
             return False
@@ -1365,7 +1370,11 @@ class _Tally:
         tail = frames[k + 1 :]
         if not tail:
             return frames[k] in self._sleeps
-        return self._idle_leaf[tail[-1]] and not any(self._child[i] or self._awaits[i] for i in tail)
+        return (
+            self._idle_leaf[tail[-1]]
+            and all(self._wait[i] and not self._puts[i] for i in tail)
+            and not any(self._child[i] or self._awaits[i] for i in tail)
+        )
 
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""

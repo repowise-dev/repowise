@@ -2033,6 +2033,16 @@ async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_o
     assert await rows_driven_by(async_session, asked, {f"{APP}::dashboard"}) == set(asked)
     # 0.05 of it under alerts: 230 * 0.05 / 300 = 4% of that handler.
     assert await rows_driven_by(async_session, asked, {f"{APP}::alerts"}) == set()
+    # A small handler a sliver of a shared helper reaches: 230 * 0.05 / 20 is
+    # over half its time by the estimate, but it drives under a tenth of the row.
+    async_session.add_all([cost("health", 0.0, 20.0), cost("probe", 0.0, 12.5, ("health", 1.0))])
+    hook = await async_session.get(EvidenceSymbolCost, ("r1", f"{APP}::after_execute"))
+    hook.drivers_json = json.dumps(
+        [{"symbol": f"{APP}::{d}", "share": s} for d, s in
+         (("serialize", 0.25), ("query", 0.05), ("probe", 0.05))]
+    )
+    await async_session.flush()
+    assert await rows_driven_by(async_session, asked, {f"{APP}::health"}) == set()
 
 
 async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(

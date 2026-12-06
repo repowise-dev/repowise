@@ -2526,8 +2526,9 @@ async def rows_driven_by(
 ) -> set[tuple[str, str]]:
     """Of *rows* (``(run id, symbol id)`` of ranked profile rows), those one of
     *callers* drives at least ``evidence.covering.DRIVES`` of, over the stored
-    driver paths (``evidence.covering.driven_share``), or whose self time under
-    one holds ``evidence.covering.HOLDS_PART`` of that caller's own time
+    driver paths (``evidence.covering.driven_share``), or drives at least
+    ``evidence.covering.HOLDS_PART`` of and whose self time under it holds that
+    share of the caller's inclusive time
     (``evidence.covering.part_under``: a cost every request runs, such as an ORM
     event listener, that this caller drives part of). Each run's functions are
     read with :func:`_run_cost_rows` at its least floor (``_WALK_FLOOR`` of the
@@ -2560,7 +2561,7 @@ def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:
 
     driven = driven_share(symbol_id, caller, by_id)
     return driven >= DRIVES or (
-        driven > 0 and part_under(symbol_id, caller, by_id, driven) >= HOLDS_PART
+        driven >= HOLDS_PART and part_under(symbol_id, caller, by_id, driven) >= HOLDS_PART
     )
 
 

@@ -1533,7 +1533,7 @@ def test_a_cache_lookup_that_asks_the_server_per_call_is_read_once_per_request()
     assert step is not None and step.rule == "cache_round_trip"
     assert "(SocketMixin.recv) on every call, a cache hit included" in step.why
     assert step.why.endswith(
-        "a cache hit included; 2 of the callers driving it hold 10% or more of it each"
+        "a cache hit included, and several callers each drive 10% or more of it"
     )
     assert step.next.startswith("read each value once per request and reuse it")
     assert step.leaf == "SocketMixin.recv"
