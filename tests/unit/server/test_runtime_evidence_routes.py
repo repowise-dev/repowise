@@ -205,6 +205,8 @@ async def test_measured_groups_by_class_and_filters_one_run(
     row = lead["rows"][0]
     assert (row["share"], row["share_low"], row["share_high"]) == (0.1, 0.08, 0.12)
     assert row["on_static_findings"] == []
+    # Only a constructor row sends ``constructed_by``; other rows keep their bytes.
+    assert "constructed_by" not in row
     assert [r["symbol_id"] for r in body["measured_in_tests"]["rows"]] == ["src/app.py::t"]
 
     one = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured?run_id=r2")).json()
@@ -295,18 +297,15 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
         await session.commit()
     base = f"/api/repos/{repo_id}/evidence/functions"
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
-    assert load["next_step"]["rule"] == "db_read"
-    assert "N+1" not in load["next_step"]["next"]
-    assert load["next_step"]["verify"].startswith(
-        "repowise perf measure --save before -- <command that runs w-r1>"
-    )
+    # No production loop: nothing shows the read repeat, so no step.
+    assert load["next_step"] is None
 
     async with session_factory() as session:
         session.add(finding("src/jobs.py", ["src/jobs.py::sync_all", "src/api.py::list_users"]))
         await session.commit()
     # A production loop that never ran in the measured run repeats nothing there.
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
-    assert "N+1" not in load["next_step"]["next"]
+    assert load["next_step"] is None
 
     from repowise.core.persistence.models import EvidenceSymbolCost
 
@@ -318,7 +317,11 @@ async def test_functions_carry_the_next_step_with_a_production_loop_only(
         )
         await session.commit()
     load = (await ev_client.get(base, params={"symbol_id": LOAD})).json()["functions"][0]
+    assert load["next_step"]["rule"] == "db_read"
     assert "loop in sync_all (N+1)" in load["next_step"]["next"]
+    assert load["next_step"]["verify"].startswith(
+        "repowise perf measure --save before -- <command that runs w-r1>"
+    )
 
 
 @pytest.mark.parametrize(
@@ -541,6 +544,77 @@ def test_the_measured_row_schema_holds_the_action_row_json_form() -> None:
     # A module body's row carries its import-time label through the closed model.
     module = action_row(SimpleNamespace(**{**vars(measured), "symbol_id": "src/app.py::<module>"}))
     assert MeasuredRow.model_validate(module.as_dict()).label == "import time"
+
+
+def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
+    """With every ``ActionRow`` field holding a value, each key ``as_dict``
+    writes is declared by ``MeasuredRow`` or by the statement/route row that
+    owns it. A new ``ActionRow`` field fails here until it gets a value below,
+    so a key the closed schema lacks cannot reach the wire unnoticed (F-CL-1)."""
+    from dataclasses import fields
+
+    from repowise.core.evidence.action_row import ActionRow
+    from repowise.core.evidence.next_step import NextStep
+    from repowise.core.evidence.verdict import Verdict
+    from repowise.server.schemas.runtime_evidence import MeasuredRow, RouteRow, StatementRow
+
+    fn = "src/app.py::scan"
+    held = {
+        "symbol_id": fn,
+        "run_id": "r1",
+        "rank": 1,
+        "share": 0.2,
+        "share_low": 0.1,
+        "share_high": 0.3,
+        "inclusive": 0.4,
+        "samples": 50,
+        "freshness": "current",
+        "lines": [1, 9],
+        "callers_total": 1,
+        "callers": ["src/cli.py::main"],
+        "caller_shares": {"src/cli.py::main": 1.0},
+        "driven_through": {"src/cli.py::main": {"drivers": {"src/cli.py::run": 1.0}}},
+        "constructed_by": ["src/cli.py::main"],
+        "owner": {"name": "Ada", "line_pct": 1.0},
+        "last_change": {"sha": "c" * 40, "date": None, "subject": None, "pr": None},
+        "tests": ["tests/test_app.py::test_scan"],
+        "tests_basis": "per_test_map",
+        "step": NextStep(
+            rule="filesystem",
+            why="why",
+            next="next",
+            verify=None,
+            callee="is_file",
+            share=0.8,
+            leaf="stat",
+            static="perf3_x",
+        ),
+        "verify": "python -m app",
+        "verify_basis": "workload",
+        "on_static_findings": ["perf3_x"],
+        "slower": {"workload": "w", "base_commit": "a" * 40, "changed_in": []},
+        "label": "import time",
+        "statements": {"calls": 1, "total_ms": 1.0, "mean_ms": 1.0, "statements": 1},
+        "routes": {"requests": 1},
+        "verdict": Verdict(kind="covered", reason="why", symbol="src/cli.py::main"),
+        "relationship": {"name": "User.posts", "defined": None, "read_from": None},
+    }
+    assert set(held) == {f.name for f in fields(ActionRow)}, "give the new field a value"
+
+    written = ActionRow(**held).as_dict().keys()
+    base = set(MeasuredRow.model_fields)
+    owned = {
+        "statements": StatementRow,
+        "relationship": StatementRow,
+        "routes": RouteRow,
+    }
+    assert all(key in model.model_fields for key, model in owned.items())
+    assert written - base - set(owned) == set()
+    assert {"next_step", "constructed_by", "sources"} <= written
+    # The same row without the window keys validates as a plain row, nested
+    # forms included (``next_step``, ``verdict``, ``slower``, ``driven_through``).
+    plain = ActionRow(**{**held, **dict.fromkeys(owned)}).as_dict()
+    assert MeasuredRow.model_validate(plain).model_dump(exclude_unset=True).keys() == plain.keys()
 
 
 @pytest.mark.asyncio
@@ -775,3 +849,54 @@ def test_a_callee_sends_called_only_when_the_run_never_ran_it() -> None:
     plain = MeasuredCallee(name="click", kind="library", share=0.3)
     assert never.model_dump(mode="json")["called"] is False
     assert "called" not in plain.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_a_constructor_row_serves_the_callers_that_construct_its_class(
+    ev_client: AsyncClient, session_factory
+) -> None:
+    """A Python ``__init__`` reached by ``Session(...)`` lists that caller as
+    constructing it, through the closed ``MeasuredRow`` (F-CL-1)."""
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    cls, init, maker = (
+        "src/auth/session.py::Session",
+        "src/auth/session.py::Session::__init__",
+        LOGIN,
+    )
+    repo_id = await _repo(ev_client, session_factory)
+    await _seed(session_factory, repo_id)
+    async with session_factory() as session:
+        session.add_all(
+            [
+                GraphNode(
+                    repository_id=repo_id,
+                    node_id=node_id,
+                    node_type="symbol",
+                    kind=kind,
+                    name=node_id.rsplit("::", 1)[-1],
+                    file_path=node_id.split("::")[0],
+                    language="python",
+                    created_at=MEASURED_AT,
+                )
+                for node_id, kind in ((cls, "class"), (init, "method"), (maker, "function"))
+            ]
+            + [
+                GraphEdge(
+                    repository_id=repo_id,
+                    source_node_id=maker,
+                    target_node_id=cls,
+                    edge_type="calls",
+                    confidence=0.95,
+                    created_at=MEASURED_AT,
+                )
+            ]
+        )
+        await replace_workload_hotness(session, repo_id, [_ranked(init, "r1", 1)])
+        await session.commit()
+
+    response = await ev_client.get(f"/api/repos/{repo_id}/evidence/measured")
+    assert response.status_code == 200, response.text
+    row = response.json()["measured"]["rows"][0]
+    assert (row["symbol_id"], row["callers"], row["constructed_by"]) == (init, [maker], [maker])
+    assert row["sources"]["constructed_by"] == "call_graph"

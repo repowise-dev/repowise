@@ -84,6 +84,14 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     # A database write with no rule: never "nothing to do", only no rule.
     assert v["m.go::SaveOne"].kind == "investigate"
     assert "no rule names a batch" in v["m.go::SaveOne"].reason
+    # A read nothing shows repeating: investigate, never a cache guess (F-HO-3).
+    read = _row(f"{APP}::page", [{"name": "QuerySet.__iter__", "kind": "library", "share": 0.96}])
+    got = run_verdicts([read], "load_test")[f"{APP}::page"]
+    assert got.kind == "investigate"
+    assert got.reason == (
+        "96% of its time is database work (QuerySet.__iter__ leads), and no rule reads "
+        "whether it repeats per item or per request"
+    )
     # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
     cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
     assert cli.kind == "investigate" and "a write no rule reads here" in cli.reason
@@ -222,3 +230,15 @@ def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> N
         ]
     )
     assert v == {}
+
+
+def test_a_django_middleware_passing_the_request_on_is_the_request_chain() -> None:
+    # paperless-ngx (F-HO-PL-5): every middleware's ``get_response`` is
+    # Django's ``inner`` wrapper, and the views run below it.
+    mw = "src/paperless/middleware.py::ApiVersionMiddleware::__call__"
+    inner = "convert_exception_to_response.<locals>.inner"
+    v = run_verdicts([_row(mw, [{"name": inner, "kind": "library", "share": 1.0}])])
+    assert v[mw].kind == "expected"
+    assert v[mw].reason == (
+        f"100% of its time is the framework's request chain ({inner}), not work of its own"
+    )

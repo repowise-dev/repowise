@@ -1118,7 +1118,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
         '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>'
     )
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
-    assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
+    assert ("self time with libraries", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
     assert "os.scandir" in compact["first_step"]["action"] and compact["verify"]["command"]
 
@@ -2088,6 +2088,18 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
     # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
     assert row["driven_through"] == {
         wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }
+
+    # ``outer`` is a middleware whose time is Django's request chain
+    # (F-HO-PL-5): above every request, it is no driver of ``load``.
+    stored = await async_session.get(EvidenceSymbolCost, {"run_id": "r1", "symbol_id": outer})
+    stored.inside_json = json.dumps(
+        [{"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 1.0}]
+    )
+    await async_session.flush()
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    assert row["driven_through"] == {
+        wrap: {"drivers": {"src/b.py::cli": 0.2533}, "via": {"src/b.py::cli": [mid]}}
     }
 
 

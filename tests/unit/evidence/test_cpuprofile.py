@@ -200,6 +200,22 @@ def test_library_time_no_repo_frame_holds_is_named_by_its_package() -> None:
     assert plain.unowned_libraries == {} and "unowned_libraries" not in plain.summary()
 
 
+def test_import_time_with_no_repo_frame_is_never_named_as_a_library() -> None:
+    # A package loading (Node's module loader compiling it) is import time, not its work.
+    store = "/work/node_modules/.pnpm/prettier@3.1.0/node_modules/prettier"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "loadESM", "node:internal/modules/esm/loader", 1, 1, [3]),
+            (3, "(anonymous)", f"file://{store}/plugins/typescript.mjs", 0, 0, [4]),
+            (4, "Nv", f"file://{store}/plugins/typescript.mjs", 14, 1, []),
+        ],
+        [4, 4, 4],
+    )
+    conv = _convert(read(data))
+    assert conv.unowned_libraries == {} and "unowned_libraries" not in conv.summary()
+
+
 def test_a_deep_copy_below_a_library_call_names_its_leaf() -> None:
     schema = "file:///work/node_modules/@ark/schema/out/node.js"
     util = "file:///work/node_modules/@ark/util/out/clone.js"

@@ -167,7 +167,7 @@ def _perf_rank_facts(cause: _PerfCause) -> list[FixRankFact]:
     row = cause.details.get("measured_row") or {}
     share = row.get("share")
     window = _window_row(row)
-    label = "statement time share" if window else "measured self share"
+    label = "statement time share" if window else "measured self share with libraries"
     measured = [FixRankFact(label, _share_text(share, window))] if share is not None else []
     return [
         *measured,
@@ -284,8 +284,8 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
     share = row.get("share")
     cost = f"{share:.0%} of {run}" if share is not None else run
     step = row.get("next_step")
-    why = f"{cost} is self time here"
-    facts = [FixFact("self time", cost)]
+    why = f"{cost} is self time here, with the libraries it calls"
+    facts = [FixFact("self time with libraries", cost)]
     drivers = row.get("caller_shares") or {}
     if drivers:
         facts.append(
