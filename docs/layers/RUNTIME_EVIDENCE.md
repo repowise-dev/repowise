@@ -1273,8 +1273,8 @@ is counted there as `unplaced`.
   a thread blocked in a lock, queue or sleep with no repo frame on it. It
   counts in none of the run's buckets (repo code, waits, libraries) and
   `evidence add` names its share (`idle threads 49%`). A stack that waits on
-  another process or for a result in flight (a future's result, a join) stays a
-  wait, and so does an event loop's select, where a coroutine may be awaiting
+  another process or for a result in flight (a future's result, a join,
+  pytest-xdist's controller waiting on its workers) stays a wait, and so does an event loop's select, where a coroutine may be awaiting
   its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits.

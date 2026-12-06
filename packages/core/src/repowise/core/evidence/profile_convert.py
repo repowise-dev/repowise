@@ -211,6 +211,10 @@ _RESULT_WAITS: dict[str, frozenset[str]] = {
     "threading.py": frozenset({"join", "_wait_for_tstate_lock"}),
     "multiprocessing/pool.py": frozenset({"get", "wait", "join"}),
 }
+#: Libraries that run work in other processes and wait on them by path
+#: fragment: pytest-xdist's controller and its execnet channels wait on test
+#: workers, never for work of their own.
+_PROCESS_WAIT_PATHS = ("/xdist/", "/execnet/")
 
 
 #: Frames that start or wait on another process, whose own work a profile of
@@ -419,8 +423,11 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
 
 
 def awaits_result(frame: ProfileFrame) -> bool:
-    """Whether *frame* waits for a result in flight elsewhere (:data:`_RESULT_WAITS`)."""
+    """Whether *frame* waits for a result in flight elsewhere (:data:`_RESULT_WAITS`,
+    :data:`_PROCESS_WAIT_PATHS`)."""
     path = _rooted(frame.path)
+    if any(part in path for part in _PROCESS_WAIT_PATHS):
+        return True
     name = frame.function.rsplit(".", 1)[-1]
     return any(name in names and path.endswith("/" + s) for s, names in _RESULT_WAITS.items())
 
