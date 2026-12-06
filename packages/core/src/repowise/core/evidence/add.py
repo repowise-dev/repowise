@@ -1068,44 +1068,20 @@ async def _installed_copy(
     installed ``requests`` is no copy of ``src/pip/_vendor/requests``. Ceiling:
     an installed library that shares a package and module name with one this
     repository maintains reads as a copy."""
-    from .ingest import load_origins
-    from .profile_convert import installed_module_path
     from .status import HOLDS, outside_repo_code
 
     if not conversion.get("total") or not outside_repo_code(conversion):
         return None
-    below = {
-        i: tail.casefold()
-        for i, f in enumerate(run.frames)
-        if f.language == "python"
-        and (tail := installed_module_path(f.path)) is not None
-        and "/" in tail
-    }
+    below = _installed_modules(run)
     if not below:
         return None
-    wanted = set(below.values())
-    owners: dict[str, list[str]] = {}
-    for path in await _indexed_files(session, repository_id):
-        for tail in _tails(path.casefold()):
-            if tail in wanted:
-                owners.setdefault(tail, []).append(path)
-    if not owners:
-        return None
-    origins = await load_origins(session, repository_id, {p for ps in owners.values() for p in ps})
-    own = {
-        tail
-        for tail, paths in owners.items()
-        if any(origins.get(p) not in ("vendored", "generated") for p in paths)
-    }
+    own = await _own_tails(session, repository_id, set(below.values()))
     copies = {i for i, tail in below.items() if tail in own}
     by_package: Counter[str] = Counter()
-    weight = 0.0
     for stack in run.stacks:
-        hit = copies.intersection(stack.frames)
-        if hit:
-            weight += stack.weight
+        if hit := copies.intersection(stack.frames):
             by_package[below[min(hit)].split("/", 1)[0]] += stack.weight
-    share = weight / conversion["total"]
+    share = sum(by_package.values()) / conversion["total"]
     if share < HOLDS:
         return None
     package = by_package.most_common(1)[0][0]
@@ -1120,6 +1096,40 @@ async def _installed_copy(
             "Install the package editable (pip install -e ., uv pip install -e .) or run "
             "it from the checkout, then profile again."
         ),
+    }
+
+
+def _installed_modules(run: Any) -> dict[int, str]:
+    """Per Python frame of *run* in an installed package module, the path below
+    ``site-packages`` without case (``pkg/mod.py``; a lone ``mod.py`` is left out)."""
+    from .profile_convert import installed_module_path
+
+    return {
+        i: tail.casefold()
+        for i, f in enumerate(run.frames)
+        if f.language == "python"
+        and (tail := installed_module_path(f.path)) is not None
+        and "/" in tail
+    }
+
+
+async def _own_tails(session: Any, repository_id: str, wanted: set[str]) -> set[str]:
+    """Those of *wanted* that end an indexed path of the repository's own code,
+    not a vendored or generated copy (``code_origin``, stored or by path)."""
+    from .ingest import load_origins
+
+    owners: dict[str, list[str]] = {}
+    for path in await _indexed_files(session, repository_id):
+        for tail in _tails(path.casefold()):
+            if tail in wanted:
+                owners.setdefault(tail, []).append(path)
+    if not owners:
+        return set()
+    origins = await load_origins(session, repository_id, {p for ps in owners.values() for p in ps})
+    return {
+        tail
+        for tail, paths in owners.items()
+        if any(origins.get(p) not in ("vendored", "generated") for p in paths)
     }
 
 
