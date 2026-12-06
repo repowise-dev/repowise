@@ -716,3 +716,9 @@ def test_a_thread_profile_that_names_no_process_cannot_be_folded() -> None:
     assert fold_threads(doc, 9) is None
     doc["profiles"][0]["name"] = "Process 12 Thread 12"
     assert fold_threads(doc, 9) == (doc, 1, False)
+
+
+def test_the_thread_plan_takes_the_typed_workload_and_class() -> None:
+    plan = _plan("app", "build", workload="nightly build", workload_class="load_test")
+
+    assert (plan.threads.workload, plan.threads.workload_class) == ("nightly build", "load_test")

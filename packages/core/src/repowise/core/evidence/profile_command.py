@@ -1409,11 +1409,15 @@ def _rust_plan(
 
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
-    """*plan* under the typed workload and class, when given."""
+    """*plan* (and its plan of every thread) under the typed workload and class, when given."""
+    threads = plan.threads
+    if isinstance(threads, ProfilePlan):
+        threads = _named(threads, workload, workload_class)
     return replace(
         plan,
         workload=(workload or plan.workload).strip(),
         workload_class=workload_class or plan.workload_class,
+        threads=threads,
     )
 
 
