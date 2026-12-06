@@ -856,6 +856,19 @@ def _explained_target(
         return None
     handler, workloads = found
     listed = [row for row, _ in picked if not row.get("routes")]
+    run_id = _target_run(view, workloads, listed)
+    if run_id is None:
+        return None
+    own = [r for r, _ in pairs if r["run_id"] == run_id and r["symbol_id"] == handler]
+    return handler, run_id, listed, next((r for r in own if _profile_row(r)), None)
+
+
+def _target_run(
+    view: dict[str, Any] | None, workloads: set[Any], listed: list[dict[str, Any]]
+) -> str | None:
+    """The one profile run of the route window's *workloads* the *listed*
+    rows come from (with none listed, the one such run the view lists); None
+    when there is not exactly one, or a listed row is a statement window's."""
     if not all(_profile_row(row) and not row.get("relationship") for row in listed):
         return None
     profile_runs = {
@@ -864,18 +877,7 @@ def _explained_target(
         if run.get("run_id") and {run.get("workload_name")} == workloads
     }
     runs = {row["run_id"] for row in listed} or profile_runs
-    if len(runs) != 1 or not runs <= profile_runs:
-        return None
-    (run_id,) = runs
-    own = next(
-        (
-            r
-            for r, _ in pairs
-            if r["run_id"] == run_id and r["symbol_id"] == handler and _profile_row(r)
-        ),
-        None,
-    )
-    return handler, run_id, listed, own
+    return next(iter(runs)) if len(runs) == 1 and runs <= profile_runs else None
 
 
 async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str, Any] | None:
