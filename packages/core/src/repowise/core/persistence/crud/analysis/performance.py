@@ -1733,6 +1733,8 @@ class _FunctionContext(NamedTuple):
     tests: dict[str, Any]
     # The command rerunning the benchmarks that measure the function.
     benchmark: dict[str, str]
+    # Per constructor, the callers reaching it only by constructing its class.
+    constructs: dict[str, set[str]]
 
 
 class _Costed(NamedTuple):
@@ -1774,12 +1776,13 @@ async def _function_context(
     from .function_facts import tests_for_functions
 
     if not symbol_ids:
-        return _FunctionContext({}, {}, {}, {}, {})
+        return _FunctionContext({}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
     degrees = await get_node_degree_counts_bulk(
         session, repository_id, symbol_ids, edge_types=sorted(SYMBOL_USE_EDGE_TYPES)
     )
-    sources = await _callers_of(session, repository_id, symbol_ids)
+    constructs: dict[str, set[str]] = {}
+    sources = await _callers_of(session, repository_id, symbol_ids, constructs)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(s) for found in sources.values() for s in found}
     )
@@ -1787,7 +1790,12 @@ async def _function_context(
         sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
         for sid, found in sources.items()
     }
-    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, sources)
+    # A benchmark reaches a function by its direct calls, as before constructions were listed.
+    direct = {
+        sid: [s for s in found if s not in constructs.get(sid, ())]
+        for sid, found in sources.items()
+    }
+    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, direct)
     near = await tests_for_functions(session, repository_id, symbol_ids)
     # The nearest tests are asked too, so a stored benchmark there is never listed as a test.
     listed = {t.selector for found in near.values() for t in found}
@@ -1815,6 +1823,7 @@ async def _function_context(
             for sid in symbol_ids
         },
         benchmark=benchmark,
+        constructs=constructs,
     )
 
 
@@ -1990,15 +1999,22 @@ async def _stored_benchmarks(
 
 
 async def _callers_of(
-    session: AsyncSession, repository_id: str, symbol_ids: list[str]
+    session: AsyncSession,
+    repository_id: str,
+    symbol_ids: list[str],
+    constructs: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
     One statement per chunk of ids for all of them, reading two columns, so
     the cost is the callers the shown functions have, not one query each.
+    Given *constructs*, a Python ``__init__`` is also called by whatever
+    constructs its class (``crud.construction_edges``), listed after its
+    direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
     from ...models import GraphEdge
+    from ..graph import construction_edges
 
     out: dict[str, list[str]] = {}
     for batch in chunked(sorted(symbol_ids)):
@@ -2018,6 +2034,17 @@ async def _callers_of(
         )
         for target, source in result:
             out.setdefault(target, []).append(source)
+    built = (
+        await construction_edges(session, repository_id, symbol_ids)
+        if constructs is not None
+        else {}
+    )
+    for target, edges in built.items():
+        direct = set(out.get(target, ()))
+        added = [e.source_node_id for e in edges if e.source_node_id not in direct]
+        out.setdefault(target, []).extend(added)
+        if added:
+            constructs[target] = set(added)
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}
 
@@ -2246,6 +2273,7 @@ def _measured_row(
         next_step=step,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
+        constructors=context.constructs.get(symbol_id, ()),
         drivers_json=drivers_json,
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
@@ -2843,6 +2871,7 @@ def _window_row(
         workload_class=run.workload_class,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
+        constructors=context.constructs.get(symbol_id, ()),
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
         static_causes=covered.get(symbol_id, ()),

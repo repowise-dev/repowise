@@ -32,7 +32,7 @@ and never on a file's line or a stale one.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -147,12 +147,19 @@ async def _why_and_drivers(
             repository_id,
             [r for r in fresh if r.inside_json and r.workload_class in STEP_CLASSES],
         )
-        callers = await measured_callers(session, repository_id, fresh)
+        constructs: dict[str, set[str]] = {}
+        callers = await measured_callers(session, repository_id, fresh, constructs)
         through = await driven_through(
             session, repository_id, {(r.run_id, r.symbol_id) for r in fresh if r.run_id}
         )
         held = {
-            r.symbol_id: _why_drivers_of(r, findings, callers, through.get((r.run_id, r.symbol_id)))
+            r.symbol_id: _why_drivers_of(
+                r,
+                findings,
+                callers,
+                through.get((r.run_id, r.symbol_id)),
+                constructs.get(r.symbol_id, ()),
+            )
             for r in fresh
         }
     except Exception:  # Optional parts: the measured line stands without them.
@@ -183,6 +190,7 @@ def _why_drivers_of(
     findings: list[dict[str, Any]],
     callers: dict[str, list[str]],
     through: dict[str, dict[str, Any]] | None = None,
+    constructors: Collection[str] = (),
 ) -> list[str]:
     step = row_step(
         r.symbol_id,
@@ -200,6 +208,7 @@ def _why_drivers_of(
         callers=callers.get(r.symbol_id, ()),
         drivers_json=r.drivers_json,
         driven_through=through,
+        constructors=constructors,
     )
     return row_why_drivers(row.as_dict())
 

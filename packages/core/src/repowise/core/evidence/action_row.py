@@ -37,7 +37,11 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import (
+    constructed_class,
+    constructs_label,
+    file_of_symbol,
+)
 
 from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
@@ -211,6 +215,9 @@ class ActionRow:
     #: driving it in turn, as shares of this function's time
     #: (``evidence.covering.pass_through_drivers``).
     driven_through: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The listed callers that reach a Python ``__init__`` by constructing its
+    #: class (``Foo(...)`` binds to the class node), not by calling it.
+    constructed_by: list[str] = field(default_factory=list)
     owner: dict[str, Any] | None = None
     last_change: dict[str, Any] | None = None
     tests: list[str] | None = None
@@ -287,6 +294,8 @@ class ActionRow:
             out["relationship"] = self.relationship
         if self.driven_through:
             out["driven_through"] = self.driven_through
+        if self.constructed_by:
+            out["constructed_by"] = self.constructed_by
         out["sources"] = self._sources()
         return out
 
@@ -297,6 +306,7 @@ class ActionRow:
             "callers": ("call_graph", self.callers_total is not None),
             "caller_shares": ("run_drivers", bool(self.caller_shares)),
             "driven_through": ("run_drivers", bool(self.driven_through)),
+            "constructed_by": ("call_graph", bool(self.constructed_by)),
             "owner": ("function_blame", self.owner is not None),
             "last_change": ("function_blame", self.last_change is not None),
             "tests": (self.tests_basis or "", self.tests is not None),
@@ -339,6 +349,7 @@ def action_row(
     verdict: Verdict | None = None,
     relationship: Mapping[str, Any] | None = None,
     driven_through: Mapping[str, Mapping[str, Any]] | None = None,
+    constructors: Collection[str] = (),
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -365,7 +376,8 @@ def action_row(
     from :func:`.verdict.run_verdicts` over its run. *relationship*
     (:func:`relationship_facts`) makes a statement row a relationship's.
     *driven_through* is :func:`.covering.pass_through_drivers` over its run,
-    kept for the listed callers only.
+    kept for the listed callers only. *constructors* are the *callers* that
+    reach a Python ``__init__`` only by constructing its class.
     """
     symbol_id = measured.symbol_id
     if not callers and template_row_line(symbol_id) is not None:
@@ -395,9 +407,8 @@ def action_row(
         callers_total=callers_total,
         callers=listed,
         caller_shares=shares,
-        driven_through={
-            w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by
-        },
+        driven_through=_listed_through(driven_through, shares),
+        constructed_by=[c for c in listed if c in constructors],
         owner=history.get("owner"),
         last_change=history.get("last_change"),
         tests=tests.tests,
@@ -422,6 +433,13 @@ def _row_label(symbol_id: str) -> str | None:
         return IMPORT_TIME
     line = template_row_line(symbol_id)
     return f"template line {line}" if line is not None else None
+
+
+def _listed_through(
+    driven_through: Mapping[str, Mapping[str, Any]] | None, shares: Mapping[str, float]
+) -> dict[str, dict[str, Any]]:
+    """*driven_through* kept for the callers the run measured among those listed."""
+    return {w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by}
 
 
 def statement_facts(cost: Any) -> dict[str, Any]:
@@ -651,8 +669,12 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
         return None
     through = row.get("driven_through") or {}
 
+    constructs = set(row.get("constructed_by") or ())
+    built = constructs_label(constructed_class(row["symbol_id"]) or "") if constructs else ""
+
     def words(caller: str, share: float) -> str:
         text = f"{name(caller)} {_pct(share)}"
+        notes = [built] if caller in constructs else []
         held = through.get(caller) or {}
         if held.get("drivers"):
             via = held.get("via") or {}
@@ -661,8 +683,8 @@ def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None
                 + (f" through {' and '.join(map(name, via[c]))}" if via.get(c) else "")
                 for c, s in held["drivers"].items()
             )
-            text += f" (in turn driven by {by})"
-        return text
+            notes.append(f"in turn driven by {by}")
+        return text + (f" ({'; '.join(notes)})" if notes else "")
 
     return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())
 
