@@ -299,6 +299,8 @@ class _Profile:
         self.command = stored_command(plan.timed)
         #: When the profiled run started: the stored run's measurement time.
         self.started: datetime | None = None
+        #: The process id py-spy's wrapper wrote (:meth:`_spy_run`).
+        self._wrapper_pid = 0
 
     def run(
         self,
@@ -471,8 +473,11 @@ class _Profile:
         :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` or more). py-spy
         ``--idle`` samples every thread on the same wall clock; the speedscope
         reader folds its threads into one run, and a thread parked waiting for
-        work with no repo frame counts as idle, never as a wait. When py-spy
-        cannot run or its run fails, the first profile is stored, with a note.
+        work with no repo frame counts as idle, never as a wait. py-spy's own
+        wrapper process is left out (:func:`~repowise.core.evidence.profile_command.fold_threads`).
+        When py-spy cannot run, its run fails, or no thread but the main one ran
+        work (an event loop awaiting its own I/O), the first profile is stored,
+        with a note.
         """
         from repowise.core.evidence.format_v1 import EvidenceFormatError
         from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
@@ -499,17 +504,13 @@ class _Profile:
                 f"{said}; work other threads ran is not in this profile. {threads.message}"
             )
             return False
-        why = self._threads_run(threads)
+        count, why = self._threads_run(threads)
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         if why is not None:
             path.write_bytes(first)
-            self.notes.append(
-                f"{said}; profiling every thread with py-spy failed ({why}), so the main "
-                "thread's profile is stored."
-            )
+            self.notes.append(f"{said}; {why}, so the main thread's profile is stored.")
             return False
-        count = _thread_count(path)
         self.plan = replace(threads, notes=self.plan.notes)
         self.notes.append(
             f"{said}, so it ran again under py-spy sampling every thread, idle ones included: "
@@ -518,8 +519,38 @@ class _Profile:
         )
         return True
 
-    def _threads_run(self, threads: ProfilePlan) -> str | None:
-        """Run *threads* (py-spy's plan); None when it ran clean and wrote a profile, else why not."""
+    def _threads_run(self, threads: ProfilePlan) -> tuple[int, str | None]:
+        """Run *threads* (py-spy's plan) and keep its profile without the wrapper:
+        ``(threads, None)``, or ``(0, why)`` when there is no profile to keep."""
+        why = self._spy_run(threads)
+        if why is not None:
+            return 0, f"profiling every thread with py-spy failed ({why})"
+        return self._fold(threads)
+
+    def _fold(self, threads: ProfilePlan) -> tuple[int, str | None]:
+        """Write py-spy's profile without its wrapper process (the pid after the exit code)."""
+        import json
+
+        from repowise.core.evidence.profile_command import fold_threads
+
+        path = self.root / threads.profile
+        try:
+            folded = fold_threads(json.loads(path.read_bytes()), self._wrapper_pid)
+        except (OSError, ValueError, KeyError, TypeError):
+            folded = None
+        if folded is None:
+            return (
+                0,
+                "py-spy's profile does not name each thread's process, so its wrapper cannot be left out",
+            )
+        doc, count, worked = folded
+        if not worked:
+            return 0, "py-spy found no thread but the main one running work"
+        path.write_text(json.dumps(doc, separators=(",", ":")), "utf-8")
+        return count, None
+
+    def _spy_run(self, threads: ProfilePlan) -> str | None:
+        """Run *threads*; None when it ran clean and wrote a profile, else why not."""
         from repowise.core.command_runner import (
             UnrenderableCommandError,
             render_command,
@@ -538,8 +569,11 @@ class _Profile:
         run = run_command(line, cwd=self.here, timeout=self.timeout)
         exit_file = Path(threads.exit_file or "")
         try:
-            code: int | None = int(exit_file.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
+            # The wrapper writes the program's exit code, then its own process id.
+            code_pid = [int(w) for w in exit_file.read_text(encoding="utf-8").split()]
+            code: int | None = code_pid[0]
+            self._wrapper_pid = code_pid[1]
+        except (OSError, ValueError, IndexError):
             code = None
         exit_file.unlink(missing_ok=True)
         if run.timed_out:
@@ -864,16 +898,6 @@ class _Profile:
         _render_measured_costs(measured)
         for line in _closing_lines(doc, measured):
             click.echo(line)
-
-
-def _thread_count(path: Path) -> int:
-    """How many profiles (py-spy writes one per thread) a speedscope file holds."""
-    import json
-
-    try:
-        return len(json.loads(path.read_bytes()).get("profiles") or ())
-    except (OSError, ValueError, AttributeError):
-        return 0
 
 
 def _fine_failure(run: Any, path: Path) -> str | None:

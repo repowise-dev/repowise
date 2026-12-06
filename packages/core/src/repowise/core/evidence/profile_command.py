@@ -71,6 +71,15 @@ EXIT_WRAPPER = (
     "import subprocess,sys;r=subprocess.call(sys.argv[2:]);"
     "open(sys.argv[1],'w').write(str(r));sys.exit(r)"
 )
+#: The wrapper of a py-spy run of every thread (``--idle``), where it is sampled at
+#: every tick too: it writes its own process id after the exit code, so its samples
+#: are dropped (:func:`fold_threads`).
+THREADS_WRAPPER = (
+    "import os,subprocess,sys;r=subprocess.call(sys.argv[2:]);"
+    "open(sys.argv[1],'w').write(f'{r} {os.getpid()}');sys.exit(r)"
+)
+#: py-spy's name for a thread's profile in its speedscope output.
+_SPY_THREAD = re.compile(r"Process (\d+) Thread (\d+)(?!\d)")
 #: Shell words that make a single quoted command more than one program.
 _SHELL_WORDS = re.compile(r"[|&;<>`]|\$\(")
 _PYTHON = re.compile(r"python(\d+(\.\d+)*)?w?|py")
@@ -853,7 +862,7 @@ def _pyspy_plan(
         "-I",
         "-S",
         "-c",
-        EXIT_WRAPPER,
+        THREADS_WRAPPER if idle else EXIT_WRAPPER,
         exit_file,
         which(base.timed[0]) or base.timed[0],
         *base.timed[1:],
@@ -1436,6 +1445,46 @@ def profile_samples(doc: Mapping[str, Any]) -> int:
     )
 
 
+def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], int, bool] | None:
+    """A py-spy ``--idle`` speedscope document without the wrapper process *wrapper*:
+    ``(document, threads, worked)``, *worked* whether any thread but a process's main
+    one, or a second process, ends a sample anywhere but parked waiting for work
+    (:func:`~.profile_convert.is_idle_leaf`). None when a profile's name does not say
+    its process and thread, so the wrapper cannot be told apart.
+    """
+    from repowise.core.frame_resolver import ProfileFrame
+
+    from .profile_convert import is_idle_leaf
+
+    raw = doc["shared"]["frames"]
+    idle = [
+        is_idle_leaf(
+            ProfileFrame(
+                path=str(f.get("file") or ""),
+                line=0,
+                language="python",
+                function=str(f.get("name") or ""),
+            )
+        )
+        for f in raw
+    ]
+    kept: list[Mapping[str, Any]] = []
+    pids: set[str] = set()
+    worked = False
+    for profile in doc["profiles"]:
+        named = _SPY_THREAD.match(str(profile.get("name") or ""))
+        if named is None:
+            return None
+        pid, tid = named.groups()
+        if int(pid) == wrapper:
+            continue
+        kept.append(profile)
+        pids.add(pid)
+        busy = any(stack and not idle[stack[-1]] for stack in profile.get("samples") or ())
+        worked = worked or (busy and tid != pid)
+    return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
+
+
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Speedscope documents of one command run several times, as one document of
     its average run.
@@ -1480,9 +1529,11 @@ __all__ = [
     "PYINSTRUMENT",
     "PYSPY",
     "PYTHON_PROFILERS",
+    "THREADS_WRAPPER",
     "ProfilePlan",
     "ProfileRefusal",
     "command_tokens",
+    "fold_threads",
     "is_root_user",
     "merge_repeated_runs",
     "plan_profile",

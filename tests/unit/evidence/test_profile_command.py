@@ -705,3 +705,14 @@ def test_the_thread_plan_times_the_same_one_process_pytest_run(tmp_path: Path) -
     )
 
     assert plan.threads.timed == plan.timed and "-n0" in " ".join(plan.timed)
+
+
+def test_a_thread_profile_that_names_no_process_cannot_be_folded() -> None:
+    from repowise.core.evidence.profile_command import THREADS_WRAPPER, fold_threads
+
+    assert "--idle" in _plan("app", "build").threads.run
+    assert THREADS_WRAPPER in _plan("app", "build").threads.run
+    doc = _speedscope(["main"], [[0]], 0.01)
+    assert fold_threads(doc, 9) is None
+    doc["profiles"][0]["name"] = "Process 12 Thread 12"
+    assert fold_threads(doc, 9) == (doc, 1, False)

@@ -705,14 +705,16 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
-def _window_fields(window: tuple[datetime, datetime] | None, doc: Any) -> dict[str, datetime]:
-    """``--window`` as the run's window fields; refused for a file that states its own."""
+def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None) -> EvidenceDocument:
+    """*doc* covering ``--window``, as a file that states it would: stored with the
+    run, named in the add result, its end the run's time when nothing else says
+    one. Refused for a file that states its own."""
     if window is None:
-        return {}
+        return doc
     if doc.window_start or doc.window_end:
         raise _bad_option("--window", "the file states its own window; leave --window out.")
     start, end = (as_utc(at) for at in window)
-    return {"window_start": start, "window_end": end}
+    return replace(doc, window_start=start, window_end=end)
 
 
 async def store_evidence(
@@ -791,7 +793,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
-    window_fields = _window_fields(window, doc)
+    doc = _with_window(doc, window)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -870,13 +872,12 @@ async def store_evidence(
     )
     if measured_at is not None:
         fields["measured_at"] = as_utc(measured_at)
-    fields.update(window_fields)
     write = await save_evidence_run(
         session,
         repo.id,
         fields,
         rows,
-        inferred_measured_at=as_utc(prepared.measured_at or ran_at),
+        inferred_measured_at=as_utc(prepared.measured_at or doc.window_end or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )

@@ -449,8 +449,11 @@ def is_idle_leaf(frame: ProfileFrame) -> bool:
     )
 
 
-#: A line that calls ``time.sleep`` (or a ``sleep`` imported bare): code before a ``#``.
-_SLEEP_CALL = re.compile(r"^[^#]*(?<![\w.])(?:time\.)?sleep\(")
+#: A line that calls ``time.sleep`` (or a ``sleep`` imported bare) in code before a
+#: ``#``: never a ``def`` line (a profile written with function lines) nor an awaited
+#: sleep (``asyncio``'s, a coroutine). Ceiling: a ``sleep(`` inside a string literal reads
+#: as a call.
+_SLEEP_CALL = re.compile(r"^(?!\s*(?:async\s+)?def\s)[^#]*(?<![\w.])(?<!await )(?:time\.)?sleep\(")
 #: What an inside item and a leaf name such a sleep as (:meth:`_Tally._sleep_key`).
 _SLEEP_KEY = ("frame", "time.sleep", "")
 

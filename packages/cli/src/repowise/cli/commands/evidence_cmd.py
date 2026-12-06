@@ -182,7 +182,8 @@ def evidence_group() -> None:
     callback=_window,
     help="START/END: the wall-clock window the run covers, two ISO 8601 times with their "
     "UTC offsets, for a file that states none (a profile recorded while a production "
-    "window ran), so it lines up with statement and route runs of that window.",
+    "window ran). Stored with the run as a file's own window is; its end dates a run "
+    "whose file records no time.",
 )
 @click.option(
     "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."

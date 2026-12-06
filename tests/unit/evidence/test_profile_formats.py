@@ -885,6 +885,8 @@ def test_a_py_spy_leaf_on_a_line_that_calls_time_sleep_waits_in_c() -> None:
         ("py-spy", "            await asyncio.sleep(1)"),
         ("py-spy", "            x = 1  # time.sleep(1)"),
         ("py-spy", "            self.sleep(1)"),
+        ("py-spy", "            await sleep(1)"),
+        ("py-spy", "    def sleep(self, seconds):"),
         # pyinstrument's lines are the function's first; its sleep is a frame of its own.
         ("pyinstrument", "            time.sleep(1)"),
         (None, "            time.sleep(1)"),

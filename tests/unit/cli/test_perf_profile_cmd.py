@@ -423,27 +423,33 @@ _WRITE_LOOP = (
     "'shared':{'frames':[{'name':'main','file':f,'line':1},{'name':'epoll.poll','file':'<built-in>',"
     "'line':0},{'name':'build','file':f,'line':1}]}},open(o,'w'))"
 )
-#: A py-spy-shaped profile of two threads: the main one in the loop's select under
-#: ``main``, a worker in ``build``; then the program's exit code into the exit file:
-#: ``<out> <exit file> <code> <app.py>``.
+#: A py-spy-shaped profile of py-spy's wrapper (process 9, waiting on its child) and
+#: the program's two threads: the main one in the loop's select under ``main``, a
+#: worker in ``build`` for *busy* of its samples, parked in its pool for the rest; then
+#: the program's exit code and the wrapper's process id into the exit file:
+#: ``<out> <exit file> <code> <app.py> <busy>``.
 _WRITE_THREADS = (
-    "import json,sys;o,e,c,f=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4];"
+    "import json,sys;o,e,c,f,b=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5]);"
     "json.dump({chr(36)+'schema':'https://www.speedscope.app/file-format-schema.json',"
     "'exporter':'py-spy@0.4.4','profiles':["
-    "{'type':'sampled','name':'Thread 1 \"MainThread\"','unit':'seconds','startValue':0,"
+    "{'type':'sampled','name':'Process 9 Thread 9 \"\"','unit':'seconds','startValue':0,"
+    "'endValue':10,'samples':[[4,5]]*1000,'weights':[0.01]*1000},"
+    "{'type':'sampled','name':'Process 10 Thread 10 \"MainThread\"','unit':'seconds','startValue':0,"
     "'endValue':10,'samples':[[0,1]]*1000,'weights':[0.01]*1000},"
-    "{'type':'sampled','name':'Thread 2 \"asyncio_0\"','unit':'seconds','startValue':0,"
-    "'endValue':10,'samples':[[2,3]]*900,'weights':[0.01]*900}],"
+    "{'type':'sampled','name':'Process 10 Thread 11 \"asyncio_0\"','unit':'seconds',"
+    "'startValue':0,'endValue':10,'samples':[[2,3]]*b+[[2]]*(1000-b),'weights':[0.01]*1000}],"
     "'shared':{'frames':[{'name':'main','file':f,'line':1},"
     "{'name':'EpollSelector.select','file':'/usr/lib/python3.12/selectors.py','line':468},"
     "{'name':'_worker','file':'/usr/lib/python3.12/concurrent/futures/thread.py','line':93},"
-    "{'name':'build','file':f,'line':1}]}},open(o,'w'));open(e,'w').write(c)"
+    "{'name':'build','file':f,'line':1},{'name':'<module>','file':'<string>','line':1},"
+    "{'name':'Popen._try_wait','file':'/usr/lib/python3.12/subprocess.py','line':2011}]}},"
+    "open(o,'w'));open(e,'w').write(c+' 9')"
 )
 
 
 def _handed_off(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, busy: int = 100, code: str = "0",
-    threads: ProfilePlan | ProfileRefusal | None = None,
+    threads: ProfilePlan | ProfileRefusal | None = None, worker: int = 900,
 ) -> Path:
     """Plan a pyinstrument run busy for *busy* of 1,000 samples whose py-spy plan
     of every thread exits *code*; return the profile's path."""
@@ -453,7 +459,7 @@ def _handed_off(
     spy = ProfilePlan(
         language="python",
         profiler="py-spy",
-        run=(sys.executable, "-c", _WRITE_THREADS, out, exit_file, code, app),
+        run=(sys.executable, "-c", _WRITE_THREADS, out, exit_file, code, app, str(worker)),
         profile=profile,
         input_format="speedscope",
         value_kind="wall",
@@ -487,7 +493,12 @@ def test_a_run_waiting_on_other_threads_is_profiled_again_on_every_thread(repo, 
     # The stored run is py-spy's, its two threads folded into one run.
     assert doc["profiler"] == "py-spy"
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["exporter"] == "py-spy@0.4.4" and len(stored["profiles"]) == 2
+    # py-spy's wrapper, sampled waiting on its child at every tick, is left out.
+    assert stored["exporter"] == "py-spy@0.4.4"
+    assert [p["name"].split(' "')[0] for p in stored["profiles"]] == [
+        "Process 10 Thread 10",
+        "Process 10 Thread 11",
+    ]
     assert any("90% of its run waited" in n and "2 threads" in n for n in doc["notes"]), doc
     # The worker's function ranks: the main thread never ran it.
     (row,) = doc["measured"]["measured"]["rows"]
@@ -526,3 +537,14 @@ def test_without_py_spy_the_note_says_what_the_profile_misses(repo, monkeypatch)
         "work other threads ran is not in this profile" in n and "py-spy is not on PATH" in n
         for n in doc["notes"]
     ), doc["notes"]
+
+
+def test_a_loop_awaiting_its_own_io_keeps_the_main_threads_profile(repo, monkeypatch) -> None:
+    # No thread but the main one ran work: the worker only ever parked in its pool.
+    path = _handed_off(monkeypatch, repo, worker=0)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["profiler"] == "pyinstrument"
+    assert json.loads(path.read_text())["exporter"] == "pyinstrument@5.0.0"
+    assert any("no thread but the main one running work" in n for n in doc["notes"]), doc["notes"]

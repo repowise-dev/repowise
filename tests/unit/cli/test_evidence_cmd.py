@@ -224,6 +224,8 @@ def test_add_stores_the_window_a_profile_covers(indexed) -> None:
     assert (run.window_start, run.window_end) == (
         datetime(2026, 12, 5, 9, 0), datetime(2026, 12, 5, 9, 2),
     )
+    # A file that records no time is dated by the window's end, as a v1 window is.
+    assert run.measured_at == datetime(2026, 12, 5, 9, 2)
     # Added again (the same run) under a corrected window: the stored run takes it.
     again = _add(*base, "--window", "2026-12-05T08:59:00Z/2026-12-05T09:02:00Z")
     assert again.exit_code == 0, again.output
