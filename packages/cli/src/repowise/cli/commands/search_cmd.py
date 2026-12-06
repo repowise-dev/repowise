@@ -22,6 +22,7 @@ switch the other adapter commands carry.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import click
@@ -276,6 +277,13 @@ def search_command(
     if len(repo_paths) == 1:
         repo_path = repo_paths[0]
         ensure_repowise_dir(repo_path)
+        # A repo's saved keys and endpoint belong to every command that embeds
+        # a query, not only to the ones that index one. Without this the
+        # embedder reads the process environment instead, so a key stored for a
+        # local endpoint goes to the global one (#6829).
+        from repowise.cli.ui import load_dotenv
+
+        load_dotenv(repo_path)
         payload = _run_search(repo_path, query, limit, tool_mode)
         if full:
             _ta.emit_full(payload)
@@ -364,8 +372,21 @@ def _fan_out(
     payloads: list[dict] = []
     raw: dict[str, dict] = {}
     failures: list[str] = []
+    from repowise.cli.ui import load_dotenv
+
     for rp in repo_paths:
-        payload = _run_search(rp, query, limit, tool_mode)
+        # Per repo: a workspace holds several, each with its own .repowise/.env.
+        # load_dotenv never overwrites a variable that is already set, so the
+        # environment is restored after each repo. Without it the first repo's
+        # keys and endpoint would be reused for every repo after it, and for a
+        # repo that ships no .env at all.
+        before = dict(os.environ)
+        try:
+            load_dotenv(rp)
+            payload = _run_search(rp, query, limit, tool_mode)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
         raw[rp.name] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others
