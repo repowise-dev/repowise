@@ -88,7 +88,12 @@ class _Library:
 _LIBRARY_LIST = (
     # A global axios: a script tag, Laravel's `window.axios`, Nuxt's `$axios`.
     _Library(
-        "axios", ("create",), "baseURL", request="config", body_first=True, globals=("axios", "$axios")
+        "axios",
+        ("create",),
+        "baseURL",
+        request="config",
+        body_first=True,
+        globals=("axios", "$axios"),
     ),
     _Library("ky", ("create", "extend"), "prefixUrl"),
     _Library("got", ("extend",), "prefixUrl"),
@@ -181,7 +186,9 @@ def _imports(content: str) -> list[tuple[str, str, str]]:
                 out.append((m.group("default"), "default", m.group("spec")))
             if m.group("star"):
                 out.append((m.group("star"), "*", m.group("spec")))
-            out.extend((alias, name, m.group("spec")) for name, alias in _named(m.group("named") or ""))
+            out.extend(
+                (alias, name, m.group("spec")) for name, alias in _named(m.group("named") or "")
+            )
     if "require" in content:
         for m in _REQUIRE_RE.finditer(content):
             line_start = content.rfind("\n", 0, m.start()) + 1
@@ -288,7 +295,10 @@ def _file_clients(
     locals_: dict[str, _Client] = {}
     for m in _factory_re(tuple(clients)).finditer(content):
         parent = clients[m.group("parent")]
-        if not receiver_at(content, m.start(), _QUALIFIER_RE) or m.group("factory") not in parent.library.factories:
+        if (
+            not receiver_at(content, m.start(), _QUALIFIER_RE)
+            or m.group("factory") not in parent.library.factories
+        ):
             continue
         args = call_arguments(content, m.end() - 1)
         if args is None or strings is None:
