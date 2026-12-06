@@ -355,3 +355,419 @@ def test_a_module_qualified_blueprint_is_a_known_receiver(tmp_path: Path) -> Non
     }
     rows = _rows(tmp_path, _repo(tmp_path, files))
     assert rows == {("GET", "/ui/projects"): "ui.py::projects"}
+
+
+# ---------------------------------------------------------------------------
+# Bound in one module, used in another
+# ---------------------------------------------------------------------------
+
+RESTX_FILES = {
+    "app/__init__.py": "",
+    "app/api/__init__.py": """\
+from flask import Blueprint
+from flask_restx import Api
+
+from app.api.challenges import challenges_namespace
+from app.api.users import users_namespace
+
+api = Blueprint("api", __name__, url_prefix="/api/v1")
+CTFd_API_v1 = Api(api, version="v1")
+CTFd_API_v1.add_namespace(challenges_namespace, "/challenges")
+CTFd_API_v1.add_namespace(users_namespace)
+""",
+    "app/api/challenges.py": """\
+from flask_restx import Namespace, Resource
+
+challenges_namespace = Namespace("challenges", description="x")
+
+
+@challenges_namespace.route("")
+class ChallengeList(Resource):
+    def get(self):
+        return []
+
+
+@challenges_namespace.route("/<challenge_id>/solves")
+class ChallengeSolves(Resource):
+    def get(self, challenge_id):
+        return []
+""",
+    "app/api/users.py": """\
+from flask_restx import Namespace, Resource
+
+users_namespace = Namespace("users")
+
+
+@users_namespace.route("/<int:user_id>")
+class User(Resource):
+    def get(self, user_id):
+        return {}
+
+    def patch(self, user_id):
+        return {}
+""",
+    "app/api/orphan.py": """\
+from flask_restx import Namespace, Resource
+
+orphan_namespace = Namespace("orphan")
+
+
+@orphan_namespace.route("/x")
+class Orphan(Resource):
+    def get(self):
+        return {}
+""",
+    "app/admin/__init__.py": """\
+from flask import Blueprint
+
+admin = Blueprint("admin", __name__)
+""",
+    "app/admin/scoreboard.py": """\
+from flask import render_template
+
+from app.admin import admin
+
+
+@admin.route("/admin/scoreboard")
+def scoreboard_listing():
+    return render_template("x.html")
+""",
+}
+
+
+def test_a_restx_namespace_serves_where_add_namespace_mounts_it(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, RESTX_FILES))
+    ch, users = "app/api/challenges.py", "app/api/users.py"
+    # Blueprint url_prefix, then the add_namespace path, then the route.
+    assert rows[("GET", "/api/v1/challenges")] == f"{ch}::ChallengeList::get"
+    assert rows[("GET", "/api/v1/challenges/{param}/solves")] == f"{ch}::ChallengeSolves::get"
+    # No add_namespace path: the namespace's own, "/" + its name.
+    assert rows[("GET", "/api/v1/users/{param}")] == f"{users}::User::get"
+    assert rows[("PATCH", "/api/v1/users/{param}")] == f"{users}::User::patch"
+    # A namespace no Api mounts is served nowhere this can see.
+    assert not any("/x" in path for _, path in rows)
+
+
+def test_a_blueprint_another_module_binds_serves_its_function_routes(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, RESTX_FILES))
+    assert rows[("GET", "/admin/scoreboard")] == "app/admin/scoreboard.py::scoreboard_listing"
+
+
+SUBCLASS_FILES = {
+    "libs/__init__.py": "",
+    "libs/external_api.py": """\
+from flask_restx import Api
+
+
+class ExternalApi(Api):
+    def handle_error(self, e):
+        return super().handle_error(e)
+
+
+class RoutingApi(Api):
+    def add_resource(self, resource, *urls, **kwargs):
+        return super().add_resource(resource, *urls, **kwargs)
+""",
+    "controllers/__init__.py": "",
+    "controllers/console/__init__.py": """\
+from flask import Blueprint
+from flask_restx import Namespace
+
+from libs.external_api import ExternalApi, RoutingApi
+
+bp = Blueprint("console", __name__, url_prefix="/console/api")
+api = ExternalApi(bp, version="1.0")
+console_ns = Namespace("console", description="x", path="/")
+api.add_namespace(console_ns)
+
+other_bp = Blueprint("other", __name__, url_prefix="/other")
+routing = RoutingApi(other_bp)
+other_ns = Namespace("other", path="/")
+routing.add_namespace(other_ns)
+""",
+    "controllers/console/wraps.py": """\
+from flask_restx import Resource
+
+
+class AppResource(Resource):
+    pass
+""",
+    "controllers/console/apps.py": """\
+from controllers.console import console_ns, other_ns
+from controllers.console.wraps import AppResource
+
+
+@console_ns.route("/apps")
+class AppListApi(AppResource):
+    def get(self):
+        return []
+
+
+@other_ns.route("/hidden")
+class Hidden(AppResource):
+    def get(self):
+        return []
+""",
+}
+
+
+def test_an_api_built_from_a_repo_subclass_serves_its_namespaces(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, SUBCLASS_FILES))
+    assert rows[("GET", "/console/api/apps")] == "controllers/console/apps.py::AppListApi::get"
+    # A subclass placing routes itself serves them where this cannot read.
+    assert not any("hidden" in path for _, path in rows)
+
+
+REDASH_FILES = {
+    "redash/__init__.py": "",
+    "redash/settings.py": "MULTI_ORG = False\n",
+    "redash/handlers/__init__.py": "",
+    "redash/handlers/base.py": """\
+from flask_restful import Resource
+
+from redash import settings
+
+
+def org_scoped_rule(rule):
+    if settings.MULTI_ORG:
+        return "/<org_slug>{}".format(rule)
+
+    return rule
+
+
+class BaseResource(Resource):
+    def dispatch_request(self, *args, **kwargs):
+        kwargs.pop("org_slug", None)
+        return super(BaseResource, self).dispatch_request(*args, **kwargs)
+""",
+    "redash/handlers/alerts.py": """\
+from redash.handlers.base import BaseResource
+
+
+class AlertListResource(BaseResource):
+    def get(self):
+        return []
+
+    def post(self):
+        return {}
+""",
+    "redash/handlers/api.py": """\
+from flask_restful import Api
+
+from redash.handlers.alerts import AlertListResource
+from redash.handlers.base import org_scoped_rule
+
+
+class ApiExt(Api):
+    def add_org_resource(self, resource, *urls, **kwargs):
+        urls = [org_scoped_rule(url) for url in urls]
+        return self.add_resource(resource, *urls, **kwargs)
+
+
+api = ApiExt()
+api.add_org_resource(AlertListResource, "/api/alerts", endpoint="alerts")
+""",
+}
+
+
+def test_a_forwarding_api_method_registers_each_path_its_rule_can_give(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, REDASH_FILES))
+    # BaseResource.dispatch_request hands on to Resource's, which dispatches by verb.
+    handler = "redash/handlers/alerts.py::AlertListResource::get"
+    # org_scoped_rule prefixes by configuration: both paths are served by it.
+    assert rows[("GET", "/api/alerts")] == handler
+    assert rows[("GET", "/{param}/api/alerts")] == handler
+    assert rows[("POST", "/api/alerts")] == "redash/handlers/alerts.py::AlertListResource::post"
+
+
+HELPER_FILES = {
+    "app.py": """\
+from flask import Flask
+from flask_restful import Api
+
+from routes import initialize_routes
+
+app = Flask(__name__)
+api = Api(app, prefix="/v1")
+initialize_routes(api)
+""",
+    "routes.py": """\
+from flask_restful import Resource
+
+
+class Todo(Resource):
+    def get(self):
+        return []
+
+
+def initialize_routes(api):
+    api.add_resource(Todo, "/todos")
+
+
+def never_called(api):
+    api.add_resource(Todo, "/nowhere")
+""",
+}
+
+
+def test_an_api_handed_to_a_registering_helper_serves_under_its_prefix(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, HELPER_FILES))
+    assert rows[("GET", "/v1/todos")] == "routes.py::Todo::get"
+    # A helper nothing hands an Api to registers nowhere this can see.
+    assert not any("nowhere" in path for _, path in rows)
+
+
+LOOP_PY = """\
+from flask import Blueprint
+
+web = Blueprint("web", __name__)
+
+
+def books_list(data, sort_param):
+    return ""
+
+
+data = ["rated", "hot"]
+for d in data:
+    web.add_url_rule("/{}/<sort_param>".format(d), view_func=books_list)
+    web.add_url_rule(f"/{d}/<sort_param>/<int:page>", view_func=books_list)
+"""
+
+
+def test_add_url_rule_in_a_loop_over_literal_strings_registers_each(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, {"web.py": LOOP_PY}))
+    for name in ("rated", "hot"):
+        assert rows[("GET", f"/{name}/{{param}}")] == "web.py::books_list"
+        assert rows[("GET", f"/{name}/{{param}}/{{param}}")] == "web.py::books_list"
+
+
+REFUSAL_FILES = {
+    "svc/__init__.py": "",
+    "svc/rules.py": """\
+def rewritten(rule):
+    if MULTI:
+        rule = "/org" + rule
+    else:
+        return "/x" + rule
+    return rule
+""",
+    "svc/api.py": """\
+from flask import Blueprint
+from flask_restful import Api, Resource
+
+from svc.rules import rewritten
+
+
+class Fixed(Api):
+    def __init__(self, app=None, **kw):
+        super().__init__(app, prefix="/api/v1", **kw)
+
+
+class Rewriting(Api):
+    def add_rewritten(self, resource, *urls, **kwargs):
+        urls = [rewritten(url) for url in urls]
+        return self.add_resource(resource, *urls, **kwargs)
+
+
+class Cached(Resource):
+    def dispatch_request(self, *args, **kwargs):
+        if HIT:
+            return CACHE
+        return super().dispatch_request(*args, **kwargs)
+
+    def get(self):
+        return {}
+
+
+class Item(Resource):
+    def get(self):
+        return {}
+
+
+fixed = Fixed(Blueprint("f", __name__))
+fixed.add_resource(Item, "/fixed")
+rewriting = Rewriting()
+rewriting.add_rewritten(Item, "/rewritten")
+plain = Api()
+plain.add_resource(Cached, "/cached")
+""",
+    "svc/loop.py": """\
+from flask import Blueprint
+
+web = Blueprint("web", __name__)
+
+
+def view():
+    return ""
+
+
+for label in ["old", "last"]:
+    pass
+else:
+    web.add_url_rule(f"/{label}", view_func=view)
+""",
+}
+
+
+def test_what_the_new_readers_cannot_settle_stores_no_guess(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, REFUSAL_FILES))
+    paths = {p for _, p in rows}
+    # An Api subclass fixing its own prefix serves where the call does not say.
+    assert not any("fixed" in p for p in paths)
+    # A rule that rewrites its argument before returning it is not read.
+    assert not any("rewritten" in p for p in paths)
+    # An override that answers some requests itself still names itself.
+    assert rows[("GET", "/cached")] == "svc/api.py::Cached::dispatch_request"
+    # A loop's `else` runs once: no route per value.
+    assert "/old" not in paths
+
+
+ROOT_NS_FILES = {
+    "app.py": """\
+from flask import Flask
+from flask_restx import Api, Namespace, Resource
+
+app = Flask(__name__)
+api = Api(app, prefix="/v2")
+ns = Namespace("things")
+api.add_namespace(ns, "/")
+
+
+@ns.route("/items")
+class Items(Resource):
+    def get(self):
+        return []
+""",
+}
+
+
+def test_a_namespace_added_at_the_root_path_serves_under_the_api_prefix(tmp_path: Path) -> None:
+    rows = _rows(tmp_path, _repo(tmp_path, ROOT_NS_FILES))
+    assert rows == {("GET", "/v2/items"): "app.py::Items::get"}
+
+
+def test_a_namespace_mounted_in_a_file_importing_no_framework_serves(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "",
+        "app/ext.py": (
+            "from flask import Blueprint\n"
+            "from flask_restx import Api\n\n"
+            'bp = Blueprint("api", __name__, url_prefix="/api")\n'
+            "api = Api(bp)\n"
+        ),
+        "app/users.py": (
+            "from flask_restx import Namespace, Resource\n\n"
+            'users_ns = Namespace("users")\n\n\n'
+            '@users_ns.route("/<int:user_id>")\n'
+            "class User(Resource):\n"
+            "    def get(self, user_id):\n"
+            "        return {}\n"
+        ),
+        "app/routes.py": (
+            "from app.ext import api\n"
+            "from app.users import users_ns\n\n"
+            "api.add_namespace(users_ns)\n"
+        ),
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows == {("GET", "/api/users/{param}"): "app/users.py::User::get"}
