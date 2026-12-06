@@ -257,6 +257,9 @@ _SPINE = frozenset(
         "dispatch_request",
         "get_response",
         "_get_response",
+        # Django's wrapper around each middleware: what a middleware's
+        # ``self.get_response(request)`` runs.
+        "convert_exception_to_response.<locals>.inner",
         "(*Context).Next",
         "(*Engine).ServeHTTP",
         "(*Engine).handleHTTPRequest",
@@ -1529,6 +1532,17 @@ def _names(name: str) -> set[str]:
     if len(segs) >= 2:
         out.add(".".join(segs[-2:]))
     return out
+
+
+#: Spine names any library may also use for its own work (``celery.dispatch``).
+_GENERIC_SPINE = frozenset({"handle", "next", "dispatch"})
+
+
+def is_request_chain(name: str) -> bool:
+    """Whether the frame *name* is the framework's request chain (router and
+    middleware) by a name only that chain uses: the ``spine`` family without
+    its one-word names (:data:`_GENERIC_SPINE`)."""
+    return bool(_names(name) & (_SPINE - _GENERIC_SPINE))
 
 
 def _receiver(name: str) -> str:

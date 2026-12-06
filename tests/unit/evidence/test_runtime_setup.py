@@ -410,6 +410,7 @@ def test_go_benchmarks_and_tests_profile_through_go_test(tmp_path: Path, registe
     main, bench, results, tests = _targets_go(tmp_path, inputs, mains)
 
     assert mains == ["cmd/fx"]
+    # A module that serves nothing: its program runs and exits.
     assert (main["class"], main["command"], main["ingest"]) == ("entry_point", None, None)
     assert bench["command"] == (
         "go test '-run=^$' -bench . -benchmem -count=1 -o .repowise/go-bench-work.test "
@@ -1318,3 +1319,70 @@ def test_a_nested_units_entry_point_stores_no_command(tmp_path: Path) -> None:
     assert entry["workload"] == "a: app"
     assert "--command" not in entry["ingest"]
     assert "--command" not in entry["reason"]
+
+
+SERVER_MAIN = (
+    'package main\n\nimport "net/http"\n\n'
+    'func main() { http.ListenAndServe(":8080", nil) }\n'
+)
+
+
+def test_a_go_server_is_recorded_under_load_through_pprof(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "fx" / "main.go").write_text(SERVER_MAIN)
+
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+
+    # Shown but never a step: the ingest line waits in the reason.
+    assert (main["class"], main["ingest"]) == ("entry_point", None)
+    assert main["command"] == (
+        "go tool pprof -proto -seconds 120 -output .repowise/go-run-cmd-fx.pprof "
+        "http://localhost:6060/debug/pprof/profile"
+    )
+    # It imports no net/http/pprof, so the reason says how to add one for the run.
+    assert "`//go:build pprof`" in main["reason"] and "`go run -tags pprof ./cmd/fx`" in main["reason"]
+    assert (
+        'repowise evidence add .repowise/go-run-cmd-fx.pprof --workload "go run ./cmd/fx" '
+        f"--class load_test --commit {SHA}."
+    ) in main["reason"]
+
+
+def test_a_go_server_that_imports_pprof_is_recorded_where_it_serves(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "fx" / "main.go").write_text(SERVER_MAIN)
+    (tmp_path / "cmd" / "fx" / "debug.go").write_text(
+        'package main\n\nimport _ "net/http/pprof"\n'
+    )
+    # A file only a tagged build compiles serves nothing in the run as printed.
+    (tmp_path / "cmd" / "fx" / "zz.go").write_text('//go:build pprof\n\npackage main\n')
+
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+
+    assert main["reason"].startswith(
+        "It imports net/http/pprof: start it with pprof served on localhost:6060"
+    )
+    (tmp_path / "cmd" / "fx" / "debug.go").write_text(
+        '//go:build pprof\n\npackage main\n\nimport _ "net/http/pprof"\n'
+    )
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+    assert "`go run -tags pprof ./cmd/fx`" in main["reason"]
+
+
+def test_only_the_main_package_that_serves_gets_the_server_recipe(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "server").mkdir()
+    (tmp_path / "cmd" / "server" / "main.go").write_text(SERVER_MAIN)
+    # A comment naming the import serves nothing.
+    (tmp_path / "cmd" / "server" / "doc.go").write_text(
+        'package main\n\n/*\nimport _ "net/http/pprof"\n*/\n'
+    )
+
+    tool, server = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx", "cmd/server"])
+
+    # ``cmd/fx`` runs and exits: a sibling server says nothing about it.
+    assert (tool["workload"], tool["command"]) == ("go run ./cmd/fx", None)
+    assert server["command"].startswith("go tool pprof -proto")
+    assert "`go run -tags pprof ./cmd/server`" in server["reason"]

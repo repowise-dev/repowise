@@ -222,3 +222,15 @@ def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> N
         ]
     )
     assert v == {}
+
+
+def test_a_django_middleware_passing_the_request_on_is_the_request_chain() -> None:
+    # paperless-ngx (F-HO-PL-5): every middleware's ``get_response`` is
+    # Django's ``inner`` wrapper, and the views run below it.
+    mw = "src/paperless/middleware.py::ApiVersionMiddleware::__call__"
+    inner = "convert_exception_to_response.<locals>.inner"
+    v = run_verdicts([_row(mw, [{"name": inner, "kind": "library", "share": 1.0}])])
+    assert v[mw].kind == "expected"
+    assert v[mw].reason == (
+        f"100% of its time is the framework's request chain ({inner}), not work of its own"
+    )

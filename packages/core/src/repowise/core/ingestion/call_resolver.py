@@ -2878,9 +2878,59 @@ class CallResolver(
         # Strategy 1b: receiver in import names (non-alias fallback for backward compat)
         if name_file is None:
             return None
-        published = self._published_by(name_file, receiver_name, call.target_name)
-        hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+        handled, hit = self._python_imported_name_call(file_path, call, caller_id)
+        if not handled:
+            published = self._published_by(name_file, receiver_name, call.target_name)
+            hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit
+
+    def _python_imported_name_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """Strategy 1b in Python before its flat lookup, as ``(handled, edge)``.
+
+        A parameter of the import's name holds what its caller passes, so it
+        is refused. An imported module-level instance is no module: its
+        method is its class's, read through the type, ahead of the file's
+        flat last-declared one of that name; a type that does not declare it
+        (an inherited library method) leaves the call with no edge. An
+        imported class (``from redash.models import User``, re-exported by the
+        package) is its own method's owner, read through the re-export: the
+        package file's flat last-declared ``all`` is another class's.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return False, None
+        if self._python_parameter_at(file_path, call.line, receiver_name):
+            return True, None
+        method = self._python_imported_class_method(file_path, call, caller_id)
+        if method is not None:
+            return True, ResolvedCall(caller_id, method, 0.88, call.line, "receiver_import")
+        if not self._imports_a_module_value(file_path, receiver_name or ""):
+            return False, None
+        return self._imported_value_call(file_path, call, caller_id, receiver_name or "")
+
+    def _imported_value_call(
+        self, file_path: str, call: CallSite, caller_id: str, name: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """``(handled, edge)`` for a method called on a module-level value *name*
+        imports: its class's, or none, never another class's. Its type unread,
+        the flat lookup answers as it always did only when its file declares
+        the method once (of two, last-wins is a guess), and never for a name
+        imported twice or rebound through ``global``, which may hold anything."""
+        imported = self._imported_instance_type(file_path, caller_id, name, call.line)
+        if imported is not None:
+            typed = self._resolve_typed_receiver(file_path, call, caller_id)
+            return True, typed or self._imported_class_member(imported, call, caller_id)
+        if self._imported_name_ambiguous(file_path, name):
+            return True, None
+        source = self._import_names.get(file_path, {}).get(name, "")
+        return self._declared_more_than_once(source, call.target_name), None
+
+    def _declared_more_than_once(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* declares more than one symbol named *name*."""
+        parsed = self._parsed_files.get(file_path)
+        return parsed is not None and sum(s.name == name for s in parsed.symbols) > 1
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?

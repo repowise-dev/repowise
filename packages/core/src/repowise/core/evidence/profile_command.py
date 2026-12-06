@@ -914,7 +914,8 @@ def _go_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRef
             "unsupported",
             f"`go {sub}` takes no profiler flag. Profile the program through a test or benchmark "
             "that runs its real work (repowise perf profile --class entry_point -- go test -run "
-            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile",
+            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile. A server: "
+            "repowise evidence setup gives the line that records it under load through net/http/pprof",
             language="go",
         )
     args = rest[2:]
