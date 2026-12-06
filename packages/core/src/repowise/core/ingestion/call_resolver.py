@@ -2966,7 +2966,10 @@ class CallResolver(
             if local is not None
             else self._import_bindings.get(file_path, {}).get(receiver_name)
         )
-        if binding is None or binding.member_of:
+        # ``import pkg.mod as Ref`` names a module, never the class ``Ref`` in it.
+        if binding is None or binding.member_of or binding.is_module_alias:
+            return None
+        if self._python_name_rebound(file_path, caller_id, receiver_name):
             return None
         class_id = self._imported_symbol(binding, receiver_name)
         symbol = self._symbols_by_id.get(class_id) if class_id else None
@@ -2975,6 +2978,26 @@ class CallResolver(
         class_file = self._symbol_paths_by_id.get(class_id, "")
         method = self._static_import_member(class_file, symbol.name, call.target_name, caller_id)
         return self._callable_or_none(method)
+
+    def _python_name_rebound(self, file_path: str, caller_id: str, name: str) -> bool:
+        """Does the caller's own body make *name* a parameter or a local?
+
+        Then the import does not bind it there. Read off the signature and the
+        body text (``name =``, ``name: T =``, ``for name in``, ``as name``).
+        Ceiling: a nested function's own binding of the name counts too, which
+        only declines an edge.
+        """
+        symbol = self._symbols_by_id.get(caller_id)
+        span = self._spans_for(file_path).get(caller_id)
+        if symbol is None or span is None:
+            return False
+        word = re.escape(name)
+        params = symbol.signature.partition("(")[2]
+        if re.search(rf"(?<![\w.]){word}\b(?!\s*\.)", params):
+            return True
+        lines = self._text_of(file_path).splitlines()[span[0] : span[1]]
+        bound = re.compile(rf"^\s*{word}\s*(?::[^=]+)?=(?!=)|\bfor\s+{word}\b|\bas\s+{word}\b")
+        return any(bound.search(line) for line in lines)
 
     def _self_scope_call(
         self,

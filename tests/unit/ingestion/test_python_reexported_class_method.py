@@ -85,3 +85,37 @@ def test_a_class_the_file_does_not_import_stays_repo_wide(tmp_path: Path) -> Non
         "receiver_global",
         0.75,
     )
+
+
+
+def test_a_class_imported_under_another_name(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        "from sq.core.parser.grammar import Ref as Reference\n\n\n"
+        "def build():\n    return Reference.keyword('select')\n",
+    )
+    assert calls[("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword")] == (
+        "receiver_import",
+        0.88,
+    )
+
+
+
+def test_a_parameter_named_like_the_class_shadows_the_import(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        "from sq.core.parser import Ref\n\n\n"
+        "def build(Ref):\n    return Ref.keyword('select')\n",
+    )
+    edge = calls.get(("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword"))
+    assert edge is None or edge[0] != "receiver_import"
+
+
+def test_a_local_named_like_the_class_shadows_the_import(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        "from sq.core.parser import Ref\n\n\n"
+        "def build(o):\n    Ref = o.get()\n    return Ref.keyword('select')\n",
+    )
+    edge = calls.get(("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword"))
+    assert edge is None or edge[0] != "receiver_import"
