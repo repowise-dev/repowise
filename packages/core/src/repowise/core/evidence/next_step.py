@@ -19,6 +19,11 @@ Silence is the default. No step when:
   with no static finding that says it spawns one), the framework spine (router
   and middleware chain), a response write, or a database write or commit that
   no loop repeats: each request needs its own, and "batch" would be wrong;
+- the dominant time is a database read that nothing the row holds shows
+  repeating (no static loop on its driver chain, no typed per-row lazy load,
+  no middleware that runs it on every request): a profile has no call counts,
+  so a read a page runs once and one it runs per row look the same, and
+  "cache it when it repeats" on a once-per-request read is a guess;
 - the dominant time is irreducible work: a stream decoder reading the next
   value from its reader (decoding the run's input or a request body reads each
   byte once, so "parse once" has nothing to reuse), a package metadata scan
@@ -1176,11 +1181,24 @@ def _read_time(
         family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
     )
     lead = _lead(group)
-    if family in _SILENT:
-        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
+    if _no_step(family, loop, lazy, drivers):
+        return Silence(family, str(lead.get("name") or ""), round(share, 4), lead.get("kind"))
     ctx = _Ctx(lang, family, group, share, lead, drivers, loop, lazy)
     return _step(row, ctx, _agreeing(own_static, family))
+
+
+def _no_step(
+    family: str,
+    loop: str | None,
+    lazy: Mapping[str, Any] | None,
+    drivers: Sequence[Mapping[str, Any]],
+) -> bool:
+    """A silent family, or a database read nothing shows repeating: no loop, no
+    per-row lazy load and no middleware driver (module docstring)."""
+    if family == "db_read":
+        return not (loop or lazy or _middleware(drivers))
+    return family in _SILENT
 
 
 def _step(row: Mapping[str, Any], ctx: _Ctx, static: Mapping[str, Any] | None) -> NextStep:
@@ -1991,14 +2009,6 @@ def _fn(symbol: str) -> str:
     return symbol.rsplit("/", 1)[-1].split("::", 1)[-1].replace("::", ".")
 
 
-def _driver(ctx: _Ctx) -> str | None:
-    if not ctx.drivers:
-        return None
-    top = max(ctx.drivers, key=lambda d: d.get("share") or 0.0)
-    name = top.get("symbol") or top.get("name")
-    return f"{_fn(str(name))} {_pct(top.get('share') or 0.0)}" if name else None
-
-
 def _filesystem(ctx: _Ctx) -> tuple[str, str]:
     names = {_last(str(c.get("name"))) for c in ctx.callees}
     leaves = {
@@ -2122,19 +2132,17 @@ def _db_read_next(ctx: _Ctx) -> str:
             f"it runs once per item of a loop in {_fn(ctx.loop)} (N+1): load the rows for all "
             "items in one query"
         )
-    top = max(ctx.drivers, key=lambda d: d.get("share") or 0.0) if ctx.drivers else {}
-    top_name = str(top.get("symbol") or top.get("name") or "")
-    if _MIDDLEWARE.search(top_name):
-        return (
-            f"it runs on every request from {_fn(top_name)}: cache the row by key or carry what the "
-            "handlers need in the session or token"
-        )
-    driver = _driver(ctx)
-    by = f" (driven by {driver})" if driver else ""
     return (
-        f"count the queries one request or run sends through it{by}; when it repeats with the same "
-        "arguments, cache the result or load it once with its caller's data"
+        f"it runs on every request from {_fn(_middleware(ctx.drivers))}: cache the row by key or "
+        "carry what the handlers need in the session or token"
     )
+
+
+def _middleware(drivers: Sequence[Mapping[str, Any]]) -> str:
+    """The top driver when it is a middleware (it runs on every request), else ``""``."""
+    top = max(drivers, key=lambda d: d.get("share") or 0.0) if drivers else {}
+    name = str(top.get("symbol") or top.get("name") or "")
+    return name if _MIDDLEWARE.search(name) else ""
 
 
 def _db_write_loop(ctx: _Ctx) -> tuple[str, str]:
@@ -2256,7 +2264,9 @@ _WORDS = {
     ),
     "deep_copy": _simple(
         "{pct} of it deep-copies data ({split})",
-        "copy only what changes, or share an immutable value instead of a deep copy per call",
+        "find what the copy protects: a value built for this call alone (not cached or shared) "
+        "needs no copy; where a cache or caller keeps it, copy only what changes, or share an "
+        "immutable value, instead of a deep copy per call",
     ),
     "reflection": _simple(
         "{pct} of it is reflection ({split})",

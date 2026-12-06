@@ -84,6 +84,14 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     # A database write with no rule: never "nothing to do", only no rule.
     assert v["m.go::SaveOne"].kind == "investigate"
     assert "no rule names a batch" in v["m.go::SaveOne"].reason
+    # A read nothing shows repeating: investigate, never a cache guess (F-HO-3).
+    read = _row(f"{APP}::page", [{"name": "QuerySet.__iter__", "kind": "library", "share": 0.96}])
+    got = run_verdicts([read], "load_test")[f"{APP}::page"]
+    assert got.kind == "investigate"
+    assert got.reason == (
+        "96% of its time is a database read (QuerySet.__iter__), and nothing in the run shows "
+        "how often one request runs it"
+    )
     # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
     cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
     assert cli.kind == "investigate" and "a write no rule reads here" in cli.reason
