@@ -540,11 +540,10 @@ class _Profile:
             return False
         self.plan = replace(spy, notes=self.plan.notes)
         self.notes.append(
-            f"{said}, so it ran again under py-spy sampling every thread of it and of the "
-            f"processes it started{'' if spy is threads else ' every 1 ms'}, idle ones included: "
-            f"the stored profile folds its {count} "
+            f"{said}, so it ran again under py-spy sampling every thread and worker process"
+            f"{'' if spy is threads else ' every 1 ms'}: the stored profile folds its {count} "
             f"thread{'s' if count != 1 else ''} into one run, threads parked waiting for work "
-            "count as idle, and a wait on work they ran is not counted as a wait."
+            "count as idle, and a wait on work they ran is no wait."
         )
         return True
 

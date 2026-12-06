@@ -197,7 +197,7 @@ fails, the main thread's profile is stored and the note says why. On crewAI's
 `test_project.py` the main thread showed only `Flow::kickoff` waiting in the
 event loop; the worker threads hold the provider token-count retries. On
 ansible-playbook the main process showed only its forks (18% of its run); its
-workers hold `iter_stack`'s `inspect.stack()`, now the first row (11% to 16% of all threads' time).
+workers hold `iter_stack`'s `inspect.stack()`, which the stored run ranks first (11% to 16% of all threads' time).
 When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
@@ -1516,9 +1516,11 @@ is counted there as `unplaced`.
   Except when the run sampled that work: in a py-spy profile (every thread of
   a process) a wait on another thread's result (a future's result, a join,
   `Thread.start`), and in a profile of several processes (py-spy
-  `--subprocesses`, or several files) a wait on another process, counts in no
-  bucket, since the other thread's or process's stacks hold the same time as
-  work. A wait on I/O, a lock, a queue or a sleep stays a wait. Such a file also
+  `--subprocesses`, or several files) a wait on a Python worker process
+  (multiprocessing, a process pool, pytest-xdist), counts in no bucket, since
+  the other thread's or process's stacks hold the same time as work. A wait on
+  a `subprocess` (any program, which py-spy does not sample), I/O, a lock, a
+  queue or a sleep stays a wait. Such a file also
   gets no warning about processes it did not profile.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits. A thread's own loop parked the

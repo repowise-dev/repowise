@@ -242,6 +242,9 @@ _RESULT_WAITS: dict[str, frozenset[str]] = {
 #: fragment: pytest-xdist's controller and its execnet channels wait on test
 #: workers, never for work of their own.
 _PROCESS_WAIT_PATHS = ("/xdist/", "/execnet/")
+#: Frames that start or wait on Python worker processes, which py-spy
+#: ``--subprocesses`` samples (a ``subprocess`` may run any program, which it does not).
+_PYTHON_WORKER_PATHS = ("/multiprocessing/", "/concurrent/futures/process.py", *_PROCESS_WAIT_PATHS)
 
 #: .NET frames that block, by type (``Namespace.Type+Nested``, as
 #: :attr:`~repowise.core.frame_resolver.ClrFrameName.type_name` spells it) and
@@ -905,6 +908,9 @@ class _Tally:
             for f, lib in zip(frames, self._library, strict=True)
         ]
         self._awaits_thread = [_named_in(f, _THREAD_RESULT_WAITS) for f in frames]
+        self._python_worker = [
+            any(part in _rooted(f.path) for part in _PYTHON_WORKER_PATHS) for f in frames
+        ]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
@@ -1451,8 +1457,10 @@ class _Tally:
     def _handed_off(self, tail: Sequence[int]) -> bool:
         """Whether a waiting stack waits on work the run sampled elsewhere: a result
         another thread computes (:data:`_THREAD_RESULT_WAITS`) in a run of every
-        thread, or another process (:func:`is_child_process_frame`, a pool's or
-        pytest-xdist's wait on its workers) in a run of every process. That work
+        thread, or a Python worker process (:data:`_PYTHON_WORKER_PATHS`, a pool's
+        or pytest-xdist's wait on its workers) in a run of several processes. A
+        wait on a ``subprocess`` stays a wait: py-spy samples Python processes
+        only, so a ``git`` or a compiler it waits on is in no profile. That work
         is on the other thread's or process's own stacks, so the wait counts in
         no bucket: as a wait it would count the same time twice, and read as I/O.
         A wait on anything else (I/O, a lock, a sleep, a queue) stays a wait.
@@ -1460,7 +1468,7 @@ class _Tally:
         py-spy run without ``--subprocesses`` leaves its wait out too."""
         if self._threads_sampled and any(self._awaits_thread[i] for i in tail):
             return True
-        return self._processes_sampled and any(self._child[i] or self._awaits[i] for i in tail)
+        return self._processes_sampled and any(self._python_worker[i] for i in tail)
 
     def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
         """The split bucket of a stack that waits on nothing, given its innermost

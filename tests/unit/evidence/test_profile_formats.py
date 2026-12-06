@@ -1105,6 +1105,11 @@ def test_a_wait_on_a_child_process_is_no_wait_when_the_run_sampled_it() -> None:
     # Its workers sampled too (py-spy --subprocesses): their work is App.load's.
     both = _convert(replace(run, processes=2))
     assert (both.waits, both.repo_self, both.child_processes) == (0, 4, 6)
+    # A subprocess may be any program (git, a compiler), which py-spy never samples.
+    popen = ProfileFrame(path="/usr/lib/python3.12/subprocess.py", line=1, language="python",
+                         function="Popen.wait")
+    shell = replace(run, frames=(*run.frames[:1], popen, *run.frames[2:]), processes=2)
+    assert _convert(shell).waits == 6
 
 
 def _sleeping(tool: str | None, line_text: str):
