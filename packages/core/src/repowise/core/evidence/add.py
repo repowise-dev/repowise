@@ -173,15 +173,16 @@ def _unquoted_shell_syntax(command: str) -> list[str] | None:
     when a quote is left open. Single quotes keep everything literal, so a jq
     filter or an awk program (``jq '.[] | select(.a)' f``) is one argument. A
     backslash keeps a quote from closing, but never makes shell syntax safe:
-    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``."""
+    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``, and ends a double-quoted
+    word at its ``\\"``, so such a word is checked as if it were unquoted."""
     found: set[str] = set()
     for piece in _COMMAND_PIECE_RE.findall(command):
         if piece in ("'", '"', "\\"):
             return None
         if piece[0] == "'" and len(piece) > 1:
             continue
-        found.update(_DOUBLE_QUOTED_SYNTAX.intersection(piece) if piece[0] == '"' else
-                     _SHELL_SYNTAX.intersection(piece))
+        quoted = piece[0] == '"' and '\\"' not in piece
+        found.update((_DOUBLE_QUOTED_SYNTAX if quoted else _SHELL_SYNTAX).intersection(piece))
     return sorted(found)
 
 

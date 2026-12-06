@@ -25,6 +25,9 @@ def _functions(source: bytes, path: str = "src/a.c", language: str = "c") -> lis
         (b"MagickExport MagickBooleanType\nGetY(Image *image)", "GetY"),
         (b"static MagickExport struct node *make_node(int v)", "make_node"),
         (b"void b2Scatter(b2BodyState* B2_RESTRICT states, int n)", "b2Scatter"),
+        # An all-capital return type is a type, not a calling convention.
+        (b"EXPORT_API UINT Foo(void)", "Foo"),
+        (b"DLL_EXPORT BOOL WINAPI Bar(int x)", "Bar"),
         (b"MagickExport double GetPseudoRandomValue(\n  RandomInfo *magick_restrict random_info)", "GetPseudoRandomValue"),
         (b"MagickExport MagickBooleanType SetMethod(\n  CacheView *magick_restrict view,\n  const int m)", "SetMethod"),
     ],

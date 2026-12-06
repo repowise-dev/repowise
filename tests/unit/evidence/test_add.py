@@ -164,6 +164,8 @@ def test_a_run_without_a_command_reads_as_before(indexed) -> None:
         'jq ".[] | $x" f', "jq '.a f", "app it\\",
         # A backslash never makes $ safe: PowerShell expands it after the backslash.
         'app "\\$env:PATH"', "app \\$HOME", "app \\;",
+        # PowerShell ends a double-quoted word at \", so what follows runs.
+        'app "a\\" ; rm -rf ~"', 'app "x\\" | sh"',
     ],
 )
 def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
