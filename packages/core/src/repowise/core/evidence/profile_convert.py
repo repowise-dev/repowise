@@ -791,9 +791,15 @@ class _Tally:
             return self._repo_key(frames[nxt], callee=True)
         # The unmaintained frames down to the next repo frame, or to the leaf.
         segment = frames[k + 1 : nxt]
-        if nxt < len(frames) and self._repo_module(frames[nxt]) and self._imports_through(segment):
-            # An import of a module of this checkout: named by the module, as an
-            # import row names the repo modules it imports.
+        if (
+            nxt < len(frames)
+            and self._calls_imports(frames[k])
+            and self._repo_module(frames[nxt])
+            and self._imports_through(segment)
+        ):
+            # An import of a module of this checkout the function's call started
+            # (:meth:`_import_owner`): named by the module, as an import row names
+            # the repo modules it imports.
             path = self._resolved[frames[nxt]].path
             key: tuple[Any, ...] = ("imports", path)
             self._named.setdefault(key, {"name": path})
@@ -1044,9 +1050,23 @@ class _Tally:
 
     def _imports_through(self, segment: Sequence[int]) -> bool:
         """Whether *segment* (the unmaintained frames between two repo frames) is an
-        import and nothing else: import machinery, and the built-ins it runs."""
-        return any(self._import[i] for i in segment) and all(
-            self._import[i] or self._native[i] for i in segment
+        import and nothing else: the interpreter's import machinery, and the
+        built-ins it runs. An installed package's function named like machinery (a
+        plugin loader's ``import_module``) is that package's code, so it is not one."""
+        machinery = [self._import[i] and self._package[i] is None for i in segment]
+        return any(machinery) and all(
+            m or self._native[i] for m, i in zip(machinery, segment, strict=True)
+        )
+
+    def _calls_imports(self, index: int) -> bool:
+        """Whether the frame at *index* is a production function or method, the only
+        frames an import they start is charged to (:meth:`_import_owner`)."""
+        hit = self._resolved.get(index)
+        return (
+            hit is not None
+            and hit.symbol is not None
+            and hit.symbol.kind in CALLED_KINDS
+            and self._production(hit.path)
         )
 
     def _import_owner(self, frames: tuple[int, ...], at: int) -> int | None:
@@ -1067,11 +1087,7 @@ class _Tally:
         above = self._importer(frames, at)
         while above is not None and self._repo_module(frames[above]):
             above = self._importer(frames, above)
-        if above is None:
-            return None
-        hit = self._resolved.get(frames[above])
-        called = hit is not None and hit.symbol is not None and hit.symbol.kind in CALLED_KINDS
-        return above if called and self._production(hit.path) else None
+        return above if above is not None and self._calls_imports(frames[above]) else None
 
     def _importer(self, frames: tuple[int, ...], k: int) -> int | None:
         """The position of the maintained repo frame above position *k*, when only an

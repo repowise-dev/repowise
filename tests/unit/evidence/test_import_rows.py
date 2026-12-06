@@ -103,7 +103,12 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
     assert run["inside"] == [
         {"name": "(own code)", "kind": "own", "share": 0.5},
         {"name": "pkg/other.py", "kind": "import", "share": 0.3},
-        {"name": "_find_and_load", "kind": "import", "share": 0.2, "leaf": {"name": "loads", "kind": "library", "share": 0.2}},
+        {
+            "name": "_find_and_load",
+            "kind": "import",
+            "share": 0.2,
+            "leaf": {"name": "loads", "kind": "library", "share": 0.2},
+        },
     ]
     # Import time is now charged to rows; the run split is unchanged: the
     # standard library App.run imports (json) counts as libraries, not repo code.
@@ -452,6 +457,7 @@ _ENTRY_LOAD = {
     "file": r"C:\Python\Lib\importlib\metadata\__init__.py",
     "line": 1,
 }
+_PLUGIN_LOADER = {"name": "import_module", "file": rf"{_SITE}\plugin\loader.py", "line": 3}
 _CLASS = {"name": "App", "file": _f(r"pkg\app.py"), "line": 1}
 _TEST = {"name": "test_run", "file": _f(r"tests\test_app.py"), "line": 2}
 
@@ -471,7 +477,9 @@ def test_an_import_a_function_starts_is_its_time_through_every_module_it_runs() 
     # The module rows keep their inclusive time and what it went to.
     db, other = entries[("pkg/db.py", "<module>")], entries[("pkg/other.py", "<module>")]
     assert (db["self"], db["total"], other["self"], other["total"]) == (0, 8, 0, 6)
-    assert other["inside"] == [{"name": "sqlalchemy", "kind": "library", "share": 1.0, "called": False}]
+    assert other["inside"] == [
+        {"name": "sqlalchemy", "kind": "library", "share": 1.0, "called": False}
+    ]
     # The run's split is unchanged: loading sqlalchemy is library time.
     assert conv.libraries == 6
     assert conv.document["symbols"][0]["function"] == "pkg.app.App.load"
@@ -500,6 +508,7 @@ def test_a_function_import_row_reads_as_an_import_with_no_step() -> None:
         ([FRAMES[0], _BOOT, _DB, _BOOT, _SQLA], "a module's top level imports it"),
         ([_LOAD, _DB, _BOOT, _SQLA], "no import machinery shows"),
         ([_CLASS, _BOOT, _DB, _BOOT, _SQLA], "a class body, run at import time, imports it"),
+        ([_LOAD, _PLUGIN_LOADER, _BOOT, _DB, _BOOT, _SQLA], "a library's import_module loads it"),
     ],
 )
 def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
@@ -509,3 +518,11 @@ def test_the_module_row_keeps_an_import_no_production_function_shows_starting(
     db = entries[("pkg/db.py", "<module>")]
     assert db["self"] == 5, why
     assert all(e["self"] == 0 for k, e in entries.items() if k != ("pkg/db.py", "<module>")), why
+    # Nor is the import named by the module on any function's row: those rows are as before.
+    named = [
+        i["name"]
+        for e in entries.values()
+        if e["function"] != "<module>"
+        for i in e.get("inside", ())
+    ]
+    assert "pkg/db.py" not in named, why

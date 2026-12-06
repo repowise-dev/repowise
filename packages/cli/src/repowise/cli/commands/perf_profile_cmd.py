@@ -467,7 +467,11 @@ class _Profile:
             return None
 
     def _fine_runs(self, fine: str, path: Path) -> tuple[list[dict[str, Any]], str | None]:
-        """``(profiles, why)``: the 1 ms runs' profiles, and why the last one failed."""
+        """``(profiles, why)``: the 1 ms runs' profiles, or none and why one failed.
+
+        Any failed run discards them all, so a stored profile never mixes runs that
+        did the work with one that did not. A run is killed at the budget.
+        """
         import json
 
         from repowise.core.command_runner import run_command
@@ -479,15 +483,16 @@ class _Profile:
             if docs and spent + spent / len(docs) > _FINE_BUDGET_S:
                 break
             path.unlink(missing_ok=True)
-            run = run_command(fine, cwd=self.here, timeout=self.timeout)
+            run = run_command(fine, cwd=self.here, timeout=min(self.timeout, _FINE_BUDGET_S))
             spent += run.seconds
-            if run.timed_out:
-                return docs, "a run timed out"
-            if run.exit_code != 0:
-                return docs, f"a run exited {run.exit_code}"
-            if not path.is_file():
-                return docs, "a run wrote no profile"
-            docs.append(json.loads(path.read_bytes()))
+            why = _fine_failure(run, path)
+            if why is None:
+                try:
+                    docs.append(json.loads(path.read_bytes()))
+                except ValueError:
+                    why = "a run wrote an unreadable profile"
+            if why is not None:
+                return [], why
             samples += profile_samples(docs[-1])
         return docs, None
 
@@ -758,6 +763,15 @@ class _Profile:
         _render_measured_costs(measured)
         for line in _closing_lines(doc, measured):
             click.echo(line)
+
+
+def _fine_failure(run: Any, path: Path) -> str | None:
+    """Why a 1 ms run cannot be merged, or None when it ran clean and wrote its profile."""
+    if run.timed_out:
+        return "a run timed out"
+    if run.exit_code != 0:
+        return f"a run exited {run.exit_code}"
+    return None if path.is_file() else "a run wrote no profile"
 
 
 def _same_baseline(kept: Any, job: Any) -> bool:

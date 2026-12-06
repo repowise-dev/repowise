@@ -302,7 +302,7 @@ _WRITE_SPEEDSCOPE = (
 
 
 def _short_run(
-    monkeypatch: pytest.MonkeyPatch, root: Path, *, samples: int, fine_exit: int = 0
+    monkeypatch: pytest.MonkeyPatch, root: Path, *, samples: int, fine_exit: str = "0"
 ) -> Path:
     """Plan a pyinstrument-shaped run of *samples* samples at 10 ms whose 1 ms run
     writes 1,000; return the profile's path."""
@@ -364,10 +364,22 @@ def test_the_repeats_stop_at_their_cap(repo, monkeypatch) -> None:
 
 
 def test_a_failing_repeat_keeps_the_first_runs_profile(repo, monkeypatch) -> None:
-    path = _short_run(monkeypatch, repo, samples=40, fine_exit=1)
+    path = _short_run(monkeypatch, repo, samples=40, fine_exit="1")
 
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
     assert doc["status"] == "profiled"
+    assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [40]
+    assert any("a run exited 1" in n for n in doc["notes"]), doc["notes"]
+
+
+def test_one_failing_repeat_discards_the_repeats_that_ran_clean(repo, monkeypatch) -> None:
+    # The first 1 ms run leaves a mark and exits 0; the second finds it and exits 1.
+    mark = (repo / "ran-once").as_posix()
+    fail_second = f"__import__('os').path.exists('{mark}') or open('{mark}','w').close() or 0"
+    path = _short_run(monkeypatch, repo, samples=40, fine_exit=fail_second)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
     assert [len(p["samples"]) for p in json.loads(path.read_text())["profiles"]] == [40]
     assert any("a run exited 1" in n for n in doc["notes"]), doc["notes"]
