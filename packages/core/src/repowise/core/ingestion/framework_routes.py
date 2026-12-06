@@ -1062,7 +1062,8 @@ class DjangoInclude(NamedTuple):
     offset: int
     #: The pattern as :func:`django_includes` reads it.
     path: str
-    #: :func:`django_prefix`'s reading: None for a regex matching many paths.
+    #: :func:`django_mount`'s reading: None for a regex matching many paths
+    #: or a pattern not ending in ``/``.
     prefix: str | None
     module: str
 
@@ -1076,7 +1077,7 @@ def django_include_sites(content: str) -> Iterator[DjangoInclude]:
         module = (arg.group("mod") or arg.group("expr")) if arg else None
         if module:
             raw, verb = m.group("path"), m.group("verb")
-            yield DjangoInclude(m.start(), _django_path(raw, verb), django_prefix(raw, verb), module)
+            yield DjangoInclude(m.start(), _django_path(raw, verb), django_mount(raw, verb), module)
 
 
 #: What a ``re_path`` prefix may hold besides literal text and ``{name}``
@@ -1090,6 +1091,20 @@ def django_prefix(raw: str, verb: str) -> str | None:
     that matches more than one path (``^v(\\d+)/``, ``^.*``)."""
     path = _django_path(raw, verb)
     return None if verb != "path" and _REGEX_SYNTAX_RE.search(path) else path
+
+
+def django_mount(raw: str, verb: str) -> str | None:
+    """:func:`django_prefix` for an ``include()``'s pattern, also None when it
+    does not end in ``/``: Django joins the included patterns onto it as text,
+    so ``path("v1", include(...))`` serves ``v1items/``, not ``v1/items/``."""
+    path = django_prefix(raw, verb)
+    return path if path is not None and (not path or path.endswith("/")) else None
+
+
+def is_literal_path(path: str) -> bool:
+    """Whether a :func:`django_routes` path holds no regex syntax (a
+    ``re_path`` pattern matching many paths keeps some)."""
+    return _REGEX_SYNTAX_RE.search(path) is None
 
 
 def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
@@ -1107,7 +1122,7 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
     for m in _DJANGO_ENTRY_RE.finditer(content):
         if m.group("handler") != "include":
             continue
-        prefix = django_prefix(m.group("path"), m.group("verb"))
+        prefix = django_mount(m.group("path"), m.group("verb"))
         span = _url_list_at(content, _skip_space(content, m.end("after")))
         if span is not None:
             out.append((*span, prefix))

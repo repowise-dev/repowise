@@ -18,6 +18,7 @@ from repowise.core.ingestion.framework_routes import (
     django_nesting,
     django_routes,
     django_url_lists,
+    is_literal_path,
     match_paren,
 )
 
@@ -134,6 +135,8 @@ def _class_view_verbs(
     handler = route.handler or ""
     if views is None or not route.handler_call or not handler.endswith(".as_view"):
         return None
+    if not is_literal_path(route.path or ""):
+        return None  # a pattern matching many paths keeps its one `*` row
     opened = ctx.content.find("(", ctx.content.find(handler, route.paren_offset) + len(handler))
     close = match_paren(ctx.content, opened, quotes="'\"", hash_comments=True)
     if close == -1 or ctx.content[opened + 1 : close].strip():

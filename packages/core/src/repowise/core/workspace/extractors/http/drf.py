@@ -61,7 +61,13 @@ _REGISTER_RE = re.compile(
 )
 
 # ``urlpatterns += router.urls`` and ``urlpatterns = router.urls``: no prefix.
-_BARE_URLS_RE = re.compile(r"urlpatterns\s*(?:\+)?=\s*(?P<var>[A-Za-z_]\w*)\.urls\b")
+_BARE_URLS_RE = re.compile(
+    r"^urlpatterns[ \t]*(?:\+)?=[ \t]*(?P<var>[A-Za-z_]\w*)\.urls\b", re.MULTILINE
+)
+# ``api_urls = router.urls`` at module level: a list another entry includes.
+_URLS_ALIAS_RE = re.compile(
+    r"^(?P<name>[A-Za-z_]\w*)[ \t]*=[ \t]*(?P<var>[A-Za-z_]\w*)\.urls[ \t]*(?:#.*)?$", re.MULTILINE
+)
 # ``*router.urls`` spread into a URL list.
 _SPREAD_URLS_RE = re.compile(r"\*\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
 # ``urlpatterns = [`` at module level: the root URL list of the file.
@@ -101,15 +107,45 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
 
     for m in _BARE_URLS_RE.finditer(content):
         add(m.group("var"), [])
+
+    def served(offset: int) -> list[str] | None:
+        """The prefixes around *offset*, when a URL list the file serves holds it."""
+        nesting = django_nesting(lists, offset)
+        return nesting if nesting or any(s < offset < e for s, e in roots) else None
+
+    aliases = _urls_aliases(content)
     for site in django_include_sites(content):
         var, _, attribute = site.module.rpartition(".")
-        if attribute == "urls":
-            add(var, django_nesting(lists, site.offset), site.prefix)
+        if attribute == "urls" or site.module in aliases:
+            add(aliases.get(site.module, var), served(site.offset), site.prefix)
     for m in _SPREAD_URLS_RE.finditer(content):
-        nesting = django_nesting(lists, m.start())
-        in_list = bool(nesting) or any(s < m.start() < e for s, e in roots)
-        add(m.group("var"), nesting if in_list else None)
+        add(m.group("var"), served(m.start()))
     return {var: list(dict.fromkeys(found)) for var, found in mounts.items()}
+
+
+def _urls_aliases(content: str) -> dict[str, str]:
+    """``{name: router}`` for each module-level name bound once, to ``<router>.urls``."""
+    found = [(m.group("name"), m.group("var")) for m in _URLS_ALIAS_RE.finditer(content)]
+    names = [n for n, _ in found]
+    return {n: v for n, v in found if n != "urlpatterns" and names.count(n) == 1}
+
+
+def _served_registrations(content: str, regs: list[_Registration]) -> list[_Registration]:
+    """The registrations a router's ``urls`` holds: DRF builds them once, on
+    the first read of ``urls``, so a later ``register`` adds nothing; and one
+    prefix registered twice is served by the first only (Django takes the first
+    pattern that matches)."""
+    first_read: dict[str, int] = {}
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for reg in sorted(regs, key=lambda r: r.offset):
+        if reg.var not in first_read:
+            m = re.search(rf"(?<![\w.]){re.escape(reg.var)}\s*\.\s*urls\b", content)
+            first_read[reg.var] = m.start() if m else len(content)
+        if reg.offset < first_read[reg.var] and (reg.var, reg.prefix) not in seen:
+            seen.add((reg.var, reg.prefix))
+            out.append(reg)
+    return out
 
 
 def _root_lists(content: str) -> list[tuple[int, int]]:
@@ -140,7 +176,8 @@ class DrfDialect:
             return []
         mounts = _router_mounts(ctx.content, set(routers))
         out: list[Contract] = []
-        for reg in _registered(ctx.content, tree, set(mounts)) if tree is not None else ():
+        regs = _registered(ctx.content, tree, set(mounts)) if tree is not None else []
+        for reg in _served_registrations(ctx.content, regs):
             view = views.view(reg.viewset) if reg.viewset else None
             routes = view.routes(routers[reg.var]) if view is not None else None
             if routes:
@@ -181,7 +218,8 @@ def _unindexed(ctx: ScanContext) -> list[Contract]:
     mounts = _router_mounts(content, routers)
     base = file_mount(ctx)
     out: list[Contract] = []
-    for reg in outside_comments(ctx, _registrations(content, set(mounts))):
+    regs = list(outside_comments(ctx, _registrations(content, set(mounts))))
+    for reg in _served_registrations(content, regs):
         for mount in mounts[reg.var]:
             path = join_prefixes(base, mount, reg.prefix)
             for tail in ("", "{pk}"):
@@ -235,8 +273,21 @@ def _registered(content: str, tree: ast.Module, routers: set[str]) -> list[_Regi
     """``var.register("prefix", ViewSet, ...)`` calls on *routers*, prefix and
     viewset read as written; a prefix that is no literal path is left out."""
     starts = _line_starts(content)
-    found = (_registration(n, routers, starts) for n in ast.walk(tree) if isinstance(n, ast.Call))
+    found = (_registration(n, routers, starts) for n in _module_calls(tree))
     return sorted((r for r in found if r is not None), key=lambda r: r.offset)
+
+
+def _module_calls(node: ast.AST) -> list[ast.Call]:
+    """Calls the module runs on import: none inside a function, class or lambda,
+    whose names (a local ``router``) may be other objects."""
+    out: list[ast.Call] = []
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+            continue
+        if isinstance(child, ast.Call):
+            out.append(child)
+        out.extend(_module_calls(child))
+    return out
 
 
 def _registration(node: ast.Call, routers: set[str], starts: list[int]) -> _Registration | None:

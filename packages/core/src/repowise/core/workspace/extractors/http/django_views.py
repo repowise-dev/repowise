@@ -204,38 +204,43 @@ class DjangoView:
 
     def dispatches_by_verb(self) -> bool:
         """Whether a request reaches the verb's method: every ``dispatch`` above
-        the framework's hands it on to ``super().dispatch``."""
+        the framework's only hands it on, each of its returns
+        ``super().dispatch(...)`` (an early return answers some requests itself)."""
         for n in self.order:
             if n[0] == "base":
                 if n[1] in _VERB_DISPATCH:
                     return True
                 continue
             how = self.views.binding(n, "dispatch")
-            fn = self.views.method_def(n, "dispatch") if how == "def" else None
-            if how is not None and (fn is None or not _calls_super(fn, "dispatch")):
+            if how is not None and not self.views.delegates(n, "dispatch"):
                 return False
         return False
 
     def allowed(self) -> frozenset[str] | None:
-        """``http_method_names`` upper-cased, or None when it cannot be read."""
+        """The verbs ``http_method_names`` allows, upper-cased, or None when it
+        cannot be read. Django compares the lower-cased request verb, so an
+        upper-case entry allows nothing."""
         found = self.first("http_method_names")
         if found is None:
             return frozenset(_VERBS)
         node, how = found
         value = _class_value(self.views, node, "http_method_names") if how == "assign" else None
         names = _strings(value)
-        return frozenset(n.upper() for n in names) if names is not None else None
+        if names is None:
+            return None
+        return frozenset(n.upper() for n in names if n == n.lower())
 
     def handler(self, name: str) -> Handler | None:
         """What answers *name* (a verb's method or an action), or None when the
-        view has no such attribute."""
+        view has no such attribute or this cannot name it (a method the index
+        does not hold, a name bound by assignment)."""
         found = self.first(name)
-        if found is None:
+        if found is None or found[1] == "assign":
             return None
         node, how = found
-        sym = self.views.member(node, name) if how == "def" else None
-        if sym is not None:
-            return Handler(sym.symbol_id, f"{node[2]}.{name}")
+        if how == "def":
+            sym = self.views.member(node, name)
+            return Handler(sym.symbol_id, f"{node[2]}.{name}") if sym is not None else None
         cls = self.views.class_symbol(self.node)
         return Handler(cls.symbol_id, self.node[2]) if cls is not None else None
 
@@ -302,6 +307,17 @@ def _class_def(views: ClassViews, node: _Node) -> ast.ClassDef | None:
     return module.classes.get(node[2]) if module is not None else None
 
 
+def _binds_conditionally(cls: ast.ClassDef | None) -> bool:
+    """Whether a compound statement in *cls*'s body binds a name."""
+    return cls is None or any(
+        isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign)
+        for stmt in cls.body
+        if not isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        for n in ast.walk(stmt)
+        if n is not stmt
+    )
+
+
 def _class_value(views: ClassViews, node: _Node, name: str) -> ast.expr | None:
     cls = _class_def(views, node)
     value: ast.expr | None = None
@@ -318,21 +334,6 @@ def _strings(node: ast.AST | None) -> tuple[str, ...] | None:
         return None
     out = [_string(e) for e in node.elts]
     return None if any(s is None for s in out) else tuple(s for s in out if s is not None)
-
-
-def _calls_super(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
-    """Whether *fn* calls ``super().<name>(...)`` (or ``super(C, self).<name>``)."""
-    for node in ast.walk(fn):
-        func = node.func if isinstance(node, ast.Call) else None
-        if (
-            isinstance(func, ast.Attribute)
-            and func.attr == name
-            and isinstance(func.value, ast.Call)
-            and isinstance(func.value.func, ast.Name)
-            and func.value.func.id == "super"
-        ):
-            return True
-    return False
 
 
 def _action_routes(
@@ -366,6 +367,8 @@ def _action_routes(
 
 def _action_route(deco: ast.Call, name: str) -> tuple[str, tuple[str, ...]] | None:
     """``(tail, methods)`` an ``@action(...)`` call spells, or None when unreadable."""
+    if deco.args or any(k.arg is None for k in deco.keywords):
+        return None  # `**options` may hold `url_path` or `methods`
     detail = _keyword(deco, "detail")
     if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
         return None
@@ -421,6 +424,9 @@ class DjangoViews:
     def view(self, expr: str) -> DjangoView | None:
         found = self.views.resolve(self._file, expr)
         if found is None or found[0][0] != "repo":
+            return None
+        # A name bound under `if`/`try` in a class body is one this cannot see.
+        if any(_binds_conditionally(_class_def(self.views, n)) for n in found[1] if n[0] == "repo"):
             return None
         return DjangoView(self.views, *found)
 

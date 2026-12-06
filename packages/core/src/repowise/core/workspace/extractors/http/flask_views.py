@@ -756,11 +756,11 @@ class ClassViews:
 
     def _repo_class(self, dotted: str) -> _Node | None:
         name = dotted.rsplit(".", 1)[-1]
-        found = [
-            s
-            for s in self.index.symbols_named(name)
-            if s.kind == "class" and _same_name(s.qualified_name, dotted)
-        ]
+        candidates = [s for s in self.index.symbols_named(name) if s.kind == "class"]
+        found = [s for s in candidates if _same_name(s.qualified_name, dotted)]
+        if not found:
+            # A package's own module only when nothing matches as written.
+            found = [s for s in candidates if _same_name(_package_name(s.qualified_name), dotted)]
         if len(found) != 1:
             return None
         module = self.module(found[0].file_path)
@@ -1076,12 +1076,15 @@ def _assigned(stmt: ast.stmt) -> list[str]:
 
 def _same_name(qualified: str, dotted: str) -> bool:
     """Whether a stored qualified name and an import's dotted name are one class,
-    allowing for a source root one of them leaves out (``src``) and for a
-    package's own module (``pkg.__init__.C`` is imported as ``pkg.C``)."""
-    qualified = qualified.replace(".__init__.", ".")
+    allowing for a source root one of them leaves out (``src``)."""
     return (
         qualified == dotted or qualified.endswith("." + dotted) or dotted.endswith("." + qualified)
     )
+
+
+def _package_name(qualified: str) -> str:
+    """``pkg.C`` for a class stored as ``pkg.__init__.C``: how it is imported."""
+    return qualified.replace(".__init__.", ".")
 
 
 def _c3(seqs: list[list[_Node]]) -> list[_Node] | None:

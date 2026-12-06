@@ -30,7 +30,7 @@ from rest_framework.routers import DefaultRouter
 
 from app.routers import BadRouter, BulkRouter
 from app.views import (
-    Bulk, Custom, Docs, Guarded, Limited, ListOnly, ReadOnly, Routed, SearchView,
+    Bulk, Custom, Delegating, Docs, Guarded, Limited, ListOnly, ReadOnly, Routed, SearchView,
     StatsView, Sub, TagViewSet, Unknown,
 )
 
@@ -65,6 +65,7 @@ urlpatterns = [
                 re_path("^stats/", StatsView.as_view()),
                 re_path("^search/", include([re_path("^$", SearchView.as_view())])),
                 path("guarded/", Guarded.as_view()),
+                path("delegating/", Delegating.as_view()),
                 path("custom/", Custom.as_view()),
                 path("kwargs/", StatsView.as_view(http_method_names=["get"])),
                 *api_router.urls,
@@ -75,6 +76,7 @@ urlpatterns = [
     path("b/", include((bulk_router.urls, "bulk"))),
     path("bad/", include(bad_router.urls)),
     path("two/", include(v2)),
+    re_path(r"^ver\d+/$", StatsView.as_view()),
 ]
 """
 
@@ -161,6 +163,17 @@ class StatsView(APIView):
 
 class SearchView(TemplateView):
     template_name = "search.html"
+
+
+class Delegating(LoginRequiredMixin, View):
+    def dispatch(self, request, *args, **kwargs):
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except KeyError:
+            return None
+
+    def post(self, request):
+        return None
 
 
 class Guarded(LoginRequiredMixin, View):
@@ -333,11 +346,15 @@ def test_class_based_views_bind_each_verb(tmp_path: Path) -> None:
     assert ("POST", "/api/stats") not in rows
     # Nested inline lists stack their prefixes; Django's own `get` leaves the view.
     assert rows[("GET", "/api/search")] == f"{V}::SearchView"
-    # A dispatch that hands the request on keeps the verbs.
-    assert rows[("POST", "/api/guarded")] == f"{V}::Guarded::post"
-    # A dispatch that does not, and `as_view()` arguments, keep the `*` row.
+    # A dispatch that only hands the request on keeps the verbs; one that
+    # answers some requests itself, or none, and `as_view()` arguments keep
+    # the `*` row.
+    assert rows[("POST", "/api/delegating")] == f"{V}::Delegating::post"
+    assert ("*", "/api/guarded") in rows
     assert ("*", "/api/custom") in rows
     assert ("*", "/api/kwargs") in rows
+    # A view's own pattern matching many paths names no verb.
+    assert not [p for m, p in rows if "ver" in p and "versioned" not in p and m != "*"]
     # A module-level list named only by its include.
     assert rows[("GET", "/two/v2only")] == f"{V}::StatsView::get"
 
@@ -355,3 +372,75 @@ def test_url_lists_and_pair_includes_are_read() -> None:
     assert list(django_includes(text)) == [("a/", "app.urls")]
     ((start, end, prefix),) = django_url_lists(text)
     assert text[start] == "[" and text[end] == "]" and prefix == "b/"
+
+
+EDGE_URLS_PY = r"""
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from app.edge import Plain, Shouting
+
+router = DefaultRouter()
+router.register("plain", Plain)
+router.register("plain", Shouting)
+router.register("shout", Shouting)
+
+api_urlpatterns = router.urls
+router.register("late", Plain)
+
+nested = DefaultRouter()
+nested.register("n", Plain)
+
+ghost = DefaultRouter()
+ghost.register("ghost", Plain)
+unused = [path("ghost/", include(ghost.urls))]
+
+
+def build():
+    router = DefaultRouter()
+    router.register("local", Plain)
+    return router
+
+
+urlpatterns = [
+    path("api/", include(api_urlpatterns)),
+    path("v1", include(nested.urls)),
+]
+"""
+
+EDGE_VIEWS_PY = r"""
+from rest_framework.decorators import action
+from rest_framework.viewsets import ModelViewSet
+
+OPTIONS = {}
+
+
+class Plain(ModelViewSet):
+    @action(detail=False, **OPTIONS)
+    def extra(self, request):
+        return []
+
+
+class Shouting(ModelViewSet):
+    http_method_names = ["GET", "post"]
+"""
+
+
+def test_routes_a_router_never_serves_are_left_out(tmp_path: Path) -> None:
+    rows = _rows(
+        tmp_path, _repo(tmp_path, {"proj/urls.py": EDGE_URLS_PY, "app/edge.py": EDGE_VIEWS_PY})
+    )
+    paths = {p for _, p in rows}
+    # `api_urlpatterns = router.urls` is a list the URLconf includes under api/.
+    assert ("GET", "/api/plain") in rows and ("GET", "/plain") not in rows
+    # The first registration of a prefix answers; one after `urls` is read is in no list.
+    assert rows[("GET", "/api/plain")] == "app/edge.py::Plain"
+    assert not [p for p in paths if "late" in p]
+    # Django uses an upper-case `http_method_names` entry for nothing.
+    assert {m for m, p in rows if p == "/api/shout"} == {"POST"}
+    # `**options` may hold url_path or methods.
+    assert not [p for p in paths if "extra" in p]
+    # `path("v1", ...)` serves `v1n/`: no slash is put between them.
+    assert not [p for p in paths if p.startswith("/v1")]
+    # A list the URLconf never serves, and a router local to a function.
+    assert not [p for p in paths if "ghost" in p or "local" in p]
