@@ -178,18 +178,26 @@ A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
 stored as one average run with every sample behind its shares; the notes say
 how many ran. A longer run keeps its 10 ms profile, since the 1 ms hook weighs
 on functions that make many calls and reorders near-tied rows.
-pyinstrument samples the main thread alone. A run it shows waiting most of
-the time (half or more) in an event loop's select or on work in flight on
-another thread (a future's result, a join: `asyncio.to_thread`, an executor)
+pyinstrument samples the main thread alone. A run it shows handing a tenth
+of its time or more to other threads or processes (waiting in an event loop's
+select, on a future's result, a join or a new thread's start: `asyncio.to_thread`,
+an executor, a pool started per call; or starting and waiting on worker processes)
 runs again under `py-spy record --idle --subprocesses`, which samples every
-thread at every tick on the same wall clock, and that profile is stored with a
-note: py-spy's own wrapper process is left out, the threads fold into one run,
-and a thread parked waiting for work counts as idle; its times add up every
-thread's, as any py-spy profile's do. When no thread but the
+thread of every process at every tick on the same wall clock, and that profile
+is stored with a note: py-spy's own wrapper process is left out, the threads
+and processes fold into one run, a thread parked waiting for work counts as
+idle, and a wait on work the run sampled on another thread or process counts
+in no bucket (it is that work, seen twice); its times add up every thread's,
+as any py-spy profile's do. A run too short to rank at 10 ms (its first profile
+under 600 samples) is sampled every 1 ms without pausing the program
+(`--nonblocking`): paused that often, a benchmark ran 4.7 times slower and its
+imports took 17 times their share. When no thread but the
 main one ran work (a loop awaiting its own I/O), py-spy is missing, or its run
 fails, the main thread's profile is stored and the note says why. On crewAI's
 `test_project.py` the main thread showed only `Flow::kickoff` waiting in the
-event loop; the worker threads hold the provider token-count retries.
+event loop; the worker threads hold the provider token-count retries. On
+ansible-playbook the main process showed only its forks (18% of its run); its
+workers hold `iter_stack`'s `inspect.stack()`, which the stored run ranks first (11% to 16% of all threads' time).
 When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
@@ -1505,6 +1513,15 @@ is counted there as `unplaced`.
   result, a join, a blocking wait on a .NET task, pytest-xdist's controller
   waiting on its workers) stays a wait, and so does an event loop's select,
   where a coroutine may be awaiting its query with no repo frame on the stack.
+  Except when the run sampled that work: in a py-spy profile (every thread of
+  a process) a wait on another thread's result (a future's result, a join,
+  `Thread.start`), and in a profile of several processes (py-spy
+  `--subprocesses`, or several files) a wait on a Python worker process
+  (multiprocessing's pools, queues and pipes, a process pool, pytest-xdist),
+  counts in no bucket, since the other thread's or process's stacks hold the
+  same time as work. A wait on a `subprocess` (any program, which py-spy does
+  not sample), I/O, a lock, a thread's `queue.Queue` or a sleep stays a wait. Such a file also
+  gets no warning about processes it did not profile.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
   same way is idle too: a stack whose one repo frame is the function a thread

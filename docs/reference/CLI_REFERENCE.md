@@ -1705,11 +1705,14 @@ repowise perf measure --against before -- mytool build
   stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
   same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
   other profilers run once.
-- pyinstrument samples the main thread alone. When half or more of its run waits in an event loop's select or
-  on a result in flight elsewhere (a future, a join: `asyncio.to_thread`, an executor), the command runs once
-  more under `py-spy record --idle --subprocesses` (every thread at every tick, `wall`), and that profile is
-  stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the threads
-  fold into one run, and threads parked waiting for work count as idle. When no thread but the main one ran
+- pyinstrument samples the main thread alone. When a tenth or more of its run waits in an event loop's select,
+  on a result in flight elsewhere (a future, a join, a new thread's start: `asyncio.to_thread`, an executor), or
+  starts and waits on other processes (forked workers), the command runs once more under
+  `py-spy record --idle --subprocesses` (every thread of every process at every tick, `wall`), and that
+  profile is stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the
+  threads and processes fold into one run, threads parked waiting for work count as idle, and a wait on work
+  another sampled thread or process ran counts in no bucket. When the first run held under 600 samples, py-spy
+  samples every 1 ms with `--nonblocking` (not pausing the program, which every 1 ms slows it several times). When no thread but the main one ran
   work, py-spy is missing (or needs root on macOS), or its run fails, the pyinstrument profile is stored and
   the note says why. `--profiler pyinstrument` keeps the main-thread profile.
 - A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
