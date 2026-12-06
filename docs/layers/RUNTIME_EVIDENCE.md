@@ -1869,7 +1869,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `Foo`, so a measured `Foo.__init__` also counts and lists the callers
     that construct `Foo`, after its direct ones (`super().__init__`). A
     driver reaching it that way reads
-    `driven by: clidriver.py::CLIOperationCaller.__init__ 98% (constructs OutputStreamFactory)`,
+    `driven by: clidriver.py::CLIOperationCaller::__init__ 100% (constructs OutputStreamFactory; in turn driven by clidriver.py::ServiceCommand::_create_command_table 100%)`
+    (aws-cli `aws ec2 run-instances --generate-cli-skeleton`, which builds one
+    factory per operation),
     and the JSON row names those callers in `constructed_by`, only when it
     has one.
   - **Tests**: up to 3. With a stored per-test map that has the function's file,
