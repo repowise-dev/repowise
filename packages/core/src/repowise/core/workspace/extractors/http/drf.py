@@ -190,6 +190,8 @@ def _registration_contracts(
 ) -> list[Contract]:
     """One contract per verb of each route *reg* publishes, at each mount."""
     base = file_mount(ctx)
+    if base is None:
+        return []
     out: list[Contract] = []
     for rv in routes:
         for mount in mounts:
@@ -217,6 +219,8 @@ def _unindexed(ctx: ScanContext) -> list[Contract]:
         return []
     mounts = _router_mounts(content, routers)
     base = file_mount(ctx)
+    if base is None:
+        return []
     out: list[Contract] = []
     regs = list(outside_comments(ctx, _registrations(content, set(mounts))))
     for reg in _served_registrations(content, regs):

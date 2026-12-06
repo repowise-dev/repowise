@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes import (
+    DJANGO_UNSERVED,
     RouteMatch,
     django_include_sites,
     django_nesting,
@@ -64,18 +65,23 @@ class DjangoDialect:
         """``include("api.urls")`` mounts declared in the file, keyed by module.
 
         An include inside another include's URL list is served under that
-        list's prefix too; one under a prefix this cannot read mounts nothing.
+        list's prefix too; one under a prefix this cannot read mounts the
+        module at :data:`DJANGO_UNSERVED`, which refuses its routes.
         """
         lists = django_url_lists(ctx.content)
         out: dict[str, str] = {}
         for site in django_include_sites(ctx.content):
             nesting = django_nesting(lists, site.offset)
-            if nesting is not None:
-                out[_MOUNT_PREFIX + site.module] = join_prefixes(*nesting, site.path)
+            if nesting is None or site.prefix is None:
+                out[_MOUNT_PREFIX + site.module] = DJANGO_UNSERVED
+            else:
+                out[_MOUNT_PREFIX + site.module] = join_prefixes(*nesting, site.prefix)
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         mount = file_mount(ctx)
+        if mount is None:
+            return []
         lists = django_url_lists(ctx.content)
         views = DjangoViews.of(ctx)
         out: list[Contract] = []
@@ -103,9 +109,10 @@ class DjangoDialect:
         return out
 
 
-def file_mount(ctx: ScanContext) -> str:
-    """Where another URLconf's ``include()`` of this module serves it, else ``""``."""
-    return next(
+def file_mount(ctx: ScanContext) -> str | None:
+    """Where another URLconf's ``include()`` of this module serves it, ``""``
+    when none does, None when it is served under a prefix no path names."""
+    mount = next(
         (
             p
             for m in _module_suffixes(ctx.rel_path)
@@ -113,6 +120,7 @@ def file_mount(ctx: ScanContext) -> str:
         ),
         "",
     )
+    return None if mount == DJANGO_UNSERVED else mount
 
 
 def join_prefixes(*parts: str) -> str:

@@ -1056,6 +1056,11 @@ def django_includes(content: str) -> Iterator[tuple[str, str]]:
         yield site.path, site.module
 
 
+#: The mount of a module an ``include()`` serves under a prefix no path names
+#: (a regex matching many paths, ``i18n_patterns``): its routes are refused.
+DJANGO_UNSERVED = "\x00unserved"
+
+
 class DjangoInclude(NamedTuple):
     """One ``include(...)`` entry naming a module or an expression."""
 
@@ -1126,7 +1131,19 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
         span = _url_list_at(content, _skip_space(content, m.end("after")))
         if span is not None:
             out.append((*span, prefix))
+    # `i18n_patterns(...)` serves its entries under the active language's code
+    # (`/de/...`), a prefix no path names; with `prefix_default_language=False`
+    # the default language is served unprefixed, as written.
+    for m in _I18N_PATTERNS_RE.finditer(content):
+        close = match_paren(content, m.end() - 1, quotes="'\"", hash_comments=True)
+        if close != -1:
+            unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
+            out.append((m.end() - 1, close, "" if unprefixed else None))
     return out
+
+
+_I18N_PATTERNS_RE = re.compile(r"(?<![\w.])i18n_patterns\s*\(")
+_I18N_UNPREFIXED_RE = re.compile(r"\bprefix_default_language\s*=\s*False\b")
 
 
 def _skip_space(content: str, i: int) -> int:

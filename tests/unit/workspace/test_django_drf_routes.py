@@ -444,3 +444,34 @@ def test_routes_a_router_never_serves_are_left_out(tmp_path: Path) -> None:
     assert not [p for p in paths if p.startswith("/v1")]
     # A list the URLconf never serves, and a router local to a function.
     assert not [p for p in paths if "ghost" in p or "local" in p]
+
+
+I18N_URLS_PY = """
+from django.conf.urls.i18n import i18n_patterns
+from django.urls import include, path
+
+from app.views import StatsView
+
+urlpatterns = [path("plain/", StatsView.as_view())]
+urlpatterns += i18n_patterns(
+    path("about/", StatsView.as_view()),
+    path("shop/", include("shop.urls")),
+)
+urlpatterns += i18n_patterns(path("home/", StatsView.as_view()), prefix_default_language=False)
+"""
+
+SHOP_URLS_PY = """
+from django.urls import path
+
+from app.views import StatsView
+
+urlpatterns = [path("cart/", StatsView.as_view())]
+"""
+
+
+def test_routes_under_a_language_prefix_are_left_out(tmp_path: Path) -> None:
+    files = {**FILES, "proj/i18n.py": I18N_URLS_PY, "shop/urls.py": SHOP_URLS_PY}
+    paths = {p for _, p in _rows(tmp_path, _repo(tmp_path, files))}
+    assert "/plain" in paths and "/home" in paths
+    # `/<lang>/about/`, and a module included there: no stored path names them.
+    assert not [p for p in paths if "about" in p or "cart" in p]

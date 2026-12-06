@@ -285,7 +285,9 @@ def httpclient_calls(
             continue
         json_form = m.group(2) in JSON_FORMS
         origin = ContractOrigin.CLIENT_CALL if json_form else _ORIGIN
-        base = _base_for(names, mounts, m.start(), receiver_at(content, m.start())) if bases else None
+        base = (
+            _base_for(names, mounts, m.start(), receiver_at(content, m.start())) if bases else None
+        )
         if base is not None and origin is _ORIGIN:
             origin = ContractOrigin.INSTANCE_BASE  # the registration types the receiver
         yield ClientCallMatch(
@@ -485,6 +487,8 @@ class CSharpHttpDialect:
         built = [m for m in wrapped if m.compose is not None]
         passed = [m for m in wrapped if m.compose is None]
         return [
-            *consumer_contracts(ctx, [*matches, *passed], CSHARP_SYNTAX, constants=fields, path_only=True),
+            *consumer_contracts(
+                ctx, [*matches, *passed], CSHARP_SYNTAX, constants=fields, path_only=True
+            ),
             *consumer_contracts(ctx, built, CSHARP_SYNTAX, constants=fields),
         ]
