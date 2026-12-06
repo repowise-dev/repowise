@@ -865,3 +865,29 @@ def test_comments_strings_and_conditional_defs_are_read_as_python_does(tmp_path:
     assert not [p for p in paths if "deep" in p or "items" in p]
     # A `def` under `if` may replace the imported decorator.
     assert set(_verbs(rows, "/cond")) == {"*"}
+
+
+SHARED_ROUTER_URLS_PY = """
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from app.views import ReadOnly
+
+router = DefaultRouter()
+router.register("read", ReadOnly)
+
+api = [path("", include(router.urls))]
+
+urlpatterns = [
+    path("api/v1/", include(api)),
+    path("api/v2/", include(api)),
+]
+"""
+
+
+def test_a_router_in_a_list_included_twice_serves_under_each(tmp_path: Path) -> None:
+    files = {"proj/urls.py": SHARED_ROUTER_URLS_PY, "app/views.py": VIEWS_PY}
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows[("GET", "/api/v1/read")] == f"{V}::ReadOnly"
+    assert rows[("GET", "/api/v2/read/{param}")] == f"{V}::ReadOnly"
+    assert not [p for _, p in rows if p.startswith("/read")]
