@@ -50,7 +50,9 @@ def _spans(texts: dict[str, str]) -> dict[str, list[tuple[int, int, str]]]:
     for path, text in texts.items():
         lines = text.splitlines()
         starts = [
-            i + 1 for i, line in enumerate(lines) if line.lstrip().startswith(("def ", "async def "))
+            i + 1
+            for i, line in enumerate(lines)
+            if line.lstrip().startswith(("def ", "async def "))
         ]
         for i, start in enumerate(starts):
             end = (starts[i + 1] - 1) if i + 1 < len(starts) else len(lines)
@@ -273,7 +275,10 @@ def test_a_generic_repository_reads_the_model_each_construction_passes() -> None
 
 
 def test_a_construction_with_an_unread_model_leaves_the_model_unread() -> None:
-    texts = {"app/repos.py": REPOS + "\n\ndef any_repo(session, model):\n    return Repo(session, model)\n"}
+    texts = {
+        "app/repos.py": REPOS
+        + "\n\ndef any_repo(session, model):\n    return Repo(session, model)\n"
+    }
     assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
 
 
@@ -283,10 +288,7 @@ def test_a_repository_class_handed_around_leaves_the_model_unread() -> None:
 
 
 def test_an_overridden_self_method_is_not_followed() -> None:
-    override = (
-        "\n\nclass ShopRepo(Repo):\n"
-        "    def _base(self):\n        return select(Shop.id)\n"
-    )
+    override = "\n\nclass ShopRepo(Repo):\n    def _base(self):\n        return select(Shop.id)\n"
     texts = {"app/repos.py": REPOS + override}
     assert _issuer(texts, SHOPS) != ("function", "app/repos.py::page")
 

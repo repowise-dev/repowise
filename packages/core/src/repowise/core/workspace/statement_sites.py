@@ -1734,18 +1734,23 @@ class _Calls:
                     found.append((mod, call))
                 else:
                     unplaced = unplaced or _may_name(repo, mod, call.func, target)
-        # Passed by reference, it may run with any arguments; a reference this
-        # can show names another function (``to_thread(_one)`` on a nested
-        # ``_one``) does not count, nor what a ``partial`` alias wraps, whose
-        # calls are read above.
-        referenced = repo.named_uncalled(target.name) or any(
+        referenced = self._referenced(repo, target, heads, aliases)
+        return found, not unplaced and not referenced
+
+    def _referenced(
+        self, repo: _Repo, target: _Function, heads: set[ast.AST], aliases: list[str]
+    ) -> bool:
+        """Whether *target* is passed by reference somewhere: then it may run
+        with any arguments. A reference this can show names another function
+        (``to_thread(_one)`` on a nested ``_one``) does not count, nor what a
+        ``partial`` alias wraps, whose calls :meth:`of` reads."""
+        return repo.named_uncalled(target.name) or any(
             node not in heads
             and (name == target.name or _binds(repo, m, node, target))
             and (_refers_to(repo, m, node, target) or _may_name(repo, m, node, target))
             for name in [target.name, *aliases]
             for m, node in self.references.get(name, ())
         )
-        return found, not unplaced and not referenced
 
     def _aliases(self, repo: _Repo, target: _Function) -> tuple[set[ast.AST], list[str]]:
         """The other names *target* is called by: an import under another name
@@ -1756,21 +1761,11 @@ class _Calls:
         cached = self._alias_cache.get(id(target.node))
         if cached is not None and cached[0] == len(repo.modules):
             return cached[1], cached[2]
-        if target.name not in self._alias_searched:
-            self._alias_searched.add(target.name)
-            bind = re.compile(rf"\b{re.escape(target.name)}\s+as\s+\w|\bpartial\b")
-            for path in repo.calling(target.name):
-                if bind.search(repo.texts.get(path, "")):
-                    repo.module(path)
+        self._parse_aliasing(repo, target.name)
         heads: set[ast.AST] = set()
         aliases: list[str] = []
         for mod in list(repo.modules.values()):
-            names = [a for a, original in mod.import_aliases() if original == target.name]
-            for alias, wrapped in mod.partials.items():
-                if alias not in mod.rebound and _refers_to(repo, mod, wrapped.args[0], target):
-                    heads.add(wrapped.args[0])
-                    names.append(alias)
-            for name in names:
+            for name in _alias_names(repo, mod, target, heads):
                 if name != target.name and name not in aliases:
                     aliases.append(name)
                     self.ensure(repo, name)
@@ -1779,6 +1774,16 @@ class _Calls:
                 self._index(mod)
         self._alias_cache[id(target.node)] = (len(repo.modules), heads, aliases)
         return heads, aliases
+
+    def _parse_aliasing(self, repo: _Repo, name: str) -> None:
+        """Parse the files that may bind *name* under another name, once."""
+        if name in self._alias_searched:
+            return
+        self._alias_searched.add(name)
+        bind = re.compile(rf"\b{re.escape(name)}\s+as\s+\w|\bpartial\b")
+        for path in repo.calling(name):
+            if bind.search(repo.texts.get(path, "")):
+                repo.module(path)
 
     def ensure(self, repo: _Repo, name: str) -> None:
         """Parse the files that call *name* and index their calls."""
@@ -1790,6 +1795,18 @@ class _Calls:
         for mod in list(repo.modules.values()):
             if mod.path not in self.indexed:
                 self._index(mod)
+
+
+def _alias_names(repo: _Repo, mod: _Module, target: _Function, heads: set[ast.AST]) -> list[str]:
+    """The names *mod* binds *target* to: ``from x import target as other``
+    and a module-level ``other = partial(target, ...)`` (whose wrapped
+    reference joins *heads*)."""
+    names = [a for a, original in mod.import_aliases() if original == target.name]
+    for alias, wrapped in mod.partials.items():
+        if alias not in mod.rebound and _refers_to(repo, mod, wrapped.args[0], target):
+            heads.add(wrapped.args[0])
+            names.append(alias)
+    return names
 
 
 def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None:
@@ -1892,26 +1909,34 @@ def _named_class(
     module defines, one it imports (``from app.models import Dashboard``), or
     ``module.Class`` on a module it imports. None when the name is bound twice
     or the module that should define the class does not."""
-    if isinstance(expr, ast.Name):
-        name = expr.id
-        if _bound_locally(mod, at, name):
-            return None
-        source = _import_of(mod, at, name)
-        other = mod if source is None else repo.module_named(source[0], mod.path, source[1])
-        cls = name if source is None else source[1]
-    elif isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-        owner = expr.value.id
-        dotted = mod.module_aliases.get(owner) or (
-            ".".join(mod.imports[owner]) if owner in mod.imports else None
-        )
-        other = repo.module_named(dotted, mod.path, expr.attr) if dotted else None
-        cls = expr.attr
-    else:
+    home = _class_home(repo, mod, expr, at)
+    if home is None:
         return None
+    other, cls = home
     if other is None or cls in other.rebound:
         return None
     defined = [c for c in other.tree.body if isinstance(c, ast.ClassDef) and c.name == cls]
     return (other, cls) if len(defined) == 1 else None
+
+
+def _class_home(
+    repo: _Repo, mod: _Module, expr: ast.expr, at: ast.AST
+) -> tuple[_Module | None, str] | None:
+    """The module that should define the class *expr* names, and its name there."""
+    if isinstance(expr, ast.Name):
+        if _bound_locally(mod, at, expr.id):
+            return None
+        source = _import_of(mod, at, expr.id)
+        if source is None:
+            return mod, expr.id
+        return repo.module_named(source[0], mod.path, source[1]), source[1]
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        owner = expr.value.id
+        dotted = mod.module_aliases.get(owner) or (
+            ".".join(mod.imports[owner]) if owner in mod.imports else None
+        )
+        return (repo.module_named(dotted, mod.path, expr.attr) if dotted else None), expr.attr
+    return None
 
 
 def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: ast.AST) -> bool:
@@ -2027,17 +2052,29 @@ def _binds_arguments(call: ast.Call, positional: list[str], a: ast.arguments) ->
     every = [p.arg for p in [*a.posonlyargs, *a.args]]
     defaulted = set(every[len(every) - len(a.defaults) :])
     defaulted |= {p.arg for p, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is not None}
-    by_position = {p.arg for p in a.posonlyargs}
     filled = set(positional[: len(call.args)])
+    if not _keywords_bind(call, positional, a, filled):
+        return False
+    kwonly = [p.arg for p in a.kwonlyargs]
+    return all(p in filled or p in defaulted for p in [*positional, *kwonly])
+
+
+def _keywords_bind(
+    call: ast.Call, positional: list[str], a: ast.arguments, filled: set[str]
+) -> bool:
+    """Whether *call*'s keywords bind (each adds to *filled*): a named
+    parameter given once, anything else into ``**kwargs``."""
+    by_position = {p.arg for p in a.posonlyargs}
     kwonly = {p.arg for p in a.kwonlyargs}
     for kw in call.keywords:
-        if kw.arg in kwonly or (kw.arg in positional and kw.arg not in by_position):
-            if kw.arg in filled:
+        name = kw.arg or ""
+        if name in kwonly or (name in positional and name not in by_position):
+            if name in filled:
                 return False  # given twice
-            filled.add(kw.arg)  # type: ignore[arg-type]
+            filled.add(name)
         elif a.kwarg is None:
             return False  # no such parameter; else it lands in ``**kwargs``
-    return all(p in filled or p in defaulted for p in [*positional, *kwonly])
+    return True
 
 
 def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:

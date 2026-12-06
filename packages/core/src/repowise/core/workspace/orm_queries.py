@@ -1627,7 +1627,11 @@ class _Walker:
         held = _held_key(expr)
         if held is not None:
             value = self.env.get(held)
-            return self.r.models.get(value.model) if value is not None and value.kind == "model" else None
+            return (
+                self.r.models.get(value.model)
+                if value is not None and value.kind == "model"
+                else None
+            )
         value = self.env.get(expr.id) if isinstance(expr, ast.Name) and expr.id != "cls" else None
         if value is not None:
             # A local or a parameter: a model only when a caller passed one.
@@ -2411,7 +2415,7 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
-        from .statement_sites import _calls, _named_class, _partial_of
+        from .statement_sites import _calls, _partial_of
 
         func = node.func
         if isinstance(func, ast.Name):
@@ -2420,26 +2424,36 @@ class _Walker:
         name = _last(func)
         if name is None:
             return None
-        candidates: list[_Function] = []
-        through = (
-            _named_class(self.r.repo, self.mod, func.value, func)
-            if isinstance(func, ast.Attribute)
-            and not (isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"))
-            else None
-        )
-        if through is not None:
-            candidates = [f for f in through[0].functions if f.qualname == f"{through[1]}.{name}"]
-        elif isinstance(func, ast.Name):
-            candidates = self.named_functions(func, name)
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            candidates = self.member_functions(func, func.value.id, name)
+        through = self.class_methods(func, name)
+        candidates = through if through is not None else self.candidates(func, name)
         placed = [f for f in candidates if _calls(self.r.repo, self.mod, node, f)]
-        if through is not None:
-            return placed[0] if len(placed) == 1 else None
-        if not candidates:
+        if through is None and not candidates:
             # A package re-export: the stored code graph says where it goes.
             return self.r.repo.graph_target(self.mod, node)
         return placed[0] if len(placed) == 1 else None
+
+    def class_methods(self, func: ast.expr, name: str) -> list[_Function] | None:
+        """``Model.name`` / ``module.Model.name`` on a repo class: the method of
+        that name the class defines (none when it defines none); None when
+        *func* is not called through a class."""
+        from .statement_sites import _named_class
+
+        if not isinstance(func, ast.Attribute) or (
+            isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")
+        ):
+            return None
+        through = _named_class(self.r.repo, self.mod, func.value, func)
+        if through is None:
+            return None
+        return [f for f in through[0].functions if f.qualname == f"{through[1]}.{name}"]
+
+    def candidates(self, func: ast.expr, name: str) -> list[_Function]:
+        """The functions a bare name or ``owner.name`` may be."""
+        if isinstance(func, ast.Name):
+            return self.named_functions(func, name)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            return self.member_functions(func, func.value.id, name)
+        return []
 
     def named_functions(self, node: ast.AST, name: str) -> list[_Function]:
         """The functions a bare callee name may be: this module's, or the one it imports."""
@@ -2481,7 +2495,11 @@ class _Walker:
 
 def _held_key(expr: ast.expr) -> str | None:
     """``self.<attr>``: the key its held model has in a read's bindings."""
-    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id == "self":
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+    ):
         return f"self.{expr.attr}"
     return None
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import itertools
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -226,25 +227,27 @@ class InstanceModels:
         return self._store_counts[attr]
 
     def _count_stores(self, attr: str) -> int | None:
+        dotted = self._dotted_index()
+        stores = 0
+        for path in dict.fromkeys([*dotted.get(attr, []), *dotted.get("", [])]):
+            mod = self.repo.module(path)
+            found = _stores_in(mod, attr) if mod is not None else None
+            if found is None:
+                return None  # a file this cannot parse may store it
+            stores += found
+        return stores
+
+    def _dotted_index(self) -> dict[str, list[str]]:
         if self._dotted is None:
             self._dotted = {}
             for path, text in self.repo.texts.items():
-                if path.endswith(".py"):
-                    for name in set(_DOTTED_RE.findall(text)):
-                        self._dotted.setdefault(name, []).append(path)
-                    if _BY_NAME_RE.search(text):
-                        self._dotted.setdefault("", []).append(path)
-        stores = 0
-        for path in dict.fromkeys([*self._dotted.get(attr, []), *self._dotted.get("", [])]):
-            mod = self.repo.module(path)
-            if mod is None:
-                return None  # a file this cannot parse may store it
-            for node in ast.walk(mod.tree):
-                if isinstance(node, ast.Attribute) and node.attr == attr:
-                    stores += not isinstance(node.ctx, ast.Load)
-                elif _sets_by_name(node, attr):
-                    return None
-        return stores
+                if not path.endswith(".py"):
+                    continue
+                for name in set(_DOTTED_RE.findall(text)):
+                    self._dotted.setdefault(name, []).append(path)
+                if _BY_NAME_RE.search(text):
+                    self._dotted.setdefault("", []).append(path)
+        return self._dotted
 
     def own_method(self, fn: _Function, name: str) -> _Function | None:
         """The method ``self.<name>(...)`` in *fn* calls, when every instance
@@ -260,20 +263,21 @@ class InstanceModels:
         family = self._subclasses[key]
         if family is None:
             return None
-        owners = set()
-        for member in family:
-            mro = self.mro(member)
-            if mro is None or any(_defines(c, _HOOKS) for c in mro):
-                return None
-            owner = next((c for c in mro if _defines(c, (name,))), None)
-            if owner is None:
-                return None
-            owners.add((owner[0].path, owner[1]))
-        if len(owners) != 1 or self._stores(name) != 0:
+        owners = {self._owner(member, name) for member in family}
+        if len(owners) != 1 or None in owners or self._stores(name) != 0:
             return None
-        path, owner_name = owners.pop()
+        path, owner_name = owners.pop()  # type: ignore[misc]
         target = _method((self.repo.modules[path], owner_name), name)
         return target if target is not None and _plain_method(target) else None
+
+    def _owner(self, cls: _Class, name: str) -> tuple[str, str] | None:
+        """The class of *cls*'s MRO that binds *name* first; None when none
+        does, the MRO is unread or a class hooks attribute access."""
+        mro = self.mro(cls)
+        if mro is None or any(_defines(c, _HOOKS) for c in mro):
+            return None
+        owner = next((c for c in mro if _defines(c, (name,))), None)
+        return (owner[0].path, owner[1]) if owner is not None else None
 
     # --- constructions ------------------------------------------------------
 
@@ -291,20 +295,30 @@ class InstanceModels:
             if flow is None or mods is None or any(_renames(m, cls[1]) for m in mods):
                 return set()
             for mod in mods:
-                for node in mod.nodes:
-                    if not _reference(node, cls[1]):
-                        continue
-                    named = self._is(mod, node, node, cls)  # type: ignore[arg-type]
-                    if named is None:
-                        return set()
-                    use = _context(mod, node) if named else None
-                    if use is False:
-                        return set()  # handed around
-                    if isinstance(use, ast.Call):
-                        model = flow.model or self._argument_model(mod, use, flow)
-                        if model is None:
-                            return set()
-                        found.add(model)
+                models = self._models_in(mod, cls, flow)
+                if models is None:
+                    return set()
+                found |= models
+        return found
+
+    def _models_in(self, mod: _Module, cls: _Class, flow: _Flow) -> set[str] | None:
+        """The models *mod*'s constructions of *cls* pass; None when one passes
+        anything else or *mod* hands the class around."""
+        found: set[str] = set()
+        for node in mod.nodes:
+            if not isinstance(node, (ast.Name, ast.Attribute)) or not _reference(node, cls[1]):
+                continue
+            named = self._is(mod, node, node, cls)
+            if named is None:
+                return None
+            use = _context(mod, node) if named else None
+            if use is False:
+                return None  # handed around
+            if isinstance(use, ast.Call):
+                model = flow.model or self._argument_model(mod, use, flow)
+                if model is None:
+                    return None
+                found.add(model)
         return found
 
     def _argument_model(self, mod: _Module, call: ast.Call, flow: _Flow) -> str | None:
@@ -336,44 +350,49 @@ class InstanceModels:
 
     def _through_stars(self, mod: _Module, expr: ast.Name) -> str | None:
         """``from app.models.group import Group`` where ``group/__init__.py`` only
-        star-imports its modules: the model, when exactly one of them names
-        *Group* at all, defines it and exports it."""
-        from .statement_sites import _import_of, _import_source
+        star-imports its modules: the model, when exactly one of them defines
+        and exports it and every other binds nothing of that name (or imports
+        that very class)."""
+        from .statement_sites import _import_of
 
         source = _import_of(mod, expr, expr.id)
         package = self.repo.module_named(source[0], mod.path, source[1]) if source else None
         if source is None or package is None or source[1] in package.bound | package.imports.keys():
             return None
+        name = source[1]
+        others = self._star_modules(package)
+        definers = [o for o in others or [] if self.models.get(f"{o.path}::{name}") is not None]
+        if len(definers) != 1 or not _exports(definers[0], name):
+            return None
+        definer = definers[0]
+        if not all(o is definer or self._passes_on(o, definer, name) for o in others or []):
+            return None
+        return f"{definer.path}::{name}"
+
+    def _star_modules(self, package: _Module) -> list[_Module] | None:
+        """The modules *package*'s top-level ``from .x import *`` read; None when
+        one is nested in a block or cannot be read."""
+        from .statement_sites import _import_source
+
         stars = [s for s in ast.walk(package.tree) if isinstance(s, ast.ImportFrom) and _is_star(s)]
         if not stars or any(s not in package.tree.body for s in stars):
             return None
-        name = source[1]
-        others = []
-        for stmt in stars:
-            other = self.repo.module_named(_import_source(package, stmt), package.path)
-            if other is None:
-                return None  # a module this cannot read may export it
-            others.append(other)
-        definers = [o for o in others if self.models.get(f"{o.path}::{name}") is not None]
-        if len(definers) != 1 or not _exports(definers[0], name):
-            return None
-        # Every other one binds nothing of that name, or imports that very class.
-        for other in others:
-            if other is definers[0] or not _may_bind(other, name):
-                continue
-            imported = other.imports.get(name)
-            if not (
-                imported is not None
-                and imported[1] == name
-                and name not in other.bound
-                and not _defines_top(other, name)
-                and not any(isinstance(st, ast.ImportFrom) and _is_star(st) for st in ast.walk(other.tree))
-                and self.repo.module_named(imported[0], other.path, name) is definers[0]
-            ):
-                return None
-        exporters = definers
-        model = self.models.get(f"{exporters[0].path}::{source[1]}")
-        return model.key if model is not None else None
+        found = [self.repo.module_named(_import_source(package, s), package.path) for s in stars]
+        return None if any(m is None for m in found) else found  # type: ignore[return-value]
+
+    def _passes_on(self, other: _Module, definer: _Module, name: str) -> bool:
+        """Whether a star import of *other* binds no *name* but *definer*'s own."""
+        if not _may_bind(other, name):
+            return True
+        imported = other.imports.get(name)
+        return (
+            imported is not None
+            and imported[1] == name
+            and name not in other.bound
+            and not _defines_top(other, name)
+            and not _has_star(other)
+            and self.repo.module_named(imported[0], other.path, name) is definer
+        )
 
     # --- each family class's ``__init__`` -----------------------------------
 
@@ -405,7 +424,9 @@ class InstanceModels:
         mod, _name = cls
         node = _class_node(cls)
         assert node is not None
-        parents = [p for p in family if any(self._is(mod, _unsubscript(b), node, p) for b in node.bases)]
+        parents = [
+            p for p in family if any(self._is(mod, _unsubscript(b), node, p) for b in node.bases)
+        ]
         if len(parents) != 1:
             return None
         others = [b for b in node.bases if not self._is(mod, _unsubscript(b), node, parents[0])]
@@ -418,16 +439,14 @@ class InstanceModels:
     def _forwarded(self, mod: _Module, init: _Function, above: _Flow) -> _Flow | None:
         """``super().__init__(..., sql_model, ...)`` once in *init*: its own
         parameter (or a literal model) in the place the parent reads."""
-        from .statement_sites import _argument, _assigned, _own_nodes
+        from .statement_sites import _argument, _assigned
 
         if above.model is not None:
             return above
-        calls = [n for n in _own_nodes(init) if isinstance(n, ast.Call) and _calls_init(n)]
-        if len(calls) != 1 or not _super_init(calls[0]) or _spread(calls[0]):
+        call = _one_super_init(init)
+        if call is None or above.init is None or above.param is None:
             return None
-        if above.init is None or above.param is None:
-            return None
-        arg = _argument(calls[0], above.init, above.param, bound=True)
+        arg = _argument(call, above.init, above.param, bound=True)
         if isinstance(arg, ast.Name) and arg.id in _all_params(init):
             return None if _assigned(init, arg.id) else _Flow(init, arg.id)
         model = self._model_key(mod, arg) if arg is not None else None
@@ -562,7 +581,11 @@ def _all_params(fn: _Function) -> set[str]:
 
 
 def _self_attribute(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
         return node.attr
     return None
 
@@ -577,24 +600,22 @@ def _param_stores(init: _Function) -> dict[str, str]:
     if not first or first[0].arg != "self" or _rebinds_self(init):
         return {}
     nodes = list(_own_nodes(init))
-    stores: dict[str, int] = {}
-    for node in nodes:
-        attr = _self_attribute(node)
-        if attr is not None and not isinstance(node.ctx, ast.Load):  # type: ignore[attr-defined]
-            stores[attr] = stores.get(attr, 0) + 1
+    stores = Counter(
+        attr
+        for node in nodes
+        if isinstance(node, ast.Attribute)
+        and not isinstance(node.ctx, ast.Load)
+        and (attr := _self_attribute(node)) is not None
+    )
     params = _all_params(init) - {"self"}
     out: dict[str, str] = {}
     for node in nodes:
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
             continue
         attr, value = _self_attribute(node.targets[0]), node.value
-        if (
-            attr is not None
-            and stores.get(attr) == 1
-            and isinstance(value, ast.Name)
-            and value.id in params
-            and not _assigned(init, value.id)
-        ):
+        if attr is None or stores[attr] != 1 or not isinstance(value, ast.Name):
+            continue
+        if value.id in params and not _assigned(init, value.id):
             out[attr] = value.id
     return out
 
@@ -619,17 +640,30 @@ def _builds_itself(cls: _Class) -> bool:
     """``cls(...)``, ``type(self)(...)`` or ``self.__class__(...)`` in the class:
     a construction no name shows."""
     node = _class_node(cls)
-    for inner in ast.walk(node) if node is not None else ():
-        if not isinstance(inner, ast.Call):
-            continue
-        func = inner.func
-        if (
-            (isinstance(func, ast.Name) and func.id == "cls")
-            or (isinstance(func, ast.Call) and isinstance(func.func, ast.Name) and func.func.id == "type")
-            or (isinstance(func, ast.Attribute) and func.attr == "__class__")
-        ):
-            return True
-    return False
+    return any(
+        isinstance(inner, ast.Call) and _own_class(inner.func)
+        for inner in (ast.walk(node) if node is not None else ())
+    )
+
+
+def _own_class(func: ast.expr) -> bool:
+    """``cls``, ``type(x)`` or ``x.__class__``: the class of the instance at hand."""
+    if isinstance(func, ast.Name):
+        return func.id == "cls"
+    if isinstance(func, ast.Call):
+        return isinstance(func.func, ast.Name) and func.func.id == "type"
+    return isinstance(func, ast.Attribute) and func.attr == "__class__"
+
+
+def _stores_in(mod: _Module, attr: str) -> int | None:
+    """How many times *mod* stores or deletes ``<x>.<attr>``; None when it sets it by name."""
+    stores = 0
+    for node in ast.walk(mod.tree):
+        if isinstance(node, ast.Attribute) and node.attr == attr:
+            stores += not isinstance(node.ctx, ast.Load)
+        elif _sets_by_name(node, attr):
+            return None
+    return stores
 
 
 def _sets_by_name(node: ast.AST, attr: str) -> bool:
@@ -644,8 +678,21 @@ def _sets_by_name(node: ast.AST, attr: str) -> bool:
     )
 
 
-def _calls_init(call: ast.Call) -> bool:
-    return isinstance(call.func, ast.Attribute) and call.func.attr == "__init__"
+def _one_super_init(init: _Function) -> ast.Call | None:
+    """The one ``super().__init__(...)`` *init* makes, with no spread; None
+    when it makes none, several, or another ``__init__`` call."""
+    from .statement_sites import _own_nodes
+
+    calls = [
+        n
+        for n in _own_nodes(init)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "__init__"
+    ]
+    if len(calls) != 1 or not _super_init(calls[0]) or _spread(calls[0]):
+        return None
+    return calls[0]
 
 
 def _super_init(call: ast.Call) -> bool:
@@ -669,12 +716,11 @@ def _may_bind(mod: _Module, name: str) -> bool:
     """Whether *mod* may bind *name* at its top level: assigned, imported,
     defined as a class or function outside any function, or brought by a
     star import of its own."""
-    return (
-        name in mod.bound
-        or name in mod.imports
-        or _defines_top(mod, name)
-        or any(isinstance(s, ast.ImportFrom) and _is_star(s) for s in ast.walk(mod.tree))
-    )
+    return name in mod.bound or name in mod.imports or _defines_top(mod, name) or _has_star(mod)
+
+
+def _has_star(mod: _Module) -> bool:
+    return any(isinstance(s, ast.ImportFrom) and _is_star(s) for s in ast.walk(mod.tree))
 
 
 def _defines_top(mod: _Module, name: str) -> bool:
@@ -697,7 +743,10 @@ def _exports(mod: _Module, name: str) -> bool:
         s.value
         for s in mod.tree.body
         if isinstance(s, (ast.Assign, ast.AnnAssign))
-        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in getattr(s, "targets", [getattr(s, "target", None)]))
+        and any(
+            isinstance(t, ast.Name) and t.id == "__all__"
+            for t in getattr(s, "targets", [getattr(s, "target", None)])
+        )
     ]
     if not listed:
         return "__all__" not in mod.bound and not name.startswith("_")
@@ -722,28 +771,33 @@ def _reference(node: ast.AST, name: str) -> bool:
 
 def _context(mod: _Module, node: ast.expr) -> ast.Call | bool | None:
     """How a reference to the class is used: constructed (the call); a base,
-    an annotation or an ``isinstance`` / ``issubclass`` test (None); or
-    anything else (False: it is handed around)."""
+    an attribute read, an annotation or an ``isinstance`` / ``issubclass``
+    test (None); or anything else (False: it is handed around)."""
     child: ast.AST = node
     parent = mod.parents.get(child)
     if isinstance(parent, ast.Subscript) and parent.value is child:
         child, parent = parent, mod.parents.get(parent)  # ``Repo[Schema, Model]``
     if isinstance(parent, ast.Call) and parent.func is child:
         return parent
-    if isinstance(parent, ast.ClassDef) and child in parent.bases:
+    if _read_in_place(mod, child, parent) or _annotation(mod, child):
         return None
-    if isinstance(parent, ast.Attribute) and parent.value is child:
-        return None  # ``Repo.method(...)``: the class read, not handed on
+    return False
+
+
+def _read_in_place(mod: _Module, child: ast.AST, parent: ast.AST | None) -> bool:
+    """A class base, ``Repo.method``, or an ``isinstance`` / ``issubclass`` test."""
+    if isinstance(parent, ast.ClassDef):
+        return child in parent.bases
+    if isinstance(parent, ast.Attribute):
+        return parent.value is child
     test = mod.parents.get(parent) if isinstance(parent, ast.Tuple) else parent
-    if (
+    return (
         isinstance(test, ast.Call)
         and isinstance(test.func, ast.Name)
         and test.func.id in ("isinstance", "issubclass")
         and len(test.args) == 2
         and (test.args[1] is child or test.args[1] is parent)
-    ):
-        return None
-    return None if _annotation(mod, child) else False
+    )
 
 
 def _annotation(mod: _Module, node: ast.AST) -> bool:
