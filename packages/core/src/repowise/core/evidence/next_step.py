@@ -1136,6 +1136,14 @@ def _count_per_item(
     )
 
 
+def template_query_line(inside: Any) -> bool:
+    """Whether a template row's measured ``inside`` may take the per-item count
+    step: Jinja's call frame leads it with a database leaf. The host reads the
+    template's source only for such a row."""
+    items = _items(inside)
+    return bool(items) and _template_query_leaf(_lead(items)) is not None
+
+
 def _template_query_leaf(lead: Mapping[str, Any]) -> str | None:
     """The database leaf of a template line's lead callee, when that callee is
     Jinja's call frame holding :data:`DOMINANT` of the line; None otherwise."""
@@ -1419,15 +1427,18 @@ def _picked(
     symbol: str,
     drivers: Sequence[Mapping[str, Any]],
 ) -> tuple[str, float, list[Mapping[str, Any]]] | Silence:
-    """:func:`_dominant`, reading a cache round trip as before that rule when the
-    run measured fewer than :data:`_CACHE_CALLERS` callers of it: one caller may
-    read it once per request already."""
+    """:func:`_dominant` as it read before the cache round trip rule, unless
+    that rule names the time and the run measured at least
+    :data:`_CACHE_CALLERS` callers of it (one caller may read it once per
+    request already). Any other outcome, a silence included, is the old one,
+    so two cache callees pooled into one family never move another row."""
+    before = _dominant(inside, lang, own_static, symbol, cache=False)
+    if len(_cache_callers(drivers)) < _CACHE_CALLERS:
+        return before
     picked = _dominant(inside, lang, own_static, symbol)
     if isinstance(picked, Silence) or picked[0] != CACHE_ROUND_TRIP:
-        return picked
-    if len(_cache_callers(drivers)) >= _CACHE_CALLERS:
-        return picked
-    return _dominant(inside, lang, own_static, symbol, cache=False)
+        return before
+    return picked
 
 
 def _unnamed_reason(family: str, share: float) -> str | None:
@@ -2135,16 +2146,13 @@ def _db_write_loop(ctx: _Ctx) -> tuple[str, str]:
 
 
 def _cache_round_trip(ctx: _Ctx) -> tuple[str, str]:
-    callers = ", ".join(
-        f"{_fn(str(d.get('symbol') or d.get('name')))} {_pct(d.get('share') or 0.0)}"
-        for d in _cache_callers(ctx.drivers)[:_NAMED_CALLERS]
-    )
+    callers = len(_cache_callers(ctx.drivers))
     return (
         f"{ctx.pct} of it is a cache lookup ({ctx.callee}) that asks the cache server over the "
-        f"network ({ctx.leaf}) on every call, a cache hit included",
-        f"it is called from several places in this run ({callers}): read the value once per "
-        "request and reuse it (pass it down or keep it on the request) instead of a round trip "
-        "per call",
+        f"network ({ctx.leaf}) on every call, a cache hit included; the run measured "
+        f"{callers} callers of it",
+        "read each value once per request and reuse it (pass it down or keep it on the "
+        "request) instead of a round trip per call",
     )
 
 
@@ -2296,6 +2304,7 @@ __all__ = [
     "reads_at_import",
     "row_verify_command",
     "static_finding",
+    "template_query_line",
     "verify_command",
     "workload_command",
 ]

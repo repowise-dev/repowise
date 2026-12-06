@@ -1532,8 +1532,8 @@ def test_a_cache_lookup_that_asks_the_server_per_call_is_read_once_per_request()
     step = next_step(row, "python")
     assert step is not None and step.rule == "cache_round_trip"
     assert "(SocketMixin.recv) on every call, a cache hit included" in step.why
-    assert "(generate_account_url 68%, Submissions.account_id 18%)" in step.next
-    assert "read the value once per request" in step.next
+    assert step.why.endswith("a cache hit included; the run measured 2 callers of it")
+    assert step.next.startswith("read each value once per request and reuse it")
     assert step.leaf == "SocketMixin.recv"
 
 
@@ -1551,3 +1551,25 @@ def test_a_cache_lookup_with_one_caller_or_no_network_leaf_reads_as_before() -> 
     assert in_memory.reason == "unnamed"
     flask = [_c(MEMOIZE, "library", 0.99, ("Query.first", "library", 0.6))]
     assert next_step(_row("app/x.py::f", flask, CONFIG_DRIVERS), "python") is None
+
+
+def test_two_cache_callees_under_half_with_one_caller_read_exactly_as_before() -> None:
+    # Pooled, the two cache reads would lead (44%); before the rule json.loads led (30%).
+    inside = [
+        _c("RedisCache.get", "library", 0.22, ("recv", "library", 0.2)),
+        _c("RedisCache.get_many", "library", 0.22, ("recv", "library", 0.2)),
+        _c("json.loads", "library", 0.30),
+        _c("(own code)", "own", 0.26),
+    ]
+    found = explain(_row("app/x.py::f", inside, CONFIG_DRIVERS[:1]), "python")
+    assert (found.reason, found.callee, found.share) == ("spread", "json.loads", 0.3)
+    many = explain(_row("app/x.py::f", inside, CONFIG_DRIVERS), "python")
+    assert (many.reason, many.callee, many.share) == ("spread", "json.loads", 0.3)
+
+
+def test_a_cache_caller_counts_from_ten_percent() -> None:
+    drivers = [{"symbol": "a.py::x", "share": 0.85}, {"symbol": "a.py::y", "share": 0.1}]
+    row = _row("CTFd/utils/__init__.py::get_config", CONFIG_INSIDE, drivers)
+    assert next_step(row, "python") is not None
+    drivers[1]["share"] = 0.09
+    assert next_step(row, "python") is None

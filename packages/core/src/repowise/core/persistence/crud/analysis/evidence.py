@@ -798,15 +798,20 @@ async def _template_counts(
     """The template rows among *rows* whose line counts a query's rows per item
     of its loop (:func:`~repowise.core.evidence.template_loads.template_count_fact`),
     each line read from the checkout's git at its run's commit, the template
-    the run measured. A row whose run names no commit, a template that is not
-    production code or that git cannot read there, and a line two runs read
-    differently add nothing; so does a repository without a checkout (hosted)."""
+    the run measured. Only a row whose run measured a database read under
+    Jinja's call frame is read (``next_step.template_query_line``), and each
+    template once per commit. A row whose run names no commit, a template that
+    is not production code or that git cannot read there, and a line two runs
+    read differently add nothing; so does a repository without a checkout
+    (hosted)."""
     import asyncio
     import subprocess
     from pathlib import Path
 
     from ....evidence.format_v1 import template_row_line
     from ....evidence.ingest import load_origins
+    from ....evidence.next_step import template_query_line
+    from ....evidence.payloads import json_list
     from ....evidence.template_loads import template_count_fact
     from ....ingestion.symbol_identity import file_of_symbol
     from .refactoring_recommendations import repository_checkout
@@ -815,16 +820,16 @@ async def _template_counts(
         {
             (r.symbol_id, run)
             for r in rows
-            if template_row_line(r.symbol_id) is not None and (run := getattr(r, "run_id", None))
+            if template_row_line(r.symbol_id) is not None
+            and (run := getattr(r, "run_id", None))
+            and template_query_line(json_list(getattr(r, "inside_json", None)))
         }
     )
-    if not pairs:
-        return []
-    origins = await load_origins(session, repository_id, {file_of_symbol(s) for s, _ in pairs})
-    pairs = [(s, run) for s, run in pairs if origins.get(file_of_symbol(s)) == "production"]
     checkout = await repository_checkout(session, repository_id) if pairs else None
     if not checkout:
         return []
+    origins = await load_origins(session, repository_id, {file_of_symbol(s) for s, _ in pairs})
+    pairs = [(s, run) for s, run in pairs if origins.get(file_of_symbol(s)) == "production"]
     result = await session.execute(
         select(EvidenceRun.id, EvidenceRun.commit_sha).where(
             EvidenceRun.id.in_(sorted({run for _, run in pairs}))
@@ -832,17 +837,21 @@ async def _template_counts(
     )
     commits = {run: sha for run, sha in result.all()}
     root = Path(checkout).resolve()
+    files: dict[tuple[str, str], list[str] | None] = {}
 
     def lines_of(path: str, commit: str) -> list[str] | None:
+        if (path, commit) in files:
+            return files[(path, commit)]
+        lines = None
         try:
-            if not (root / path).resolve().is_relative_to(root):
-                return None
-            raw = _indexed_bytes(root, path, commit)
-            if raw is None or len(raw) > _GROUPED_READ_MAX_BYTES:
-                return None
-            return raw.decode("utf-8").split("\n")
+            if (root / path).resolve().is_relative_to(root):
+                raw = _indexed_bytes(root, path, commit)
+                if raw is not None and len(raw) <= _GROUPED_READ_MAX_BYTES:
+                    lines = raw.decode("utf-8").split("\n")
         except (OSError, UnicodeDecodeError, ValueError, subprocess.SubprocessError):
-            return None
+            lines = None
+        files[(path, commit)] = lines
+        return lines
 
     def read() -> list[dict[str, Any]]:
         facts: dict[str, dict[str, Any] | None] = {}

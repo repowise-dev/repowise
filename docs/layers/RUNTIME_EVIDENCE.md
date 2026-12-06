@@ -1192,7 +1192,10 @@ is counted there as `unplaced`.
   (`count_per_item`) when the line, as it was at the run's commit, holds
   exactly one count of a `{% for %}` loop item's relationship,
   `item.attr.all()|length` (it loads every row to count them) or
-  `item.attr.count()`: "N+1: count every item's attr in one grouped query for
+  `item.attr.count()`, outside any `if` in its expression, with no other call
+  on the line but URL building or translation (`url_for`, `_`, `gettext`),
+  and no `{% set %}`, `{% with %}`, macro or import in the template binding
+  the item's name: "N+1: count every item's attr in one grouped query for
   the page". No statement window is needed (a SQLite app has none).
   Ceiling: a line of an included template, or a receiver a helper builds, is
   not read through. A template entry joins only through a profile's frames: a
@@ -1334,7 +1337,7 @@ is counted there as `unplaced`.
   on its next update. In Python, a cache lookup that asks the cache server on
   every call (a Flask-Caching `memoize` or `cached` wrapper, or a Redis or
   memcached backend's `get`, whose heaviest leaf is a socket read or write)
-  gets "read the value once per request and reuse it" (`cache_round_trip`)
+  gets "read each value once per request and reuse it" (`cache_round_trip`)
   when it holds at least half of the function's time and the run measured at
   least two callers each driving at least 10% of it; with one caller it stays
   silent, since that caller may read it once per request already. A template

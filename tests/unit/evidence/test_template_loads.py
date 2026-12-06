@@ -228,3 +228,35 @@ def test_a_loop_opened_and_counted_on_one_line_is_a_fact() -> None:
     # Counted after the loop closed on the same line.
     after = "{% for s in shelves %}{% endfor %}{{ s.books.count() }}"
     assert template_count_fact(f"{T}::<template>:1", [after]) is None
+
+
+def _one(lines: list[str], line: int) -> dict | None:
+    return template_count_fact(f"{T}::<template>:{line}", lines)
+
+
+def test_another_call_or_a_conditional_on_the_line_is_no_fact() -> None:
+    loop = "{% for s in shelves %}"
+    # url_for and gettext send no query; another call may.
+    ok = "<a href=\"{{ url_for('x', id=s.id) }}\">{{ _('n') }} {{ s.books.count() }}</a>"
+    assert _one([loop, ok, "{% endfor %}"], 2) is not None
+    assert _one([loop, "{{ load(s) }} {{ s.books.count() }}", "{% endfor %}"], 2) is None
+    # Filters and tests are no calls.
+    assert _one([loop, "{{ s.name|truncate(9) }} {{ s.books.count() }}", "{% endfor %}"], 2)
+    assert _one([loop, "{{ s.books.count() if s.big else 0 }}", "{% endfor %}"], 2) is None
+
+
+def test_a_loops_else_branch_raw_blocks_and_rebinding_tags_are_no_fact() -> None:
+    lines = ["{% for s in shelves %}", "{% else %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(lines, 3) is None
+    # An if/else inside the loop keeps the loop's name.
+    lines = ["{% for s in xs %}", "{% if a %}{% else %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(lines, 3) is not None
+    raw = ["{% raw %}{% for s in xs %}{% endraw %}", "{{ s.books.count() }}"]
+    assert _one(raw, 2) is None
+    quoted = ["{{ '{% for s in xs %}' }}", "{{ s.books.count() }}"]
+    assert _one(quoted, 2) is None
+    rebound = ["{% for s in xs %}", "{% set s = top %}", "{{ s.books.count() }}", "{% endfor %}"]
+    assert _one(rebound, 3) is None
+    # ``{%+`` closes a loop like ``{%``.
+    closed = ["{% for s in xs %}{%+ endfor %}", "{{ s.books.count() }}"]
+    assert _one(closed, 2) is None

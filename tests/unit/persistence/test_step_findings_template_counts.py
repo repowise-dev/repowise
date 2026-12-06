@@ -3,6 +3,7 @@ rows, that fact, read at the run's commit."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 from repowise.core.persistence.crud import step_findings
@@ -16,6 +17,17 @@ LAYOUT = """<ul>
 </ul>
 """
 LINE = "app/templates/layout.html::<template>:3"
+#: Jinja's call frame leads the line and ends in the database.
+QUERY = json.dumps(
+    [
+        {
+            "name": "Context.call",
+            "kind": "library",
+            "share": 0.9,
+            "leaf": {"name": "DefaultDialect.do_execute", "kind": "library", "share": 0.5},
+        }
+    ]
+)
 
 
 def _git_commit(root, text: str) -> str:
@@ -33,7 +45,9 @@ def _git_commit(root, text: str) -> str:
     return sha
 
 
-async def _counts(async_session, root, commit: str | None, run: str = "run1") -> list:
+async def _counts(
+    async_session, root, commit: str | None, run: str = "run1", inside: str | None = QUERY
+) -> list:
     repo = await insert_repo(async_session, local_path=str(root))
     async_session.add(
         EvidenceRun(
@@ -43,7 +57,7 @@ async def _counts(async_session, root, commit: str | None, run: str = "run1") ->
         )
     )  # fmt: skip
     await async_session.flush()
-    rows = [SimpleNamespace(symbol_id=LINE, drivers_json=None, inside_json=None, run_id=run)]
+    rows = [SimpleNamespace(symbol_id=LINE, drivers_json=None, inside_json=inside, run_id=run)]
     return [
         f
         for f in await step_findings(async_session, repo.id, rows)
@@ -67,3 +81,11 @@ async def test_no_fact_without_a_commit_git_can_read(async_session, tmp_path) ->
     _git_commit(tmp_path, LAYOUT)
     assert await _counts(async_session, tmp_path, None) == []
     assert await _counts(async_session, tmp_path, "d" * 40, run="run2") == []
+
+
+async def test_a_line_whose_run_measured_no_query_under_a_call_is_not_read(
+    async_session, tmp_path
+) -> None:
+    measured = _git_commit(tmp_path, LAYOUT)
+    getattr_only = QUERY.replace("Context.call", "Environment.getattr")
+    assert await _counts(async_session, tmp_path, measured, inside=getattr_only) == []
