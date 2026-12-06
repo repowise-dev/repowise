@@ -1062,20 +1062,24 @@ class _Tally:
         """
         if not self._repo_module(frames[at]):
             return None
-        k = at
-        while True:
-            above = k - 1
-            while above >= 0 and self._unmaintained[frames[above]]:
-                above -= 1
-            if above < 0 or not self._imports_through(frames[above + 1 : k]):
-                return None
-            if self._repo_module(frames[above]):
-                k = above
-                continue
-            hit = self._resolved.get(frames[above])
-            if hit is None or hit.symbol is None or not self._production(hit.path):
-                return None
-            return above
+        above = self._importer(frames, at)
+        while above is not None and self._repo_module(frames[above]):
+            above = self._importer(frames, above)
+        if above is None:
+            return None
+        hit = self._resolved.get(frames[above])
+        production = hit is not None and hit.symbol is not None and self._production(hit.path)
+        return above if production else None
+
+    def _importer(self, frames: tuple[int, ...], k: int) -> int | None:
+        """The position of the maintained repo frame above position *k*, when only an
+        import runs between them (:meth:`_imports_through`); else ``None``."""
+        above = k - 1
+        while above >= 0 and self._unmaintained[frames[above]]:
+            above -= 1
+        if above < 0 or not self._imports_through(frames[above + 1 : k]):
+            return None
+        return above
 
     def _location(self, sid: str) -> dict[str, Any]:
         """A row's ``function`` and ``line``: its symbol's, a template line's, or a module body's."""
