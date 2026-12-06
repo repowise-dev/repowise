@@ -253,6 +253,35 @@ async def test_a_folder_without_git_lists_commits_only_and_has_no_health_check(c
     assert resp.json()["detail"] == "This server has no checkout to read the change from."
 
 
+async def test_a_failed_git_call_is_asked_again_on_the_next_request(client, tmp_path, monkeypatch):
+    """A git call that fails (a timeout, say) is not kept as "not a checkout":
+    the next request asks again and sees the checkout, which is then kept."""
+    from repowise.core import git_refs
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    checkout = str(tmp_path / "test-repo")
+    real = git_refs.toplevel
+    asked: list[str] = []
+
+    def flaky(path):
+        asked.append(path)
+        # The first call fails the way git_refs reports a failure: an empty answer.
+        return "" if len(asked) == 1 else real(path)
+
+    monkeypatch.setattr(git_refs, "toplevel", flaky)
+    url = f"/api/repos/{repo['id']}/blast-radius/changes"
+
+    first = (await client.get(url)).json()
+    assert first["working_tree_supported"] is False
+
+    second = (await client.get(url)).json()
+    assert second["working_tree_supported"] is True
+
+    await client.get(url)
+    assert asked.count(checkout) == 2  # the yes is kept; the failure was not
+
+
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
     _git_repo(tmp_path)
     repo = await create_test_repo(client, tmp_path)
