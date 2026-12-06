@@ -677,7 +677,7 @@ def _order_expression(node: ast.expr) -> ast.expr | None:
     spelled = _string(node)
     if spelled is not None:
         try:
-            node = ast.parse(spelled.strip(), mode="eval").body
+            node = parse_python(spelled.strip(), mode="eval").body
         except SyntaxError:
             return None
     if isinstance(node, ast.Lambda) and not node.args.args:
