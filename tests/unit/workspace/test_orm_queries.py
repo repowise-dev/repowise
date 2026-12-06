@@ -705,6 +705,14 @@ def test_a_session_named_receiver_sends_unless_a_session_subclass_wraps_the_send
         "    def execute(self, stmt):\n        return self.db.execute(stmt.where(True))\n"
     )
     assert sent("class Store:\n" + forwards) == set()
+    # A route handler that uses its key inside a query of its own wraps nothing.
+    handler = (
+        "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+        "class ShopApi:\n"
+        "    def get(self, shop_id, page):\n"
+        "        return db.session.execute(select(Shop).where(Shop.id == shop_id))\n"
+    )
+    assert sent(handler) == {7, 12}
     session = "from sqlalchemy.orm import Session\n\n\nclass TenantSession(Session):\n"
     assert sent(session + methods) == set()
     # Through the file's own base class too.

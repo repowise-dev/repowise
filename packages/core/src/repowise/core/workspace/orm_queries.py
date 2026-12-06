@@ -1312,15 +1312,24 @@ def _forwards(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         if a is not None and a.arg not in ("self", "cls")
     }
     return any(
-        isinstance(n, ast.Name) and n.id in params
+        _rooted_at(first, params)
         for call in ast.walk(node)
         if isinstance(call, ast.Call) and _last(call.func) in _FORWARD_CALLS
         for first in [
             *call.args[:1],
             *(k.value for k in call.keywords if k.arg in (None, "statement")),
         ]
-        for n in ast.walk(first)
     )
+
+
+def _rooted_at(expr: ast.expr, params: set[str]) -> bool:
+    """Whether *expr* is one of *params*, or a chain built on one
+    (``stmt.where(...)``, ``*args``): the caller's value itself, not a value
+    a query of the function's own merely mentions (``select(App).where(App.id
+    == app_id)``)."""
+    while isinstance(expr, ast.Attribute | ast.Call | ast.Subscript | ast.Starred):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return isinstance(expr, ast.Name) and expr.id in params
 
 
 def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
