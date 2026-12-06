@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from typing import Any
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
@@ -99,6 +100,32 @@ def _samples(text: str) -> list[tuple[str, dict[str, str], float]]:
     return out
 
 
+def _fold(
+    samples: list[tuple[str, dict[str, str], float]],
+) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, int]]:
+    """One entry per ``(method, uri)``, and the skipped ones counted once each by reason."""
+    routes: dict[tuple[str, str], dict[str, Any]] = {}
+    skipped: dict[tuple[str, str], str] = {}
+    for suffix, labels, value in samples:
+        method, uri = labels.get("method"), labels.get("uri")
+        if not method or uri is None:
+            continue
+        why = _not_a_route(uri)
+        if why is not None:
+            skipped[(method, uri)] = why
+            continue
+        entry = routes.setdefault(
+            (method, uri),
+            {"method": method, "route": uri, "count": 0, "total_ms": 0.0, "errors": 0},
+        )
+        if suffix == "_sum":
+            entry["total_ms"] += value * 1000.0
+        else:
+            entry["count"] += int(value)
+            entry["errors"] += int(value) if labels.get("status", "").startswith("5") else 0
+    return routes, dict(Counter(skipped.values()))
+
+
 def to_v1(data: bytes) -> dict[str, Any]:
     """The scrape's HTTP server timer as a v1 ``route_latency`` document."""
     try:
@@ -108,27 +135,7 @@ def to_v1(data: bytes) -> dict[str, Any]:
     samples = _samples(text)
     if not samples:
         raise EvidenceFormatError(f"the Prometheus scrape holds no {_METRIC}_count series", _HINT)
-    routes: dict[tuple[str, str], dict[str, Any]] = {}
-    skipped: dict[str, int] = {}
-    for suffix, labels, value in samples:
-        method, uri = labels.get("method"), labels.get("uri")
-        if not method or uri is None:
-            continue
-        why = _not_a_route(uri)
-        if why is not None:
-            if suffix == "_count":
-                skipped[why] = skipped.get(why, 0) + 1
-            continue
-        entry = routes.setdefault(
-            (method, uri),
-            {"method": method, "route": uri, "count": 0, "total_ms": 0.0, "errors": 0},
-        )
-        if suffix == "_sum":
-            entry["total_ms"] += value * 1000.0
-            continue
-        entry["count"] += int(value)
-        if labels.get("status", "").startswith("5"):
-            entry["errors"] += int(value)
+    routes, skipped = _fold(samples)
     document: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "route_latency",
