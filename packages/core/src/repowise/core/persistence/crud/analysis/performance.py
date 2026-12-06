@@ -2332,8 +2332,10 @@ async def _lazy_loads(
 ) -> list[Any]:
     """The relationship rows of *statements* (``StatementRun``) whose
     relationship loads on access (its stored site's ``on_access``), as
-    ``evidence.template_loads.RelationshipLoad``."""
-    from ....evidence.template_loads import window_loads
+    ``evidence.template_loads.RelationshipLoad``, each with the
+    subquery-eager loads it sets off in its window
+    (``template_loads.set_off_loads``)."""
+    from ....evidence.template_loads import one_to_many_loads, set_off_loads, window_loads
     from ..statement_sites import relationship_loads
 
     pairs = [
@@ -2342,9 +2344,38 @@ async def _lazy_loads(
         for c in window.rows
         if c.issuer == "relationship"
     ]
-    sites = await relationship_loads(session, repository_id, {p[0] for p in pairs})
+    if not pairs:
+        return []
+    # Every relationship: a load two of them could send sets off nothing.
+    sites = await relationship_loads(session, repository_id, None)
     on_access = [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
-    return window_loads(pairs, on_access)
+    parents = one_to_many_loads((s.name, s.relationship) for s in sites.values() if s.relationship)
+    texts = await _relationship_statements(session, statements)
+    return window_loads(pairs, on_access, set_off_loads(texts, parents))
+
+
+async def _relationship_statements(
+    session: AsyncSession, statements: list[Any]
+) -> list[tuple[str | None, str, str | None, float | None]]:
+    """Each statement the join put on a relationship in *statements*' windows:
+    ``(workload, relationship key, stored text, share of the window's
+    statement time)``."""
+    from ...models import EvidenceStatementStats as Stats
+
+    windows = {w.run.id: w for w in statements}
+    result = await session.execute(
+        select(Stats.run_id, Stats.symbol_id, Stats.query_text, Stats.total_ms).where(
+            Stats.run_id.in_(sorted(windows)),
+            Stats.issuer == "relationship",
+            Stats.symbol_id.is_not(None),
+        )
+    )
+    out = []
+    for run_id, key, stored, ms in result:
+        whole = windows[run_id].total_ms
+        share = (ms or 0.0) / whole if whole > 0 else None
+        out.append((windows[run_id].run.workload_name, key, stored, share))
+    return out
 
 
 def _file_reader(root: str) -> Any:

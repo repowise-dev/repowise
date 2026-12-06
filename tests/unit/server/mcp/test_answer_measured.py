@@ -40,6 +40,12 @@ OTHER = "How does login check the password?"
         "What did the profiled run of the importer spend its time on?",
         "How do I profile the indexer?",
         "What does the CPU profile say about the parser?",
+        "What statements are expensive on the department page in production?",
+        "Which queries take the most time in production?",
+        "What are the most expensive SQL queries?",
+        "Show me the costliest statements in the window.",
+        "Which functions are the most expensive in the export?",
+        "Which slow queries does the dashboard send?",
     ],
 )
 def test_speed_questions_route(question):
@@ -74,6 +80,13 @@ def test_speed_questions_route(question):
         "Which runtime profiles does the Docker build use?",
         "How do I profile the customer for fraud detection?",
         "Where is the CPU profile parser registered?",
+        "How are query parameters parsed?",
+        "Where is the search query built?",
+        "Which queries does the importer send?",
+        "Which LLM calls are the most expensive?",
+        "Is it expensive to maintain two caches?",
+        "What does the query cost estimator do?",
+        "Which SQL statements does the migration generate?",
         "",
     ],
 )
@@ -920,3 +933,48 @@ async def test_statements_stay_out_from_under_a_route_that_may_not_send_them(mon
     # Two statement windows list the function: which one the route reached is unknown.
     two = await _driven_rows(None, view(["GET /public"], ("s", "t")), question)
     assert not {k for k in two if k[0] in ("s", "t")}
+
+
+async def test_a_route_that_joined_no_handler_says_so_before_the_runs_rows(monkeypatch):
+    import repowise.core.persistence.crud as crud
+    from repowise.server.mcp_server.tool_answer.measured import _lead_with, _unjoined_routes
+
+    asked = []
+
+    async def status(session, repo_id, keys):
+        asked.append(set(keys))
+        return {"GET /api/recipes": "unknown_route"}
+
+    monkeypatch.setattr(crud, "route_join_status", status, raising=False)
+    view = {
+        "measured": {
+            "rows": [{"symbol_id": "app/repo.py::get_one", "run_id": "p", "share": 0.14}],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        },
+        "routes": {
+            "rows": [{"symbol_id": "app/api.py::about", "run_id": "w", "share": 0.1,
+                      "routes": {"routes": ["GET /api/about"]}}],
+        },
+    }  # fmt: skip
+    clause = await _unjoined_routes(None, "r", view, "What is slow on GET /api/recipes?")
+    assert clause == (
+        "`GET /api/recipes` joined no handler (no route the index read matches it), "
+        "so the rows are the whole run's"
+    )
+    assert asked == [{"GET /api/recipes"}]
+    # A route a row is for, or no route at all: nothing to say, nothing read.
+    assert await _unjoined_routes(None, "r", view, "What is slow on GET /api/about?") is None
+    assert await _unjoined_routes(None, "r", view, "What is slow in production?") is None
+    assert len(asked) == 1
+
+    payload = {"answer": "x"}
+    block = {
+        "asked_route": clause,
+        "rows": [{"symbol_id": "app/repo.py::get_one", "share": 0.14}],
+        "runs": [{"workload": "production api"}],
+        "more": 'get_health(include=["performance"])',
+    }
+    _lead_with(payload, block)
+    assert payload["answer"].startswith(f"{clause}. Measured by stored runtime evidence:")
+    assert list(payload["measured"]) == ["asked_route", "rows", "runs", "more"]
+

@@ -38,13 +38,14 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from repowise.core.pyparse import parse_python
 
 from .format_v1 import template_row_line
 from .next_step import DOMINANT, TEMPLATE_COUNT, Silence
+from .statement_join import SiteRelationship, statement_shape
 
 #: The frame Jinja's attribute access runs under, as profiles name it.
 ATTRIBUTE_ACCESS = frozenset({"Environment.getattr", "jinja2.environment.Environment.getattr"})
@@ -105,6 +106,11 @@ class RelationshipLoad:
     #: Share of the window's stored statement time; None when the window has none.
     share: float | None
     workload: str | None
+    #: The subquery-eager loads its own loads set off in the window
+    #: (:func:`set_off_loads`), by name, costliest first, and their share of
+    #: the window's statement time.
+    set_off: tuple[str, ...] = ()
+    set_off_share: float = 0.0
 
     @property
     def owner(self) -> str:
@@ -308,12 +314,22 @@ def look_through(found: Silence, load: RelationshipLoad) -> str:
     pct = "?" if found.share is None else f"{round(found.share * 100)}%"
     share = ""
     if load.share is not None:
-        share = f", {'<1' if load.share < 0.005 else round(load.share * 100)}%"
+        share = f", {_pct(load.share)}%"
         share += f" of `{load.workload}` statement time" if load.workload else ""
+        if load.set_off:
+            names = ", ".join(f"`{name}`" for name in load.set_off)
+            share += (
+                f"; {_pct(load.share + load.set_off_share)}% with the subquery-eager loads "
+                f"of {names} they set off"
+            )
     return (
         f"{pct} of its time is in Environment.getattr reading `{_snake(load.owner)}.{load.attr}`: "
         f"the lazy load of relationship `{load.name}` ({load.calls:,} loads{share})"
     )
+
+
+def _pct(share: float) -> str:
+    return "<1" if share < 0.005 else str(round(share * 100))
 
 
 def template_count_fact(symbol_id: str, lines: Sequence[str]) -> dict[str, object] | None:
@@ -437,12 +453,67 @@ def _bound_by_tags(text: str) -> set[str]:
 
 
 def window_loads(
-    rows: Iterable[tuple[str, int, float | None, str | None]], on_access: Iterable[str]
+    rows: Iterable[tuple[str, int, float | None, str | None]],
+    on_access: Iterable[str],
+    set_off: Mapping[tuple[str | None, str], tuple[tuple[str, ...], float]] | None = None,
 ) -> list[RelationshipLoad]:
     """The relationship rows of statement windows (``(key, calls, share,
-    workload)``) whose relationship loads on access (*on_access*, keys)."""
+    workload)``) whose relationship loads on access (*on_access*, keys), each
+    with the subquery-eager loads it sets off in its window (*set_off*,
+    :func:`set_off_loads`)."""
     keys = set(on_access)
-    return [RelationshipLoad(k, c, s, w) for k, c, s, w in rows if k in keys]
+    found = set_off or {}
+    return [
+        RelationshipLoad(k, c, s, w, *found.get((w, k), ((), 0.0)))
+        for k, c, s, w in rows
+        if k in keys
+    ]
+
+
+def one_to_many_loads(
+    relationships: Iterable[tuple[str | None, SiteRelationship]],
+) -> dict[tuple[str, str], str]:
+    """``{(table, col): key}``: the relationship whose own lazy load is ``FROM
+    table WHERE $1 = table.col`` (a one-to-many whose key filter is that one
+    column, parameter first), from each relationship's ``(target table, its
+    stored relationship)``. A load two relationships could send names neither."""
+    by_load: dict[tuple[str, str], set[str]] = {}
+    for table, rel in relationships:
+        key = rel.key_filter
+        if table is None or key is None or not key.closed or key.optional or len(key.required) != 1:
+            continue
+        if rel.through is not None or rel.to_one or rel.column_first:
+            continue
+        (column,) = key.required
+        by_load.setdefault((table.lower(), column.lower()), set()).add(rel.key)
+    return {load: next(iter(keys)) for load, keys in by_load.items() if len(keys) == 1}
+
+
+def set_off_loads(
+    statements: Iterable[tuple[str | None, str, str | None, float | None]],
+    parents: Mapping[tuple[str, str], str],
+) -> dict[tuple[str | None, str], tuple[tuple[str, ...], float]]:
+    """``{(workload, parent key): (names, share)}``: the subquery-eager loads
+    each relationship's own lazy load sets off, from each stored relationship
+    statement ``(workload, its relationship's key, its text, its share of the
+    window's statement time)``. A statement counts when its text is a
+    subquery-eager load whose subquery is one relationship's lazy load
+    (``StatementShape.eager_parent``, *parents* from :func:`one_to_many_loads`):
+    every one of those loads sends it. Names are costliest first."""
+    by_parent: dict[tuple[str | None, str], dict[str, float]] = {}
+    for workload, key, text, share in statements:
+        shape = statement_shape(text)
+        parent = parents.get(shape.eager_parent) if shape and shape.eager_parent else None
+        if parent is None or parent == key or share is None:
+            continue
+        loads = by_parent.setdefault((workload, parent), {})
+        loads[key] = loads.get(key, 0.0) + share
+    out = {}
+    for found, loads in by_parent.items():
+        ranked = sorted(loads.items(), key=lambda kv: (-kv[1], kv[0]))
+        names = tuple(SiteRelationship(k).name for k, _ in ranked)
+        out[found] = (names, sum(loads.values()))
+    return out
 
 
 __all__ = [
@@ -452,9 +523,11 @@ __all__ = [
     "binds",
     "loaded_by",
     "look_through",
+    "one_to_many_loads",
     "read_through",
     "reads_attribute_access",
     "rebinds",
+    "set_off_loads",
     "template_count_fact",
     "window_loads",
 ]

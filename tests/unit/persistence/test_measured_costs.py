@@ -2054,16 +2054,30 @@ VIEWS = (
 )
 
 
+#: ``Incident.officers``' subquery-eager load, set off by ``Department.incidents``' lazy load.
+EAGER_OFFICERS = (
+    "SELECT officers.id AS officers_id, anon_1.incidents_id AS anon_1_incidents_id "
+    "FROM (SELECT incidents.id AS incidents_id FROM incidents "
+    "WHERE $1 = incidents.department_id) AS anon_1 "
+    "JOIN officer_incidents AS officer_incidents_1 ON anon_1.incidents_id = officer_incidents_1.incident_id "
+    "JOIN officers ON officers.id = officer_incidents_1.officer_id"
+)
+
+
 async def _template_line_window(
-    session, tmp_path, *, line: str, on_access: bool = True, views: str = VIEWS, more: str = ""
+    session, tmp_path, *, line: str, on_access: bool = True, views: str = VIEWS, more: str = "",
+    eager: tuple[str, ...] = (), rival: bool = False,
 ) -> dict:
     """A load-test run whose template line 2 spends its time in Jinja's attribute
     access, driven by ``list_page``, a statement window with
     ``Department.incidents``' lazy loads, and the checkout holding the template
-    and the view at the run's commit."""
+    and the view at the run's commit. *eager*: relationships with a
+    subquery-eager load whose subquery is ``Department.incidents``' load
+    (``EAGER_OFFICERS``, 200 ms each); *rival*: a second relationship whose
+    own load is that subquery too."""
     import subprocess
 
-    from repowise.core.evidence.statement_join import SiteRelationship
+    from repowise.core.evidence.statement_join import Columns, SiteRelationship
 
     def git(*args: str) -> str:
         done = subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True)
@@ -2100,8 +2114,28 @@ async def _template_line_window(
         StatementSiteRow(repository_id=repo.id, ordinal=0, file_path="app/models.py", line=887,
                          channel="sql", target="table", name="incidents", verb="select", via="lazy",
                          relationship_json=json.dumps(
-                             SiteRelationship(key, on_access=on_access).as_json())),
+                             SiteRelationship(key, on_access=on_access,
+                                              key_filter=Columns(frozenset({"department_id"})))
+                             .as_json())),
     ])  # fmt: skip
+    for n, other in enumerate(eager, start=1):
+        session.add_all([
+            EvidenceStatementStats(run_id="s1", statement_fp=f"{n:x}" * 16, repository_id=repo.id,
+                                   query_text=EAGER_OFFICERS, symbol_id=other, issuer="relationship",
+                                   calls=199, total_ms=200.0, mean_ms=1.0),
+            StatementSiteRow(repository_id=repo.id, ordinal=n, file_path="app/models.py", line=900 + n,
+                             channel="sql", target="table", name="officers", verb="select", via="lazy",
+                             relationship_json=json.dumps(SiteRelationship(other).as_json())),
+        ])  # fmt: skip
+    if rival:
+        # A second relationship whose own load is the same text.
+        session.add(StatementSiteRow(
+            repository_id=repo.id, ordinal=9, file_path="app/models.py", line=950, channel="sql",
+            target="table", name="incidents", verb="select", via="lazy",
+            relationship_json=json.dumps(SiteRelationship(
+                "app/models.py::Department::open_incidents",
+                key_filter=Columns(frozenset({"department_id"}))).as_json()),
+        ))  # fmt: skip
     await session.flush()
     await replace_workload_hotness(session, repo.id, [_hot("x", symbol_id=template)])
     view = await measured_costs(session, repo.id, now=NOW)
@@ -2121,6 +2155,30 @@ async def test_a_template_line_reads_through_to_the_relationship_it_lazy_loads(
         "`orders-db` statement time)",
         "symbol": "app/models.py::Department::incidents",
     }
+
+
+async def test_a_lazy_load_counts_the_subquery_eager_loads_it_sets_off(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }} documented)",
+        eager=("app/models.py::Incident::officers",),
+    )
+    # 700 of 1,200 ms is the lazy load, 200 the eager load its subquery names.
+    assert row["verdict"]["reason"].endswith(
+        "(199 loads, 58% of `orders-db` statement time; 75% with the subquery-eager loads "
+        "of `Incident.officers` they set off)"
+    )
+
+
+async def test_a_subquery_two_relationships_could_send_sets_off_nothing(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }})",
+        eager=("app/models.py::Incident::officers",), rival=True,
+    )
+    assert row["verdict"]["reason"].endswith("(199 loads, 58% of `orders-db` statement time)")
 
 
 _COUNT = "({{ department.incidents | length }})"
@@ -2173,3 +2231,50 @@ def test_only_a_template_row_left_to_investigate_reads_through() -> None:
     assert [sid for _, sid in _reading_rows([(run, rows)], found, verdicts)] == [
         "t.html::<template>:1"
     ]
+
+
+async def test_the_join_status_of_an_asked_route(async_session):
+    from repowise.core.persistence.crud import route_join_status
+    from repowise.core.persistence.models import EvidenceRouteLatency, HttpRoute
+
+    repo = await insert_repo(async_session)
+    async_session.add(
+        EvidenceRun(
+            id="q1", repository_id=repo.id, run_key="q1", kind="route_latency",
+            format="repowise-evidence-v1", source="plugin", workload_name="api",
+            workload_class="production", value_kind="wall", unit="ms", environment="prod",
+            commit_sha="d" * 40, measured_at=NOW,
+        )
+    )  # fmt: skip
+    await async_session.flush()
+    async_session.add_all(
+        EvidenceRouteLatency(
+            run_id="q1", method="GET", route=route, repository_id=repo.id,
+            handler_symbol_id=handler, request_count=5, total_ms=10.0,
+        )
+        for route, handler in [
+            ("/api/recipes", None), ("/api/users/:id", "app/u.py::get"), ("/api/dup", None),
+            ("/api/new", None),
+        ]
+    )  # fmt: skip
+    async_session.add_all(
+        HttpRoute(
+            repository_id=repo.id, method="GET", path=path, framework="fastapi",
+            file_path=f"app/{n}.py", line=1, handler_symbol_id=handler,
+        )
+        for n, (path, handler) in enumerate(
+            [("/api/dup", "app/a.py::f"), ("/api/dup", "app/b.py::g"), ("/api/new", "app/c.py::h")]
+        )
+    )  # fmt: skip
+    await async_session.flush()
+
+    status = await route_join_status(
+        async_session, repo.id,
+        {"GET /api/recipes", "GET /api/users/{param}", "GET /api/dup", "GET /api/new", "GET /gone"},
+    )  # fmt: skip
+    assert status == {
+        "GET /api/recipes": "unknown_route",
+        "GET /api/dup": "ambiguous_route",
+        "GET /api/new": "not_joined",
+        "GET /gone": "not_stored",
+    }

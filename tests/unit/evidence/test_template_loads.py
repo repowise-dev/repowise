@@ -88,6 +88,22 @@ def test_the_reason_names_the_line_the_load_and_its_share() -> None:
     assert look_through(found, PLATES).endswith("`Incident.license_plates` (12 loads)")
 
 
+def test_the_reason_adds_the_subquery_eager_loads_a_load_sets_off() -> None:
+    found = Silence(UNNAMED, "Environment.getattr", 0.9997, "library")
+    rows = [(INCIDENTS.key, 199, 0.0708, "production database")]
+    set_off = {
+        ("production database", INCIDENTS.key): (("Incident.officers", "Incident.links"), 0.26)
+    }
+    (load,) = window_loads(rows, [INCIDENTS.key], set_off)
+    assert look_through(found, load).endswith(
+        "(199 loads, 7% of `production database` statement time; 33% with the subquery-eager "
+        "loads of `Incident.officers`, `Incident.links` they set off)"
+    )
+    # Another window's set-off loads are not this one's.
+    (other,) = window_loads([(INCIDENTS.key, 199, 0.0708, "replica")], [INCIDENTS.key], set_off)
+    assert other.set_off == ()
+
+
 def test_one_relationship_in_two_windows_names_neither_windows_numbers() -> None:
     other = RelationshipLoad(INCIDENTS.key, 5, 0.5, "replica database")
     assert loaded_by(LINE_27, [INCIDENTS, other]) is None
