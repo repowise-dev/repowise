@@ -514,6 +514,8 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
+        if schema is None and name.lower() in _DRIVER_CALLS:
+            return None
         return StatementShape(channel, "call", name, schema)
     columns = _selected(text, source.start())
     clauses = Clauses()

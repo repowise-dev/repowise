@@ -71,7 +71,9 @@ from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
 from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
+from .go_queries import SENDS as _GO_SENDS
 from .go_queries import SUFFIX as _GO_SUFFIX
+from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
 from .go_queries import read_go_sites
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
@@ -2753,21 +2755,28 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
 
 def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
     """Whether a changed path can move a Go site: a ``go.mod`` (its requirements
-    decide whether the module is read), a Go file the read parsed or one that
-    now holds SQL or reads a SQL constant, or a ``.sql`` file beside a Go module
-    (a statement it may embed or load)."""
-    if posixpath.basename(path) == "go.mod" or path in set(inputs.get("files") or ()):
-        return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
+    decide how the module is read), a Go file the read parsed, one that now
+    holds SQL, reads a SQL constant or defines a function named like a send,
+    a gone Go file when the last read saw such a function, or a ``.sql`` file
+    beside a Go module (a statement it may embed or load)."""
+    if posixpath.basename(path) == "go.mod":
+        return True
     if path.lower().endswith(".sql"):
         return bool(inputs.get("go"))
     if not path.endswith(_GO_SUFFIX):
         return False
+    if path in set(inputs.get("files") or ()):
+        return True
     try:
         text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False  # gone, and the read never used it
-    names = set(inputs.get("names") or ())
-    return bool(_GO_PREFILTER_RE.search(text) or names & set(_WORD_RE.findall(text)))
+        return bool(inputs.get("sends"))  # it may have defined one
+    words = set(_WORD_RE.findall(text))
+    return bool(
+        _GO_PREFILTER_RE.search(text)
+        or set(inputs.get("names") or ()) & words
+        or _GO_SENDS.keys() & set(_GO_FUNC_NAME_RE.findall(text))
+    )
 
 
 def sites_fingerprint(repo_path: Path) -> str:

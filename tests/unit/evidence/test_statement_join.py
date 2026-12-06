@@ -583,7 +583,8 @@ def test_filters_read_what_sqlalchemy_emits(text: str, filters: set[str] | None)
 
 @pytest.mark.parametrize(
     "text",
-    ["SELECT set_config($1, $2, $3)", "SELECT pg_advisory_lock($1)", "select version()"],
+    ["SELECT set_config($1, $2, $3)", "SELECT pg_advisory_lock($1)", "select version()",
+     "SELECT * FROM pg_advisory_lock($1)"],
 )
 def test_a_postgres_function_drivers_call_themselves_is_no_statement(text: str) -> None:
     # psycopg runs ``SELECT set_config(...)`` when it opens a connection: a

@@ -131,8 +131,12 @@ def test_a_constant_of_another_package_is_read_through_its_name() -> None:
         "queries/q.go": "package queries\n\nconst Entry = `SELECT id, title FROM entries WHERE id = $1`\n",
         "store/s.go": """package store
 
+import (
+	qs "example.com/app/queries"
+)
+
 func (s *Storage) Entry(id int64) error {
-	return s.db.QueryRow(queries.Entry, id).Scan(&e.ID)
+	return s.db.QueryRow(qs.Entry, id).Scan(&e.ID)
 }
 """,
     }
@@ -231,7 +235,7 @@ func (s *Storage) Entry(id int64) error {
     assert _issuer(code, ONE) == ("function", "store/q.go::Storage::Entry")
 
 
-def test_a_module_requiring_an_orm_reads_no_site() -> None:
+def test_a_module_requiring_an_orm_names_none_of_its_texts() -> None:
     code = """package store
 
 func (s *Storage) Entry(id int64) error {
@@ -241,7 +245,8 @@ func (s *Storage) Entry(id int64) error {
 """
     go_mod = GO_MOD + "require gorm.io/gorm v1.25.0\n"
     assert _issuer(code, ONE) == ("function", "store/q.go::Storage::Entry")
-    assert _issuer(code, ONE, go_mod) == (None, None)
+    # Its texts may be sent from anywhere the library sends them.
+    assert _issuer(code, ONE, go_mod)[0] == "ambiguous"
 
 
 def test_a_sql_file_in_the_module_may_send_the_statement() -> None:
@@ -311,3 +316,205 @@ def test_a_new_sql_file_beside_a_go_module_refreshes_the_sites(tmp_path) -> None
     used = {"files": ["store/q.go"], "names": [], "go": ["module"]}
     assert _touches(tmp_path, ["store/queries/new.sql"], used)
     assert not _touches(tmp_path, ["store/queries/new.sql"], {"files": [], "names": []})
+
+
+
+def _named(code: str | dict[str, str], statement: str = ONE) -> bool:
+    return _issuer(code, statement)[0] == "function"
+
+
+def test_a_package_variable_set_in_one_function_names_nothing() -> None:
+    code = """package store
+
+var listSQL string
+
+func Init() { listSQL = `SELECT id, title FROM entries WHERE id = $1` }
+
+func List() { db.Query(listSQL, 1) }
+"""
+    assert not _named(code)
+
+
+def test_a_named_result_or_a_closure_that_leaves_names_nothing() -> None:
+    result = """package store
+
+func Build() (q string) {
+	q = `SELECT id, title FROM entries WHERE id = $1`
+	return
+}
+"""
+    closure = """package store
+
+func Build() func(*sql.DB) {
+	query := `SELECT id, title FROM entries WHERE id = $1`
+	return func(db *sql.DB) { db.Query(query, 1) }
+}
+"""
+    assert not _named(result)
+    assert not _named(closure)
+
+
+def test_a_closure_run_where_it_is_written_keeps_its_function() -> None:
+    code = """package store
+
+func (s *Storage) Entry(id int64) error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Query(`SELECT id, title FROM entries WHERE id = $1`, id)
+		return err
+	})
+}
+"""
+    assert _issuer(code, ONE) == ("function", "store/q.go::Storage::Entry")
+
+
+def test_a_text_never_sent_or_overwritten_names_nothing() -> None:
+    discard = """package store
+
+func Discard() { _ = "SELECT id, title FROM entries WHERE id = $1" }
+"""
+    overwrite = """package store
+
+func Overwrite(db *sql.DB) {
+	q := "SELECT id, title FROM entries WHERE id = $1"
+	q = "SELECT id FROM audit"
+	db.Query(q)
+}
+"""
+    assert not _named(discard)
+    assert not _named(overwrite)
+
+
+def test_a_text_passed_as_a_bind_value_is_not_sent() -> None:
+    code = """package store
+
+func Log(db *sql.DB) {
+	db.Exec("INSERT INTO audit(msg) VALUES ($1)", "SELECT id, title FROM entries WHERE id = $1")
+}
+"""
+    assert not _named(code)
+
+
+def test_a_call_that_may_rewrite_the_text_names_nothing() -> None:
+    code = """package store
+
+func Wrong(db *sql.DB) {
+	db.Query(strings.ReplaceAll("SELECT id, title FROM entries WHERE id = $1", "entries", "audit"), 1)
+}
+"""
+    assert not _named(code)
+
+
+def test_text_glued_to_the_table_or_before_the_verb_names_nothing() -> None:
+    glued = """package store
+
+func Wrong(db *sql.DB, suffix string) {
+	q := "SELECT id, title FROM entries"
+	q += suffix
+	db.Query(q)
+}
+"""
+    before = """package store
+
+func Wrong(db *sql.DB, cte string) {
+	db.Query(cte + "SELECT id, title FROM entries WHERE id = $1")
+}
+"""
+    spaced = """package store
+
+func List(db *sql.DB) {
+	q := "SELECT id, title FROM entries"
+	q += " WHERE id = $1"
+	db.Query(q, 1)
+}
+"""
+    assert _issuer(glued, ONE)[1] is None
+    assert not _named(before)
+    assert _issuer(spaced, ONE) == ("function", "store/q.go::List")
+
+
+def test_a_local_struct_field_is_not_a_package_constant() -> None:
+    texts = {
+        "queries/q.go": """package queries
+
+const Entry = `SELECT id, title FROM entries WHERE id = $1`
+""",
+        "store/s.go": """package store
+
+func Wrong(db *sql.DB) {
+	queries := struct{ Entry string }{Entry: "SELECT id FROM audit"}
+	db.Query(queries.Entry)
+}
+""",
+    }
+    assert not _named(texts)
+
+
+def test_a_package_named_unlike_its_directory_is_read_through_its_import() -> None:
+    texts = {
+        "db/q.go": """package postgres
+
+const Entry = `SELECT id, title FROM entries WHERE id = $1`
+
+func B(db *sql.DB) { db.Query(Entry, 1) }
+""",
+        "svc/s.go": """package svc
+
+import "example.com/app/db"
+
+func A(d *sql.DB) { d.Query(postgres.Entry, 1) }
+""",
+    }
+    assert not _named(texts)
+
+
+def test_a_nested_module_writing_sql_from_code_keeps_its_texts_open() -> None:
+    texts = {
+        "a.go": """package app
+
+func B(db *sql.DB) { db.Query(`SELECT id, title FROM entries WHERE id = $1`, 1) }
+""",
+        "sub/go.mod": "module example.com/sub\n\nrequire gorm.io/gorm v1.25.0\n",
+        "sub/s.go": """package sub
+
+func C(db *sql.DB) { db.Query(`SELECT id, title FROM entries WHERE id = $1`, 1) }
+""",
+    }
+    assert not _named(texts)
+
+
+def test_a_call_with_no_from_is_still_read_as_a_competing_sender() -> None:
+    texts = {
+        "run.go": """package app
+
+func Run(db *sql.DB) { db.Exec("SELECT refresh_totals()") }
+""",
+        "admin.go": """package app
+
+func Admin(db *sql.DB) {
+	db.Exec("SELECT refresh_totals()")
+	db.Exec("UPDATE entries SET id = 1")
+}
+""",
+    }
+    assert _issuer(texts, "SELECT refresh_totals()")[0] == "ambiguous"
+
+
+def test_a_new_send_wrapper_refreshes_the_sites(tmp_path) -> None:
+    (tmp_path / "wrapper.go").write_text(
+        "package app\n\nfunc (w Wrapper) Query(q string) { w.db.Query(q) }\n"
+    )
+    used = {"files": ["a.go"], "names": [], "go": ["module"]}
+    assert _touches(tmp_path, ["wrapper.go"], used)
+    assert _touches(tmp_path, ["gone.go"], {**used, "sends": ["Query"]})
+
+
+def test_a_constant_declared_in_the_function_is_its_own_text() -> None:
+    code = """package store
+
+func (d *DB) Size(ctx context.Context) error {
+	const q = `SELECT pg_database_size(current_database())`
+	return d.db.QueryRowContext(ctx, q).Scan(&size)
+}
+"""
+    statement = "SELECT pg_database_size(current_database())"
+    assert _issuer(code, statement) == ("function", "store/q.go::DB::Size")
