@@ -156,6 +156,11 @@ repowise perf measure --against before -- mytool build
 ```
 
 A missing profiler is named with its install line, and nothing is installed.
+A `python -m pytest` run whose root config's `addopts` starts pytest-xdist
+workers (`-n auto`) is profiled and timed with `-n0`, since the in-process
+profile of pytest's own process holds none of the workers' tests (crewAI's suite read "waits 90%"
+from the controller); a `-n` typed in the command is refused with the line to
+run instead.
 A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
 `--version`) runs again sampled every 1 ms, and the runs are stored as one
 average run with every sample behind its shares; the notes say how many ran.

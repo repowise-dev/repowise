@@ -574,3 +574,95 @@ def test_a_shebang_with_interpreter_options_is_left_to_py_spy(tmp_path: Path) ->
         platform="linux",
     )
     assert isinstance(plan, ProfilePlan) and plan.profiler == "py-spy"
+
+
+# pytest-xdist: a profile of pytest's own process holds none of the workers' work.
+
+_AUTO = '[tool.pytest.ini_options]\naddopts = "-n auto"\n'
+
+
+def _pyplan(root: Path, *args: str) -> ProfilePlan | ProfileRefusal:
+    """``python -m pytest ARGS``: the in-process recipe, which sees pytest's process alone."""
+    return plan_profile(
+        ("python", "-m", "pytest", *args),
+        repo_root=root,
+        which=lambda name: None,
+        imports=lambda _launcher, _module: True,
+    )
+
+
+def _config(root: Path, name: str, text: str) -> None:
+    (root / name).write_text(text, encoding="utf-8")
+
+
+def test_xdist_from_the_configs_addopts_profiles_and_times_one_process(tmp_path: Path) -> None:
+    _config(
+        tmp_path,
+        "pyproject.toml",
+        '[tool.pytest.ini_options]\naddopts = "--tb=short -n auto --dist=loadfile"\n',
+    )
+    plan = _pyplan(tmp_path, "-q", "tests/test_a.py")
+    assert isinstance(plan, ProfilePlan)
+    assert plan.run[-3:] == ("-q", "tests/test_a.py", "-n0")
+    assert plan.timed == ("python", "-m", "pytest", "-q", "tests/test_a.py", "-n0")
+    assert any("-n auto" in note and "pyproject.toml" in note for note in plan.notes)
+    # After `--` every word is a path, so -n0 goes before it.
+    plan = _pyplan(tmp_path, "--", "tests")
+    assert isinstance(plan, ProfilePlan)
+    assert plan.timed[-3:] == ("-n0", "--", "tests")
+
+
+def test_xdist_in_pytest_toml_comes_first(tmp_path: Path) -> None:
+    _config(tmp_path, "pytest.toml", '[pytest]\naddopts = ["-n", "auto"]\n')
+    _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -q\n")
+    plan = _pyplan(tmp_path, "tests")
+    assert isinstance(plan, ProfilePlan) and plan.timed[-1] == "-n0"
+
+
+def test_xdist_typed_on_the_command_is_refused_with_the_line_to_run(tmp_path: Path) -> None:
+    refused = _pyplan(tmp_path, "-n", "4", "tests")
+    assert isinstance(refused, ProfileRefusal) and refused.status == "usage"
+    assert "repowise perf profile -- python -m pytest tests -n0" in refused.message
+    refused = _pyplan(tmp_path, "-n2", "--", "tests")
+    assert isinstance(refused, ProfileRefusal)
+    assert "python -m pytest -n0 -- tests" in refused.message
+    # A value that only reads like the plugin switch turns nothing off.
+    assert isinstance(_pyplan(tmp_path, "-n2", "--junit-prefix", "no:xdist", "t"), ProfileRefusal)
+
+
+@pytest.mark.parametrize(
+    ("config", "args"),
+    [
+        (_AUTO, ("-n0",)),  # turned off on the command
+        (_AUTO, ("-n=0",)),
+        (_AUTO, ("-p", "no:xdist")),
+        (_AUTO, ("--collect-only",)),
+        (_AUTO, ("-c", "serial.ini")),  # its own config: not read, left as typed
+        ('[tool.pytest.ini_options]\naddopts = "-q"\n', ()),  # no workers
+        ('[tool.pytest]\naddopts = ["-n", "0"]\n', ()),
+    ],
+)
+def test_no_xdist_workers_leaves_the_command_as_typed(tmp_path: Path, config, args) -> None:
+    _config(tmp_path, "pyproject.toml", config)
+    plan = _pyplan(tmp_path, *args, "tests")
+    assert isinstance(plan, ProfilePlan)
+    assert plan.timed == ("python", "-m", "pytest", *args, "tests") and not plan.notes
+
+
+def test_py_spy_follows_xdist_workers_so_pytest_runs_as_typed(tmp_path: Path) -> None:
+    _config(tmp_path, "pyproject.toml", _AUTO)
+    plan = plan_profile(
+        ("pytest", "-n", "4", "tests"),
+        repo_root=tmp_path,
+        which=lambda name: f"/usr/bin/{name}",
+        imports=lambda _launcher, _module: True,
+    )
+    assert isinstance(plan, ProfilePlan) and plan.profiler == "py-spy"
+    assert plan.timed == ("pytest", "-n", "4", "tests") and not plan.notes
+
+
+def test_a_pytest_ini_comes_before_pyproject_as_pytest_reads_them(tmp_path: Path) -> None:
+    _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -q\n")
+    _config(tmp_path, "pyproject.toml", _AUTO)
+    plan = _pyplan(tmp_path, "tests")
+    assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")

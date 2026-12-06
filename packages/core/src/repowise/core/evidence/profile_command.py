@@ -522,6 +522,20 @@ def _python_plan(
         if shebang is not None:
             run_code, interpreter = _script_run(shebang[0]), shebang[1]
     chosen = profiler or (PYINSTRUMENT if run_code else PYSPY)
+    # Only the in-process recipe sees pytest's own process alone: py-spy follows
+    # the workers (--subprocesses).
+    workers = _xdist_workers(rest, name, repo_root) if chosen == PYINSTRUMENT else None
+    notes: tuple[str, ...] = ()
+    if workers is not None:
+        if workers.typed:
+            return _xdist_refusal(prefix, rest, workers)
+        # -n from the config's addopts: one process for this run, so its profile holds the tests.
+        rest = _with_serial(rest)
+        notes = (
+            f"pytest-xdist runs the tests in worker processes ({workers.option} in "
+            f"{workers.config}'s addopts), whose work a profile of pytest's own process never "
+            "holds: profiling and timing with -n0, one process",
+        )
     base = ProfilePlan(
         language="python",
         profiler=chosen,
@@ -532,12 +546,181 @@ def _python_plan(
         workload=" ".join(head),
         workload_class=cls or "entry_point",
         timed=(*prefix, *rest),
+        notes=notes,
     )
     if chosen == PYINSTRUMENT:
         return _pyinstrument_plan(
             base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
         )
     return _pyspy_plan(base, repo_root, which, platform, is_root)
+
+
+@dataclass(frozen=True)
+class _Workers:
+    """pytest-xdist worker processes a pytest run would start."""
+
+    #: The option as written (``-n auto``).
+    option: str
+    #: Typed on the command line, not read from a config's ``addopts``.
+    typed: bool
+    #: The config file whose ``addopts`` holds it, when not typed.
+    config: str = ""
+
+
+#: pytest-xdist's worker-count option, spelled ``-n 4``, ``-n4``, ``--numprocesses=4``.
+_XDIST_N = re.compile(r"-n(?P<v>\S+)|--numprocesses=(?P<eq>\S+)")
+
+
+def _xdist_workers(rest: tuple[str, ...], name: str, repo_root: Path) -> _Workers | None:
+    """The xdist workers a pytest command (``pytest ...``, ``python -m pytest ...``)
+    would start: the last ``-n`` of the repository root's pytest ``addopts``
+    (:data:`~repowise.core.pytest_roots.PYTEST_CONFIG_SECTIONS`, pytest's
+    precedence) then of the command, unless it is ``0`` or the command turns
+    xdist off (``-p no:xdist``) or only collects. Words after ``--`` are paths.
+    A command naming its own config (``-c``) is left as typed. Ceiling:
+    ``PYTEST_ADDOPTS`` and a config pytest finds below the root (its rootdir
+    follows the test paths) are not read."""
+    args = _pytest_args(rest, name)
+    if args is None:
+        return None
+    args = args[: args.index("--")] if "--" in args else args
+    if _xdist_off(args) or {"-c", "--config-file", "--collect-only", "--co"} & {
+        a.split("=", 1)[0] for a in args
+    }:
+        return None
+    config, configured = _pytest_addopts(repo_root)
+    typed = _last_workers(args)
+    option = typed or _last_workers(configured)
+    if option is None or _is_zero(option[1]):
+        return None
+    return _Workers(" ".join(option[0]), typed is not None, config if typed is None else "")
+
+
+def _pytest_args(rest: tuple[str, ...], name: str) -> list[str] | None:
+    """The arguments pytest gets, for ``pytest ARGS`` or ``python [options] -m pytest ARGS``."""
+    if name in _TEST_RUNNERS:
+        return list(rest[1:])
+    if not _PYTHON.fullmatch(name):
+        return None
+    args = list(rest[1:])
+    at = _interpreter_options(args)
+    return args[at + 2 :] if args[at : at + 2] == ["-m", "pytest"] else None
+
+
+def _xdist_off(args: Sequence[str]) -> bool:
+    """``-p no:xdist`` (or ``-pno:xdist``) among *args*."""
+    return any(
+        (a == "no:xdist" and i > 0 and args[i - 1] == "-p") or a == "-pno:xdist"
+        for i, a in enumerate(args)
+    )
+
+
+def _is_zero(value: str) -> bool:
+    """A worker count xdist reads as none (``0``, ``00``, ``=0``)."""
+    return value.lstrip("=").isdigit() and int(value.lstrip("=")) == 0
+
+
+def _with_serial(rest: tuple[str, ...]) -> tuple[str, ...]:
+    """*rest* with ``-n0`` added before a ``--`` (after it a word is a path)."""
+    if "--" in rest:
+        at = rest.index("--")
+        return (*rest[:at], "-n0", *rest[at:])
+    return (*rest, "-n0")
+
+
+def _last_workers(args: Sequence[str]) -> tuple[tuple[str, ...], str] | None:
+    """The last worker-count option in *args*, as written, with its value."""
+    found = None
+    for i, arg in enumerate(args):
+        if arg in ("-n", "--numprocesses") and i + 1 < len(args):
+            found = ((arg, args[i + 1]), args[i + 1])
+        elif match := _XDIST_N.fullmatch(arg):
+            found = ((arg,), match.group("v") or match.group("eq"))
+    return found
+
+
+def _pytest_addopts(repo_root: Path) -> tuple[str, list[str]]:
+    """The repository root's pytest config pytest would use and its ``addopts`` words."""
+    import tomllib
+
+    from repowise.core.pytest_roots import PYTEST_CONFIG_SECTIONS, pytest_options
+
+    found = _pytest_toml_addopts(repo_root)
+    if found is not None:
+        return found
+    for config, _section in PYTEST_CONFIG_SECTIONS:
+        try:
+            text = (repo_root / config).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        options = pytest_options(config, text)
+        if config == "pyproject.toml" and options is None:
+            # pytest 9's native table: [tool.pytest] addopts = [...]
+            try:
+                native = tomllib.loads(text).get("tool", {}).get("pytest", {})
+            except tomllib.TOMLDecodeError:
+                native = {}
+            options = native if isinstance(native, dict) and "addopts" in native else None
+        if options is None:
+            continue
+        return config, _words(options.get("addopts"))
+    return "", []
+
+
+def _pytest_toml_addopts(repo_root: Path) -> tuple[str, list[str]] | None:
+    """pytest 9's ``pytest.toml`` or ``.pytest.toml`` (read before every other
+    config; the table is ``[pytest]``) and its ``addopts`` words, if one is there."""
+    import tomllib
+
+    for config in ("pytest.toml", ".pytest.toml"):
+        try:
+            table = tomllib.loads((repo_root / config).read_text(encoding="utf-8")).get("pytest")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            continue
+        if isinstance(table, dict):
+            return config, _words(table.get("addopts"))
+    return None
+
+
+def _words(addopts: object) -> list[str]:
+    """An ``addopts`` value's words: a TOML list as it is, a string split like a shell."""
+    if isinstance(addopts, list):
+        return [str(word) for word in addopts]
+    try:
+        return shlex.split(str(addopts or ""))
+    except ValueError:
+        return []
+
+
+def _xdist_refusal(
+    prefix: tuple[str, ...], rest: tuple[str, ...], workers: _Workers
+) -> ProfileRefusal:
+    """Refuse a pytest command whose own ``-n`` starts xdist workers, with the line to run."""
+    args, out, skip = list(rest), [], 0
+    for i, arg in enumerate(args):
+        if arg == "--":
+            out.append("-n0")
+            out.extend(args[i:])
+            break
+        if skip:
+            skip -= 1
+            continue
+        if arg in ("-n", "--numprocesses") and i + 1 < len(args):
+            skip = 1
+            continue
+        if _XDIST_N.fullmatch(arg):
+            continue
+        out.append(arg)
+    else:
+        out.append("-n0")
+    line = stored_command((*prefix, *out))
+    return ProfileRefusal(
+        "usage",
+        f"pytest-xdist runs these tests in worker processes ({workers.option}), whose work a "
+        "profile of pytest's own process never holds; profile them in one process: "
+        f"repowise perf profile -- {line}",
+        language="python",
+    )
 
 
 def _pyinstrument_plan(
