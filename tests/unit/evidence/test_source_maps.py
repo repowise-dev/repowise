@@ -296,3 +296,147 @@ def test_windows_dirty_paths_use_the_resolvers_case_and_separator_rules(dirty):
     with pytest.raises(EvidenceFormatError, match="differs from the indexed commit"):
         convert_profile(run, root="C:/src", symbols_by_file={}, dirty_paths=[dirty],
                         read_lines=lambda p: files.get(p.casefold()))
+
+
+def _vlq(value: int) -> str:
+    digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    value = (-value << 1) | 1 if value < 0 else value << 1
+    out = ""
+    while True:
+        digit, value = value & 31, value >> 5
+        out += digits[digit | (32 if value else 0)]
+        if not value:
+            return out
+
+
+def _mappings(lines: list[list[tuple[int, ...]]]) -> str:
+    """Absolute segments ``(column, source, line, column[, name])``, 0-based, as VLQ."""
+    state = [0, 0, 0, 0]
+    encoded = []
+    for segments in lines:
+        column, parts = 0, []
+        for seg in segments:
+            fields = [seg[0] - column]
+            column = seg[0]
+            for i, value in enumerate(seg[1:]):
+                fields.append(value - state[i])
+                state[i] = value
+            parts.append("".join(_vlq(v) for v in fields))
+        encoded.append(",".join(parts))
+    return ";".join(encoded)
+
+
+def _write_bundle(root, rel, map_doc):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name = path.name
+    path.write_text(f"function a() {{}} function b() {{}}\n//# sourceMappingURL={name}.map\n",
+                    encoding="utf-8")
+    if map_doc is not None:
+        (path.parent / f"{name}.map").write_text(
+            map_doc if isinstance(map_doc, str) else json.dumps(map_doc), encoding="utf-8")
+
+
+def _chain(root, depth):
+    """A facade bundle over *depth* - 1 inner bundles, the last mapped to ``src/app.ts``.
+
+    The innermost bundle has two functions on one line (``first`` at column 0,
+    ``second`` at 16); every outer link points at column 16, so only a lookup
+    that carries the column through every map lands on ``second``.
+    """
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    (root / "src/app.ts").write_text("function first() {}\n\n\n\nfunction second() {}\n",
+                                     encoding="utf-8")
+    bundles = [f"packages/p{i}/dist/index.mjs" for i in range(depth)]
+    for i, rel in enumerate(bundles):
+        if i == depth - 1:
+            doc = {"version": 3, "sources": ["../../../src/app.ts"], "names": ["first", "second"],
+                   "mappings": _mappings([[(0, 0, 0, 0, 0), (16, 0, 4, 0, 1)]])}
+        else:
+            doc = {"version": 3, "sources": [f"../../p{i + 1}/dist/index.mjs"], "names": [],
+                   "mappings": _mappings([[(0, 0, 0, 16)]])}
+        _write_bundle(root, rel, doc)
+    return bundles
+
+
+def _facade_run(root, rel="packages/p0/dist/index.mjs"):
+    url = (root / rel).as_uri()
+    return profile_formats.get("cpuprofile").read(
+        _profile([(1, "(root)", "", -1, -1, [2]), (2, "a", url, 0, 9, [])], [2]))
+
+
+_APP = {"src/app.ts": [_sym("src/app.ts", "first", 1, 1, "function"),
+                       _sym("src/app.ts", "second", 5, 5, "function")]}
+
+
+@pytest.mark.parametrize("depth", [2, 3])
+def test_chained_maps_join_the_innermost_source(tmp_path, depth):
+    # A facade package re-bundles another package's dist, which has its own map.
+    _chain(tmp_path, depth)
+    result = convert_profile(_facade_run(tmp_path), root=str(tmp_path), value_kind="cpu",
+                             symbols_by_file=_APP, read_lines=checkout_reader(tmp_path))
+    assert [(s["path"], s["function"]) for s in result.document["symbols"]] == [
+        ("src/app.ts", "second")
+    ]
+    assert result.repo_self == result.total > 0
+
+
+def _break(root, how):
+    inner = root / "packages/p1/dist/index.mjs.map"
+    if how == "missing":
+        inner.unlink()
+    elif how == "invalid":
+        inner.write_text("{not json", encoding="utf-8")
+    elif how == "remote":
+        (root / "packages/p1/dist/index.mjs").write_text(
+            "function a() {}\n//# sourceMappingURL=https://example.com/a.map\n", encoding="utf-8")
+    elif how == "past_end":
+        # The outer map points at line 3; the inner map holds one line: another build's map.
+        outer = root / "packages/p0/dist/index.mjs.map"
+        doc = json.loads(outer.read_text(encoding="utf-8"))
+        doc["mappings"] = _mappings([[(0, 0, 2, 16)]])
+        outer.write_text(json.dumps(doc), encoding="utf-8")
+    elif how == "unmapped":
+        doc = json.loads(inner.read_text(encoding="utf-8"))
+        # The inner line's only segment starts after the column the outer map points at.
+        doc["mappings"] = _mappings([[(20, 0, 0, 0, 0)]])
+        inner.write_text(json.dumps(doc), encoding="utf-8")
+    elif how == "cycle":
+        doc = json.loads(inner.read_text(encoding="utf-8"))
+        doc.update(sources=["../../p0/dist/index.mjs"], names=[],
+                   mappings=_mappings([[(0, 0, 0, 16)]]))
+        inner.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["missing", "invalid", "remote", "past_end", "unmapped", "cycle"])
+def test_a_broken_inner_map_leaves_the_frame_unjoined(tmp_path, how):
+    # Silence over a guess: no row, no refusal of the run, and never the inner bundle's position.
+    _chain(tmp_path, 3)
+    _break(tmp_path, how)
+    result = convert_profile(_facade_run(tmp_path), root=str(tmp_path), value_kind="cpu",
+                             symbols_by_file=_APP, read_lines=checkout_reader(tmp_path))
+    assert result.document["symbols"] == []
+    assert result.document["skipped"] == {"not_indexed": 1}
+
+
+def test_a_chain_longer_than_the_cap_is_unjoined(tmp_path):
+    from repowise.core.evidence.source_maps import MAX_CHAINED_MAPS
+
+    _chain(tmp_path, MAX_CHAINED_MAPS + 2)
+    result = convert_profile(_facade_run(tmp_path), root=str(tmp_path), value_kind="cpu",
+                             symbols_by_file=_APP, read_lines=checkout_reader(tmp_path))
+    assert result.document["skipped"] == {"not_indexed": 1}
+    # One map fewer still joins.
+    _chain(tmp_path / "ok", MAX_CHAINED_MAPS + 1)
+    ok = convert_profile(_facade_run(tmp_path / "ok"), root=str(tmp_path / "ok"), value_kind="cpu",
+                         symbols_by_file=_APP, read_lines=checkout_reader(tmp_path / "ok"))
+    assert [s["function"] for s in ok.document["symbols"]] == ["second"]
+
+
+@pytest.mark.parametrize("dirty", ["packages/p1/dist/index.mjs", "packages/p1/dist/index.mjs.map"])
+def test_an_edited_inner_bundle_or_map_is_not_followed(tmp_path, dirty):
+    _chain(tmp_path, 2)
+    result = convert_profile(_facade_run(tmp_path), root=str(tmp_path), value_kind="cpu",
+                             symbols_by_file=_APP, read_lines=checkout_reader(tmp_path),
+                             dirty_paths=[dirty])
+    assert result.document["skipped"] == {"not_indexed": 1}

@@ -1485,6 +1485,25 @@ TS_PROFILE_RECIPE = (
 )
 
 
+#: Share of a run, counted on every stack a frame is on, below which TypeScript
+#: frames at compiled positions are skipped (``unsupported_language``) instead of
+#: refusing it. A config file a CLI loads through its TypeScript loader
+#: (``prisma.config.ts``: 2 frames, under a millisecond of a 4.9 s run) is not
+#: a run of compiled TypeScript; a Vitest or ts-node run, where those frames hold
+#: most of the time, still is. The same 1% below which ``perf compare`` never
+#: compares a function (``compare.MIN_PROFILE_SHARE``): time that small is
+#: never a row worth reading, so leaving it unjoined hides nothing.
+NEGLIGIBLE_COMPILED_SHARE = 0.01
+
+
+def _stack_share(run: ProfileRun, frames: Collection[int]) -> float:
+    """The share of *run*'s weight on stacks holding one of *frames*; 1 when it has none."""
+    total = sum(s.weight for s in run.stacks)
+    if total <= 0:
+        return 1.0
+    return sum(s.weight for s in run.stacks if not frames.isdisjoint(s.frames)) / total
+
+
 def refuse_compiled_positions(
     run: ProfileRun,
     root: str,
@@ -1494,7 +1513,8 @@ def refuse_compiled_positions(
     """Refuse a run whose checkout frames carry positions in compiled code.
 
     A run none of whose TypeScript files :func:`accept_source_positions`
-    accepted has its lines and columns in compiled JavaScript, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
+    accepted has its lines and columns in compiled JavaScript, unless those
+    frames hold under :data:`NEGLIGIBLE_COMPILED_SHARE` of it, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
     build output: a bundle or a compiler's, whose positions belong to other
     files. Source maps are not read, so either refuses the run. A dependency
     (``node_modules``, a vendored or generated file by its stored
@@ -1502,8 +1522,10 @@ def refuse_compiled_positions(
     caller and never checked. *read_lines* reads a repo-relative file;
     without it only TypeScript is checked.
     """
-    typescript = [f for f in run.frames if f.language == "typescript"]
-    if typescript and frame_paths(typescript, root=root) and not _read_typescript(run, root):
+    compiled = {i for i, f in enumerate(run.frames)
+                if f.language == "typescript" and frame_paths([f], root=root)}
+    if (compiled and not _read_typescript(run, root)
+            and _stack_share(run, compiled) >= NEGLIGIBLE_COMPILED_SHARE):
         raise EvidenceFormatError(
             "the profile names TypeScript files of this checkout, and too few of its functions "
             "start on the lines the index has to read its positions as the source's: a compiler "
@@ -1549,6 +1571,7 @@ def _names_source_map(lines: Sequence[str]) -> bool:
 __all__ = [
     "HANDED_OFF",
     "MIN_AGREEING_TS_FUNCTIONS",
+    "NEGLIGIBLE_COMPILED_SHARE",
     "TS_PROFILE_RECIPE",
     "ProfileConversion",
     "accept_source_positions",
