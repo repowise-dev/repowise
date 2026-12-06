@@ -13,6 +13,7 @@ for the same reason - they can no longer describe the current tree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from bisect import bisect_left
@@ -1507,6 +1508,9 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    verdicts = await _template_loads(
+        session, repository_id, whole, found, verdicts, all_statements, costs
+    )
     through = await driven_through(
         session,
         repository_id,
@@ -2253,6 +2257,122 @@ def _measured_row(
         verdict=verdict,
         driven_through=through,
     ).as_dict()
+
+
+async def _template_loads(
+    session: AsyncSession,
+    repository_id: str,
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: dict[tuple[str, str], Any],
+    statements: list[Any],
+    costs: Mapping[tuple[str, str], tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """*verdicts* with each template row whose Jinja attribute access is one
+    relationship's lazy load read through to it (``evidence.template_loads``):
+    its reason names the load, its ``symbol`` the relationship's key, so the
+    statement row of that relationship reads as this line's. The line is read
+    as it was at the run's commit; a run with none, or a repository whose
+    checkout git cannot read, reads nothing through."""
+    from ....evidence.payloads import json_list
+    from ....evidence.template_loads import look_through, read_through
+    from ....evidence.verdict import INVESTIGATE, Verdict
+    from ...models import Repository
+
+    rows = _reading_rows(whole, found, verdicts)
+    loads = await _lazy_loads(session, repository_id, statements) if rows else []
+    repo = await session.get(Repository, repository_id) if loads else None
+    if repo is None:
+        return verdicts
+    reader = _file_reader(repo.local_path)
+
+    def look() -> list[Any]:
+        return [
+            read_through(
+                sid,
+                json_list(costs.get((run.id, sid), (None, None))[1]) or [],
+                lambda path, commit=run.commit_sha: reader(commit, path),
+                loads,
+            )
+            for run, sid in rows
+        ]
+
+    out = dict(verdicts)
+    # ``git show`` blocks: off the event loop, one call per file and commit.
+    for (run, symbol_id), load in zip(rows, await asyncio.to_thread(look), strict=True):
+        if load is not None:
+            reason = look_through(found[(run.id, symbol_id)], load)
+            out[(run.id, symbol_id)] = Verdict(INVESTIGATE, reason, load.key)
+    return out
+
+
+def _reading_rows(
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: Mapping[tuple[str, str], Any],
+) -> list[tuple[Any, str]]:
+    """``(run, template row id)`` of each template row whose verdict is
+    ``investigate`` (no other row covers it, it does not wait) and whose time
+    is mostly in Jinja's attribute access, in a run that names its commit."""
+    from ....evidence.format_v1 import template_row_line
+    from ....evidence.template_loads import reads_attribute_access
+    from ....evidence.verdict import INVESTIGATE
+
+    return [
+        (run, r.symbol_id)
+        for run, ranked in whole
+        if run.commit_sha
+        for r in ranked
+        if getattr(verdicts.get((run.id, r.symbol_id)), "kind", None) == INVESTIGATE
+        and template_row_line(r.symbol_id) is not None
+        and reads_attribute_access(found.get((run.id, r.symbol_id)))
+    ]
+
+
+async def _lazy_loads(
+    session: AsyncSession, repository_id: str, statements: list[Any]
+) -> list[Any]:
+    """The relationship rows of *statements* (``StatementRun``) whose
+    relationship loads on access (its stored site's ``on_access``), as
+    ``evidence.template_loads.RelationshipLoad``."""
+    from ....evidence.template_loads import window_loads
+    from ..statement_sites import relationship_loads
+
+    pairs = [
+        (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
+        for window in statements
+        for c in window.rows
+        if c.issuer == "relationship"
+    ]
+    sites = await relationship_loads(session, repository_id, {p[0] for p in pairs})
+    on_access = [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
+    return window_loads(pairs, on_access)
+
+
+def _file_reader(root: str) -> Any:
+    """``read(commit, path)``: a repo file's lines as they were at *commit* in
+    the checkout at *root*; None when git cannot read it. One ``git show``
+    per file and commit."""
+    import subprocess
+    from pathlib import Path
+
+    from ....analysis.git_cli import run_git
+
+    files: dict[tuple[str, str], list[str] | None] = {}
+
+    def read(commit: str, path: str) -> list[str] | None:
+        if (commit, path) not in files:
+            try:
+                proc = run_git(["show", f"{commit}:./{path}"], Path(root), text=False)
+                ok = proc.returncode == 0
+                files[(commit, path)] = (
+                    proc.stdout.decode("utf-8", errors="replace").splitlines() if ok else None
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                files[(commit, path)] = None
+        return files[(commit, path)]
+
+    return read
 
 
 def _explain(

@@ -66,7 +66,7 @@ from .sqlalchemy_models import DECLARES_RE, declared_tables
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 6
+STATEMENT_SITES_VERSION = 7
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")

@@ -169,3 +169,52 @@ def test_a_twin_whose_order_by_the_reader_cannot_read_leaves_it_unnamed() -> Non
         '    notes = db.relationship("Note"',
     )
     assert _match(SALARIES, twin).issuer != "relationship"
+
+
+def test_a_relationship_loads_on_access_unless_something_eager_loads_it() -> None:
+    def on_access(models: str, views: str = "") -> dict[str, bool]:
+        texts = {M: models, "app/views.py": views}
+        return {
+            s.relationship.key.rpartition("::")[2]: s.relationship.on_access
+            for s in read_python_sites(texts)
+            if s.relationship is not None
+        }
+
+    assert on_access(MODELS)["salaries"] is True
+    subquery = MODELS.replace('db.relationship("Note",', 'db.relationship("Note", lazy="subquery",')
+    assert on_access(subquery)["notes"] is False
+    # A subqueryload option in production code may send its subquery-eager load.
+    option = "def page():\n    return Officer.query.options(subqueryload(Officer.salaries)).all()\n"
+    assert on_access(MODELS, option)["salaries"] is False
+    assert on_access(MODELS, option)["notes"] is True
+    rel = next(s.relationship for s in read_python_sites({M: MODELS}) if s.relationship)
+    assert rel.as_json().get("on_access") is True
+    assert SiteRelationship.from_json(rel.as_json()) == rel
+
+
+def test_a_subqueryload_under_another_name_leaves_no_relationship_on_access() -> None:
+    texts = {
+        M: MODELS,
+        "app/views.py": "from sqlalchemy.orm import subqueryload as sq\n\n\n"
+        "def page():\n    return Officer.query.options(sq(Officer.salaries)).all()\n",
+    }
+    rels = [s.relationship for s in read_python_sites(texts) if s.relationship is not None]
+    assert rels and not any(r.on_access for r in rels)
+    # A plain import of it is no other name.
+    texts["app/views.py"] = "from sqlalchemy.orm import joinedload, subqueryload\n"
+    assert any(s.relationship.on_access for s in read_python_sites(texts) if s.relationship)
+
+
+@pytest.mark.parametrize(
+    "views",
+    [
+        "def page():\n    return Officer.query.options(subqueryload('*')).all()\n",
+        "REL = Officer.notes\n\n\ndef page():\n    return Officer.query.options(subqueryload(REL)).all()\n",
+        "load = (subqueryload)\n",
+        "def page():\n    return Officer.query.options(subqueryload(Officer.notes.of_type(N))).all()\n",
+    ],
+)
+def test_a_subqueryload_that_may_name_any_relationship_leaves_none_on_access(views: str) -> None:
+    texts = {M: MODELS, "app/views.py": "from sqlalchemy.orm import subqueryload\n" + views}
+    rels = [s.relationship for s in read_python_sites(texts) if s.relationship is not None]
+    assert rels and not any(r.on_access for r in rels)

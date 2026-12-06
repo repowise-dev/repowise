@@ -637,6 +637,7 @@ def _lazy_site(
     *,
     keyed: bool = True,
     secondary: Model | None = None,
+    subquery_loaded: frozenset[str] = frozenset(),
 ) -> StatementSite:
     """The site with no function a relationship's own load gives on its target,
     where the relationship is declared. Its relationship carries how that load
@@ -664,6 +665,8 @@ def _lazy_site(
             through=_through(model, rel, target, secondary) if keyed else None,
             to_one=keyed and _to_one(model, rel, target),
             order=_order(rel, target),
+            on_access=rel.lazy in ("select", True)
+            and not {rel.attr, _ANY_ATTRIBUTE} & subquery_loaded,
         )
     return StatementSite(
         path, line, "sql", "table", target.table, "select", "lazy",
@@ -847,6 +850,8 @@ class _Reader:
         self.models = Models(repo)
         #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
         self._built_tables: dict[str, bool] = {}
+        #: Attribute names a ``subqueryload`` option names (:meth:`_subquery_loaded`).
+        self._subquery_names: frozenset[str] | None = None
         self.sites: set[StatementSite] = set()
         #: Builder nodes the reader read, with the module holding each.
         self.built: dict[ast.AST, tuple[_Module, _Value]] = {}
@@ -1076,11 +1081,29 @@ class _Reader:
                 keyed = hidden is not None and not {model.name, target.name} & hidden
                 reads = self.models.reads_of(rel)
                 secondary = self._unbuilt(self.models.secondary(rel))
-                out.append(_lazy_site(model, rel, target, reads, keyed=keyed, secondary=secondary))
+                out.append(
+                    _lazy_site(
+                        model, rel, target, reads, keyed=keyed, secondary=secondary,
+                        subquery_loaded=self._subquery_loaded(),
+                    )
+                )  # fmt: skip
         for model in self.models.by_key.values():
             if model.mapped:
                 out.extend(_load_sites(model))
         return out
+
+    def _subquery_loaded(self) -> frozenset[str]:
+        """Every attribute name a ``subqueryload(...)`` option in production code
+        names (``subqueryload(A.b)``, ``subqueryload("b")``): such a
+        relationship's statements may be its subquery-eager loads, not loads
+        on access."""
+        if self._subquery_names is None:
+            names: set[str] = set()
+            for path, text in self.repo.texts.items():
+                if path.endswith(".py") and self.repo.origin(path) == "production":
+                    names |= _subquery_options(text)
+            self._subquery_names = frozenset(names)
+        return self._subquery_names
 
     def _unbuilt(self, table: Model | None) -> Model | None:
         """*table* (a ``secondary=`` association table) when only the ORM's own
@@ -1129,6 +1152,38 @@ class _Reader:
                     return None
             out.update(_assigned_relationships(mod))
         return out
+
+
+#: A ``subqueryload(...)`` option's arguments, and the names in them.
+_SUBQUERY_OPTION_RE = re.compile(r"\bsubqueryload\s*\(([^()]*)\)")
+#: Every ``subqueryload(`` call, read or not.
+_SUBQUERY_CALL_RE = re.compile(r"\bsubqueryload\s*\(")
+_OPTION_NAME_RE = re.compile(r"\.\s*(\w+)|[\"'](\w+)[\"']")
+#: ``import subqueryload as sq``: the option under another name.
+_SUBQUERY_ALIAS_RE = re.compile(r"\bsubqueryload\s+as\s+\w")
+#: An import statement, one line or a parenthesised list.
+_IMPORT_RE = re.compile(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s+(?:\([^)]*\)|[^\n]*)", re.M)
+#: ``subqueryload`` written without its call (``load = subqueryload``, passed on).
+_SUBQUERY_UNCALLED_RE = re.compile(r"\bsubqueryload\b(?!\s*\()")
+#: Stands for every attribute name in :meth:`_Reader._subquery_loaded`.
+_ANY_ATTRIBUTE = "*"
+
+
+def _subquery_options(text: str) -> set[str]:
+    """The attribute names a module's ``subqueryload(...)`` options name;
+    :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
+    option under another name or passed on, a call inside its arguments)."""
+    if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
+        return {_ANY_ATTRIBUTE}
+    options = _SUBQUERY_OPTION_RE.findall(text)
+    # ``subqueryload(A.b.of_type(C))``: arguments with a call in them are not read.
+    if len(options) != len(_SUBQUERY_CALL_RE.findall(text)):
+        return {_ANY_ATTRIBUTE}
+    names: set[str] = set()
+    for args in options:
+        found = {n for pair in _OPTION_NAME_RE.findall(args) for n in pair if n}
+        names |= found if found and "*" not in args else {_ANY_ATTRIBUTE}
+    return names
 
 
 #: A class mapped without a declarative model the reader reads.
