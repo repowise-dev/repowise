@@ -1149,13 +1149,17 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
         if close != -1:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
-    # A named list included inside another list is served under that list's
-    # prefix too, which its own span does not hold: none is published.
+    _refuse_nested(out, named)
+    return out
+
+
+def _refuse_nested(out: list[tuple[int, int, str | None]], named: list[tuple[int, int]]) -> None:
+    """A named list included inside another list is served under that list's
+    prefix too, which its own span does not hold: none is published."""
     for i, site in named:
         start, end, _ = out[i]
         if any(s < site < e for s, e, _ in out):
             out[i] = (start, end, None)
-    return out
 
 
 _I18N_PATTERNS_RE = re.compile(r"(?<![\w.])i18n_patterns\s*\(")

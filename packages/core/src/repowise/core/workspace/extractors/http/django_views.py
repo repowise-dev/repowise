@@ -620,17 +620,21 @@ def _limits_verbs(deco: ast.expr, module: _Module, method: str | None) -> bool:
     target = method if method is not None else _string(_keyword(deco, "name"))
     if not isinstance(arg, ast.expr):
         return True
-    for e in arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]:
-        call = e if isinstance(e, ast.Call) else None
-        name = _named(module, call.func if call is not None else e)
-        if name is None:
-            return True
-        if name not in _VERB_DECORATORS:
-            continue
-        verbs = _decorator_verbs(call, name)
-        if verbs is None or target not in _VERB_METHODS or target.upper() not in verbs:
-            return True
-    return False
+    inner = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
+    return any(_refuses(e, module, target) for e in inner)
+
+
+def _refuses(deco: ast.expr, module: _Module, method: str | None) -> bool:
+    """Whether one decorator ``method_decorator`` applies to *method* may
+    refuse a verb its methods name."""
+    call = deco if isinstance(deco, ast.Call) else None
+    name = _named(module, call.func if call is not None else deco)
+    if name is None:
+        return True
+    if name not in _VERB_DECORATORS:
+        return False
+    verbs = _decorator_verbs(call, name)
+    return verbs is None or method not in _VERB_METHODS or method.upper() not in verbs
 
 
 def _named(module: _Module, node: ast.expr) -> str | None:
@@ -655,17 +659,22 @@ def _decorated_verbs(
     found: frozenset[str] | None = None
     for d in fn.decorator_list:
         call = d if isinstance(d, ast.Call) else None
-        expr = _dotted(call.func if call is not None else d)
-        if expr and expr.partition(".")[0] in module.assigned:
+        target = call.func if call is not None else d
+        if _assigned_head(module, target):
             return None
-        name = _named(module, call.func if call is not None else d)
-        if name not in _VERB_DECORATORS or name is None:
+        name = _named(module, target)
+        if name is None or name not in _VERB_DECORATORS:
             continue
         verbs = _decorator_verbs(call, name)
         if verbs is None:
             return None
         found = verbs if found is None else found & verbs
     return found
+
+
+def _assigned_head(module: _Module, node: ast.expr) -> bool:
+    expr = _dotted(node)
+    return expr is not None and expr.partition(".")[0] in module.assigned
 
 
 def _decorator_verbs(call: ast.Call | None, name: str) -> frozenset[str] | None:
