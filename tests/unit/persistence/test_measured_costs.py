@@ -2044,3 +2044,83 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
     assert row["driven_through"] == {
         wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
     }
+
+
+async def _template_line_window(session, tmp_path, *, line: str, on_access: bool = True) -> dict:
+    """A load-test run whose template line 2 spends its time in Jinja's attribute
+    access, a statement window with ``Department.incidents``' lazy loads, and
+    the checkout holding the template at the run's commit."""
+    import subprocess
+
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    (tmp_path / "app" / "templates").mkdir(parents=True)
+    (tmp_path / "app" / "templates" / "list.html").write_text(f"<h1>x</h1>\n{line}\n")
+    git("init", "-q")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    sha = git("rev-parse", "HEAD")
+    # The working copy moves on; the run's line is the commit's.
+    (tmp_path / "app" / "templates" / "list.html").write_text("<h1>x</h1>\n{{ nothing }}\n")
+    repo = await insert_repo(session, local_path=str(tmp_path))
+    template = "app/templates/list.html::<template>:2"
+    run = _run(repo.id, "r1", cls="load_test")
+    run.commit_sha = sha
+    session.add(run)
+    session.add(_statement_run(repo.id, "s1"))
+    await session.flush()
+    key = "app/models.py::Department::incidents"
+    getattr_inside = [{"name": "Environment.getattr", "kind": "library", "share": 0.99,
+                       "leaf": {"name": "InstanceState.__init__", "kind": "library", "share": 0.15}}]
+    session.add_all([
+        EvidenceSymbolCost(run_id="r1", symbol_id=template, repository_id=repo.id,
+                           inside_json=json.dumps(getattr_inside)),
+        EvidenceStatementStats(run_id="s1", statement_fp="f" * 16, repository_id=repo.id,
+                               query_text="select $1", symbol_id=key, issuer="relationship",
+                               calls=199, total_ms=700.0, mean_ms=700.0 / 199),
+        _statement(repo.id, "s1", "a" * 16, None, "ambiguous", 3, 300.0),
+        StatementSiteRow(repository_id=repo.id, ordinal=0, file_path="app/models.py", line=887,
+                         channel="sql", target="table", name="incidents", verb="select", via="lazy",
+                         relationship_json=json.dumps(
+                             SiteRelationship(key, on_access=on_access).as_json())),
+    ])  # fmt: skip
+    await session.flush()
+    await replace_workload_hotness(session, repo.id, [_hot("x", symbol_id=template)])
+    view = await measured_costs(session, repo.id, now=NOW)
+    return {r["symbol_id"]: r for r in view["measured"]["rows"]}[template]
+
+
+async def test_a_template_line_reads_through_to_the_relationship_it_lazy_loads(
+    async_session, tmp_path
+) -> None:
+    row = await _template_line_window(
+        async_session, tmp_path, line="({{ department.incidents | length }} documented)"
+    )
+    assert row["verdict"] == {
+        "kind": "investigate",
+        "reason": "99% of its time is in Environment.getattr reading `department.incidents`: "
+        "the lazy load of relationship `Department.incidents` (199 loads, 70% of "
+        "`orders-db` statement time)",
+        "symbol": "app/models.py::Department::incidents",
+    }
+
+
+@pytest.mark.parametrize(
+    ("line", "on_access"),
+    [
+        ("({{ department.name }})", True),  # the line reads no such relationship
+        ("({{ department.incidents | length }})", False),  # its loads may be eager ones
+    ],
+)
+async def test_a_template_line_that_reads_no_lazy_load_keeps_its_verdict(
+    async_session, tmp_path, line: str, on_access: bool
+) -> None:
+    row = await _template_line_window(async_session, tmp_path, line=line, on_access=on_access)
+    assert row["verdict"] == {
+        "kind": "investigate",
+        "reason": "99% of its time is in Environment.getattr, which no rule reads yet",
+    }

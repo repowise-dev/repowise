@@ -1169,7 +1169,19 @@ is counted there as `unplaced`.
   templates around it (a base layout, an include) to the code that rendered
   it, which surfaces then list as its caller (`driven by: views.py::list_officer
   100%`). A repo function a template line calls is driven by that line
-  (`list.html:303`). A template entry joins only through a profile's frames: a
+  (`list.html:303`). A line whose time is mostly in Jinja's attribute access
+  (`Environment.getattr`) reads through to the relationship it loads when a
+  production statement window holds that relationship's lazy loads and the
+  line, as it was at the run's commit, reads `receiver.attr` with `attr` the
+  relationship's attribute and `receiver` its owner class in snake case
+  (`department` for `Department`): its verdict names the load (`investigate:
+  100% of its time is in Environment.getattr reading `department.incidents`:
+  the lazy load of relationship `Department.incidents` (199 loads, 7% of
+  `production database` statement time)`) and `via` the relationship. Only a
+  relationship that loads on access counts (`lazy="select"`, no
+  `subqueryload` option in production code names it), and only when exactly
+  one matches the line. Ceiling: the receiver's class is read from its name,
+  not from what the view passes the template. A template entry joins only through a profile's frames: a
   hand-written v1 document's `<template>` entry is `unknown_file`. Ceiling: the
   template is compiled with the Jinja installed here and its built-in
   extensions; another Jinja version that lays out compiled code differently,
@@ -1741,9 +1753,12 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   entry-point, load-test, production route and statement runs, each in its
   `get_health` form in that order (a run's rows by share), the row of a route
   the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first, then the profile rows that route's handler drives (at least half of
-  a row's time over the run's stored caller paths: where the route's time
-  goes), then a function it names, and a file it names kept among the 3, with the runs
+  first, then the rows that route's handler drives (at least half of a
+  row's time over the run's stored caller paths: where the route's time
+  goes), with the production statement rows its requests send (a function's
+  when the handler is that function or drives it, a relationship's when a
+  template line it drives reads through to that relationship's lazy load),
+  then a function it names, and a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
   its time). `answer` opens with the rows by name and share, an HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a

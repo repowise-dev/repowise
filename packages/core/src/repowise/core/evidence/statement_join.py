@@ -931,6 +931,10 @@ class SiteRelationship:
     #: :func:`lazy_order` reads a statement's; empty with none, None when the
     #: reader could not read it (then its lazy load is never named).
     order: tuple[str, ...] | None = ()
+    #: Its statements are its loads on access (``lazy="select"``, no
+    #: ``subqueryload`` option in production code names it): never a
+    #: subquery-eager load that its parent's query sends.
+    on_access: bool = False
 
     @property
     def name(self) -> str:
@@ -958,6 +962,8 @@ class SiteRelationship:
             out["to_one"] = True
         if self.order != ():
             out["order"] = list(self.order) if self.order is not None else None
+        if self.on_access:
+            out["on_access"] = True
         return out
 
     @classmethod
@@ -977,6 +983,7 @@ class SiteRelationship:
             else None,
             raw.get("to_one") is True,
             tuple(str(c) for c in order) if isinstance(order, list) else None,
+            raw.get("on_access") is True,
         )
 
 

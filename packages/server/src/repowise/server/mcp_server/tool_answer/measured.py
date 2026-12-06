@@ -450,10 +450,12 @@ async def _workload_hint(
 async def _driven_rows(
     session: Any, view: dict[str, Any] | None, question: str
 ) -> set[tuple[str, str]]:
-    """``(run id, symbol id)`` of each profile row the handler of a route the
-    *question* writes drives (``crud.rows_driven_by``): where that route's time
-    goes, which its own row does not say. Empty, with no read, when the
-    question writes no route or no stored route row serves it."""
+    """``(run id, symbol id)`` of each row the handler of a route the
+    *question* writes drives: its profile rows (``crud.rows_driven_by``),
+    where that route's time goes, which its own row does not say; then the
+    production statement rows its requests send (:func:`_statement_rows`).
+    Empty, with no read, when the question writes no route or no stored
+    route row serves it."""
     asked = _asked_routes(question)
     if not asked or not view:
         return set()
@@ -465,16 +467,47 @@ async def _driven_rows(
     profile = [
         (row["run_id"], row["symbol_id"])
         for row in rows
-        if not row.get("routes") and row["symbol_id"] not in handlers
+        if not row.get("routes") and not row.get("statements") and row["symbol_id"] not in handlers
     ]
     if not handlers or not profile:
         return set()
+    # A function that sends statements counts in every profile run its handler drives.
+    issuers = {row["symbol_id"] for row in rows if _issues(row)} - handlers
+    runs = {run_id for run_id, _ in profile}
     try:
-        return await rows_driven_by(session, profile, handlers)
+        driven = await rows_driven_by(
+            session, [*profile, *((r, s) for r in runs for s in issuers)], handlers
+        )
     except Exception:
         # The route's row still leads; only the order under it is lost.
         _log.debug("get_answer: rows under the asked route skipped", exc_info=True)
         return set()
+    return driven | _statement_rows(rows, handlers, driven)
+
+
+def _issues(row: dict[str, Any]) -> bool:
+    """Whether *row* is a function's production statements (not a relationship's)."""
+    return bool(row.get("statements")) and not row.get("relationship")
+
+
+def _statement_rows(
+    rows: list[dict[str, Any]], handlers: set[str], driven: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The statement rows a route's requests send: a function's when the
+    handler is that function or drives it (*driven*, in any profile run), a
+    relationship's when a template line the handler drives reads through to
+    its lazy load (that line's verdict names the relationship)."""
+    sent = {s for _, s in driven} | handlers
+    loads = {
+        row["verdict"]["symbol"]
+        for row in rows
+        if (row["run_id"], row["symbol_id"]) in driven and (row.get("verdict") or {}).get("symbol")
+    }
+    out = set()
+    for row in rows:
+        if (_issues(row) and row["symbol_id"] in sent) or (row.get("relationship") and row["symbol_id"] in loads):
+            out.add((row["run_id"], row["symbol_id"]))
+    return out
 
 
 def measured_block(

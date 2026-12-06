@@ -169,3 +169,24 @@ def test_a_twin_whose_order_by_the_reader_cannot_read_leaves_it_unnamed() -> Non
         '    notes = db.relationship("Note"',
     )
     assert _match(SALARIES, twin).issuer != "relationship"
+
+
+def test_a_relationship_loads_on_access_unless_something_eager_loads_it() -> None:
+    def on_access(models: str, views: str = "") -> dict[str, bool]:
+        texts = {M: models, "app/views.py": views}
+        return {
+            s.relationship.key.rpartition("::")[2]: s.relationship.on_access
+            for s in read_python_sites(texts)
+            if s.relationship is not None
+        }
+
+    assert on_access(MODELS)["salaries"] is True
+    subquery = MODELS.replace('db.relationship("Note",', 'db.relationship("Note", lazy="subquery",')
+    assert on_access(subquery)["notes"] is False
+    # A subqueryload option in production code may send its subquery-eager load.
+    option = "def page():\n    return Officer.query.options(subqueryload(Officer.salaries)).all()\n"
+    assert on_access(MODELS, option)["salaries"] is False
+    assert on_access(MODELS, option)["notes"] is True
+    rel = next(s.relationship for s in read_python_sites({M: MODELS}) if s.relationship)
+    assert rel.as_json().get("on_access") is True
+    assert SiteRelationship.from_json(rel.as_json()) == rel

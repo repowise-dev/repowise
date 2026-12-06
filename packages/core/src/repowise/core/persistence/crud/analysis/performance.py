@@ -1507,6 +1507,7 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    verdicts = await _template_loads(session, repository_id, whole, found, verdicts, all_statements)
     through = await driven_through(
         session,
         repository_id,
@@ -2253,6 +2254,95 @@ def _measured_row(
         verdict=verdict,
         driven_through=through,
     ).as_dict()
+
+
+async def _template_loads(
+    session: AsyncSession,
+    repository_id: str,
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: dict[tuple[str, str], Any],
+    statements: list[Any],
+) -> dict[tuple[str, str], Any]:
+    """*verdicts* with each template row whose Jinja attribute access is one
+    relationship's lazy load read through to it (``evidence.template_loads``):
+    its reason names the load, its ``symbol`` the relationship's key, so the
+    statement row of that relationship reads as this line's. The line is read
+    as it was at the run's commit; a run with none, or a repository whose
+    checkout git cannot read, reads nothing through."""
+    from ....evidence.format_v1 import template_row_line
+    from ....evidence.template_loads import (
+        loaded_by,
+        look_through,
+        reads_attribute_access,
+        window_loads,
+    )
+    from ....evidence.verdict import INVESTIGATE, Verdict
+    from ...models import Repository
+    from ..statement_sites import relationship_loads
+
+    rows = [
+        (run, r.symbol_id)
+        for run, ranked in whole
+        for r in ranked
+        if run.commit_sha
+        and (run.id, r.symbol_id) in verdicts
+        and template_row_line(r.symbol_id) is not None
+        and reads_attribute_access(found.get((run.id, r.symbol_id)))
+    ]
+    pairs = [
+        (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
+        for window in statements
+        for c in window.rows
+        if c.issuer == "relationship"
+    ]
+    if not rows or not pairs:
+        return verdicts
+    sites = await relationship_loads(session, repository_id, {p[0] for p in pairs})
+    loads = window_loads(
+        pairs, [k for k, s in sites.items() if s.relationship and s.relationship.on_access]
+    )
+    repo = await session.get(Repository, repository_id) if loads else None
+    if repo is None:
+        return verdicts
+    out = dict(verdicts)
+    read = _line_reader(repo.local_path)
+    for run, symbol_id in rows:
+        line = read(run.commit_sha, symbol_id)
+        load = loaded_by(line, loads) if line else None
+        if load is not None:
+            reason = look_through(found[(run.id, symbol_id)], load)
+            out[(run.id, symbol_id)] = Verdict(INVESTIGATE, reason, load.key)
+    return out
+
+
+def _line_reader(root: str) -> Any:
+    """``read(commit, template row id)``: the row's template line as it was at
+    *commit* in the checkout at *root*; None when git cannot read it. One
+    ``git show`` per file and commit."""
+    import subprocess
+    from pathlib import Path
+
+    from ....analysis.git_cli import run_git
+    from ....evidence.format_v1 import template_row_line
+
+    files: dict[tuple[str, str], list[str] | None] = {}
+
+    def read(commit: str, symbol_id: str) -> str | None:
+        path, line = symbol_id.split("::", 1)[0], template_row_line(symbol_id)
+        if (commit, path) not in files:
+            try:
+                proc = run_git(["show", f"{commit}:./{path}"], Path(root), text=False)
+                ok = proc.returncode == 0
+                files[(commit, path)] = (
+                    proc.stdout.decode("utf-8", errors="replace").splitlines() if ok else None
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                files[(commit, path)] = None
+        lines = files[(commit, path)]
+        return lines[line - 1] if lines and line and 0 < line <= len(lines) else None
+
+    return read
 
 
 def _explain(

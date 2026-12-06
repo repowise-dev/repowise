@@ -820,3 +820,72 @@ async def test_a_named_workload_that_ranks_nothing_never_borrows_another_workloa
     # A route the question writes names its own rows: no workload is read from it.
     route = await _ask("Why is GET /api slow in w-r2?")
     assert "note" not in route.get("measured", {})
+
+
+async def test_the_statements_an_asked_routes_requests_send_sit_under_its_row(monkeypatch):
+    import repowise.core.persistence.crud as crud
+    from repowise.server.mcp_server.tool_answer.measured import _driven_rows, measured_block
+
+    key = "app/models.py::Department::incidents"
+    template = "app/templates/list.html::<template>:27"
+    asked = []
+
+    async def fake(session, rows, callers):
+        asked.append(sorted(rows))
+        return {("p", template), ("p", "app/queries.py::page")}
+
+    monkeypatch.setattr(crud, "rows_driven_by", fake, raising=False)
+
+    def stmt(symbol_id, share, relationship=None):
+        out = {"symbol_id": symbol_id, "run_id": "s", "share": share, "statements": {"calls": 9}}
+        return out | ({"relationship": {"name": relationship}} if relationship else {})
+
+    view = {
+        "measured": {
+            "rows": [
+                {"symbol_id": "app/other.py::slow", "run_id": "p", "share": 0.5},
+                {
+                    "symbol_id": template,
+                    "run_id": "p",
+                    "share": 0.34,
+                    "verdict": {"kind": "investigate", "reason": "x", "symbol": key},
+                },
+                {"symbol_id": "app/views.py::list_officer", "run_id": "p", "share": 0.08},
+            ],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        },
+        "routes": {
+            "rows": [
+                {"symbol_id": "app/views.py::list_officer", "run_id": "w", "share": 0.8,
+                 "routes": {"routes": ["GET /departments/<int:id>"], "requests": 199}},
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production api"}],
+        },
+        "statements": {
+            "rows": [
+                stmt("app/models.py::Incident::officers", 0.18, "Incident.officers"),
+                stmt("app/jobs.py::nightly", 0.1),
+                stmt(key, 0.07, "Department.incidents"),
+                stmt("app/queries.py::page", 0.05),
+            ],
+            "runs": [{"run_id": "s", "workload_name": "production database"}],
+        },
+    }
+    question = "Why is GET /departments/<int:id> slow in production?"
+
+    driven = await _driven_rows(None, view, question)
+
+    # Statement rows are never read as profile rows; their functions are asked in the profile run.
+    assert asked == [sorted([
+        ("p", "app/other.py::slow"), ("p", template),
+        ("p", "app/jobs.py::nightly"), ("p", "app/queries.py::page"),
+    ])]  # fmt: skip
+    # The relationship the driven template line reads through to, and the function it drives;
+    # never another relationship's or a function nothing here drives.
+    assert ("s", key) in driven and ("s", "app/queries.py::page") in driven
+    assert ("s", "app/models.py::Incident::officers") not in driven
+    assert ("s", "app/jobs.py::nightly") not in driven
+    block = measured_block(view, (), question, driven)
+    assert [r["symbol_id"] for r in block["rows"]] == [
+        "app/views.py::list_officer", template, key
+    ]
