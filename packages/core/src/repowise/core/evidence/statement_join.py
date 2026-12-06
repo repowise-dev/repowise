@@ -778,32 +778,41 @@ def lazy_through(text: str) -> tuple[str, str, str, str] | None:
     text = _without_order(text)
     where = _LAZY_THROUGH_RE.search(text)
     source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
-    if where is None or source is None or source.group(1) is None or source.group(2):
+    if where is None or not _table_source(source):
         return None
+    assert source is not None
     through, owner_col, table, _key, through_again, target_col = (
         _unquote(g).lower() for g in where.groups()
     )
     if through_again != through or table == through:
         return None
-    items = [i.strip() for i in _split_top(text[source.start(1) : where.start()])]
-    if len(items) != 2:
-        return None
-    names = []
-    for item in items:
-        head = re.match(rf"({_NAME})", item)
-        if head is None:
-            return None
-        rest = item[head.end() :]
-        while (joined := _JOINED_LOAD_RE.match(rest)) is not None:
-            rest = rest[joined.end() :]
-        if rest.strip():
-            return None
-        names.append((_unquote(head.group(1)).lower(), head.end() != len(item)))
+    items = [_from_item(i) for i in _split_top(text[source.start(1) : where.start()])]
     # The association table is never aliased nor joined: only the target's
     # joined loads ride along.
-    if sorted(n for n, _ in names) != sorted((through, table)) or (through, True) in names:
+    if sorted(i[0] for i in items if i) != sorted((through, table)) or (through, True) in items:
         return None
     return (table, through, owner_col, target_col)
+
+
+def _table_source(source: re.Match[str] | None) -> bool:
+    """Whether a top-level ``FROM`` match names a table (not a subquery or a function)."""
+    return source is not None and source.group(1) is not None and not source.group(2)
+
+
+def _from_item(item: str) -> tuple[str, bool] | None:
+    """One ``FROM`` list item as a lazy load writes it: a table, then only
+    its joined loads (``LEFT OUTER JOIN x AS x_1 ON ...``); ``(table, joins
+    follow)``, None for anything else (an alias, another join)."""
+    item = item.strip()
+    head = re.match(rf"({_NAME})", item)
+    if head is None:
+        return None
+    rest = item[head.end() :]
+    while (joined := _JOINED_LOAD_RE.match(rest)) is not None:
+        rest = rest[joined.end() :]
+    if rest.strip():
+        return None
+    return (_unquote(head.group(1)).lower(), head.end() != len(item))
 
 
 #: One join of a subquery-eager load's outer ``FROM``: ``[LEFT OUTER] JOIN t
@@ -1164,18 +1173,9 @@ def _through_relationship(
     on_target = [s for s in sites if s.via == "lazy" and s.name == table]
     if any(_unread_load(s) for s in on_target):
         return None
-    columns = frozenset(c.lower() for c in shape.columns)
-    matched = [
-        s
-        for s in on_target
-        if s.relationship is not None
-        and s.relationship.through is not None
-        and tuple(c.lower() for c in s.relationship.through) == found[1:]
-        and s.relationship.order == shape.lazy_order
-        and frozenset(c.lower() for c in s.relationship.loads) <= columns
-    ]
-    keys = {s.relationship.key for s in matched if s.relationship}
-    return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
+    return _one_named(
+        [s for s in on_target if s.relationship and _goes_through(s.relationship, shape, found)]
+    )
 
 
 def _eager_relationship(
@@ -1194,7 +1194,13 @@ def _eager_relationship(
     on_target = [s for s in sites if s.via == "lazy" and s.name == shape.eager[1]]
     if any(_unread_load(s) for s in on_target):
         return None
-    matched = [s for s in on_target if s.relationship and _eager_loads_it(s.relationship, shape)]
+    return _one_named(
+        [s for s in on_target if s.relationship and _eager_loads_it(s.relationship, shape)]
+    )
+
+
+def _one_named(matched: list[StatementSite]) -> tuple[str, tuple[StatementSite, ...]] | None:
+    """The one relationship *matched* names, with its sites; None for none or several."""
     keys = {s.relationship.key for s in matched if s.relationship}
     return (next(iter(keys)), tuple(matched)) if len(keys) == 1 else None
 
@@ -1212,6 +1218,21 @@ def _spells_any(site: StatementSite, tables: tuple[str, ...]) -> bool:
         and site.via not in _ORM_VIA
         and not site.scheduled
         and site.name in (*tables, None)
+    )
+
+
+def _goes_through(
+    rel: SiteRelationship, shape: StatementShape, found: tuple[str, str, str, str]
+) -> bool:
+    """Whether *rel*'s own lazy load is *shape*'s many-to-many text (*found*):
+    the same association table and columns, ``order_by=`` and columns."""
+    assert shape.columns is not None
+    columns = frozenset(c.lower() for c in shape.columns)
+    return (
+        rel.through is not None
+        and tuple(c.lower() for c in rel.through) == found[1:]
+        and rel.order == shape.lazy_order
+        and frozenset(c.lower() for c in rel.loads) <= columns
     )
 
 

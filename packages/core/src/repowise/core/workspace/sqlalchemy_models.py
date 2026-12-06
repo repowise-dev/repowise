@@ -663,6 +663,17 @@ def _order_by(call: ast.Call) -> tuple[tuple[str, str, bool], ...] | None:
     node = _keyword(call, "order_by")
     if node is None or (isinstance(node, ast.Constant) and node.value in (False, None)):
         return ()
+    node = _order_expression(node)
+    if node is None:
+        return None
+    items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
+    out = [_order_item(item) for item in items]
+    return tuple(i for i in out if i is not None) if items and None not in out else None
+
+
+def _order_expression(node: ast.expr) -> ast.expr | None:
+    """The expression an ``order_by=`` evaluates to: a string's (SQLAlchemy
+    evaluates it), a lambda's body; None for a string that does not parse."""
     spelled = _string(node)
     if spelled is not None:
         try:
@@ -670,10 +681,8 @@ def _order_by(call: ast.Call) -> tuple[tuple[str, str, bool], ...] | None:
         except SyntaxError:
             return None
     if isinstance(node, ast.Lambda) and not node.args.args:
-        node = node.body
-    items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
-    out = [_order_item(item) for item in items]
-    return tuple(i for i in out if i is not None) if items and None not in out else None
+        return node.body
+    return node
 
 
 def _order_item(node: ast.expr) -> tuple[str, str, bool] | None:
