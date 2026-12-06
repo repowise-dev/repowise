@@ -65,6 +65,8 @@ class InstanceModels:
         #: Per attribute name, the files that say ``.name``; "" holds those
         #: that call ``setattr`` / ``delattr``.
         self._dotted: dict[str, list[str]] | None = None
+        self._per_file: dict[str, tuple[Counter[str], set[str]] | None] = {}
+        self._own: dict[tuple[int, str], _Function | None] = {}
 
     def bindings(self, fn: _Function) -> list[dict[str, str]] | None:
         """For a method *fn* that reads ``self``, one ``{"self.<attr>": model key}``
@@ -240,12 +242,19 @@ class InstanceModels:
         dotted = self._dotted_index()
         stores = 0
         for path in dict.fromkeys([*dotted.get(attr, []), *dotted.get("", [])]):
-            mod = self.repo.module(path)
-            found = _stores_in(mod, attr) if mod is not None else None
-            if found is None:
-                return None  # a file this cannot parse may store it
-            stores += found
+            found = self._file_stores(path)
+            if found is None or attr in found[1]:
+                return None  # a file this cannot parse, or one that sets it by name
+            stores += found[0][attr]
         return stores
+
+    def _file_stores(self, path: str) -> tuple[Counter[str], set[str]] | None:
+        """*path*'s attribute stores and deletes by name, and the names it sets
+        through ``setattr`` / ``delattr``; read once. None when it cannot be parsed."""
+        if path not in self._per_file:
+            mod = self.repo.module(path)
+            self._per_file[path] = _stores_in(mod) if mod is not None else None
+        return self._per_file[path]
 
     def _dotted_index(self) -> dict[str, list[str]]:
         if self._dotted is None:
@@ -264,8 +273,18 @@ class InstanceModels:
         runs that one: for *fn*'s class and each repo subclass, the first class
         of its MRO that binds *name* is the same plain method; nothing hooks
         attribute access, and no code stores ``<x>.<name>``."""
+        key = (id(fn.node), name)
+        if key not in self._own:
+            self._own[key] = self._own_method(fn, name)
+        return self._own[key]
+
+    def _own_method(self, fn: _Function, name: str) -> _Function | None:
         cls = _class_of(fn)
-        if cls is None or _rebinds_self(fn):
+        # The cheap refusals first: a class that binds no such name, a store
+        # of it, ``self`` rebound; only then every subclass.
+        if cls is None or self._owner(cls, name) is None or self._stores(name) != 0:
+            return None
+        if _rebinds_self(fn):
             return None
         key = (cls[0].path, cls[1])
         if key not in self._subclasses:
@@ -274,7 +293,7 @@ class InstanceModels:
         if family is None:
             return None
         owners = {self._owner(member, name) for member in family}
-        if len(owners) != 1 or None in owners or self._stores(name) != 0:
+        if len(owners) != 1 or None in owners:
             return None
         path, owner_name = owners.pop()  # type: ignore[misc]
         target = _method((self.repo.modules[path], owner_name), name)
@@ -671,26 +690,28 @@ def _own_class(func: ast.expr) -> bool:
     return isinstance(func, ast.Attribute) and func.attr == "__class__"
 
 
-def _stores_in(mod: _Module, attr: str) -> int | None:
-    """How many times *mod* stores or deletes ``<x>.<attr>``; None when it sets it by name."""
-    stores = 0
+def _stores_in(mod: _Module) -> tuple[Counter[str], set[str]]:
+    """How many times *mod* stores or deletes each ``<x>.<attr>``, and the
+    names it sets with ``setattr(x, "attr", v)`` / ``delattr(x, "attr")``."""
+    stores: Counter[str] = Counter()
+    by_name: set[str] = set()
     for node in ast.walk(mod.tree):
-        if isinstance(node, ast.Attribute) and node.attr == attr:
-            stores += not isinstance(node.ctx, ast.Load)
-        elif _sets_by_name(node, attr):
-            return None
-    return stores
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            stores[node.attr] += 1
+        elif _by_name_call(node):
+            by_name.add(node.args[1].value)  # type: ignore[attr-defined]
+    return stores, by_name
 
 
-def _sets_by_name(node: ast.AST, attr: str) -> bool:
-    """``setattr(x, "attr", v)`` / ``delattr(x, "attr")``."""
+def _by_name_call(node: ast.AST) -> bool:
+    """``setattr(x, "attr", v)`` / ``delattr(x, "attr")`` with a literal name."""
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in ("setattr", "delattr")
         and len(node.args) >= 2
         and isinstance(node.args[1], ast.Constant)
-        and node.args[1].value == attr
+        and isinstance(node.args[1].value, str)
     )
 
 

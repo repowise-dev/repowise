@@ -200,6 +200,15 @@ class _Module:
     #: Per function node, the names its own ``from x import y`` binds (read once).
     local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
     _import_aliases: list[tuple[str, str]] | None = None
+    _top_classes: Counter[str] | None = None
+
+    def top_classes(self) -> Counter[str]:
+        """How many top-level classes of each name the module defines."""
+        if self._top_classes is None:
+            self._top_classes = Counter(
+                c.name for c in self.tree.body if isinstance(c, ast.ClassDef)
+            )
+        return self._top_classes
 
     def import_aliases(self) -> list[tuple[str, str]]:
         """Every ``from x import name as other`` in the module, anywhere: (other, name)."""
@@ -1929,10 +1938,12 @@ def _named_class(
     if home is None:
         return None
     other, cls = home
-    if other is None or cls in other.rebound:
+    if other is None or cls in other.rebound or other.top_classes()[cls] != 1:
         return None
-    defined = [c for c in other.tree.body if isinstance(c, ast.ClassDef) and c.name == cls]
-    return (other, cls) if len(defined) == 1 else None
+    # A local of that name (checked last: it reads the enclosing functions).
+    if isinstance(expr, ast.Name) and _bound_locally(mod, at, expr.id):
+        return None
+    return other, cls
 
 
 def _class_home(
@@ -1940,8 +1951,6 @@ def _class_home(
 ) -> tuple[_Module | None, str] | None:
     """The module that should define the class *expr* names, and its name there."""
     if isinstance(expr, ast.Name):
-        if _bound_locally(mod, at, expr.id):
-            return None
         source = _import_of(mod, at, expr.id)
         if source is None:
             return mod, expr.id
