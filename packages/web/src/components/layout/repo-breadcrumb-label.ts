@@ -77,6 +77,23 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
   files: "files",
 };
 
+/**
+ * Label for a dynamic segment, given the configured segment before it.
+ *
+ * A decision's id is a 32-character hex hash, unreadable as a crumb, so the
+ * segment after `decisions` reads "Decision" instead. Other dynamic segments
+ * (an owner's name, a file path, a commit id) are readable and keep the
+ * decoded value they always had.
+ */
+export function getRepoBreadcrumbDynamicLabel(
+  segment: string,
+  previous: string | undefined,
+  translate: (key: string) => string,
+): string {
+  if (previous === "decisions") return translate("decision");
+  return getRepoBreadcrumbSegmentLabel(segment);
+}
+
 export function getRepoBreadcrumbSegmentLabel(segment: string): string {
   if (SEGMENT_LABELS[segment]) return SEGMENT_LABELS[segment];
 

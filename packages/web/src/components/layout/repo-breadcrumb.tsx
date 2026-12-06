@@ -7,7 +7,11 @@ import { MessageSquare } from "lucide-react";
 import { Breadcrumb } from "@repowise-dev/ui/shared/breadcrumb";
 import type { BreadcrumbSegment } from "@repowise-dev/ui/shared/breadcrumb";
 import { DocsModeBadge, type DocsMode } from "@repowise-dev/ui/docs/docs-mode-badge";
-import { getRepoBreadcrumbSegmentLabel, SEGMENT_MESSAGE_KEYS } from "./repo-breadcrumb-label";
+import {
+  getRepoBreadcrumbDynamicLabel,
+  getRepoBreadcrumbSegmentLabel,
+  SEGMENT_MESSAGE_KEYS,
+} from "./repo-breadcrumb-label";
 import { showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 import { commitsViewHref } from "@/lib/changes";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
@@ -42,16 +46,20 @@ export function RepoBreadcrumb({
   ];
 
   let currentPath = `/repos/${repoId}`;
+  let previous: string | undefined;
   for (const seg of rest) {
     currentPath += `/${seg}`;
     const messageKey = SEGMENT_MESSAGE_KEYS[seg];
     segments.push({
-      // A configured segment is translated; anything else (a dynamic id, a
-      // path we do not know) keeps the decoded value it always had.
-      label: messageKey ? tb(messageKey) : getRepoBreadcrumbSegmentLabel(seg),
+      // A configured segment is translated; a dynamic one is decoded —
+      // except a decision's id, which is a hash and reads "Decision".
+      label: messageKey
+        ? tb(messageKey)
+        : getRepoBreadcrumbDynamicLabel(seg, previous, tb),
       // `/changes` has no page of its own: the change list is a Commits view.
       href: currentPath === `/repos/${repoId}/changes` ? commitsViewHref(repoId, "changes") : currentPath,
     });
+    previous = seg;
   }
 
   const showCrumbs = segments.length > 2 && showsRouteBreadcrumb(pathname);
