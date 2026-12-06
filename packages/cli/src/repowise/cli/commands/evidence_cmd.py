@@ -216,7 +216,7 @@ def evidence_add(
     hyperfine or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
-    psql --csv), detected from its content. Several
+    psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
     profiles (a parent process and its workers, or a directory holding one file
     per process) merge into one run; they must share a format, unit, tool and
     clock.

@@ -423,3 +423,59 @@ def test_a_production_file_refuses_a_typed_class(indexed, options, message) -> N
     assert refused.value.option == "--class"
     runs, _, statements = _stored_production(root)
     assert runs == [] and statements == []
+
+
+# --- Micrometer Prometheus scrape -----------------------------------------------
+
+
+def test_a_micrometer_scrape_reads_one_route_entry_per_method_and_template() -> None:
+    data = _fixture("micrometer.prom")
+    assert detect_profile_format(data[:4096]) == "micrometer-prometheus"
+    doc = parse_evidence(json.dumps(profile_formats.get("micrometer-prometheus").to_v1(data)))
+    assert (doc.kind, doc.tool_name) == ("route_latency", "micrometer")
+    # Every status of one route adds up; a 5xx counts as an error; seconds read as ms.
+    assert list(doc.entries) == [
+        {
+            "method": "GET",
+            "route": "/owners/{ownerId}",
+            "count": 123,
+            "p50_ms": None,
+            "p95_ms": None,
+            "total_ms": pytest.approx(3000.0),
+            "errors": 3,
+        },
+        {
+            "method": "POST",
+            "route": "/owners/{ownerId}/edit",
+            "count": 10,
+            "p50_ms": None,
+            "p95_ms": None,
+            "total_ms": pytest.approx(250.0),
+            "errors": 0,
+        },
+    ]
+    # No handler matched, or Spring's static resource handler: never a route.
+    assert doc.skipped == {"unmatched_request": 1, "static_resource_pattern": 1}
+
+
+def test_a_micrometer_route_joins_the_spring_handler_its_template_names() -> None:
+    from repowise.core.evidence.route_join import match_route, route_index
+    from repowise.core.workspace.repo_routes import Route
+
+    handler = "src/OwnerController.java::OwnerController::showOwner"
+    index = route_index(
+        [Route("GET", "/owners/{param}", "spring", "src/OwnerController.java", 9, handler)]
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(_fixture("micrometer.prom"))
+    joined = {
+        (r["method"], r["route"]): match_route(r["method"], r["route"], index)
+        for r in doc["routes"]
+    }
+    assert joined[("GET", "/owners/{ownerId}")].symbol_id == handler
+    assert joined[("POST", "/owners/{ownerId}/edit")].reason == "unknown_route"
+
+
+def test_a_prometheus_scrape_without_the_http_server_timer_is_refused() -> None:
+    data = b"# HELP jvm_threads_live_threads x\n# TYPE jvm_threads_live_threads gauge\njvm_threads_live_threads 3\n"
+    with pytest.raises(EvidenceFormatError, match="http_server_requests_seconds"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)

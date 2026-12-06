@@ -598,13 +598,13 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
-| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A v1 document |
+| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
 `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `jfr`, `collapsed`, or one a plugin registers).
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
@@ -1243,6 +1243,30 @@ The run's `unattributed` counts the routes on no handler as `unjoined`. Route
 rows never lead either, and a store with route runs is never
 `no_runtime_data`. The group is left out of every response when no route run
 names a handler, so those responses are unchanged.
+
+A Spring Boot service with Actuator and Micrometer's Prometheus registry
+already times every request by the route template Spring matched (Quarkus and
+Micronaut name the timer the same way). One scrape is the file:
+
+```bash
+curl -s http://localhost:8080/actuator/prometheus > routes.prom
+repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
+```
+
+| Format | Written by | What a route carries |
+|---|---|---|
+| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`) | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status, `errors` the 5xx ones |
+
+- A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
+  `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a
+  `**` pattern as `static_resource_pattern`: Spring's static resource handler
+  serves `/**` as often as a controller does.
+- The counters run since the service started, so the window is unknown and a
+  scrape covers everything the process served: scrape right after the load,
+  or from a fresh process. p50 and p95 are not read.
+- A Spring route's template carries the controller's class-level
+  `@RequestMapping` prefix, as the stored route does, so a row joins the
+  annotated method.
 
 A Postgres database's statement statistics are one SELECT away, run by whoever
 may read the database, with no connector:
