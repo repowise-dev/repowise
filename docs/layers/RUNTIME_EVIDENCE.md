@@ -2052,7 +2052,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   route the index read matches it), so no measured row is under it``, or that
   several handlers serve it, its handler is inline, it joined none when its
   window was stored, no stored route window holds it, or it joined a handler
-  whose row ranks below the rows read; two routes at most, the rest counted.
+  whose row is not among the rows read; two routes at most, the rest counted.
   The run's other rows never stand in for the route; a `scope` that leaves its
   handler out keeps the scope's rows, the clause ending "so the rows are the
   scope's"), then only the rows that route's handler drives (at least half of a

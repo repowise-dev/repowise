@@ -270,14 +270,15 @@ async def attach_measured(
         if unjoined:
             block = {"asked_route": f"{unjoined}, so the rows are the scope's", **block}
         _lead_with(payload, block)
+    elif hint is not None:
+        # No row leads at all: why, and what changes it, says more than the route.
+        _place_hint(payload, hint, lead=in_scope)
     elif unjoined and in_scope:
         # No row is the asked route's: the run's other rows are not its, so
         # none stands in for it and the clause is the measured answer.
         clause = f"{unjoined}, so no measured row is under it"
         _lead_answer(payload, f"{clause}.")
         _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
-    elif hint is not None:
-        _place_hint(payload, hint, lead=in_scope)
 
 
 def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
@@ -447,7 +448,7 @@ _UNJOINED_WHY = {
     "no_handler": "joined no handler (its handler is inline, with no function to name)",
     "not_joined": "joined no handler when its window was stored",
     "not_stored": "is in no stored route window",
-    "ranked_below": "joined a handler whose row ranks below the rows read",
+    "ranked_below": "joined a handler whose row is not among the rows read",
 }
 
 
@@ -456,7 +457,7 @@ async def _unjoined_routes(
 ) -> str | None:
     """One clause saying why no ranked row is for the routes the question
     writes, when none is for any of them: each joined no handler, and why, or
-    its handler's row ranks below the rows read. None otherwise, with no read."""
+    its handler's row is not among the rows read. None otherwise, with no read."""
     asked = _asked_routes(question)
     if (
         not asked
@@ -640,28 +641,13 @@ def measured_block(
             if not workloads or run.get("workload_name") in workloads
         )
     )
-    on_route = any(_names_route(row, asked) for _, (row, _run) in candidates)
-    if asked and not on_route and not prefixes:
-        # The run's other rows are not the asked route's: none stands in for it.
+    route_rows = _route_rows(candidates, asked, driven, words, prefixes)
+    if route_rows is None:
         return None
-    # Rows sit under a route only beside its row: a scope that leaves the
-    # handler out keeps the reader's order.
-    if not on_route:
-        driven = ()
+    candidates, driven = route_rows
 
     def under(row: dict[str, Any]) -> bool:
         return (row["run_id"], row["symbol_id"]) in driven
-
-    if on_route:
-        # Only the route's own rows answer it: its row, the rows its handler
-        # drives and a function the question names, never another route's.
-        candidates = [
-            item
-            for item in candidates
-            if _names_route(item[1][0], asked)
-            or under(item[1][0])
-            or _names_function(item[1][0]["symbol_id"], words)
-        ]
 
     # Stable: the reader's order holds within each part. A route the question
     # writes leads, then the rows its handler drives (the question is about
@@ -697,6 +683,37 @@ def measured_block(
         "runs": list(runs.values()),
         "more": _MORE,
     }
+
+
+def _route_rows(
+    candidates: list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]],
+    asked: set[str],
+    driven: Collection[tuple[str, str]],
+    words: set[str],
+    prefixes: tuple[str, ...],
+) -> (
+    tuple[list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]], Collection[tuple[str, str]]]
+    | None
+):
+    """The *candidates* that may answer a route the question writes, and the
+    rows under it: with its row, that row, the rows its handler drives
+    (*driven*) and a function the question names, never another route's.
+    Without its row, None unscoped (the run's other rows are not the route's:
+    none stands in for it); a scope that leaves the handler out keeps the
+    scope's rows in the reader's order, none under it. No route: unchanged."""
+    if not asked:
+        return candidates, driven
+    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
+        return (candidates, ()) if prefixes else None
+    kept = [
+        item
+        for item in candidates
+        if _names_route(item[1][0], asked)
+        or (item[1][0]["run_id"], item[1][0]["symbol_id"]) in driven
+        # Another route's handler is that route's row, whatever the question names.
+        or (not item[1][0].get("routes") and _names_function(item[1][0]["symbol_id"], words))
+    ]
+    return kept, driven
 
 
 def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:

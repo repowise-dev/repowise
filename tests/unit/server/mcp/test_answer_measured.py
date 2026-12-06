@@ -579,6 +579,9 @@ def test_the_route_a_speed_question_names_leads_the_measured_rows():
     asked = measured_block(view, (), "Why is GET /products/ slow in production?")
     # The route's row alone: another route's row is not where its time goes.
     assert [r["symbol_id"] for r in asked["rows"]] == ["app/products.py::get"]
+    # Naming another route's handler (or its file) never admits that route's row.
+    named = measured_block(view, (), "Why is GET /products slow, and is get in users.py?")
+    assert [r["symbol_id"] for r in named["rows"]] == ["app/products.py::get"]
     # A parameter reads alike whatever its spelling.
     by_param = measured_block(view, (), "What is slow for GET /orders/<int:order_id>?")
     assert by_param["rows"][0]["symbol_id"] == "app/orders.py::get"
@@ -978,7 +981,7 @@ async def test_a_route_that_joined_no_handler_says_so_before_the_runs_rows(monke
     ranked = await _unjoined_routes(None, "r", view, "What is slow on GET /api/recipes and GET /x?")
     assert ranked == (
         "`GET /api/recipes` joined no handler (no route the index read matches it); "
-        "`GET /x` joined a handler whose row ranks below the rows read"
+        "`GET /x` joined a handler whose row is not among the rows read"
     )
     del asked[1:]
     # A route a row is for, or no route at all: nothing to say, nothing read.
@@ -1032,3 +1035,18 @@ async def test_a_route_with_no_row_of_its_own_gets_no_other_rows(monkeypatch):
     await measured.attach_measured(scoped, None, "Why is GET /api/recipes slow?", "app")
     assert scoped["measured"]["asked_route"] == f"{why}, so the rows are the scope's"
     assert [r["symbol_id"] for r in scoped["measured"]["rows"]] == ["app/repo.py::get_one"]
+
+
+async def test_a_route_question_with_nothing_leading_keeps_the_hint(monkeypatch):
+    """Only unit-test rows: the setup hint answers, not the route clause."""
+    import repowise.server.mcp_server.tool_answer.measured as measured
+
+    hint = {"status": "no_program_run", "command": "repowise evidence setup --format json"}
+
+    async def fake_view(repo, scope, question):
+        return {}, (), hint, True, set(), frozenset(), "`GET /x` is in no stored route window"
+
+    monkeypatch.setattr(measured, "_measured_view", fake_view)
+    payload = {"answer": "x"}
+    await measured.attach_measured(payload, None, "Why is GET /x slow?", None)
+    assert payload == {"answer": "x", "measured": hint}
