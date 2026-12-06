@@ -171,7 +171,7 @@ def run_command(
                 meter.close()
             raise
         try:
-            exit_code, timed_out = _wait(proc, timeout)
+            exit_code, timed_out, end = _wait(proc, timeout, clock)
         except BaseException:
             # Ctrl-C or any other interruption must not leave the run behind.
             _kill_tree(proc)
@@ -179,7 +179,7 @@ def run_command(
             if meter is not None:
                 meter.close()
             raise
-        seconds = clock() - start
+        seconds = end - start
         cpu = meter.finish() if meter is not None else None
         out.seek(0, os.SEEK_END)
         out.seek(max(0, out.tell() - _TAIL_BYTES))
@@ -221,8 +221,11 @@ def _spawn(
     return proc
 
 
-def _wait(proc: subprocess.Popen[bytes], timeout: float | None) -> tuple[int | None, bool]:
-    """Block until *proc* exits, killing its tree at *timeout*: (exit code, timed out).
+def _wait(
+    proc: subprocess.Popen[bytes], timeout: float | None, clock: Callable[[], float]
+) -> tuple[int | None, bool, float]:
+    """Block until *proc* exits, killing its tree at *timeout*: (exit code, timed out,
+    *clock* when it was reaped).
 
     On POSIX ``Popen.wait(timeout=...)`` is a sleep-poll loop whose sleeps
     double up to 50 ms, so a run's end is seen up to 50 ms late and wall times
@@ -230,14 +233,18 @@ def _wait(proc: subprocess.Popen[bytes], timeout: float | None) -> tuple[int | N
     reaped; a watchdog thread enforces the timeout instead. Ctrl-C still
     interrupts the blocking wait. Windows waits on the process handle with the
     timeout, which already returns at exit.
+
+    A run that exits on its own in the instant the watchdog fires keeps its
+    exit code: only a run the kill ended (a negative return code) timed out.
     """
     if os.name == "nt" or timeout is None:
         try:
-            return proc.wait(timeout=timeout), False
+            exit_code = proc.wait(timeout=timeout)
+            return exit_code, False, clock()
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             proc.wait()
-            return None, True
+            return None, True, clock()
     done = threading.Event()
     fired = threading.Event()
 
@@ -250,10 +257,13 @@ def _wait(proc: subprocess.Popen[bytes], timeout: float | None) -> tuple[int | N
     guard.start()
     try:
         exit_code = proc.wait()
+        end = clock()
     finally:
         done.set()
         guard.join()
-    return (None, True) if fired.is_set() else (exit_code, False)
+    if fired.is_set() and exit_code < 0:
+        return None, True, end
+    return exit_code, False, end
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:

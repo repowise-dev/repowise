@@ -560,3 +560,17 @@ def test_a_non_python_shebang_is_still_refused(tmp_path: Path) -> None:
         ("tool",), repo_root=ROOT, which=lambda name: str(script), imports=lambda *_: True
     )
     assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
+
+
+def test_a_shebang_with_interpreter_options_is_left_to_py_spy(tmp_path: Path) -> None:
+    # `python -E script` is not the program `runpy` would run under plain python.
+    script = tmp_path / "tool"
+    script.write_text("#!/usr/bin/python3 -E\n")
+    plan = plan_profile(
+        ("tool",),
+        repo_root=ROOT,
+        which=lambda name: str(script) if name == "tool" else f"/usr/bin/{name}",
+        imports=lambda *_: True,
+        platform="linux",
+    )
+    assert isinstance(plan, ProfilePlan) and plan.profiler == "py-spy"

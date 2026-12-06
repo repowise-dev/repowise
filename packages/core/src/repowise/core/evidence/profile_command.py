@@ -371,13 +371,18 @@ def _python_shebang(program: str, which: Callable[[str], str | None]) -> tuple[s
 
 
 def _shebang_python(first: bytes) -> str | None:
-    """The Python interpreter a ``#!`` line names, else None."""
+    """The Python interpreter a ``#!`` line names, else None.
+
+    Only a bare interpreter, or one ``env`` finds: a line with interpreter
+    options (``-E``, ``-O``) runs a program the in-process recipe would not, so
+    it is left to py-spy, which runs the script as its shebang says.
+    """
     if not first.startswith(b"#!"):
         return None
     words = first[2:].decode("utf-8", "replace").split()
-    if words and PurePath(words[0]).name == "env":
-        words = [w for w in words[1:] if not w.startswith("-")]
-    return words[0] if words and _PYTHON.fullmatch(PurePath(words[0]).name) else None
+    if len(words) == 2 and PurePath(words[0]).name == "env":
+        words = words[1:]
+    return words[0] if len(words) == 1 and _PYTHON.fullmatch(PurePath(words[0]).name) else None
 
 
 def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
