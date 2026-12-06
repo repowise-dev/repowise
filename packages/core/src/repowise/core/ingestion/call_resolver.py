@@ -189,6 +189,10 @@ _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
 # An Apex bare name is never another class's method, however unique.
 _LEXICAL_BARE_NAME_LANGUAGES = frozenset({"elixir", "fsharp", "apex"})
 
+# Origins shipped code never calls into: a production caller's repo-wide name
+# match landing in one of these is a namesake, not the callee.
+_NOT_CALLED_BY_SHIPPED_CODE = frozenset({"test", "tooling", "docs_example"})
+
 # Languages whose imports name what they bring into scope, so only wildcard
 # imports may merge an imported file's names: ``use a::{B, C}`` binds B and C,
 # never the rest of ``a``. Rust is not lexical above: its receiver-less call
@@ -2461,7 +2465,14 @@ class CallResolver(
             return None
         # A std-library name is in scope everywhere without an import, so a
         # repo symbol that merely shares it is not what the call site named.
-        if target_name in get_builtin_methods(self._language_of(file_path) or ""):
+        language = self._language_of(file_path) or ""
+        if target_name in get_builtin_methods(language):
+            # Except a name a Python ``from m import *`` binds, which is m's
+            # own function. Python is asked here alone because its parser drops
+            # a literal receiver (``"".join(x).encode()`` reads as a bare
+            # ``encode()``), so only the star import tells the two apart.
+            if language == "python":
+                return self._module_star_import_call(file_path, call, caller_id)
             return None
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
 
@@ -2603,7 +2614,7 @@ class CallResolver(
             return None
         if target_name in get_builtin_methods(language):
             return None
-        if candidate in self._non_callable_ids:
+        if candidate in self._non_callable_ids or self._ships_into_unshipped(file_path, candidate):
             # Refused rather than falling through, so this tier can lose an
             # edge but never gain one.
             return None
@@ -2620,6 +2631,19 @@ class CallResolver(
         ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
+
+    def _ships_into_unshipped(self, file_path: str, candidate: str) -> bool:
+        """Is *candidate* test, tooling or docs-example code a production caller names?
+
+        Shipped code does not call into those, so a repo-wide name match there
+        is some other declaration's namesake (``rows.map(f)`` meeting an e2e
+        spec's ``map``). Origins come from the path, as ``path_origin`` gives
+        them, plus the traverser's test flag.
+        """
+        if self._is_test_code(file_path) or path_origin(file_path) != "production":
+            return False
+        target = self._symbol_paths_by_id.get(candidate, "")
+        return self._is_test_code(target) or path_origin(target) in _NOT_CALLED_BY_SHIPPED_CODE
 
     def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:
         """Does *candidate*, in a header the C file *file_path* includes, answer *name*?
