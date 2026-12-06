@@ -62,12 +62,24 @@ _BUILDERS = (
 #: text where they are called, with the argument that holds it.
 SENDS = {
     **dict.fromkeys(
-        ("Query", "QueryRow", "Exec", "Queryx", "QueryRowx", "MustExec", "NamedExec",
-         "NamedQuery"), 0),  # fmt: skip
+        ("Query", "QueryRow", "Exec", "Queryx", "QueryRowx", "MustExec", "NamedExec", "NamedQuery"),
+        0,
+    ),
     **dict.fromkeys(
-        ("QueryContext", "QueryRowContext", "ExecContext", "QueryxContext",
-         "QueryRowxContext", "MustExecContext", "NamedExecContext", "NamedQueryContext",
-         "Get", "Select"), 1),  # fmt: skip
+        (
+            "QueryContext",
+            "QueryRowContext",
+            "ExecContext",
+            "QueryxContext",
+            "QueryRowxContext",
+            "MustExecContext",
+            "NamedExecContext",
+            "NamedQueryContext",
+            "Get",
+            "Select",
+        ),
+        1,
+    ),
     **dict.fromkeys(("GetContext", "SelectContext"), 2),
 }
 #: Calls that hand back the text they were given with the same statement in
@@ -124,7 +136,7 @@ class _File:
         self.dot_imports: list[str] = []
         for spec in (n for n in self.walk() if n.type == "import_spec"):
             path_node = spec.child_by_field_name("path")
-            target = repo.dirs.get(self.text(path_node).strip("\"`")) if path_node else None
+            target = repo.dirs.get(self.text(path_node).strip('"`')) if path_node else None
             if target is None:
                 continue
             name = spec.child_by_field_name("name")
@@ -327,7 +339,9 @@ class _Reader:
             return [replace(site, via="open")]
         return [self._placed(file, node, fn, text, site)]
 
-    def _placed(self, file: _File, node: Any, fn: Any, text: str, site: StatementSite) -> StatementSite:
+    def _placed(
+        self, file: _File, node: Any, fn: Any, text: str, site: StatementSite
+    ) -> StatementSite:
         """*site* on *fn* when its text is sent there, read as the send gets it; else open."""
         flow = self._flow(file, node, fn)
         if flow is None or not flow.sent:

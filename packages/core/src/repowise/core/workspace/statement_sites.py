@@ -70,10 +70,10 @@ from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
+from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
 from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
 from .go_queries import SUFFIX as _GO_SUFFIX
-from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
 from .go_queries import read_go_sites
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
@@ -2817,7 +2817,9 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
     if mods:
         texts.update(mods)
-        texts.update({p: c for p, _suffix, c in iter_source_files(repo_path, {_GO_SUFFIX}, exclude)})
+        texts.update(
+            {p: c for p, _suffix, c in iter_source_files(repo_path, {_GO_SUFFIX}, exclude)}
+        )
     return texts
 
 

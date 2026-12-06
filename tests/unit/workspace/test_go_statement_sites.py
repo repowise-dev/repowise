@@ -38,7 +38,9 @@ def _spans(texts: dict[str, str]) -> dict[str, list[tuple[int, int, str]]]:
     return spans
 
 
-def _issuer(code: str | dict[str, str], statement: str, go_mod: str = GO_MOD) -> tuple[str | None, str | None]:
+def _issuer(
+    code: str | dict[str, str], statement: str, go_mod: str = GO_MOD
+) -> tuple[str | None, str | None]:
     texts = {"store/q.go": code} if isinstance(code, str) else dict(code)
     texts["go.mod"] = go_mod
     sites = attach_functions(read_sites(texts), _spans(texts))
@@ -264,7 +266,9 @@ func (s *Storage) Entry(id int64) error {
 
 
 def test_go_without_a_go_mod_and_test_files_issue_nothing_here() -> None:
-    texts = {"store/q.go": 'package store\n\nfunc F() { db.Query("SELECT id, title FROM entries WHERE id = $1") }\n'}
+    texts = {
+        "store/q.go": 'package store\n\nfunc F() { db.Query("SELECT id, title FROM entries WHERE id = $1") }\n'
+    }
     sites = read_sites(texts)
     assert sites == []
 
@@ -303,7 +307,9 @@ func (s *Storage) Entry(entryQuery string, id int64) error {
 
 def test_a_changed_go_file_or_go_mod_refreshes_the_sites(tmp_path) -> None:
     (tmp_path / "store").mkdir()
-    (tmp_path / "store" / "new.go").write_text("package store\n\nfunc F() { db.Query(`SELECT a FROM t`) }\n")
+    (tmp_path / "store" / "new.go").write_text(
+        "package store\n\nfunc F() { db.Query(`SELECT a FROM t`) }\n"
+    )
     (tmp_path / "store" / "plain.go").write_text("package store\n\nfunc G() {}\n")
     used = {"files": ["store/q.go"], "names": [], "go": ["module"]}
     assert _touches(tmp_path, ["store/q.go"], used)
@@ -316,7 +322,6 @@ def test_a_new_sql_file_beside_a_go_module_refreshes_the_sites(tmp_path) -> None
     used = {"files": ["store/q.go"], "names": [], "go": ["module"]}
     assert _touches(tmp_path, ["store/queries/new.sql"], used)
     assert not _touches(tmp_path, ["store/queries/new.sql"], {"files": [], "names": []})
-
 
 
 def _named(code: str | dict[str, str], statement: str = ONE) -> bool:
