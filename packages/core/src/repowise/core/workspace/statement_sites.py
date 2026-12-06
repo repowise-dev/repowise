@@ -199,6 +199,8 @@ class _Module:
     partials: dict[str, ast.Call] = field(default_factory=dict)
     #: Per function node, the names its own ``from x import y`` binds (read once).
     local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Per function node, the names it binds itself (:func:`_local_names`).
+    local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
     _import_aliases: list[tuple[str, str]] | None = None
     _top_classes: Counter[str] | None = None
 
@@ -743,12 +745,8 @@ def _scoped_value(repo: _Repo, mod: _Module, fn: _Function | None, name: str) ->
     return _Value("constant", (constant,)) if constant is not None else None
 
 
-def _assigned(fn: _Function, name: str, *, comprehensions: bool = True) -> bool:
-    """Whether *fn* assigns *name*; *comprehensions*: a comprehension's own
-    target counts too (it binds only inside the comprehension)."""
+def _assigned(fn: _Function, name: str) -> bool:
     for node in _own_nodes(fn):
-        if not comprehensions and isinstance(node, ast.comprehension):
-            continue
         targets: list[ast.expr] = []
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -2204,29 +2202,44 @@ def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
     """Whether a function around *at* binds *name* (an assignment or a parameter)."""
     holder = mod.enclosing(at)
     while holder is not None:
-        if (
-            _assigned(holder, name, comprehensions=False)
-            or name in holder.node_params()
-            or _binds_local(holder, name)
-        ):
+        if name in _local_names(mod, holder):
             return True
         holder = mod.enclosing(holder.node)
     return False
 
 
-def _binds_local(fn: _Function, name: str) -> bool:
-    """A nested ``def`` / ``class``, ``with ... as name`` or ``except ... as name`` in *fn*."""
-    for node in _own_nodes(fn):
-        for inner in [node, *ast.iter_child_nodes(node)]:
-            if _local_binding(inner) == name or (
-                isinstance(inner, ast.withitem)
-                and inner.optional_vars is not None
-                and any(
-                    isinstance(n, ast.Name) and n.id == name for n in ast.walk(inner.optional_vars)
-                )
-            ):
-                return True
-    return False
+def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
+    """The names *fn* binds itself (read once): its parameters, assignments
+    (a comprehension's own target binds only inside it), a nested ``def`` /
+    ``class``, ``with ... as`` and ``except ... as``."""
+    found = mod.local_names.get(fn.node)
+    if found is None:
+        names = set(fn.node_params())
+        for node in _own_nodes(fn):
+            names.update(_assigned_names(node))
+            for inner in [node, *ast.iter_child_nodes(node)]:
+                names.update(_bound_by(inner))
+        found = mod.local_names[fn.node] = frozenset(names)
+    return found
+
+
+def _assigned_names(node: ast.AST) -> list[str]:
+    """The names an assignment, loop or walrus at *node* binds (as :func:`_assigned` reads them)."""
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+        targets = [node.target]
+    else:
+        return []
+    return [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+
+
+def _bound_by(node: ast.AST) -> list[str]:
+    """A nested ``def`` / ``class``, ``except ... as name`` or ``with ... as name``."""
+    if isinstance(node, ast.withitem) and node.optional_vars is not None:
+        return [n.id for n in ast.walk(node.optional_vars) if isinstance(n, ast.Name)]
+    name = _local_binding(node)
+    return [name] if name else []
 
 
 def _local_binding(node: ast.AST) -> str | None:
