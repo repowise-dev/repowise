@@ -449,7 +449,7 @@ def _interpreter_shape(args: list[str]) -> tuple[str | None, list[str], str | No
     class is read past interpreter options, so ``python -I -m pytest`` is a test run."""
     options = _interpreter_options(args)
     if options:
-        run, head, cls = _interpreter_shape(args[options:])
+        _run, head, cls = _interpreter_shape(args[options:])
         return None, head, cls
     if args[:1] == ["-m"] and len(args) > 1 and _MODULE.fullmatch(args[1]):
         module, after = args[1], args[2:]
