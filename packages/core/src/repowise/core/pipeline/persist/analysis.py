@@ -60,18 +60,23 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
             skipped.append("doc_drift")
 
     # ---- Health findings + per-file metrics ---------------------------------
+    health_written = False
+    head_sha: str | None = None
     if getattr(result, "health_report", None):
         hr = result.health_report
         # Hoisted out of the coverage branch below: the same sha now stamps the
         # metric rows, so a reader can tell how far the health pass lags the
         # index instead of assuming the two moved together.
         head_sha = await _persist._analyzed_commit(session, repo_id)
-        await _persist.save_full_health_report(
+        # The refactoring queue is folded once, at the end: it reads the
+        # governance findings, decisions and function blame written below.
+        health_written = await _persist.save_full_health_report(
             session,
             repo_id,
             hr,
             analyzed_commit=head_sha,
             repo_path=getattr(result, "repo_path", None),
+            compose_queue=False,
         )
         # Resolved coverage rows, when a report was ingested this run.
         coverage_files = getattr(hr, "coverage_files", None)
@@ -139,12 +144,39 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
         session, repo_id, getattr(result, "repo_path", None), skip=_lifecycle_skipped
     )
 
-    # ---- Governance findings (additive pass, after decisions are persisted) ----
-    # Runs after bulk_upsert_decisions + detect_supersessions_and_conflicts so
-    # the decision graph is complete. Best-effort: never breaks persist.
-    try:
-        await _persist.refresh_governance_findings(session, repo_id)
-    except Exception as _gov_err:
-        logger.debug("governance_findings_skipped", error=str(_gov_err))
+    if not await _governance_then_queue(
+        session, repo_id, fold_queue=health_written, analyzed_commit=head_sha
+    ):
         skipped.append("governance")
     return not skipped
+
+
+async def _governance_then_queue(
+    session: Any, repo_id: str, *, fold_queue: bool, analyzed_commit: str | None
+) -> bool:
+    """Governance findings, then the one refactoring queue fold the health rows need.
+
+    Governance runs after the decisions are persisted so the decision graph is
+    complete, and is best-effort: False when it was logged and skipped. The
+    fold used to run in the health writer and again in the governance pass when
+    that wrote a finding; opportunity ids come from plan ids alone, so the
+    second rewrote every row of the first. Folding last also means that with no
+    governance finding the queue reads this run's function blame and decisions,
+    as it already did when there was one. Without health rows (*fold_queue*
+    False) the governance pass folds when it writes a finding, as before.
+    """
+    from repowise.core.persistence.crud import finalize_refactoring_opportunities
+
+    governed = True
+    try:
+        await _persist.refresh_governance_findings(session, repo_id, recompose_queue=not fold_queue)
+    except Exception as _gov_err:
+        logger.debug("governance_findings_skipped", error=str(_gov_err))
+        governed = False
+    if fold_queue:
+        # Its own savepoint: a failure leaves no half-reconciled queue behind.
+        async with session.begin_nested():
+            await finalize_refactoring_opportunities(
+                session, repo_id, analyzed_commit=analyzed_commit
+            )
+    return governed
