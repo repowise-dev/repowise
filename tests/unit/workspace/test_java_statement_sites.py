@@ -755,3 +755,96 @@ public class OwnerRepo extends BaseRepo {{
         "package app.web;\nclass BaseRepo { Object jdbcTemplate; }\n"
     )
     assert _touches(tmp_path, ["Shadow.java"], inputs)
+
+
+def test_a_single_type_import_overrides_a_wildcard_send_package() -> None:
+    head = "import java.sql.*;\nimport vendor.Statement;\n"
+    code = _one_method(f"Statement st = make();\n return st.executeQuery({TEXT});", head)
+    assert _issuer(code, STATEMENT)[0] != "function"
+    jdbc = _one_method(
+        f"Statement st = make();\n return st.executeQuery({TEXT});", "import java.sql.*;\n"
+    )
+    assert _issuer(jdbc, STATEMENT) == ("function", _method("run"))
+
+
+def test_a_unicode_escape_reads_as_its_character() -> None:
+    code = _one_method(
+        'return jdbc.queryForList("SELECT id, name FROM own\\u0065rs WHERE id = ?", id);'
+    )
+    assert _issuer(code, STATEMENT) == ("function", _method("run"))
+    assert _issuer(code, "SELECT id, name FROM own WHERE id = $1")[0] is None
+
+
+def test_a_text_sent_as_sql_and_handed_to_create_query_is_open() -> None:
+    head = "import jakarta.persistence.EntityManager;\n"
+    both = _one_method(
+        f"String q = {TEXT};\n if (id > 0) {{ return em.createQuery(q).getResultList(); }}\n"
+        " return jdbc.queryForList(q, id);",
+        head,
+    ).replace(
+        "private JdbcTemplate jdbc;", "private JdbcTemplate jdbc;\n    private EntityManager em;"
+    )
+    other = JDBC_REPO.replace(
+        "public int audit(String what) {",
+        f"public Object again(int id) {{ return jdbc.queryForList({TEXT}, id); }}\n\n    public int audit(String what) {{",
+    )
+    texts = {
+        REPO: other,
+        "src/main/java/app/Both.java": both.replace("class OwnerRepo", "class Both"),
+    }
+    assert _issuer(texts, STATEMENT)[0] == "ambiguous"
+
+
+def test_native_query_annotation_and_a_blank_count_query_keep_the_count_open() -> None:
+    sender = _one_method(
+        'return jdbc.queryForObject("SELECT count(*) FROM daily_report r WHERE r.total > ?", Long.class);'
+    )
+    count = "select count(*) FROM daily_report r WHERE r.total > $1"
+    blank = NATIVE.replace(
+        'WHERE r.total > :min", nativeQuery = true)',
+        'WHERE r.total > :min", countQuery = "", nativeQuery = true)',
+    )
+    native = NATIVE.replace(
+        "import org.springframework.data.jpa.repository.Query;",
+        "import org.springframework.data.jpa.repository.Query;\n"
+        "import org.springframework.data.jpa.repository.NativeQuery;",
+    ).replace(
+        '@Query(value = "SELECT r.id, r.total FROM daily_report r WHERE r.total > :min", nativeQuery = true)',
+        '@NativeQuery("SELECT r.id, r.total FROM daily_report r WHERE r.total > :min")',
+    )
+    for repo in (blank, native):
+        assert repo != NATIVE
+        texts = {**REPORT, NATIVE_PATH: repo, REPO: sender}
+        assert _issuer(texts, count)[0] == "ambiguous"
+    paged = "SELECT r.id, r.total FROM daily_report r WHERE r.total > $1 limit $2"
+    assert _issuer({**REPORT, NATIVE_PATH: native}, paged) == (
+        "function",
+        f"{NATIVE_PATH}::ReportRepo::paged",
+    )
+
+
+def test_a_local_class_field_initializer_is_open() -> None:
+    code = _one_method(
+        f"class Deferred {{ Object rows = jdbc.queryForList({TEXT}, id); }}\n return (Supplier<Object>) Deferred::new;"
+    )
+    assert _issuer(code, STATEMENT)[0] != "function"
+
+
+def test_a_cleared_batch_is_not_sent() -> None:
+    head = "import java.sql.Connection;\nimport java.sql.PreparedStatement;\n"
+    code = _one_method(
+        f"""try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement({TEXT})) {{
+            ps.addBatch();
+            ps.clearBatch();
+            return ps.executeBatch();
+        }}""",
+        head,
+    )
+    assert _issuer(code, STATEMENT)[0] != "function"
+
+
+def test_only_classpath_sql_files_are_read() -> None:
+    texts = _texts(JDBC_REPO)
+    texts["scripts/report.sql"] = "INSERT INTO audit_log (what, at) VALUES ('x', now());\n"
+    statement = "INSERT INTO audit_log (what, at) VALUES ($1, now())"
+    assert _issuer(texts, statement) == ("function", _method("audit"))

@@ -161,6 +161,7 @@ _LIBRARY_TABLES = frozenset(
 #: Hibernate's own generator tables.
 _HIBERNATE_TABLES = frozenset({"hibernate_sequence", "hibernate_sequences"})
 _SPEL_RE = re.compile(r"[:?]?#\{[^}]*\}")
+_UNICODE_RE = re.compile(r"\\u+([0-9a-fA-F]{4})")
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
 _PACKAGE_RE = re.compile(r"(?m)^\s*package\s+([\w.]+)\s*;")
 _CLASS_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
@@ -238,7 +239,12 @@ class _File:
             stack.extend(reversed(node.named_children))
 
     def imports_type(self, name: str, packages: tuple[str, ...]) -> bool:
-        return any(f"{p}.{name}" in self.imports or f"{p}.*" in self.imports for p in packages)
+        """Whether *name* is the type of one of *packages* here: imported by
+        name, or through a wildcard no single-type import of *name* overrides."""
+        if any(f"{p}.{name}" in self.imports for p in packages):
+            return True
+        other = any(i.rsplit(".", 1)[-1] == name for i in self.imports)
+        return not other and any(f"{p}.*" in self.imports for p in packages)
 
 
 @dataclass
@@ -437,7 +443,9 @@ class _Reader:
 
     def _query_sites(self, file: _File) -> list[StatementSite]:
         """The native ``@Query`` texts of Spring Data JPA repository methods."""
-        if not file.imports_type("Query", _JPA_QUERY):
+        if not (
+            file.imports_type("Query", _JPA_QUERY) or file.imports_type("NativeQuery", _JPA_QUERY)
+        ):
             return []
         out: list[StatementSite] = []
         for node in file.walk():
@@ -461,13 +469,16 @@ class _Reader:
                 continue
             placed = native == "true" and not _shares_line(file, method, site.line)
             out.append(site if placed else replace(site, via="open"))
-            if key == "value" and "countQuery" not in pairs and _pageable(file, method):
+            count = pairs.get("countQuery")
+            derived = count is None or file.text(count).strip() in ('""', '""""""')
+            if key == "value" and derived and _pageable(file, method):
                 out.append(_count_site(site))
         return out
 
     def _flow(self, file: _File, node: Any, fn: Any) -> _Flow | None:
         """Where the text at *node* goes in *fn*; None when it may leave *fn*."""
         flow = _Flow()
+        jpql = False
         held: set[str] = set()
         work = [node]
         seen: set[int] = set()
@@ -478,8 +489,8 @@ class _Reader:
             seen.add(at.id)
             kind, value = self._use(file, at, fn, flow)
             if kind == "jpql":
-                return _JPQL_FLOW
-            if kind == "local":
+                jpql = True
+            elif kind == "local":
                 if value not in held:
                     reads = _local_reads(file, fn, value)
                     if reads is None or not self._one_local(file, fn, value, flow):
@@ -490,6 +501,9 @@ class _Reader:
                 flow.sent = True
             elif kind == "escape":
                 return None
+        if jpql:
+            # JPQL only; a text also sent as SQL may be either: open.
+            return None if flow.sent else _JPQL_FLOW
         return flow
 
     def _use(self, file: _File, node: Any, fn: Any, flow: _Flow) -> tuple[str, str]:
@@ -675,8 +689,17 @@ def _string(file: _File, node: Any) -> str:
     out = []
     for part in node.named_children:
         text = file.text(part)
-        out.append(_ESCAPES.get(text[1:2], " ") if part.type == "escape_sequence" else text)
+        out.append(_escape(text) if part.type == "escape_sequence" else text)
     return "".join(out)
+
+
+def _escape(text: str) -> str:
+    """An escape's character: ``\\u0065`` is ``e``, a quote or backslash itself,
+    a line break or tab a space."""
+    unicode = _UNICODE_RE.fullmatch(text)
+    if unicode is not None:
+        return chr(int(unicode.group(1), 16))
+    return _ESCAPES.get(text[1:2], " ")
 
 
 def _operator(file: _File, node: Any) -> str:
@@ -832,7 +855,7 @@ def _function_of(node: Any) -> Any:
     None in a lambda, an anonymous or local class, an initializer."""
     up = node.parent
     while up is not None:
-        if up.type == "lambda_expression":
+        if up.type in ("lambda_expression", "class_body"):
             return None
         if up.type in _FUNCTIONS:
             return up if _member_of_named_type(up) else None
@@ -943,7 +966,9 @@ def _jpql(file: _File, annotation: Any) -> bool:
     """Whether *annotation* holds JPQL (``@NamedQuery``, Spring Data JPA's
     ``@Query``, whose native text :meth:`_Reader._query_sites` reads)."""
     name = _annotation_name(file, annotation)
-    return name == "NamedQuery" or (name == "Query" and file.imports_type("Query", _JPA_QUERY))
+    return name == "NamedQuery" or (
+        name in ("Query", "NativeQuery") and file.imports_type(name, _JPA_QUERY)
+    )
 
 
 def _pairs(file: _File, annotation: Any) -> dict[str, Any]:
@@ -963,14 +988,17 @@ def _pairs(file: _File, annotation: Any) -> dict[str, Any]:
 def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str] | None:
     """A ``@Query`` on a method whose ``nativeQuery`` is not ``false``: its
     arguments, the method and the flag as written."""
-    if node.type != "annotation" or _annotation_name(file, node) != "Query":
+    name = _annotation_name(file, node) if node.type == "annotation" else ""
+    if name not in ("Query", "NativeQuery") or not file.imports_type(name, _JPA_QUERY):
         return None
     pairs = _pairs(file, node)
     method = node.parent.parent if node.parent is not None else None
     native = pairs.get("nativeQuery")
-    if method is None or method.type != "method_declaration" or native is None:
+    if method is None or method.type != "method_declaration":
         return None
-    flag = file.text(native)
+    if native is None and name == "Query":
+        return None
+    flag = "true" if native is None else file.text(native)
     return (pairs, method, flag) if flag != "false" else None
 
 
@@ -1078,7 +1106,8 @@ def _executed_here(file: _File, call: Any, fn: Any) -> bool:
     if None in called:
         return False
     # ``executeBatch`` sends the statement only once ``addBatch`` added a row.
-    return bool(called & _EXECUTES) or {"addBatch", "executeBatch"} <= called
+    batched = {"addBatch", "executeBatch"} <= called and "clearBatch" not in called
+    return bool(called & _EXECUTES) or batched
 
 
 def _held_in(file: _File, call: Any, fn: Any) -> Any:
@@ -1317,7 +1346,7 @@ def read_java_sites(
     guard = _guard(texts, read)
     reader = _Reader(java)
     out = reader.sites(guard)
-    sql = [p for p in sorted(texts) if p.lower().endswith(".sql") and _under(p, roots)]
+    sql = [p for p in sorted(texts) if _classpath_sql(p, roots)]
     out.extend(site for path in sql for site in sql_file_sites(path, texts[path]))
     if inputs is not None:
         manifests = [p for p in texts if posixpath.basename(p) in MANIFESTS]
@@ -1337,6 +1366,17 @@ def _note_inputs(inputs: dict[str, list[str]], files: set[str], reader: _Reader)
 def _roots(texts: Mapping[str, str]) -> list[str]:
     """The directories holding a Java build file."""
     return sorted({posixpath.dirname(p) for p in texts if posixpath.basename(p) in MANIFESTS})
+
+
+def _classpath_sql(path: str, roots: list[str]) -> bool:
+    """A ``.sql`` file in a Java module's ``src/main/resources`` (``data.sql``,
+    ``import.sql``, migrations): run at start by Spring Boot, Hibernate or a
+    migration library, with no Java line showing it."""
+    return (
+        path.lower().endswith(".sql")
+        and ("/src/main/resources/" in path or path.startswith("src/main/resources/"))
+        and _under(path, roots)
+    )
 
 
 def _under(path: str, roots: list[str]) -> bool:
