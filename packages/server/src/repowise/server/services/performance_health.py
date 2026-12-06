@@ -71,7 +71,8 @@ class PerformancePage:
     #: Open opportunities a language gate held back, ``{language: {count, ...}}``.
     gated: dict[str, dict] = field(default_factory=dict)
     #: Causes per dashboard scope (``now``, ``production``, ``all``) before the
-    #: narrowing filters. Only with scoped facets.
+    #: narrowing filters, and ``investigate``: how many of ``now`` are measured
+    #: hotspots with no next step (only when some are). Only with scoped facets.
     scopes: dict[str, int] = field(default_factory=dict)
     #: The query's causes by area (``serving.area_facet``). Only with scoped facets.
     areas: dict[str, Any] = field(default_factory=dict)
@@ -269,9 +270,24 @@ class PerformanceHealthService:
             )
         )
         queue_judged = not await any_unjudged(self._session, self._repository_id, "causes")
+        scopes = scope_counts(whole, judged=queue_judged)
+        if self._include_measured_hotspots:
+            # Of ``now``, the measured hotspots with no next step, which the
+            # headline counts to investigate (``crud.performance_headline``).
+            leading = await performance_facet_counts(
+                self._session,
+                self._repository_id,
+                file_paths=query.file_paths,
+                include_unverified=self._include_unverified,
+                include_measured_hotspots=False,
+                scoped=True,
+            )
+            investigate = scopes["now"] - scope_counts(leading, judged=queue_judged)["now"]
+            if investigate > 0:
+                scopes["investigate"] = investigate
         return (
             fold_scoped_facets(grouped, query, judged=judged),
-            scope_counts(whole, judged=queue_judged),
+            scopes,
             area_facet(by_file, base=query.area, depth=area_depth),
         )
 

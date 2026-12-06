@@ -16,7 +16,7 @@ Three separate questions live here and must not collapse into one label:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -61,6 +61,19 @@ FixStrategy = Literal[
 #: The marker of a cause no static finding names: a function a leading
 #: workload measured above the lead bar (``perf.opportunities.measured_hotspots``).
 MEASURED_HOTSPOT = "measured_hotspot"
+
+
+def to_investigate(biomarker_type: str | None, details: Mapping[str, Any]) -> bool:
+    """A measured hotspot with no next step to lead with: no rule fired on
+    what its run measured, so a person reads it before acting. Fix first
+    labels it ``investigate``, the headline counts it apart from ``now``, the
+    Performance view marks it, and the agent surfaces leave it out (SQL twin:
+    ``crud.agent_hidden``). A row stored before hotspots carried a step reads
+    as one too."""
+    row = details.get("measured_row") or {}
+    may_lead = details.get("may_lead") is not False
+    return biomarker_type == MEASURED_HOTSPOT and not (may_lead and row.get("next_step"))
+
 
 BATCHABLE_MARKERS = frozenset({"io_in_loop", "nested_loop_with_io"})
 BATCHABLE_BOUNDARIES = frozenset({"db", "network"})
@@ -405,4 +418,5 @@ __all__ = [
     "actionability",
     "assess_fix",
     "provenance_confidence",
+    "to_investigate",
 ]

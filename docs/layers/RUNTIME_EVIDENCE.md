@@ -879,6 +879,9 @@ relationship and listed after the function rows (theirs never move): the same nu
 (`Project.versions`), where it is `defined` (`file:line`) and `read_from`, up
 to ten functions whose code reads the attribute (`read_from_total` counts them all). `read_from` is where to look for the
 loop, not who sent the statement: a template or a serializer may read it too.
+Readers a leading run measured come first, by the self share it measured, so
+the reader the measured work goes through is named before an admin view that
+only reads the attribute; the rest keep the order the index stored.
 Such a row has no lines, callers, owner, tests or next step, and never leads or
 confirms a Fix first item. `get_answer` names it as ``relationship
 `Project.versions` `` in its lead; `get_health` and `repowise health` show the

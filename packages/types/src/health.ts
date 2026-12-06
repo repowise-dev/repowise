@@ -597,6 +597,10 @@ export interface PerformanceOpportunity {
   /** Whether this cause may lead the dashboard. False for a marker below the
    *  leading bar (lazy loads outside Django). Absent on an older store. */
   may_lead?: boolean;
+  /** A measured hotspot with no next step: no rule names its fix, so it is
+   *  read before acting, as Fix first's `investigate` items are. Present
+   *  only when true. */
+  investigate?: boolean;
   /** Why the opportunity can wait ("lower priority: ..."); null when its
    *  production loop is known to grow with the data. */
   lower_priority?: string | null;
@@ -835,8 +839,10 @@ export interface PerformanceOpportunityPage extends Paginated<PerformanceOpportu
   /** Counted inside the requested scope and filters on the REST queue, so a
    *  facet with no own selection sums to `total`. */
   facets: PerformanceFacets;
-  /** Causes per scope, unfiltered. Absent from a server that predates scopes. */
-  scopes?: Partial<Record<PerformanceScope, number>>;
+  /** Causes per scope, unfiltered. Absent from a server that predates scopes.
+   *  `investigate`: how many of `now` are measured hotspots with no next step,
+   *  only when some are. */
+  scopes?: Partial<Record<PerformanceScope | "investigate", number>>;
   /** The causes by area. Absent from a server that predates it. */
   areas?: PerformanceAreaFacet;
   /** What a language gate held back, by language. Empty or absent when nothing was. */

@@ -32,13 +32,19 @@ const UNIT: Record<PerformanceScope, [string, string]> = {
 /**
  * The figure is the scope's total under its filters, the same number the
  * actionability bar sums to; the area sentence describes the loaded page.
+ * When `now` holds measured hotspots with no next step (`investigate`), the
+ * unit says so: the accounting sentence beneath splits the two.
  */
 export function verdictOf(
   scope: PerformanceScope,
   total: number,
   groups: readonly PerformanceAreaGroup[],
+  investigate = 0,
 ): Verdict {
-  const [one, many] = UNIT[scope];
+  const [one, many] =
+    scope === "now" && investigate > 0
+      ? ["cause to act on or investigate", "causes to act on or investigate"]
+      : UNIT[scope];
   const lead = groups[0];
   return {
     value: total,
