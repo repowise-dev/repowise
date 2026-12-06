@@ -567,7 +567,7 @@ def _facts(row: Mapping[str, Any]) -> str:
         interval = ""
         if row.get("share_low") is not None and row.get("share_high") is not None:
             interval = f" ({_pct(row['share_low'])} to {_pct(row['share_high'])})"
-        parts.append(f"self {_pct(row['share'])} of the run{interval}")
+        parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
     if row.get("samples") is not None:

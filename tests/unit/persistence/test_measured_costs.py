@@ -1118,7 +1118,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
         '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>'
     )
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
-    assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
+    assert ("self time with libraries", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
     assert "os.scandir" in compact["first_step"]["action"] and compact["verify"]["command"]
 

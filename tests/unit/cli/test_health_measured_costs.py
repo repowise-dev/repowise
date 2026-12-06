@@ -75,7 +75,7 @@ def test_each_run_states_its_basis_and_where_its_time_went() -> None:
     assert "src/app.py::serve" in out and "src/app.py::thin" in out
     # The cost leads; inclusive time is context, never "94% of the run".
     assert (
-        "self 30% of the run (27% to 33%) · with callees 94% · 1,590 samples · 2 callers · "
+        "self with libraries 30% of the run (27% to 33%) · with callees 94% · 1,590 samples · 2 callers · "
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · nearest test" in out
     )
     assert "94% of the run" not in out
