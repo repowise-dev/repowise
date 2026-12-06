@@ -245,3 +245,30 @@ def test_an_ambiguous_or_rebound_import_never_takes_the_files_one_method(tmp_pat
     )
 
     assert calls == set()
+
+
+def test_an_instance_of_a_private_class_or_a_class_alias_reaches_its_method(tmp_path: Path) -> None:
+    # ansible ``cache_loader = _CacheLoader(...)``; celery ``chord = _chord``.
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/loader.py": (
+                "class _CacheLoader:\n    def get(self, name):\n        return name\n"
+                "class Other:\n    def get(self, name):\n        return name\n"
+                "cache_loader = _CacheLoader(\n    'cache',\n)\n"
+                "class _chord:\n    @classmethod\n    def from_dict(cls, d):\n        return d\n"
+                "class group:\n    @classmethod\n    def from_dict(cls, d):\n        return d\n"
+                "chord = _chord\n"
+            ),
+            "pkg/clean.py": (
+                "from pkg.loader import cache_loader, chord\n"
+                "def use():\n    cache_loader.get('memory')\n    chord.from_dict({})\n"
+            ),
+        },
+    )
+
+    assert calls == {
+        ("pkg/clean.py::use", "pkg/loader.py::_CacheLoader::get"),
+        ("pkg/clean.py::use", "pkg/loader.py::_chord::from_dict"),
+    }

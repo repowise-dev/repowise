@@ -872,9 +872,27 @@ class ReceiverTypingMixin(
         if source is None:
             return None
         type_name = self._module_types_in(source, "python").get(exported)
+        if type_name is None:
+            type_name = self._assigned_class(source, exported)
         if type_name is None or _rebinds_global(self._text_of(source), exported):
             return None
         return type_name, source
+
+    def _assigned_class(self, source: str, name: str) -> str | None:
+        """The class *source* assigns to *name* once, at column 0: an instance of
+        it (``cache_loader = _CacheLoader(...)``) or the class itself
+        (``chord = _chord``), when the class is declared in *source*. The scan
+        behind :meth:`_module_types_in` reads only a capitalised constructor."""
+        found = re.findall(
+            rf"^{re.escape(name)}\s*(?::[^=\n]+)?=\s*([A-Za-z_]\w*)\s*(\(|$)",
+            self._text_of(source),
+            re.M,
+        )
+        assigned = re.findall(rf"^{re.escape(name)}\s*(?::[^=\n]+)?=[^=]", self._text_of(source), re.M)
+        if len(found) != 1 or len(assigned) != 1:
+            return None
+        symbol = self._symbols_by_id.get(f"{source}::{found[0][0]}")
+        return found[0][0] if symbol is not None and symbol.kind == "class" else None
 
     def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
         """Whether *file_path* imports *name* more than once, or it or the file
