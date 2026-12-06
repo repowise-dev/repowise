@@ -2239,7 +2239,18 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   template line it drives reads through to that relationship's lazy load)
   and a function it names; without a route, a function it names, then a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share, an HTTP verb
+  its time). `answer` opens with the rows by name and share; on a route
+  question it then says how much of the route's time those rows explain
+  (``In profile run `385719d7`, named rows explain about 48% of this route's handler time; other ranked rows under
+  it hold about 26% more (`more`), and the rest is not attributed to a function
+  named here.``, each part only when it is 5% or more, the run named as the rows name it): the handler's self time
+  plus the self time of each listed row the handler drives whole, then the
+  run's other ranked rows it drives whole, over the handler's time with
+  callees, all in one profile run of the route window's workload. Nothing is said when that is
+  not sound (several handlers, or routes asked that its windows did not
+  serve, or served that were not asked, a profile of another workload, rows
+  from several runs or from a statement window, a row the handler does not
+  drive whole, or no profile row of the handler's own among the rows read). An HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed, or on another function of the top row's file, points at
   the top row's function instead. When the newest

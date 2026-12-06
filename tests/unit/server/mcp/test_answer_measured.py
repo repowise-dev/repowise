@@ -1116,3 +1116,133 @@ async def test_a_route_question_with_nothing_leading_keeps_the_hint(monkeypatch)
     payload = {"answer": "x"}
     await measured.attach_measured(payload, None, "Why is GET /x slow?", None)
     assert payload == {"answer": "x", "measured": hint}
+
+
+def _route_and_profile_view(*, served=("GET /departments/{param}",), drives=1.0, inclusive=0.43):
+    """r3's shape: a route window row for the handler, and a profile run where
+    the handler (self 8%, with callees *inclusive*) drives a template line."""
+    handler = "app/views.py::list_officer"
+    return {
+        "measured": {
+            "rows": [
+                {
+                    "symbol_id": "app/list_officer.html::<template>:27",
+                    "run_id": "p",
+                    "share": 0.34,
+                    "inclusive": 0.34,
+                    "caller_shares": {handler: drives},
+                },
+                {"symbol_id": handler, "run_id": "p", "share": 0.08, "inclusive": inclusive},
+                {
+                    "symbol_id": "app/db.py::by_state",
+                    "run_id": "p",
+                    "share": 0.04,
+                    "inclusive": 0.04,
+                    "caller_shares": {"app/views.py::index": 0.5},
+                },
+            ],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        },
+        "routes": {
+            "rows": [
+                {
+                    "symbol_id": handler,
+                    "run_id": "w",
+                    "share": 0.82,
+                    "routes": {"routes": list(served), "requests": 199},
+                }
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production api"}],
+        },
+    }
+
+
+async def _route_answer(
+    monkeypatch, view, driven, question="Why is GET /departments/<int:id> slow?"
+):
+    import repowise.server.mcp_server.tool_answer.measured as measured
+
+    async def fake_view(repo, scope, q):
+        return view, (), None, True, driven, frozenset(), None
+
+    monkeypatch.setattr(measured, "_measured_view", fake_view)
+    payload = {"answer": "x"}
+    await measured.attach_measured(payload, None, question, None)
+    return payload
+
+
+async def test_a_route_answer_says_how_much_of_the_route_its_rows_explain(monkeypatch):
+    """One clause, from one profile run: the handler's self time and the rows it
+    drives over its own time with callees. The block itself does not grow."""
+    driven = {("p", "app/list_officer.html::<template>:27")}
+    payload = await _route_answer(monkeypatch, _route_and_profile_view(inclusive=0.84), driven)
+    assert (
+        "In profile run `p`, named rows explain about 50% of this route's handler time; the rest is not attributed "
+        "to a function named here." in payload["answer"]
+    )
+    assert set(payload["measured"]) == {"rows", "runs", "more"}
+    # Explained in whole: no remainder to name.
+    whole = await _route_answer(monkeypatch, _route_and_profile_view(), driven)
+    assert (
+        "In profile run `p`, named rows explain about 98% of this route's handler time. x"
+        in whole["answer"]
+    )
+    # Only the route's row listed: the handler's own self time over its whole,
+    # and the ranked row it drives whole, not listed, is counted apart.
+    alone = await _route_answer(monkeypatch, _route_and_profile_view(inclusive=0.84), set())
+    assert (
+        "In profile run `p`, named rows explain about 10% of this route's handler time; other ranked rows under it "
+        "hold about 40% more (`more`), and the rest is not attributed to a function named "
+        "here. x" in alone["answer"]
+    )
+    no_rest = await _route_answer(monkeypatch, _route_and_profile_view(), set())
+    assert (
+        "In profile run `p`, named rows explain about 19% of this route's handler time; other ranked rows under it "
+        "hold about 79% more (`more`). x" in no_rest["answer"]
+    )
+
+
+async def test_no_explained_clause_when_the_share_is_not_sound(monkeypatch):
+    """Nothing is said when the denominator is not the asked route's in one run."""
+    from repowise.server.mcp_server.tool_answer import measured
+
+    driven = {("p", "app/list_officer.html::<template>:27")}
+    # The handler also serves a route not asked: its time is not this route's.
+    other = _route_and_profile_view(served=("GET /departments/{param}", "GET /officers"))
+    # The handler is not known to drive the listed row.
+    undriven = _route_and_profile_view()
+    undriven["measured"]["rows"][0]["caller_shares"] = {}
+    # No profile row of the handler's own (it ranked below the rows read).
+    no_own = _route_and_profile_view()
+    del no_own["measured"]["rows"][1]
+    # Rows from two profile runs: two wholes.
+    two_runs = _route_and_profile_view()
+    two_runs["measured"]["rows"][1]["run_id"] = "q"
+    # Driven in part: a driver's share is of the row's inclusive time, so the
+    # part of its self time under the handler is not known.
+    part = _route_and_profile_view(drives=0.5)
+    # A statement window's row listed: another window's whole.
+    statements = _route_and_profile_view()
+    statements["measured"]["rows"][0]["statements"] = {"calls": 9}
+    # A profile of another load than the route window's.
+    other_load = _route_and_profile_view()
+    other_load["measured"]["runs"][0]["workload_name"] = "nightly batch"
+    for view in (other, undriven, no_own, two_runs, part, statements, other_load):
+        payload = await _route_answer(monkeypatch, view, driven)
+        assert "named rows explain" not in payload["answer"]
+    # A scope that leaves the route's row out names no handler.
+    view = _route_and_profile_view()
+    picked = [(view["measured"]["rows"][0], {})]
+    assert measured._explained_share(picked, view, {"GET /departments/{param}"}) is None
+    # Two routes asked, one with a row: "this route" is not one route.
+    payload = await _route_answer(
+        monkeypatch,
+        _route_and_profile_view(),
+        driven,
+        "Why are GET /departments/<int:id> and GET /officers slow?",
+    )
+    assert "named rows explain" not in payload["answer"]
+    # No route in the question: never.
+    payload = await _route_answer(monkeypatch, _route_and_profile_view(), driven, "Why is it slow?")
+    assert "named rows explain" not in payload["answer"]
+    assert measured._explained_share([], _route_and_profile_view(), {"GET /x"}) is None

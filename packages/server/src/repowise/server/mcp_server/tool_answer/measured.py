@@ -299,12 +299,13 @@ async def attach_measured(
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
-    block = measured_block(view, prefixes, question, driven, workloads)
+    picked = _picked_rows(view, prefixes, question, driven, workloads)
+    block = _block(picked, tests_lead=bool(workloads)) if picked else None
     if block is not None:
         _short_run_ids(block, _listed_run_ids(view))
         if unjoined:
             block = {"asked_route": f"{unjoined}, so the rows are the scope's", **block}
-        _lead_with(payload, block)
+        _lead_with(payload, block, _explained_clause(picked, view, question, block))
     elif hint is not None:
         # No row leads at all: why, and what changes it, says more than the route.
         _place_hint(payload, hint, lead=in_scope)
@@ -316,12 +317,18 @@ async def attach_measured(
         _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
 
 
-def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
+def _lead_with(
+    payload: dict[str, Any], block: dict[str, Any], explained: str | None = None
+) -> None:
     """Open ``answer`` with the rows and place the block right after it; a
-    route the question asks that no row is for says so first (``asked_route``)."""
+    route the question asks that no row is for says so first (``asked_route``),
+    and how much of an asked route's time the rows explain follows them
+    (*explained*, :func:`_explained_clause`)."""
     lead = _lead_sentence(block)
     if block.get("asked_route"):
         lead = f"{block['asked_route']}. {lead}"
+    if explained:
+        lead = f"{lead} {explained}"
     _lead_answer(payload, lead)
     _verify_the_lead(payload, block["rows"][0]["symbol_id"])
     _place_after_answer(payload, block)
@@ -664,6 +671,18 @@ def measured_block(
     "Z-machine"), so it keeps its row in but never moves the measured order.
     Shares of different runs or groups have different wholes, so rows are
     never sorted by share across them."""
+    picked = _picked_rows(view, prefixes, question, driven, workloads)
+    return _block(picked, tests_lead=bool(workloads)) if picked else None
+
+
+def _picked_rows(
+    view: dict[str, Any] | None,
+    prefixes: tuple[str, ...] = (),
+    question: str = "",
+    driven: Collection[tuple[str, str]] = (),
+    workloads: Mapping[str, Collection[str]] | None = None,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The rows :func:`measured_block` lists, each with its run, in its order."""
     # A route the question writes names no function: read as names, the verb
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
     # Nor does a named workload's mention (:func:`_without_workloads`).
@@ -681,7 +700,7 @@ def measured_block(
     )
     route_rows = _route_rows(candidates, asked, driven, words, prefixes)
     if route_rows is None:
-        return None
+        return []
     candidates, driven = route_rows
 
     def under(row: dict[str, Any]) -> bool:
@@ -699,8 +718,6 @@ def measured_block(
         )
     )
     kept = candidates[:MEASURED_ANSWER_ROWS]
-    if not kept:
-        return None
     kept.sort(
         key=lambda item: (
             not _names_route(item[1][0], asked),
@@ -709,8 +726,15 @@ def measured_block(
             item[0],
         )
     )
-    picked = [pair for _, pair in kept]
-    runs = {run["run_id"]: _run(run, tests_lead=bool(workloads)) for _, run in picked if run}
+    return [pair for _, pair in kept]
+
+
+def _block(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]], *, tests_lead: bool = False
+) -> dict[str, Any]:
+    """The ``measured`` block of the *picked* rows: each row, each run once
+    (*tests_lead*: a named workload's, :func:`_run`)."""
+    runs = {run["run_id"]: _run(run, tests_lead=tests_lead) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
     if several:
@@ -752,6 +776,171 @@ def _route_rows(
         or (not item[1][0].get("routes") and _names_function(item[1][0]["symbol_id"], words))
     ]
     return kept, driven
+
+
+#: Least unexplained share of a route's time the clause names as the rest.
+_REST_SHOWN = 0.05
+
+#: A driver share that reads as the whole of a row's time (stored rounded),
+#: as ``evidence.covering`` reads it.
+_WHOLE_DRIVER = 0.999
+
+
+def _explained_clause(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]],
+    view: dict[str, Any] | None,
+    question: str,
+    block: dict[str, Any],
+) -> str | None:
+    """How much of an asked route's handler time, in the profile run it names,
+    the listed rows explain, and the ranked rows not listed that the handler
+    drives (``more`` lists them), so an agent that fixes one row knows whether
+    the route holds more. ``None`` when the share is not known soundly
+    (:func:`_explained_share`). The run is named as *block* names it (a route
+    window's share is of another whole)."""
+    shares = _explained_share(picked, view, _asked_routes(question))
+    if shares is None:
+        return None
+    named, other, run_id = shares
+    short = [r["run_id"] for r in block["runs"] if run_id.startswith(r.get("run_id") or "-")]
+    clause = (
+        f"In profile run `{(short or [run_id[:_RUN_ID_CHARS]])[0]}`, named rows explain "
+        f"about {named:.0%} of this route's handler time"
+    )
+    rest = 1 - named - other >= _REST_SHOWN
+    if other >= _REST_SHOWN:
+        clause += f"; other ranked rows under it hold about {other:.0%} more (`more`)"
+        clause += ", and the rest is not attributed to a function named here" if rest else ""
+    elif rest:
+        clause += "; the rest is not attributed to a function named here"
+    return f"{clause}."
+
+
+def _explained_share(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]],
+    view: dict[str, Any] | None,
+    asked: set[str],
+) -> tuple[float, float, str] | None:
+    """The share of the asked route's handler's time, in one profile run, that
+    the listed rows hold, that the run's other ranked rows it drives whole
+    hold, and that run's id: the handler's own self time (the route row names
+    it) plus the self time of each listed profile row the handler drives whole
+    (``caller_shares``), over the handler's inclusive time in that run.
+    Every share is of the one run, so no denominator mixes windows. A driver's
+    share is of a row's inclusive time, so only a whole one says all of the
+    row's self time is under the handler.
+
+    ``None`` when that is not sound: not one handler, or its route row not
+    listed, a handler whose route windows served other routes than the ones
+    asked (its time is not theirs alone), a profile run of another workload
+    than the route window's (another load), listed rows from several runs or
+    from a statement window, a listed row the handler is not known to drive
+    whole, or no profile row of the handler's own with its inclusive time in
+    the run (the reader ranks ten per run)."""
+    pairs = list(_rows_in_scope(view or {}, ()))
+    found = _route_handler(pairs, asked)
+    # A scope that leaves the route's row out names no handler: its self time is not named.
+    if found is None or not any(_names_route(row, asked) for row, _ in picked):
+        return None
+    handler, workloads = found
+    listed = [row for row, _ in picked if not row.get("routes")]
+    own = _own_profile_row(pairs, handler, workloads, listed)
+    named = _held_share(own, listed, handler) if own else None
+    if own is None or named is None:
+        return None
+    other = _unlisted_share(pairs, own, handler, listed)
+    return (named, other, own["run_id"]) if named + other <= 1.01 else None
+
+
+def _profile_row(row: dict[str, Any]) -> bool:
+    """Whether *row* is a profile run's (not a route's or statements' window)."""
+    return not row.get("routes") and not row.get("statements")
+
+
+def _own_profile_row(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    handler: str,
+    workloads: set[Any],
+    listed: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """The handler's own profile row in the one run the *listed* rows come
+    from (with none listed, the one run of its route windows' workload that
+    ranks it); None when there is not exactly one such run, or a listed row
+    is a statement window's (another whole)."""
+    profile = [
+        row
+        for row, run in pairs
+        if row["symbol_id"] == handler
+        and _profile_row(row)
+        and {run.get("workload_name")} == workloads
+    ]
+    if not all(_profile_row(row) and not row.get("relationship") for row in listed):
+        return None
+    runs = {row["run_id"] for row in listed} or {row["run_id"] for row in profile}
+    return next((r for r in profile if {r["run_id"]} == runs), None)
+
+
+def _unlisted_share(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    own: dict[str, Any],
+    handler: str,
+    listed: list[dict[str, Any]],
+) -> float:
+    """The self time of the run's ranked rows the handler drives whole that
+    are not listed, over the handler's inclusive time (*own*)."""
+    shown = {row["symbol_id"] for row in listed} | {handler}
+    held = sum(
+        row["share"]
+        for row, _ in pairs
+        if row["run_id"] == own["run_id"]
+        and row["symbol_id"] not in shown
+        and _profile_row(row)
+        and _drives_whole(row, handler)
+    )
+    return held / own["inclusive"]
+
+
+def _route_handler(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]], asked: set[str]
+) -> tuple[str, set[Any]] | None:
+    """The one handler of the *asked* routes and the workload of its route
+    windows, when its windows served exactly those routes; None otherwise."""
+    rows = [(row, run) for row, run in pairs if _names_route(row, asked)]
+    handlers = {row["symbol_id"] for row, _ in rows}
+    served = {_route_key(r) for row, _ in rows for r in row["routes"].get("routes") or ()}
+    workloads = {run.get("workload_name") for _, run in rows}
+    if len(handlers) != 1 or served != asked or len(workloads) != 1:
+        return None
+    return next(iter(handlers)), workloads
+
+
+def _held_share(own: dict[str, Any], listed: list[dict[str, Any]], handler: str) -> float | None:
+    """:func:`_explained_share` over the handler's own profile row *own*."""
+    whole, held = own.get("inclusive"), own.get("share")
+    if not isinstance(whole, int | float) or whole <= 0 or not isinstance(held, int | float):
+        return None
+    for row in listed:
+        if row["symbol_id"] == handler:
+            continue
+        if not _drives_whole(row, handler):
+            return None
+        held += row["share"]
+    share = held / whole
+    # Wholly driven rows' self time sits under the handler, so the sum stays
+    # within its whole but for a driver share stored rounded (``_WHOLE_DRIVER``);
+    # past that, the rows are not this handler's time and nothing is said.
+    return min(share, 1.0) if share <= 1.01 else None
+
+
+def _drives_whole(row: dict[str, Any], handler: str) -> bool:
+    """Whether *handler* drives all of profile *row*'s time (``caller_shares``),
+    so all of its self time is under the handler, and the row has a share."""
+    drives = (row.get("caller_shares") or {}).get(handler)
+    return (
+        isinstance(drives, int | float)
+        and drives >= _WHOLE_DRIVER
+        and isinstance(row.get("share"), int | float)
+    )
 
 
 def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:
