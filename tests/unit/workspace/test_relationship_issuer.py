@@ -86,9 +86,12 @@ def test_a_lazy_loads_whole_where_is_one_parameter_first_equal_to_one_column() -
         VERSIONS_LOAD + " OR $2 = versions.project_id",
         VERSIONS_LOAD.replace("$1::INTEGER = versions.project_id", "versions.project_id = $1"),
         VERSIONS_LOAD.replace("= versions.project_id", "= lower(versions.project_id)"),
-        VERSIONS_LOAD + " ORDER BY versions.version",
+        VERSIONS_LOAD + " ORDER BY versions.version LIMIT $2",
     ):
         assert statement_shape(other).lazy_key is None, other
+    # An ``order_by=``'s ORDER BY follows the key; the join compares it apart.
+    ordered = statement_shape(VERSIONS_LOAD + " ORDER BY versions.version DESC")
+    assert (ordered.lazy_key, ordered.lazy_order) == ("project_id", ("versions.version desc",))
 
 
 def test_a_statement_with_more_than_the_key_in_its_where_is_never_the_relationships() -> None:

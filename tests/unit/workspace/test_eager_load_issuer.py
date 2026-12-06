@@ -1,4 +1,5 @@
-"""Relationship loads through mixins, joined-eager targets and subquery-eager loads.
+"""Relationship loads through mixins, joined-eager targets, subquery-eager loads
+and many-to-many lazy loads.
 
 The models are OpenOversight's shape (a ``declared_attr`` mixin on every model,
 a ``lazy="joined"`` address, ``secondary=`` collections with ``lazy="subquery"``).
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 from repowise.core.evidence.statement_join import (
     eager_join,
+    lazy_through,
     match_statement,
     statement_shape,
 )
@@ -189,6 +191,18 @@ OFFICER_INCIDENTS_LAZY = (
     "AND incidents.id = officer_incidents.incident_id ORDER BY incidents.date DESC"
 )
 
+#: ``incident.officers`` lazily (its subquery-eager load did not run): the target first.
+INCIDENT_OFFICERS_LAZY = (
+    f"SELECT {_OFFICER} FROM officers, officer_incidents WHERE $1 = officer_incidents.incident_id "
+    "AND officers.id = officer_incidents.officer_id"
+)
+#: ``link.incidents`` (a backref through ``incident_links``), no ``order_by``.
+LINK_INCIDENTS_LAZY = (
+    f"SELECT {_INCIDENT}, {_LOCATION} FROM incident_links, incidents LEFT OUTER JOIN locations "
+    "AS locations_1 ON locations_1.id = incidents.address_id WHERE $1 = incident_links.link_id "
+    "AND incidents.id = incident_links.incident_id"
+)
+
 
 def _spans(texts: dict[str, str]) -> dict[str, list[tuple[int, int, str]]]:
     spans: dict[str, list[tuple[int, int, str]]] = {}
@@ -235,8 +249,123 @@ def test_each_subquery_eager_load_names_its_relationship() -> None:
         assert (match.issuer, match.symbol_id) == ("relationship", f"{M}::{key}"), key
 
 
-def test_a_many_to_many_lazy_load_is_not_named() -> None:
-    assert _match(OFFICER_INCIDENTS_LAZY).issuer != "relationship"
+def test_a_many_to_many_lazy_load_names_its_relationship() -> None:
+    # Either table first, the target's joined address riding along, its order_by last.
+    match = _match(OFFICER_INCIDENTS_LAZY)
+    assert (match.issuer, match.symbol_id) == ("relationship", f"{M}::Officer::incidents")
+    expected = {
+        INCIDENT_OFFICERS_LAZY: "Incident::officers",
+        LINK_INCIDENTS_LAZY: "Link::incidents",
+    }
+    for statement, key in expected.items():
+        match = _match(statement)
+        assert (match.issuer, match.symbol_id) == ("relationship", f"{M}::{key}"), key
+
+
+def test_a_many_to_many_lazy_load_in_another_order_is_not_named() -> None:
+    for order in ("", " ORDER BY incidents.date", " ORDER BY incidents.date DESC, incidents.id"):
+        statement = OFFICER_INCIDENTS_LAZY.replace(" ORDER BY incidents.date DESC", order)
+        assert _match(statement).issuer != "relationship", order
+
+
+def test_a_many_to_many_text_code_could_build_is_never_the_relationships() -> None:
+    # The column first is a query's own filter, not the loader's parameter.
+    built = INCIDENT_OFFICERS_LAZY.replace(
+        "WHERE $1 = officer_incidents.incident_id", "WHERE officer_incidents.incident_id = $1"
+    )
+    assert lazy_through(built) is None
+    assert _match(built).issuer != "relationship"
+    # Literal SQL on either table, or a statement whose table only run time knows.
+    literal = (
+        VIEWS + "\n\ndef raw():\n    return db.session.execute(text('SELECT id FROM officers'))\n"
+    )
+    assert _match(INCIDENT_OFFICERS_LAZY, views=literal).issuer != "relationship"
+    # A write whose model the code does not name is no select: it leaves the load named.
+    runtime = VIEWS + "\n\ndef add(row):\n    db.session.add(row)\n"
+    assert _match(INCIDENT_OFFICERS_LAZY, views=runtime).issuer == "relationship"
+
+
+def test_code_that_names_the_association_table_leaves_its_many_to_many_unnamed() -> None:
+    # ``bindparam(...) == officer_incidents.c.incident_id`` writes the parameter first.
+    for code in (
+        "from app.models import Officer, officer_incidents\n\n\ndef by_incident(i):\n"
+        "    return Officer.query.filter(\n"
+        "        bindparam('i', i) == officer_incidents.c.incident_id,\n"
+        "        Officer.id == officer_incidents.c.officer_id,\n    ).all()\n",
+        "from sqlalchemy.orm import with_parent\n\n\ndef of(o):\n"
+        "    return Incident.query.filter(with_parent(o, Officer.incidents)).all()\n",
+    ):
+        assert _match(INCIDENT_OFFICERS_LAZY, views=VIEWS + "\n" + code).issuer != "relationship"
+    # A test that names it sends no production statement.
+    texts = {
+        "app/models.py": MODELS,
+        "app/db.py": "db = SQLAlchemy()\n",
+        "tests/test_models.py": "from app.models import officer_incidents\n",
+    }
+    sites = attach_functions(read_python_sites(texts), {})
+    match = match_statement(statement_shape(INCIDENT_OFFICERS_LAZY), sites)
+    assert match.symbol_id == f"{M}::Incident::officers"
+
+
+def test_a_twin_many_to_many_whose_order_by_is_unread_leaves_it_unnamed() -> None:
+    twin = MODELS.replace(
+        '    notes = db.relationship("Note", lazy="subquery")\n',
+        '    notes = db.relationship("Note", lazy="subquery")\n'
+        '    staff = db.relationship("Officer", secondary=officer_incidents, order_by=o, viewonly=True)\n',
+    )
+    assert _match(INCIDENT_OFFICERS_LAZY, twin).issuer != "relationship"
+
+
+def test_a_scheduled_job_on_either_table_leaves_a_many_to_many_unnamed() -> None:
+    from repowise.core.evidence.statement_join import StatementSite
+
+    texts = {"app/models.py": MODELS, "app/db.py": "db = SQLAlchemy()\n"}
+    sites = attach_functions(read_python_sites(texts), {})
+    job = StatementSite("db/cron.sql", 1, "sql", "table", "officers", "select", "schedule")
+    shape = statement_shape(INCIDENT_OFFICERS_LAZY)
+    assert match_statement(shape, sites).symbol_id == f"{M}::Incident::officers"
+    assert match_statement(shape, [*sites, job]).issuer != "relationship"
+
+
+def test_a_second_many_to_many_through_the_same_columns_leaves_it_unnamed() -> None:
+    twin = MODELS.replace(
+        '    notes = db.relationship("Note", lazy="subquery")\n',
+        '    notes = db.relationship("Note", lazy="subquery")\n'
+        '    staff = db.relationship("Officer", secondary=officer_incidents, viewonly=True)\n',
+    )
+    assert _match(INCIDENT_OFFICERS_LAZY, twin).issuer != "relationship"
+    # The other direction through the same table is another join: still named.
+    assert _match(OFFICER_INCIDENTS_LAZY, twin).symbol_id == f"{M}::Officer::incidents"
+
+
+def test_lazy_through_reads_the_loader_text_and_nothing_else() -> None:
+    assert lazy_through(INCIDENT_OFFICERS_LAZY) == (
+        "officers",
+        "officer_incidents",
+        "incident_id",
+        "officer_id",
+    )
+    assert lazy_through(OFFICER_INCIDENTS_LAZY) == (
+        "incidents",
+        "officer_incidents",
+        "officer_id",
+        "incident_id",
+    )
+    for other in (
+        # An aliased association table, a third table, another condition, a LIMIT.
+        "SELECT a FROM officers, officer_incidents AS s WHERE $1 = s.incident_id AND officers.id = s.officer_id",
+        "SELECT a FROM officers, officer_incidents, x WHERE $1 = officer_incidents.incident_id "
+        "AND officers.id = officer_incidents.officer_id",
+        "SELECT a FROM officers, officer_incidents, x AS y WHERE $1 = officer_incidents.incident_id "
+        "AND officers.id = officer_incidents.officer_id",
+        "SELECT a FROM officers, officer_incidents WHERE $1 = officer_incidents.incident_id "
+        "AND officers.id = officer_incidents.officer_id AND officers.x = $2",
+        "SELECT a FROM officers, officer_incidents WHERE $1 = officer_incidents.incident_id "
+        "AND officers.id = officer_incidents.officer_id ORDER BY officers.id LIMIT $2",
+        "SELECT a FROM officers JOIN officer_incidents ON officers.id = officer_incidents.officer_id "
+        "WHERE $1 = officer_incidents.incident_id",
+    ):
+        assert lazy_through(other) is None, other
 
 
 def test_a_second_relationship_through_the_same_table_leaves_it_unnamed() -> None:
