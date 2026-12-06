@@ -165,8 +165,20 @@ A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
 `--version`: under 600 samples) runs again sampled every 1 ms, and the runs are
 stored as one average run with every sample behind its shares; the notes say
 how many ran. A longer run keeps its 10 ms profile, since the 1 ms hook weighs
-on functions that make many calls and reorders near-tied rows. When the run
-ranks more than the 5 rows printed, a last line says how many more and where.
+on functions that make many calls and reorders near-tied rows.
+pyinstrument samples the main thread alone. A run it shows waiting most of
+the time (half or more) in an event loop's select or on work in flight on
+another thread (a future's result, a join: `asyncio.to_thread`, an executor)
+runs again under `py-spy record --idle --subprocesses`, which samples every
+thread at every tick on the same wall clock, and that profile is stored with a
+note: py-spy's own wrapper process is left out, the threads fold into one run,
+and a thread parked waiting for work counts as idle; its times add up every
+thread's, as any py-spy profile's do. When no thread but the
+main one ran work (a loop awaiting its own I/O), py-spy is missing, or its run
+fails, the main thread's profile is stored and the note says why. On crewAI's
+`test_project.py` the main thread showed only `Flow::kickoff` waiting in the
+event loop; the worker threads hold the provider token-count retries.
+When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -1437,6 +1449,14 @@ is counted there as `unplaced`.
   its query with no repo frame on the stack.
   On a Dify profile the idle gunicorn master had read as 49% libraries, and on
   Open WebUI idle pool threads as 52% waits.
+- **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
+  frame for a C call, so a thread asleep in `time.sleep` called from a repo
+  function shows that function as the stack's leaf, on the line of the call. In
+  a py-spy profile, a repo frame that ends a stack on a line calling
+  `time.sleep(` (or a `sleep(` imported bare; never an awaited one) is a wait,
+  named `time.sleep` in its `inside`, not the function's own time. calibre-web's
+  `WorkerThread::run` poll loop had ranked as a 10% self row. Other C calls
+  that block (a socket read) stay with the function, as any I/O does.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran two or more of this
   repository's production modules (by `code_origin`: never a vendored copy or

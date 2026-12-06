@@ -449,6 +449,69 @@ def is_idle_leaf(frame: ProfileFrame) -> bool:
     )
 
 
+#: A line that calls ``time.sleep`` (or a ``sleep`` imported bare) in code before a
+#: ``#``: never a ``def`` line (a profile written with function lines) nor an awaited
+#: sleep (``asyncio``'s, a coroutine). Ceiling: a ``sleep(`` inside a string literal reads
+#: as a call.
+_SLEEP_CALL = re.compile(r"^(?!\s*(?:async\s+)?def\s)[^#]*(?<![\w.])(?<!await )(?:time\.)?sleep\(")
+#: What an inside item and a leaf name such a sleep as (:meth:`_Tally._sleep_key`).
+_SLEEP_KEY = ("frame", "time.sleep", "")
+
+
+def _sleeping_frames(
+    run: ProfileRun,
+    resolution: FrameResolution,
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> frozenset[int]:
+    """The repo frames of a py-spy run whose executing line calls ``time.sleep``.
+
+    py-spy without native frames shows no frame for a C call, so a thread
+    sleeping in ``time.sleep`` called from a repo function shows that function as
+    the stack's leaf, on the line of the call: as a leaf such a frame is waiting,
+    never running its own code. Only py-spy's frames carry the executing line
+    (pyinstrument's carry the function's first line, and show the sleep as a
+    frame of its own). Ceiling: a line that also calls a C function before the
+    sleep reads as sleeping in it too.
+    """
+    if run.tool_name != "py-spy" or read_lines is None:
+        return frozenset()
+    out = set()
+    for hit in resolution.resolved:
+        frame = run.frames[hit.index]
+        if frame.language != "python" or frame.line < 1:
+            continue
+        lines = read_lines(hit.path)
+        if lines and frame.line <= len(lines) and _SLEEP_CALL.search(lines[frame.line - 1]):
+            out.add(hit.index)
+    return frozenset(out)
+
+
+#: Least share of a main-thread profile handed off (:func:`handed_off_share`)
+#: for ``perf profile`` to sample every thread: most of the run.
+HANDED_OFF = 0.5
+
+
+def handed_off_share(run: ProfileRun) -> float:
+    """Share of *run*'s weight blocked in an event loop's select or turn, or on a
+    result in flight on another thread or process (:func:`awaits_result`).
+
+    A profiler that samples one thread (pyinstrument) shows such a run as the
+    loop or the wait; the work it waits on (``asyncio.to_thread``, an executor,
+    a worker) ran on threads it never sampled. Read off frame names alone, as
+    the conversion reads them, so it needs no index.
+    """
+    loop = [
+        is_wait_frame(f) and f.function.rsplit(".", 1)[-1] in _LOOP_WAITS for f in run.frames
+    ]
+    awaits = [awaits_result(f) for f in run.frames]
+    total = held = 0.0
+    for stack in run.stacks:
+        total += stack.weight
+        if stack.frames and (loop[stack.frames[-1]] or any(awaits[i] for i in stack.frames)):
+            held += stack.weight
+    return held / total if total > 0 else 0.0
+
+
 @dataclass(frozen=True)
 class ProfileConversion:
     """The v1 document for one run and how its frames joined."""
@@ -583,7 +646,9 @@ def convert_profile(
         changed_reason=changed_reason,
         jinja_setup=jinja_setup,
     )
-    tally = _Tally(run.frames, resolution, origins or {})
+    tally = _Tally(
+        run.frames, resolution, origins or {}, _sleeping_frames(run, resolution, read_lines)
+    )
     for stack in run.stacks:
         tally.add(stack)
     counted = any(s.samples is not None for s in run.stacks)
@@ -639,8 +704,11 @@ class _Tally:
         frames: Sequence[ProfileFrame],
         resolution: FrameResolution,
         origins: Mapping[str, str],
+        sleeps: frozenset[int] = frozenset(),
     ) -> None:
         self._reasons = resolution.reasons
+        #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
+        self._sleeps = sleeps
         # Per frame, once: nobody here maintains it, it is a library, it blocks.
         self._unmaintained = [r in _UNMAINTAINED for r in self._reasons]
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
@@ -864,6 +932,8 @@ class _Tally:
     def _callee(self, frames: tuple[int, ...], k: int, nxt: int) -> tuple[tuple[Any, ...], str]:
         """The callee below position *k* and its kind; *nxt* is the next repo frame below."""
         if k == len(frames) - 1:
+            if frames[k] in self._sleeps:
+                return self._sleep_key(), "wait"
             key = ("own",)
             self._named.setdefault(key, {"name": "(own code)"})
             return key, "own"
@@ -940,12 +1010,20 @@ class _Tally:
 
     def _leaf_key(self, index: int) -> tuple[Any, ...]:
         """The frame a stack ended in, keyed like a callee, with its kind kept once."""
+        if index in self._sleeps:
+            return self._sleep_key()
         if not self._unmaintained[index]:
             key, kind = self._repo_key(index, callee=True)
         else:
             key, kind = self._frame_key(index), self._unmaintained_kind((index,))
         self._leaf_kind.setdefault(key, kind)
         return key
+
+    def _sleep_key(self) -> tuple[Any, ...]:
+        """The C sleep a repo frame's line calls (:func:`_sleeping_frames`), named as a wait."""
+        self._named.setdefault(_SLEEP_KEY, {"name": "time.sleep"})
+        self._leaf_kind.setdefault(_SLEEP_KEY, "wait")
+        return _SLEEP_KEY
 
     def _frame_key(self, index: int) -> tuple[Any, ...]:
         """A frame the index holds no symbol for, by its name and file."""
@@ -1091,7 +1169,7 @@ class _Tally:
         # pool's queue, no repo frame) are not this process waiting on another.
         if at is not None and any(self._child[i] for i in tail):
             self.child_processes += weight
-        if any(self._wait[i] for i in tail):
+        if any(self._wait[i] for i in tail) or (frames and frames[-1] in self._sleeps):
             self.buckets["waits"] += weight
             return
         owner = None if at is None or rows[at] is None else self._import_owner(frames, at)
@@ -1469,11 +1547,13 @@ def _names_source_map(lines: Sequence[str]) -> bool:
 
 
 __all__ = [
+    "HANDED_OFF",
     "MIN_AGREEING_TS_FUNCTIONS",
     "TS_PROFILE_RECIPE",
     "ProfileConversion",
     "accept_source_positions",
     "convert_profile",
+    "handed_off_share",
     "installed_module_path",
     "is_child_process_frame",
     "is_import_frame",

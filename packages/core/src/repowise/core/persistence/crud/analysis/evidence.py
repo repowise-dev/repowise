@@ -64,6 +64,23 @@ class EvidenceWrite:
     runs_pruned: int
 
 
+def _restamp(
+    same: EvidenceRun, run: Mapping[str, Any], inferred_measured_at: datetime | None
+) -> None:
+    """What a run ingested again corrects on the stored one."""
+    # A sender that says when the run was measured corrects the time (a source re-fetch).
+    if run.get("measured_at") is not None:
+        same.measured_at = run["measured_at"]
+    elif same.measured_at is None and inferred_measured_at is not None:
+        same.measured_at = inferred_measured_at
+    # So does a window (``evidence add --window`` on a file that states none).
+    if run.get("window_start") is not None:
+        same.window_start, same.window_end = run["window_start"], run.get("window_end")
+    # A run stored before the fold existed gets it from the same file.
+    if same.timing_summary_json is None and run.get("timing_summary_json"):
+        same.timing_summary_json = run["timing_summary_json"]
+
+
 async def save_evidence_run(
     session: AsyncSession,
     repository_id: str,
@@ -122,14 +139,7 @@ async def save_evidence_run(
     ).scalar_one_or_none()
     if same is not None:
         same.ingested_at = at
-        # A sender that says when the run was measured corrects the time (a source re-fetch).
-        if run.get("measured_at") is not None:
-            same.measured_at = run["measured_at"]
-        elif same.measured_at is None and inferred_measured_at is not None:
-            same.measured_at = inferred_measured_at
-        # A run stored before the fold existed gets it from the same file.
-        if same.timing_summary_json is None and run.get("timing_summary_json"):
-            same.timing_summary_json = run["timing_summary_json"]
+        _restamp(same, run, inferred_measured_at)
         await session.flush()
         return EvidenceWrite(same.id, restamped=True, rows_written=0, runs_pruned=0)
 

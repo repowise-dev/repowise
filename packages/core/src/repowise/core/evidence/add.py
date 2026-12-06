@@ -705,6 +705,18 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None) -> EvidenceDocument:
+    """*doc* covering ``--window``, as a file that states it would: stored with the
+    run, named in the add result, its end the run's time when nothing else says
+    one. Refused for a file that states its own."""
+    if window is None:
+        return doc
+    if doc.window_start or doc.window_end:
+        raise _bad_option("--window", "the file states its own window; leave --window out.")
+    start, end = (as_utc(at) for at in window)
+    return replace(doc, window_start=start, window_end=end)
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -721,6 +733,7 @@ async def store_evidence(
     measured_at: datetime | None = None,
     command: str | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -733,6 +746,8 @@ async def store_evidence(
     records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
     caller ran the workload, ``perf profile``'s start); those only fill a time
     a re-added run lacks.
+    *window* (``--window``) is the wall-clock window a run whose file states
+    none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -778,6 +793,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
+    doc = _with_window(doc, window)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -861,7 +877,7 @@ async def store_evidence(
         repo.id,
         fields,
         rows,
-        inferred_measured_at=as_utc(prepared.measured_at or ran_at),
+        inferred_measured_at=as_utc(prepared.measured_at or doc.window_end or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -298,6 +299,8 @@ class _Profile:
         self.command = stored_command(plan.timed)
         #: When the profiled run started: the stored run's measurement time.
         self.started: datetime | None = None
+        #: The process id py-spy's wrapper wrote (:meth:`_spy_run`).
+        self._wrapper_pid = 0
 
     def run(
         self,
@@ -320,7 +323,8 @@ class _Profile:
             job.refuse_failing_base(check, self.here)
         try:
             seconds = self._profile(profiled)
-            self._sample_finely(seconds)
+            if not self._sample_threads():
+                self._sample_finely(seconds)
         finally:
             # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
             # outlives the run, converted or not.
@@ -457,6 +461,128 @@ class _Profile:
             f"time{'s' if len(docs) != 1 else ''} sampled every 1 ms: the stored profile "
             f"merges those runs ({total:,} samples), its times averaged over them."
         )
+
+    def _sample_threads(self) -> bool:
+        """Profile the command again under py-spy across every thread when the
+        pyinstrument run mostly waited on work other threads ran; True when that
+        profile replaced the first.
+
+        pyinstrument samples the main thread alone, so a run that hands its work
+        to ``asyncio.to_thread`` or an executor shows only the loop or the wait
+        (:func:`~repowise.core.evidence.profile_convert.handed_off_share` at
+        :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` or more). py-spy
+        ``--idle`` samples every thread on the same wall clock; the speedscope
+        reader folds its threads into one run, and a thread parked waiting for
+        work with no repo frame counts as idle, never as a wait. py-spy's own
+        wrapper process is left out (:func:`~repowise.core.evidence.profile_command.fold_threads`).
+        When py-spy cannot run, its run fails, or no thread but the main one ran
+        work (an event loop awaiting its own I/O), the first profile is stored,
+        with a note.
+        """
+        from repowise.core.evidence.format_v1 import EvidenceFormatError
+        from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
+        from repowise.core.evidence.profile_formats import speedscope
+        from repowise.core.git_head import read_head_commit
+
+        threads = self.plan.threads
+        path = self.root / self.plan.profile
+        if threads is None or not path.is_file():
+            return False
+        first = path.read_bytes()
+        try:
+            share = handed_off_share(speedscope.read(first))
+        except (EvidenceFormatError, ValueError):
+            return False  # ingest names what is wrong with it
+        if share < HANDED_OFF:
+            return False
+        said = (
+            f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited "
+            "on an event loop or on work in flight elsewhere"
+        )
+        if isinstance(threads, ProfileRefusal):
+            self.notes.append(
+                f"{said}; work other threads ran is not in this profile. {threads.message}"
+            )
+            return False
+        count, why = self._threads_run(threads)
+        if read_head_commit(self.checkout) != self.head:
+            self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
+        if why is not None:
+            path.write_bytes(first)
+            self.notes.append(f"{said}; {why}, so the main thread's profile is stored.")
+            return False
+        self.plan = replace(threads, notes=self.plan.notes)
+        self.notes.append(
+            f"{said}, so it ran again under py-spy sampling every thread, idle ones included: "
+            f"the stored profile folds its {count} thread{'s' if count != 1 else ''} into one "
+            "run, and threads parked waiting for work count as idle."
+        )
+        return True
+
+    def _threads_run(self, threads: ProfilePlan) -> tuple[int, str | None]:
+        """Run *threads* (py-spy's plan) and keep its profile without the wrapper:
+        ``(threads, None)``, or ``(0, why)`` when there is no profile to keep."""
+        why = self._spy_run(threads)
+        if why is not None:
+            return 0, f"profiling every thread with py-spy failed ({why})"
+        return self._fold(threads)
+
+    def _fold(self, threads: ProfilePlan) -> tuple[int, str | None]:
+        """Write py-spy's profile without its wrapper process (the pid after the exit code)."""
+        import json
+
+        from repowise.core.evidence.profile_command import fold_threads
+
+        path = self.root / threads.profile
+        try:
+            folded = fold_threads(json.loads(path.read_bytes()), self._wrapper_pid)
+        except (OSError, ValueError, KeyError, TypeError):
+            folded = None
+        if folded is None:
+            return (
+                0,
+                "py-spy's profile does not name each thread's process, so its wrapper cannot be left out",
+            )
+        doc, count, worked = folded
+        if not worked:
+            return 0, "py-spy found no thread but the main one running work"
+        path.write_text(json.dumps(doc, separators=(",", ":")), "utf-8")
+        return count, None
+
+    def _spy_run(self, threads: ProfilePlan) -> str | None:
+        """Run *threads*; None when it ran clean and wrote a profile, else why not."""
+        from repowise.core.command_runner import (
+            UnrenderableCommandError,
+            render_command,
+            run_command,
+        )
+
+        try:
+            line = render_command(threads.run)
+        except UnrenderableCommandError as exc:
+            return str(exc)
+        path = self.root / threads.profile
+        path.unlink(missing_ok=True)
+        self.notices.print(
+            f"Profiling `{escape(' '.join(threads.timed))}` again with py-spy, every thread"
+        )
+        run = run_command(line, cwd=self.here, timeout=self.timeout)
+        exit_file = Path(threads.exit_file or "")
+        try:
+            # The wrapper writes the program's exit code, then its own process id.
+            code_pid = [int(w) for w in exit_file.read_text(encoding="utf-8").split()]
+            code: int | None = code_pid[0]
+            self._wrapper_pid = code_pid[1]
+        except (OSError, ValueError, IndexError):
+            code = None
+        exit_file.unlink(missing_ok=True)
+        if run.timed_out:
+            return f"the run did not finish within {self.timeout:g} s"
+        if code is None:
+            return f"py-spy exited {run.exit_code} before the program's exit was recorded"
+        if code != 0:
+            return f"the command exited {code}"
+        return None if path.is_file() else "py-spy wrote no profile"
 
     def _fine_command(self, seconds: float) -> str | None:
         """The 1 ms run as a command line, when the profiled run of *seconds* may take one.

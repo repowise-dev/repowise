@@ -70,6 +70,20 @@ def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | 
     return at
 
 
+def _window(_ctx: Any, _param: Any, value: str | None) -> tuple[datetime, datetime] | None:
+    """``--window START/END``: two ISO 8601 times with their UTC offsets, START first."""
+    if value is None:
+        return None
+    start, _, end = value.partition("/")
+    first, last = wall_time(start.strip()), wall_time(end.strip())
+    if first is None or last is None or first >= last:
+        raise click.BadParameter(
+            f"{value!r} is not START/END: two ISO 8601 times with their UTC offsets, "
+            "START first, like 2026-12-05T09:00:00Z/2026-12-05T09:02:00Z"
+        )
+    return first, last
+
+
 def _said_or_ran(value: datetime | str | None) -> tuple[datetime | None, datetime | None]:
     """``--measured-at`` as ``add_run``'s *measured_at* (a time given) or *ran_at* (``now``)."""
     if isinstance(value, datetime) or value is None:
@@ -163,6 +177,15 @@ def evidence_group() -> None:
     "reads as unknown.",
 )
 @click.option(
+    "--window",
+    default=None,
+    callback=_window,
+    help="START/END: the wall-clock window the run covers, two ISO 8601 times with their "
+    "UTC offsets, for a file that states none (a profile recorded while a production "
+    "window ran). Stored with the run as a file's own window is; its end dates a run "
+    "whose file records no time.",
+)
+@click.option(
     "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
 )
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show debug logs.")
@@ -180,6 +203,7 @@ def evidence_add(
     value_kind: str | None,
     allow_partial: bool,
     measured_at: datetime | str | None,
+    window: tuple[datetime, datetime] | None,
     repo: str | None,
     verbose: bool,
     fmt: str,
@@ -254,6 +278,7 @@ def evidence_add(
             notices=notices,
             measured_at=said,
             ran_at=ran_at,
+            window=window,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
@@ -282,6 +307,7 @@ def add_run(
     notices: Any,
     measured_at: datetime | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
@@ -289,7 +315,8 @@ def add_run(
     ``click.BadParameter`` for an unreadable file or a class the kind refuses.
     *environment* is the one named, None for the detected one. *measured_at*
     is the run's time as said; else the time the file records, else *ran_at*
-    (:func:`~repowise.core.evidence.add.store_evidence`)."""
+    (:func:`~repowise.core.evidence.add.store_evidence`). *window* is the
+    wall-clock window the run covers, for a file that states none."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -327,6 +354,7 @@ def add_run(
             notices=notices,
             measured_at=measured_at,
             ran_at=ran_at,
+            window=window,
         )
     )
 
@@ -436,6 +464,7 @@ async def _store(
     notices: Any,
     measured_at: datetime | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Store the run (:func:`~repowise.core.evidence.add.store_evidence`) and say what happened."""
     from repowise.core.evidence.add import store_evidence
@@ -457,6 +486,7 @@ async def _store(
         command=command,
         measured_at=measured_at,
         ran_at=ran_at,
+        window=window,
     )
     payload = stored.payload
     conversion = payload.get("conversion")

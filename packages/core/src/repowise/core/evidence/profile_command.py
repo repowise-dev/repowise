@@ -15,7 +15,11 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   or a console script the repository's ``pyproject.toml`` declares; py-spy for
   any other Python command (``pytest``, an installed tool), or with
   ``profiler="py-spy"``. The choice follows the command's shape, never what
-  happens to be installed, so one workload's runs keep one clock.
+  happens to be installed, so one workload's runs keep one clock. pyinstrument
+  samples the main thread alone, so a run it shows mostly waiting on an event
+  loop or on work in flight (``asyncio.to_thread``, an executor) runs again
+  under py-spy sampling every thread (:attr:`ProfilePlan.threads`), on the
+  same wall clock.
 - Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
   profiler flag.
 - JavaScript: ``node --cpu-prof``.
@@ -67,6 +71,15 @@ EXIT_WRAPPER = (
     "import subprocess,sys;r=subprocess.call(sys.argv[2:]);"
     "open(sys.argv[1],'w').write(str(r));sys.exit(r)"
 )
+#: The wrapper of a py-spy run of every thread (``--idle``), where it is sampled at
+#: every tick too: it writes its own process id after the exit code, so its samples
+#: are dropped (:func:`fold_threads`).
+THREADS_WRAPPER = (
+    "import os,subprocess,sys;r=subprocess.call(sys.argv[2:]);"
+    "open(sys.argv[1],'w').write(f'{r} {os.getpid()}');sys.exit(r)"
+)
+#: py-spy's name for a thread's profile in its speedscope output.
+_SPY_THREAD = re.compile(r"Process (\d+) Thread (\d+)(?!\d)")
 #: Shell words that make a single quoted command more than one program.
 _SHELL_WORDS = re.compile(r"[|&;<>`]|\$\(")
 _PYTHON = re.compile(r"python(\d+(\.\d+)*)?w?|py")
@@ -163,6 +176,12 @@ class ProfilePlan:
     #: what ``perf profile`` repeats when a run is too short to rank at the
     #: default interval. pyinstrument only; empty otherwise.
     fine_run: tuple[str, ...] = ()
+    #: The same command under py-spy sampling every thread, idle ones included
+    #: (wall clock): what ``perf profile`` runs when the pyinstrument run, which
+    #: samples the main thread alone, spent most of it waiting on an event loop
+    #: or on work in flight elsewhere (:func:`~.profile_convert.handed_off_share`).
+    #: A refusal when py-spy cannot run here; None when ``--profiler`` named one.
+    threads: ProfilePlan | ProfileRefusal | None = None
 
 
 @dataclass(frozen=True)
@@ -549,10 +568,29 @@ def _python_plan(
         notes=notes,
     )
     if chosen == PYINSTRUMENT:
-        return _pyinstrument_plan(
+        plan = _pyinstrument_plan(
             base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
         )
+        return _with_threads(plan, base, profiler, repo_root, which, platform, is_root)
     return _pyspy_plan(base, repo_root, which, platform, is_root)
+
+
+def _with_threads(
+    plan: ProfilePlan | ProfileRefusal,
+    base: ProfilePlan,
+    profiler: str | None,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+    is_root: bool,
+) -> ProfilePlan | ProfileRefusal:
+    """*plan* (pyinstrument's) with py-spy's plan of every thread (:attr:`ProfilePlan.threads`),
+    unless ``--profiler`` named one."""
+    if profiler is not None or isinstance(plan, ProfileRefusal):
+        return plan
+    spy = replace(base, profiler=PYSPY)
+    threads = _pyspy_plan(spy, repo_root, which, platform, is_root, idle=True)
+    return replace(plan, threads=threads)
 
 
 @dataclass(frozen=True)
@@ -788,7 +826,11 @@ def _pyspy_plan(
     which: Callable[[str], str | None],
     platform: str,
     is_root: bool,
+    *,
+    idle: bool = False,
 ) -> ProfilePlan | ProfileRefusal:
+    """py-spy's plan; *idle* samples every thread, waiting ones included (``--idle``),
+    so the profile times the wall clock."""
     if not which(PYSPY):
         return ProfileRefusal(
             "profiler_missing",
@@ -812,6 +854,7 @@ def _pyspy_plan(
         "speedscope",
         "--full-filenames",
         "--subprocesses",
+        *(("--idle",) if idle else ()),
         "--rate",
         "100",
         "-o",
@@ -821,13 +864,15 @@ def _pyspy_plan(
         "-I",
         "-S",
         "-c",
-        EXIT_WRAPPER,
+        THREADS_WRAPPER if idle else EXIT_WRAPPER,
         exit_file,
         which(base.timed[0]) or base.timed[0],
         *base.timed[1:],
     )
-    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python example).
-    return replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
+    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python
+    # example); with --idle every thread at every tick: wall-clock time.
+    value_kind = "wall" if idle else "cpu"
+    return replace(base, run=run, profile=profile, value_kind=value_kind, exit_file=exit_file)
 
 
 # ---------------------------------------------------------------------------
@@ -1366,11 +1411,15 @@ def _rust_plan(
 
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
-    """*plan* under the typed workload and class, when given."""
+    """*plan* (and its plan of every thread) under the typed workload and class, when given."""
+    threads = plan.threads
+    if isinstance(threads, ProfilePlan):
+        threads = _named(threads, workload, workload_class)
     return replace(
         plan,
         workload=(workload or plan.workload).strip(),
         workload_class=workload_class or plan.workload_class,
+        threads=threads,
     )
 
 
@@ -1400,6 +1449,51 @@ def profile_samples(doc: Mapping[str, Any]) -> int:
         for p in doc.get("profiles") or ()
         if isinstance(p, Mapping) and p.get("type") == "sampled"
     )
+
+
+def _idle_leaves(frames: Sequence[Mapping[str, Any]]) -> list[bool]:
+    """Per speedscope frame, whether as a stack's leaf it parks a Python thread
+    waiting for work (:func:`~.profile_convert.is_idle_leaf`)."""
+    from repowise.core.frame_resolver import ProfileFrame
+
+    from .profile_convert import is_idle_leaf
+
+    return [
+        is_idle_leaf(
+            ProfileFrame(
+                path=str(f.get("file") or ""),
+                line=0,
+                language="python",
+                function=str(f.get("name") or ""),
+            )
+        )
+        for f in frames
+    ]
+
+
+def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], int, bool] | None:
+    """A py-spy ``--idle`` speedscope document without the wrapper process *wrapper*:
+    ``(document, threads, worked)``, *worked* whether any thread but a process's main
+    one, or a second process, ends a sample anywhere but parked waiting for work
+    (:func:`~.profile_convert.is_idle_leaf`). None when a profile's name does not say
+    its process and thread, so the wrapper cannot be told apart.
+    """
+    idle = _idle_leaves(doc["shared"]["frames"])
+    kept: list[Mapping[str, Any]] = []
+    pids: set[str] = set()
+    worked = False
+    for profile in doc["profiles"]:
+        named = _SPY_THREAD.match(str(profile.get("name") or ""))
+        if named is None:
+            return None
+        pid, tid = named.groups()
+        if int(pid) == wrapper:
+            continue
+        kept.append(profile)
+        pids.add(pid)
+        busy = any(stack and not idle[stack[-1]] for stack in profile.get("samples") or ())
+        worked = worked or (busy and tid != pid)
+    return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
 
 
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1446,9 +1540,11 @@ __all__ = [
     "PYINSTRUMENT",
     "PYSPY",
     "PYTHON_PROFILERS",
+    "THREADS_WRAPPER",
     "ProfilePlan",
     "ProfileRefusal",
     "command_tokens",
+    "fold_threads",
     "is_root_user",
     "merge_repeated_runs",
     "plan_profile",
