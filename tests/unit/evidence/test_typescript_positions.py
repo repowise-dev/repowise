@@ -193,11 +193,12 @@ def test_a_function_node_names_module_keeps_its_name() -> None:
 
 
 @pytest.mark.parametrize(("ts_weight", "refused", "stack"), [
-    (0.5, False, (0, 1, 2)),
-    (1.0, True, (0, 1, 2)),
+    (5.0, False, (0, 1, 2)),  # Prisma 8's prisma.config.ts: 5% of contract emit
+    (10.0, True, (0, 1, 2)),
     (40.0, True, (0, 1, 2)),
     # A dependency's time is charged to its caller, the compiled config.
-    (1.0, True, (1, 2, 3)),
+    (9.0, False, (1, 2, 3)),
+    (10.0, True, (1, 2, 3)),
     # Checkout JavaScript the config imports is charged to itself.
     (40.0, False, (1, 2, 0)),
 ])

@@ -619,11 +619,12 @@ migration.
   none lies outside every function of its name (a multi-line signature, where
   the runtime reports the parameter list's line, decides nothing), or the
   whole profile is refused with the recipe that works (unless those frames
-  are charged under 1% of the run, counting the stacks on which one is the
+  are charged under 10% of the run, counting the stacks on which one is the
   innermost frame of code maintained here, so a dependency's time goes to it
-  and checkout modules it imports keep their own: a config file a
-  JavaScript CLI loads through its TypeScript loader is then skipped as
-  `unsupported_language` and the rest joins): `repowise perf profile
+  and checkout modules it imports keep their own; under that share repo code
+  moves a run little, so a config file a JavaScript CLI loads through its
+  TypeScript loader is skipped as `unsupported_language`, its time left
+  unattributed, and the rest joins): `repowise perf profile
   -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later, with a
   script that calls the code. Files that differ from the index and
   dependencies are not read for the check, and a format without columns

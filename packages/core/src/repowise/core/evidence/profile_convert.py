@@ -1485,24 +1485,15 @@ TS_PROFILE_RECIPE = (
 )
 
 
-#: Share of a run charged to TypeScript frames at compiled positions below which
-#: they are skipped (``unsupported_language``) instead of refusing it. A frame is
-#: charged what the resolver would give it as its own: the stacks on which it
-#: is the innermost frame of code maintained here, a dependency's time going to
-#: its caller. A config file a JavaScript CLI loads through its TypeScript loader
-#: is charged only its own top level, since the modules it imports are charged
-#: to themselves; a Vitest or ts-node run, whose checkout code is all compiled
-#: TypeScript, is charged nearly all of it and is still refused. The same 1%
-#: below which ``perf compare`` never compares a function
-#: (``compare.MIN_PROFILE_SHARE``): time that small is never a row worth
-#: reading, so leaving it unjoined hides nothing.
-NEGLIGIBLE_COMPILED_SHARE = 0.01
-
-
 def _charged_share(
     run: ProfileRun, root: str, compiled: Collection[int], origins: Mapping[str, str] | None
 ) -> float:
-    """The share of *run*'s weight whose innermost maintained frame is one of *compiled*; 1 when it has none."""
+    """The share of *run*'s weight whose innermost maintained frame is one of *compiled*; 1 when it has none.
+
+    That is the time the converter would charge those frames as their own (a
+    dependency's time goes to its caller; checkout code they call keeps its
+    own), which a skipped frame leaves unattributed.
+    """
     total = sum(s.weight for s in run.stacks)
     if total <= 0:
         return 1.0
@@ -1529,7 +1520,13 @@ def refuse_compiled_positions(
 
     A run none of whose TypeScript files :func:`accept_source_positions`
     accepted has its lines and columns in compiled JavaScript, unless those
-    frames are charged under :data:`NEGLIGIBLE_COMPILED_SHARE` of it, and a JavaScript file that names a source map (``//# sourceMappingURL=``) is
+    frames are charged under ``status.REPO_BOUND`` of it (:func:`_charged_share`):
+    below that share, repo code moves a run little, so the frames are skipped
+    (``unsupported_language``, their time unattributed) and the rest joins. A
+    TypeScript config a JavaScript CLI loads (Prisma 8's ``prisma.config.ts``,
+    5% of ``contract emit``, all of it the modules its top level imports) is
+    under it; a Vitest, Jest or ts-node run, whose checkout code is all
+    compiled TypeScript, is charged nearly the whole run and refused. And a JavaScript file that names a source map (``//# sourceMappingURL=``) is
     build output: a bundle or a compiler's, whose positions belong to other
     files. Source maps are not read, so either refuses the run. A dependency
     (``node_modules``, a vendored or generated file by its stored
@@ -1537,10 +1534,12 @@ def refuse_compiled_positions(
     caller and never checked. *read_lines* reads a repo-relative file;
     without it only TypeScript is checked.
     """
+    from .status import REPO_BOUND
+
     compiled = {i for i, f in enumerate(run.frames)
                 if f.language == "typescript" and frame_paths([f], root=root)}
     if (compiled and not _read_typescript(run, root)
-            and _charged_share(run, root, compiled, origins) >= NEGLIGIBLE_COMPILED_SHARE):
+            and _charged_share(run, root, compiled, origins) >= REPO_BOUND):
         raise EvidenceFormatError(
             "the profile names TypeScript files of this checkout, and too few of its functions "
             "start on the lines the index has to read its positions as the source's: a compiler "
@@ -1586,7 +1585,6 @@ def _names_source_map(lines: Sequence[str]) -> bool:
 __all__ = [
     "HANDED_OFF",
     "MIN_AGREEING_TS_FUNCTIONS",
-    "NEGLIGIBLE_COMPILED_SHARE",
     "TS_PROFILE_RECIPE",
     "ProfileConversion",
     "accept_source_positions",
