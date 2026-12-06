@@ -64,6 +64,14 @@ A few shapes are deliberately quiet:
 - An awaited call on a line that an ESLint `no-await-in-loop` suppression covers
   is not reported: the comment states that the sequential await is intended.
 
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
 #### Across functions
 
 The loop and the I/O call do not have to be in the same function. Repowise
@@ -289,6 +297,12 @@ lead with `now`. A measured hotspot with no next step, which Fix first labels
 `investigate`, is not in `now`: `repowise health`, the Overview card and the
 Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
 and the summary's `investigate` field holds that count when it is not 0.
+The Performance tab lists it in its `now` scope marked "Needs investigation",
+with no fix offered (its generic plan is no rule's fix), and the `now`
+sentence counts it apart (`0 worth doing now. 3 to investigate before
+acting`); the REST queue's `scopes.investigate` and the row's `investigate`
+say so when true. Fix first offers no "Open the performance fix" link on such
+an item.
 `production` and `all` still count it. The agent surfaces leave it out, so their
 counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
+from repowise.core.analysis.health.perf.actionability import to_investigate
 from repowise.core.analysis.health.perf.opportunities import PROFILE_IT
 from repowise.core.analysis.health.queue.eligibility import perf_low_priority
 from repowise.core.analysis.health.queue.value import (
@@ -142,13 +142,8 @@ class _PerfCause:
 
     @property
     def investigate(self) -> bool:
-        """The rule ``crud.agent_hidden`` keeps out of get_health: a measured
-        hotspot with no step to lead with, whether or not its row loaded (a
-        row stored before hotspots carried one has no ``may_lead`` either)."""
-        row = self.details.get("measured_row") or {}
-        return field(self.lead, "biomarker_type") == MEASURED_HOTSPOT and not (
-            self.may_lead and row.get("next_step")
-        )
+        """A measured hotspot with no step to lead with (``perf.actionability.to_investigate``)."""
+        return to_investigate(field(self.lead, "biomarker_type"), self.details)
 
 
 def _window_row(row: Mapping[str, Any]) -> bool:

@@ -438,7 +438,9 @@ def statement_facts(cost: Any) -> dict[str, Any]:
     }
 
 
-def relationship_facts(key: str, site: Any | None) -> dict[str, Any]:
+def relationship_facts(
+    key: str, site: Any | None, shares: Mapping[str, float] | None = None
+) -> dict[str, Any]:
     """What a relationship row says about the relationship whose own load sent
     its statements, from *key* (``<file>::<Owner>::<attr>``) and its stored
     statement site (``None`` when the index no longer holds it): its ``name``
@@ -446,11 +448,18 @@ def relationship_facts(key: str, site: Any | None) -> dict[str, Any]:
     (``file:line``) and ``read_from``, the functions whose code reads the
     attribute (context, not the issuer: a template or serializer may read it
     too; ``None`` when the reader could not tell), at most
-    :data:`READ_FROM_LISTED` of them, ``read_from_total`` counting all."""
+    :data:`READ_FROM_LISTED` of them, ``read_from_total`` counting all.
+
+    *shares* (symbol id to the self share a leading run measured) puts the
+    readers a run measured first, largest first, so the one the measured
+    work goes through is named before an admin view that merely reads the
+    attribute too; the rest keep the order the index stored."""
     from .statement_join import SiteRelationship
 
     rel = site.relationship if site is not None else None
     read_from = rel.read_from if rel is not None else None
+    if read_from is not None and shares:
+        read_from = tuple(sorted(read_from, key=lambda f: -(shares.get(f) or 0.0)))
     return {
         "name": SiteRelationship(key).name,
         "defined": f"{site.file_path}:{site.line}" if site is not None else None,

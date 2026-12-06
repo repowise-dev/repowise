@@ -200,6 +200,8 @@ describe("Fix first items", () => {
   it("names the plan by its unit, and offers none for a bare finding", () => {
     expect(fixPlanLabel(REFACTOR)).toBe("Open the refactoring plan");
     expect(fixPlanLabel(PERF)).toBe("Open the performance fix");
+    // An investigate item has no fix a rule names: no plan link to the generic one.
+    expect(fixPlanLabel({ ...PERF, tier: "investigate" })).toBeNull();
     expect(fixPlanLabel(FINDING)).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: [] } })).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: ["refac2_big"] } })).toBe(

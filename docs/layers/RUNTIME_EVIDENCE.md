@@ -51,7 +51,8 @@ An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
 measures the function), and `get_context` on the function adds the `why` and
 `driven by` parts to its `measured` line. A `get_answer` question about speed
-(what is slow, what to make faster, where the time goes) leads with the top three
+(what is slow, what to make faster, where the time goes, what to look at when
+profiling it) leads with the top three
 rows, with or without a model, and the generated `CLAUDE.md` / `AGENTS.md` block
 says so in one line while it has evidence to lead with. A run of the program
 whose time is outside repo code, or too short to rank, is that evidence too:
@@ -878,6 +879,9 @@ relationship and listed after the function rows (theirs never move): the same nu
 (`Project.versions`), where it is `defined` (`file:line`) and `read_from`, up
 to ten functions whose code reads the attribute (`read_from_total` counts them all). `read_from` is where to look for the
 loop, not who sent the statement: a template or a serializer may read it too.
+Readers a leading run measured come first, by the self share it measured, so
+the reader the measured work goes through is named before an admin view that
+only reads the attribute; the rest keep the order the index stored.
 Such a row has no lines, callers, owner, tests or next step, and never leads or
 confirms a Fix first item. `get_answer` names it as ``relationship
 `Project.versions` `` in its lead; `get_health` and `repowise health` show the
@@ -1211,10 +1215,12 @@ is counted there as `unplaced`.
   (`why`), what to do (`next`) and how to check a change for that workload
   (`verify`), read from the callee family holding at least half of its time and
   that callee's leaf (a stat per entry in a directory walk, a file type check
-  then a stat per path, an import inside the function, templates read and
-  compiled per render, an ETag hash per response, an ORM read per call, and so
-  on). It is null when the profile does not say: no dominant callee, its own
-  code, a wait, the framework spine, a response write (a bare `end` or `write`
+  then a stat per path, templates read and compiled per render, an ETag hash
+  per response, an ORM read per call, and so on). It is null when the profile
+  does not say: no dominant callee, its own code, a wait, the framework spine,
+  a module import inside the function (moving it saves time only when nothing
+  later in the run loads the same modules, which a profile cannot show), a
+  response write (a bare `end` or `write`
   counts only when its time ends in a socket write, since file and archive
   writers share the names), a template engine statting template files on
   disk at each render (an include's path or a cached template's freshness), a database write per request, or
@@ -1657,9 +1663,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     limit that shows it never changes it), for an entry-point, load-test or
     production run whose profile recorded what is inside its functions.
     `act` when a rule names its next step. Otherwise a `reason` in plain words
-    and one of: `covered` (a caller in the run drives at least 90% of it and
-    has its own next step about that call: act there first, then measure this
-    row again; today an import row whose importer has the import step), `waits` (its
+    and one of: `covered` (a covering function, below, drives at least 90% of
+    it: act there first, then measure this row again), `waits` (its
     time is blocked waiting or, in a load-test or production run, finishes and
     sends the response; a caller whose time is mostly in such a helper
     inherits it, naming the helper, when its name names that one helper and
@@ -1668,7 +1673,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     own regular expression, a package metadata scan that finds plugins) or
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
-    rule, a template engine statting its files at each render). `investigate` never claims nothing can be done.
+    rule, a template engine statting its files at each render, a module import
+    inside the function). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.

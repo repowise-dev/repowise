@@ -15,7 +15,8 @@ import { formatNumber } from "../../lib/format";
  * link to the scope that lists it.
  */
 
-export type ScopeCounts = Record<PerformanceScope, number>;
+/** `investigate`: how many of `now` are measured hotspots with no next step. */
+export type ScopeCounts = Record<PerformanceScope, number> & { investigate?: number };
 
 const SCOPE_LABEL: Record<PerformanceScope, string> = {
   now: "Worth doing now",
@@ -68,12 +69,19 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  */
 export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): ScopeClause[] {
   const { now, production, all } = counts;
+  const investigate = Math.min(counts.investigate ?? 0, now);
   const outside = all - production;
   const waiting = production - now;
+  // Counted as the headline counts them: a measured hotspot no rule names a
+  // fix for is to investigate, not worth doing now (Fix first's rule).
+  const nowClauses = (link: PerformanceScope | null): ScopeClause[] => [
+    { count: now - investigate, text: "worth doing now", scope: link },
+    { count: investigate, text: "to investigate before acting", scope: link },
+  ];
   const clauses: ScopeClause[] =
     scope === "now"
       ? [
-          { count: now, text: "worth doing now", scope: null },
+          ...nowClauses(null),
           {
             count: waiting,
             text: `more production ${plural(waiting, "cause is", "causes are")} not ready to act on`,
@@ -88,7 +96,7 @@ export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): Scop
       : scope === "production"
         ? [
             { count: production, text: plural(production, "production cause", "production causes"), scope: null },
-            { count: now, text: "worth doing now", scope: "now" },
+            ...nowClauses("now"),
             {
               count: outside,
               text: `more ${plural(outside, "is", "are")} outside production code`,
@@ -98,7 +106,7 @@ export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): Scop
         : [
             { count: all, text: plural(all, "cause across all code", "causes across all code"), scope: null },
             { count: production, text: "in production", scope: "production" },
-            { count: now, text: "worth doing now", scope: "now" },
+            ...nowClauses("now"),
           ];
   return clauses.filter((clause, index) => index === 0 || clause.count > 0);
 }

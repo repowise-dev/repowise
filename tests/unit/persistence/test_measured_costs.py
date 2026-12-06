@@ -1378,6 +1378,27 @@ async def test_a_relationships_own_loads_list_as_its_row_with_who_reads_it(
     )
 
 
+def test_a_relationships_readers_a_run_measured_come_first() -> None:
+    """r6 anitya (F-L54-1): the index stores readers by name, so admin views
+    came first and the reader the measured route goes through sat in "3 more".
+    Readers a leading run measured lead, largest first; the rest keep order."""
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.action_row import relationship_facts
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    key = "m.py::Project::versions_obj"
+    readers = ("admin.py::a", "admin.py::b", "m.py::Project::get_last", "m.py::Project::get_sorted")
+    site = SimpleNamespace(
+        file_path="m.py", line=9, relationship=SiteRelationship(key, read_from=readers)
+    )
+    shares = {"m.py::Project::get_sorted": 0.18, "m.py::Project::get_last": 0.02, "x.py::f": 0.3}
+    assert relationship_facts(key, site, shares)["read_from"] == [
+        "m.py::Project::get_sorted", "m.py::Project::get_last", "admin.py::a", "admin.py::b"
+    ]
+    assert relationship_facts(key, site)["read_from"] == list(readers)
+
+
 async def _statement_led_cause(session, *, per_item: bool = True):
     """``serve`` loops over items and sends one update per item at line 10:
     an open database ``io_in_loop`` it owns, plus (when *per_item*) the

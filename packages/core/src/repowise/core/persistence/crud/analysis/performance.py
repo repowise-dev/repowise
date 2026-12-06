@@ -16,12 +16,12 @@ from __future__ import annotations
 import json
 import logging
 from bisect import bisect_left
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
+from sqlalchemy import case, delete, false, func, literal, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...batches import chunked
@@ -1047,15 +1047,25 @@ async def performance_area_counts(
     **filters: Any,
 ) -> list[tuple[str, str, int]]:
     """``(file_path, actionability_state, count)`` over the rows *filters*
-    (the serving layer's ``store_filters``) list, for the area facet."""
-    result = await session.execute(
-        select(
-            PerformanceOpportunity.file_path,
-            PerformanceOpportunity.actionability_state,
-            func.count(),
-        )
+    (the serving layer's ``store_filters``) list, for the area facet. A
+    measured hotspot with no next step (:func:`agent_hidden`) counts as
+    ``investigate``, as its row is marked, not as the state its generic plan
+    stored."""
+    state = case(
+        (agent_hidden(), literal("investigate")),
+        else_=PerformanceOpportunity.actionability_state,
+    )
+    # Grouped over a subquery's columns: a CASE with bound values repeated in
+    # GROUP BY is not the select's expression to PostgreSQL.
+    rows = (
+        select(PerformanceOpportunity.file_path, state.label("state"))
         .where(*_predicates(repository_id, include_unverified=include_unverified, **filters))
-        .group_by(PerformanceOpportunity.file_path, PerformanceOpportunity.actionability_state)
+        .subquery()
+    )
+    result = await session.execute(
+        select(rows.c.file_path, rows.c.state, func.count()).group_by(
+            rows.c.file_path, rows.c.state
+        )
     )
     return [(row[0], row[1], int(row[2])) for row in result.all()]
 
@@ -1405,6 +1415,11 @@ async def measured_costs(
     )
 
     ranked = await ranked_by_workload(session, repository_id)
+    # A relationship row names first the readers a leading run measured,
+    # however the request filters the runs, so the row reads the same.
+    shares = _self_shares(
+        [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    )
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
     # A verdict reads its whole run (a caller or helper may sit past the cut).
@@ -1515,7 +1530,13 @@ async def measured_costs(
             }
     if statements:
         view["statements"] = await _statement_group(
-            session, repository_id, statements, statement_rows, (spans, context, covered), at
+            session,
+            repository_id,
+            statements,
+            statement_rows,
+            (spans, context, covered),
+            at,
+            shares,
         )
     if routes:
         by_run = {found.run.id: found.run for found in routes}
@@ -2550,11 +2571,13 @@ async def _statement_group(
     rows: list[Any],
     functions: tuple[dict[str, list[Any]], _FunctionContext, dict[str, set[str]]],
     at: datetime,
+    shares: Mapping[str, float],
 ) -> dict[str, Any]:
     """The ``statements`` group of :func:`measured_costs`: each window run and
     its shown *rows*, a function's with its context (*functions*: its spans,
     callers and tests, static causes) and next step, a relationship's with
-    where it is declared and who reads it (:func:`_relationship_row`)."""
+    where it is declared and who reads it (:func:`_relationship_row`), the
+    readers a leading run measured first (*shares*, by self share)."""
     from ....evidence.action_row import statement_facts
     from ..statement_sites import relationship_loads
     from .evidence import statement_steps
@@ -2583,14 +2606,26 @@ async def _statement_group(
                 step=steps.get((r.run_id, r.symbol_id)),
             )
             if r.issuer == "function"
-            else _relationship_row(r, by_run[r.run_id], loads.get(r.symbol_id))
+            else _relationship_row(r, by_run[r.run_id], loads.get(r.symbol_id), shares)
             for r in rows
         ],
         "total": sum(len(found.rows) for found in statements),
     }
 
 
-def _relationship_row(cost: Any, run: Any, site: Any) -> dict[str, Any]:
+def _self_shares(runs: list[tuple[Any, list[Any]]]) -> dict[str, float]:
+    """Each ranked function's largest self share over the leading *runs*."""
+    shares: dict[str, float] = {}
+    for _, rows in runs:
+        for r in rows:
+            if r.self_share is not None and r.self_share > shares.get(r.symbol_id, 0.0):
+                shares[r.symbol_id] = r.self_share
+    return shares
+
+
+def _relationship_row(
+    cost: Any, run: Any, site: Any, shares: Mapping[str, float]
+) -> dict[str, Any]:
     """A relationship's production statements (``StatementCost`` with issuer
     ``relationship``) as a measured row: its numbers, the relationship
     (``evidence.action_row.relationship_facts``, from its stored site; only its
@@ -2603,7 +2638,7 @@ def _relationship_row(cost: Any, run: Any, site: Any) -> dict[str, Any]:
         workload_name=run.workload_name,
         workload_class=run.workload_class,
         statements=statement_facts(cost),
-        relationship=relationship_facts(cost.symbol_id, site),
+        relationship=relationship_facts(cost.symbol_id, site, shares),
     ).as_dict()
 
 

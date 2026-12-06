@@ -185,8 +185,6 @@ def test_an_import_row_takes_no_next_step() -> None:
         "workload_class": "entry_point",
     }
     assert next_step(row, "python") is None
-    # The same callees on a function still say what to do.
-    assert next_step({**row, "symbol_id": "src/app.py::load"}, "python").rule == "import"
 
 
 # --- a library the run loaded and never ran ----------------------------------

@@ -4,16 +4,8 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
 
 - ``act``: a rule names the next step (:func:`.next_step.next_step`); the row's
   ``next_step`` says what and why.
-- ``covered``: no step of its own, and a caller in the same run that drives at
-  least :data:`COVERS` of its time has a step about that call, so the agent
-  acts at the caller first and measures this row again. Only an import
-  qualifies so far: a module body's import time whose importer's step is the
-  import rule. The step names the imports the importer runs, not this one, so
-  the reason never claims the fix removes it. A caller's step about another callee leaves the helper's time where
-  it is, so it covers nothing. Ceiling: a rule whose step removes a call to a
-  helper (cache its result per key) would cover that helper too; none names
-  one yet.
-  A function that holds the run's time through one path while ranking for
+- ``covered``: no step of its own, and a function that holds the run's time
+  through one path while ranking for
   none of it (:mod:`.covering`) covers the rows it drives at least
   ``covering.COVERS`` of, when they would read ``investigate`` or ``waits``
   (:func:`covered_by`): its own call decides more than they do.
@@ -29,14 +21,12 @@ Every ranked row of a run in a class that leads gets one :class:`Verdict`:
   package metadata scan once per process.
 - ``investigate``: no rule names what the time is (its own code, no family
   holding half of it, a callee no rule reads, a database write per call, cgo
-  time a profile cannot split), so a person or agent reads the function. Never
+  time a profile cannot split, a module import inside it), so a person or agent reads the function. Never
   a claim that nothing can be done.
 
 A unit-test or benchmark run gets no verdict: those rows never lead. Nor
 does a row whose run recorded nothing inside it (stored before ``inside``
-was): the run cannot say. A
-recursive pair cannot cover each other: only a row with a step covers, and a
-covered row has none, so each cycle keeps one entry that acts.
+was): the run cannot say.
 """
 
 from __future__ import annotations
@@ -72,8 +62,6 @@ INVESTIGATE = "investigate"
 COVERS = 0.9
 #: Workload classes whose runs answer requests, where a write is the response's.
 SERVES = frozenset({"load_test", "production"})
-#: Step rules whose fix removes the call into the helper the caller drives.
-_REMOVES_CALL = frozenset({"import"})
 
 
 @dataclass(frozen=True)
@@ -113,17 +101,6 @@ def run_verdicts(rows: Iterable[RunRow], workload_class: str | None = None) -> d
     rows = [r for r in rows if _speaks(r.found)]
     serves = workload_class in SERVES
     verdicts = {r.symbol_id: _own(r.found, serves) for r in rows}
-    by_id = {r.symbol_id: r for r in rows}
-    for row in rows:
-        caller = _covering_caller(row, by_id, verdicts)
-        if caller is not None:
-            verdicts[row.symbol_id] = Verdict(
-                COVERED,
-                f"{_fn(caller.symbol_id)} drives {_pct(_drives(row, caller.symbol_id))} of it, "
-                "and its own next step is about the imports it runs: act there first, then measure "
-                "this again",
-                caller.symbol_id,
-            )
     # Up the chain one row at a time: each pass settles at least one caller or stops.
     while _inherit_waits(rows, verdicts):
         pass
@@ -242,29 +219,12 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
         "import time ({pct} {callee}): no rule proves an import here can move off this path",
     ),
     NO_LEXICON: (INVESTIGATE, "no rule reads this language's callees yet"),
+    "import": (
+        INVESTIGATE,
+        "{pct} of its time imports modules ({callee}): moving the import saves time only if "
+        "nothing later in the run loads the same modules, which a profile cannot show",
+    ),
 }
-
-
-def _covering_caller(
-    row: RunRow, by_id: Mapping[str, RunRow], verdicts: Mapping[str, Verdict]
-) -> RunRow | None:
-    """The caller that covers *row* (module docstring), else ``None``."""
-    if not is_import_row(row.symbol_id) or verdicts[row.symbol_id].kind == ACT:
-        return None
-    for driver in row.drivers:
-        caller = by_id.get(str(driver.get("symbol") or ""))
-        if (
-            caller is not None
-            and caller.symbol_id != row.symbol_id
-            and float(driver.get("share") or 0.0) >= COVERS
-            and _removes_call(caller.found)
-        ):
-            return caller
-    return None
-
-
-def _removes_call(found: NextStep | Silence | None) -> bool:
-    return isinstance(found, NextStep) and found.rule in _REMOVES_CALL
 
 
 def _waiting_helper(
