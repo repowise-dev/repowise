@@ -1559,7 +1559,8 @@ async def measured_costs(
                         verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
                         through.get((r.run_id, r.symbol_id)),
-                        database.get(r.symbol_id),
+                        # Production work only: a unit-test run's row stays apart.
+                        database.get(r.symbol_id) if key == "measured" else None,
                     )
                     for run, rows in runs
                     for r in rows

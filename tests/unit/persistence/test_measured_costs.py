@@ -1196,6 +1196,15 @@ async def test_a_profile_row_carries_its_statements_database_time_beside_its_sha
     )
 
 
+async def test_a_unit_test_rows_function_gets_no_production_database_time(async_session) -> None:
+    """A unit-test run's rows stay apart from production: no database time."""
+    repo_id, _ = await _measured_items(async_session, "unit_test")
+    await _seed_statements(async_session, repo_id)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert view["measured_in_tests"]["rows"]
+    assert all("database" not in r for r in view["measured_in_tests"]["rows"])
+
+
 async def test_a_profile_row_with_no_joined_statement_has_no_database_time(async_session) -> None:
     """Statements the join put on no single function never attach to a row."""
     repo_id, _ = await _measured_items(async_session)
