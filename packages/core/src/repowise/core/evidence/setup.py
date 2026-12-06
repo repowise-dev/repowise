@@ -210,10 +210,16 @@ def _coverage_call(
             *(_step(repo_root, unit["root"], p) for p in cov["prerequisites"]),
             _test_run(repo_root, unit),
             _step(repo_root, "", cov["ingest"]),
-            *([_step(repo_root, "", timings["ingest"])] if timings else []),
+            *([_step(repo_root, "", _just_ran(timings["ingest"]))] if timings else []),
             _step(repo_root, "", COVERAGE_STATUS_COMMAND),
         ],
     }
+
+
+def _just_ran(ingest: str) -> str:
+    """*ingest* as the step right after the run that wrote its file: the run
+    finished now, which the stored run keeps as its time (``--measured-at``)."""
+    return f"{ingest} --measured-at now"
 
 
 def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict[str, Any] | None:
@@ -222,7 +228,9 @@ def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict
     A target with a ``reason`` (an entry point waiting for its arguments) is the agent's to finish, never a step.
     """
     targets = [
-        t for u in units for t in u.get("runtime", ())
+        t
+        for u in units
+        for t in u.get("runtime", ())
         if t["ingest"] and t["reason"] is None and t["workload"] not in done
     ]
     return min(targets, key=lambda t: CLASS_ORDER.index(t["class"])) if targets else None
@@ -238,7 +246,7 @@ def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") ->
         "steps": [
             *({**cwd, "run": p} for p in target["prerequisites"]),
             {**cwd, "run": target["command"]},
-            _step(repo_root, "", target["ingest"]),
+            _step(repo_root, "", _just_ran(target["ingest"])),
             _step(repo_root, "", EVIDENCE_STATUS_COMMAND),
         ],
     }
@@ -323,7 +331,7 @@ def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | Non
             *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(_CLEAN_STEP)),
             {
                 **cwd,
-                "run": f'{PERF_PROFILE} --no-baseline --class {target["class"]} '
+                "run": f"{PERF_PROFILE} --no-baseline --class {target['class']} "
                 f'--workload "{workload.group(1)}" -- {command.group(1)}',
             },
         ],
@@ -398,7 +406,7 @@ def evidence_setup(
     }
     planned = [_coverage_unit(s, found[id(s)], _measures(root, found[id(s)], head)) for s in stacks]
     if not coverage_only:
-        _add_runtime(root, stacks, planned, runtime, head)
+        _add_runtime(root, stacks, planned, runtime, head, units)
         for stack, unit in zip(stacks, planned, strict=True):
             unit["test_timings"] = _test_timings(stack, head)
     covered = head is not None and coverage_commit == head
@@ -406,7 +414,8 @@ def evidence_setup(
     # A unit whose timings report on disk was written at this commit already ran its tests
     # here: its ingest failed or was refused, and running the suite again changes nothing.
     ran = {
-        unit["test_timings"]["workload"] for stack, unit in zip(stacks, planned, strict=True)
+        unit["test_timings"]["workload"]
+        for stack, unit in zip(stacks, planned, strict=True)
         if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
     }
     leads = runtime is None or runtime.leads
@@ -471,7 +480,9 @@ def _test_timings(stack: Stack, head: str | None) -> dict[str, Any] | None:
         "report": report,
         "command": stack.with_junit(command) if command else None,
         "workload": workload,
-        "ingest": evidence_ingest_line(_report_arg(report), workload, "unit_test", head) if head else None,
+        "ingest": evidence_ingest_line(_report_arg(report), workload, "unit_test", head)
+        if head
+        else None,
     }
 
 
@@ -502,7 +513,7 @@ def runtime_offer(
     the runtime targets its plan prints an ingest line for. Blocking reads."""
     root = Path(repo_root)
     stacks = detect_repo_stacks(root, units)
-    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks))
+    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks), units)
 
 
 async def load_runtime_offer(
@@ -540,7 +551,10 @@ def _with_optional(
     if optional is None:
         return next_call
     if next_call is None:
-        next_call = {"purpose": "Only entry points waiting for their arguments are left.", "steps": []}
+        next_call = {
+            "purpose": "Only entry points waiting for their arguments are left.",
+            "steps": [],
+        }
     return {**next_call, "optional": optional}
 
 
@@ -579,17 +593,22 @@ def _add_runtime(
     planned: Sequence[dict[str, Any]],
     runtime: RuntimeInputs | None,
     head: str | None,
+    units: BuildUnitIndex | None,
 ) -> None:
     """Give each planned unit its runtime targets; none without runtime inputs (no index)."""
     mains = _go_mains(root, stacks) if runtime is not None else []
     roots = {s.root for s in stacks}
     for stack, unit in zip(stacks, planned, strict=True):
         unit["runtime"] = (
-            runtime_targets(stack, root, runtime, head, mains, roots) if runtime is not None else []
+            runtime_targets(stack, root, runtime, head, mains, roots, units)
+            if runtime is not None
+            else []
         )
 
 
-def _measured_at(runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False) -> set[str]:
+def _measured_at(
+    runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False
+) -> set[str]:
     """Workloads with a stored run at *head*; with *entry*, only profiles of the program."""
     if runtime is None or head is None:
         return set()
@@ -684,7 +703,7 @@ def timed_targets(
     for path in paths:
         key = (posixpath.splitext(path)[1], posixpath.dirname(path))
         if key not in seen:
-            seen[key] = timed_target(stacks, root, runtime, path, mains)
+            seen[key] = timed_target(stacks, root, runtime, path, mains, units)
         target = seen[key]
         if target:
             out[path] = target

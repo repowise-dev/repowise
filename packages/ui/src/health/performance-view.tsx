@@ -266,6 +266,7 @@ export function PerformanceView({
     now: data.scopes?.now ?? summary.default_queue?.total ?? 0,
     production: data.scopes?.production ?? summary.context?.production ?? 0,
     all: data.scopes?.all ?? repositoryTotal,
+    investigate: data.scopes?.investigate ?? 0,
   };
   const reviews = excludedReviews(summary.default_queue?.excluded);
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));
@@ -321,7 +322,7 @@ export function PerformanceView({
     <div className="space-y-8">
       {items.length > 0 ? (
         <PerformanceVerdict
-          verdict={verdictOf(filters.scope, data.total, groups)}
+          verdict={verdictOf(filters.scope, data.total, groups, scopes.investigate)}
           analyzedCommit={summary.analyzed_commit}
           figureFooter={runSplitFooter(runtime.run)}
         >

@@ -22,6 +22,14 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
   profile) cannot be checked against the floor and ranks by its order alone.
   Otherwise the row is ``measured``: not enough samples in repo code, or
   outside the top.
+- *Wait owners*: a wait is no function's self time, so a run whose time is
+  blocked in one function would rank nothing there. Each function whose own
+  waits (blocked directly below it: ``inside`` items of kind ``wait``) hold
+  :data:`~.status.HOLDS` of the run and :data:`WAIT_OWNER_OWN` of its own
+  time takes a place after the self-ranked rows, most waits first
+  (:func:`_rank_wait_owners`). It stays ``ranked``, never a lead: its row's
+  verdict or step says the time is a wait (``evidence.verdict``), and the
+  queue's measured cost stays self time.
 - *Share*: the function's self time over the run's time, with an interval
   around that same number (:func:`_share_interval`).
 - ``lead_candidate``: ranked, and either the function's self share of the
@@ -78,14 +86,15 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
 from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.persistence.crud.repository import as_utc
 from repowise.core.stats import Interval, wilson_interval
 
-from .status import run_share, time_split
+from .status import HOLDS, run_share, time_split
 
 #: Tier values, weakest first. None is user copy: a surface words its own claim.
 TIERS = ("measured", "ranked", "lead_candidate")
@@ -93,6 +102,9 @@ TIERS = ("measured", "ranked", "lead_candidate")
 LEAD_CLASSES = frozenset({"entry_point", "load_test", "production"})
 #: The class whose profiles never rank: what it measured is benchmark results.
 BENCHMARK_CLASS = "benchmark"
+#: Least share of its own time a wait owner spends blocked, so its row reads as
+#: a wait (``evidence.next_step.DOMINANT``, the share a callee family needs).
+WAIT_OWNER_OWN = 0.5
 
 
 @dataclass(frozen=True)
@@ -228,6 +240,8 @@ class _Row:
     lineage_id: str | None = None
     #: Functions the run measured outside production code.
     unlisted: int = 0
+    #: Placed for its waits (:func:`_rank_wait_owners`): never a lead.
+    waits: bool = False
 
 
 @dataclass(frozen=True)
@@ -311,7 +325,7 @@ def _ranking_runs(runs: Iterable[RunFacts]) -> dict[tuple[str, str], list[RunFac
     for run in runs:
         out.setdefault((run.workload_name, run.environment), []).append(run)
     for group in out.values():
-        group.sort(key=_age_key, reverse=True)
+        group.sort(key=run_age_key, reverse=True)
     return out
 
 
@@ -344,7 +358,9 @@ def _newest_per_workload(
         if decider is None:
             kept += group
             continue
-        older = [r for r in group if r.run.id != decider.id and _age_key(r.run) < _age_key(decider)]
+        older = [
+            r for r in group if r.run.id != decider.id and run_age_key(r.run) < run_age_key(decider)
+        ]
         kept += [r for r in group if not any(r is o for o in older)]
         dropped += older
     return kept, dropped
@@ -366,7 +382,7 @@ def newest_runs(runs: Iterable[Any]) -> set[str]:
     newest: dict[tuple[str, str], Any] = {}
     for run in runs:
         key = (run.workload_name, run.environment)
-        if key not in newest or _age_key(run) > _age_key(newest[key]):
+        if key not in newest or run_age_key(run) > run_age_key(newest[key]):
             newest[key] = run
     return {run.id for run in newest.values()}
 
@@ -404,17 +420,20 @@ def _history(run: Any) -> tuple[Any, ...]:
 
 
 def _ingest_time(run: Any) -> float:
-    at = getattr(run, "ingested_at", None) or run.measured_at
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).timestamp() if at else 0.0
+    """When *run* was stored (its measured time only when that is unknown): the
+    commit-position estimate of :func:`commit_position`, not the run's age."""
+    at = as_utc(getattr(run, "ingested_at", None) or run.measured_at)
+    return at.timestamp() if at else 0.0
 
 
-def _age_key(run: Any) -> tuple[float, str]:
-    at = run.measured_at or getattr(run, "ingested_at", None)
-    if at is None:
-        return (0.0, run.id)
-    # SQLite hands back the stored UTC time without its zone.
-    return (at.replace(tzinfo=at.tzinfo or UTC).timestamp(), run.id)
+def run_age_key(run: Any) -> tuple[float, str]:
+    """Sort key for "newest run": when it was measured, else when it was stored, then its id.
+
+    The one precedence between ``measured_at`` and ``ingested_at``; a reader
+    ordering runs by age sorts by this, never by its own pick of the two.
+    """
+    at = as_utc(run.measured_at or getattr(run, "ingested_at", None))
+    return (at.timestamp() if at else 0.0, run.id)
 
 
 def _workload_row(row: _Row) -> dict[str, Any]:
@@ -498,7 +517,8 @@ def _rank(rows: list[_Row], n: int | None, rules: HotnessRules) -> None:
     (a function that only calls others): it stays measured, never ranked, even
     in a run with fewer costly functions than the top, nor a row under the
     sample floor, so the places listed never skip a number. A tracer's rows
-    order by what the tracer gave and are exempt.
+    order by what the tracer gave and are exempt. The run's wait owners, when
+    it has any, take the next places (:func:`_rank_wait_owners`).
     """
     place = 0
     for row in rows:
@@ -515,6 +535,82 @@ def _rank(rows: list[_Row], n: int | None, rules: HotnessRules) -> None:
             row.tier = "ranked"
         if row.tier == "ranked" and _measures_cost(row) and _clears_share_rule(row, rules):
             row.tier = "lead_candidate"
+    _rank_wait_owners(rows, n, rules, place)
+
+
+def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, place: int) -> None:
+    """The places after *place* (the self-ranked rows) for the run's wait
+    owners (module docstring), most waits first.
+
+    A function's waits are its time blocked directly below it, as its run's
+    ``inside`` names them (a subprocess, a lock, a sleep, an event loop it
+    started): the function issuing the wait, which no self rank can name.
+    Each one holding :data:`~.status.HOLDS` of the run is named, so at most
+    four are, and two that share a run's waits (a ``git status`` here, an update
+    check there) are both named. In a run whose unit is ``samples`` (each
+    sample one tick of a rate sampler) its share of the run's samples must
+    reach :data:`HotnessRules.min_samples`, as a self rank must. A run in a
+    time unit is not held to it: such a sampler (a pyinstrument profile)
+    charges each sample the time since the last, so a blocking call is one or
+    two samples carrying its measured length, and ``hermes --version`` holds
+    22 samples of which 4 time 1.2 s of ``git`` waits. Ceiling: a wait two
+    calls below it, under another repo function, is that function's. A
+    function the per-run cap dropped cannot own one. A time-unit run whose
+    sampler ticks evenly (a wall-clock pprof) is not held to the floor either.
+    """
+    run = rows[0].run if rows else None
+    if run is None or not run.total_value or not run.wait_value:
+        return
+    owners = [(waits, row) for row in rows if (waits := _owned_waits(row, n, rules))]
+    owners.sort(key=lambda o: (-o[0], o[1].symbol_id))
+    for _waits, row in owners:
+        place += 1
+        row.rank, row.waits = place, True
+        if place <= rules.top_n:
+            row.tier = "ranked"
+
+
+def _owned_waits(row: _Row, n: int | None, rules: HotnessRules) -> float:
+    """*row*'s own waits when they make it a wait owner (:func:`_rank_wait_owners`), else 0."""
+    run = row.run
+    if row.rank is not None or row.ordering_only or row.freshness == "stale":
+        return 0.0
+    waits = _own_waits(row.cost)
+    share = waits / run.total_value if run.total_value else 0.0
+    held = share >= HOLDS and waits >= WAIT_OWNER_OWN * (row.cost.total_value or 0.0)
+    return waits if held and _wait_floor(run, share, n, rules.min_samples) else 0.0
+
+
+def _wait_floor(run: RunFacts, share: float, n: int | None, floor: int) -> bool:
+    """A run in ticks (unit ``samples``) holds *floor* of them in the waits."""
+    return n is None or run.unit != "samples" or share * n >= floor
+
+
+def _own_waits(cost: CostFacts) -> float:
+    """*cost*'s time blocked directly below it, at least: its inclusive time
+    times the share of each ``inside`` item of kind ``wait`` whose stacks end
+    in a wait frame (its ``leaf``, the heaviest place the item's stacks end).
+    An item is named by the kind most of its time has, so its whole share may
+    hold active work too, and the leaf's share is the part known to block. An
+    item with no leaf of its own is left out."""
+    if not cost.inside_json or not cost.total_value:
+        return 0.0
+    try:
+        inside = json.loads(cost.inside_json)
+    except ValueError:
+        return 0.0
+    items = inside if isinstance(inside, list) else ()
+    return cost.total_value * min(sum(_blocked(item) for item in items), 1.0)
+
+
+def _blocked(item: Any) -> float:
+    """The share of one ``inside`` item of kind ``wait`` whose stacks end in a wait frame."""
+    if not isinstance(item, Mapping) or item.get("kind") != "wait":
+        return 0.0
+    leaf = item.get("leaf")
+    if isinstance(leaf, Mapping) and leaf.get("kind") == "wait":
+        return float(leaf.get("share") or 0.0)
+    return 0.0
 
 
 def _share_interval(row: _Row, n: int) -> Interval:
@@ -589,7 +685,13 @@ def _measures_cost(row: _Row) -> bool:
 
 
 def _may_lead(row: _Row) -> bool:
-    return row.run.workload_class in LEAD_CLASSES and not row.ordering_only and row.freshness != "stale"
+    """A sampled, fresh row of a class that may lead, ranked for its own time (not its waits)."""
+    return (
+        row.run.workload_class in LEAD_CLASSES
+        and not row.ordering_only
+        and row.freshness != "stale"
+        and not row.waits
+    )
 
 
 def _clears_share_rule(row: _Row, rules: HotnessRules) -> bool:
@@ -611,7 +713,7 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
     unit-test run never becomes the basis over a leading run that ranks the
     function.
     """
-    newest = _age_key(row.run)[0]
+    newest = run_age_key(row.run)[0]
     tier = TIERS.index(row.tier)
     if row.run.workload_class not in LEAD_CLASSES:
         tier = min(tier, TIERS.index("ranked"))
@@ -749,6 +851,7 @@ __all__ = [
     "LEAD_CLASSES",
     "SUPERSEDED",
     "TIERS",
+    "WAIT_OWNER_OWN",
     "CostFacts",
     "CurrentFunctions",
     "Hotness",

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
@@ -34,6 +34,7 @@ from ...models import (
     _now_utc,
 )
 from .._shared import _BATCH_SIZE
+from ..repository import as_utc
 
 if TYPE_CHECKING:
     from ....evidence.hotness import CostFacts, RunFacts
@@ -71,6 +72,7 @@ async def save_evidence_run(
     *,
     history_runs: int,
     max_runs: int,
+    inferred_measured_at: datetime | None = None,
 ) -> EvidenceWrite:
     """Store one run and its rows, then prune the history of its kind.
 
@@ -84,7 +86,10 @@ async def save_evidence_run(
     must cover everything the run row records. A run with no commit (a
     production window whose deployed commit is unknown) matches only a stored
     run with no commit, by ``run_key`` alone: the same file added again, by a
-    nightly job, is one measurement. Pruning keeps
+    nightly job, is one measurement. *inferred_measured_at* is a measurement
+    time no sender said (read from the file): it stands in for ``measured_at``
+    when the run has none, and on a restamp fills only a stored run that has
+    none, so a time a sender gave is never replaced. Pruning keeps
     *history_runs* per workload and *max_runs* per kind, never dropping a
     workload's newest run (:func:`prune_evidence_runs`).
     """
@@ -120,6 +125,8 @@ async def save_evidence_run(
         # A sender that says when the run was measured corrects the time (a source re-fetch).
         if run.get("measured_at") is not None:
             same.measured_at = run["measured_at"]
+        elif same.measured_at is None and inferred_measured_at is not None:
+            same.measured_at = inferred_measured_at
         # A run stored before the fold existed gets it from the same file.
         if same.timing_summary_json is None and run.get("timing_summary_json"):
             same.timing_summary_json = run["timing_summary_json"]
@@ -133,7 +140,13 @@ async def save_evidence_run(
             [
                 _full_row(
                     EvidenceRun.__table__,
-                    {**run, "id": run_id, "ingested_at": at, "repository_id": repository_id},
+                    {
+                        **run,
+                        "id": run_id,
+                        "ingested_at": at,
+                        "repository_id": repository_id,
+                        "measured_at": run.get("measured_at") or inferred_measured_at,
+                    },
                 )
             ],
         )
@@ -1061,7 +1074,9 @@ async def ranked_by_workload(
     runs = (
         await session.execute(select(EvidenceRun).where(EvidenceRun.id.in_(sorted(by_run))))
     ).scalars()
-    found = sorted(runs, key=lambda r: (r.measured_at or r.ingested_at, r.id), reverse=True)
+    from ....evidence.hotness import run_age_key
+
+    found = sorted(runs, key=run_age_key, reverse=True)
     return [(run, by_run[run.id]) for run in found]
 
 
@@ -1397,7 +1412,7 @@ async def newer_unranked(
     nothing. Two statements, none of a run's rows; three more only when a
     ``not_ranked`` run is named.
     """
-    from ....evidence.hotness import _age_key, commit_position
+    from ....evidence.hotness import commit_position, run_age_key
 
     listed = list(listed)
     if not listed:
@@ -1411,11 +1426,11 @@ async def newer_unranked(
             for r in runs
             if (r.kind, r.workload_name, r.environment) == same
             and not r.mapping_partial
-            and _age_key(r) > _age_key(run)
+            and run_age_key(r) > run_age_key(run)
         ]
         if not newer:
             continue
-        top = max(newer, key=_age_key)
+        top = max(newer, key=run_age_key)
         position = commit_position(top, runs, head)
         out[run.id] = {
             "run_id": top.id,
@@ -1457,8 +1472,8 @@ _SKIPPED_REASON = {"ahead": "ahead_of_index", "indexed": "not_ranked"}
 
 
 def _utc_iso(at: Any) -> str | None:
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).isoformat() if at else None
+    at = as_utc(at)
+    return at.isoformat() if at else None
 
 
 async def _run_marks(session: AsyncSession, repository_id: str) -> tuple[list[Any], str | None]:
@@ -1618,7 +1633,7 @@ async def newest_unranked_note(
     read when one is stored, and the newest of any class only when none is,
     as :func:`unranked_reason` decides. *workloads* reads only those
     workloads' runs, of any class but ``benchmark``: the ones a question names."""
-    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, _age_key, rank_floor
+    from ....evidence.hotness import BENCHMARK_CLASS, LEAD_CLASSES, rank_floor, run_age_key
     from ...models import Repository
 
     which = (
@@ -1642,7 +1657,7 @@ async def newest_unranked_note(
     ).scalars()
     runs = list(runs)
     lead = [r for r in runs if r.workload_class in LEAD_CLASSES]
-    newest = max(lead or runs, key=_age_key, default=None)
+    newest = max(lead or runs, key=run_age_key, default=None)
     if newest is None:
         return None
     repository = await session.get(Repository, repository_id)

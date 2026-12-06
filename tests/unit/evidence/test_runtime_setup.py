@@ -248,7 +248,12 @@ def test_a_uv_units_entry_point_keeps_the_recipe_steps(tmp_path: Path) -> None:
 
     # Its recipe brings pyinstrument with --with, where perf profile would ask for an install.
     runs = [s["run"] for s in call["steps"]]
-    assert runs == [entry["command"], entry["ingest"], "repowise evidence status"]
+    # The ingest step runs right after the profile, so the run keeps that time.
+    assert runs == [
+        entry["command"],
+        entry["ingest"] + " --measured-at now",
+        "repowise evidence status",
+    ]
     assert entry["reason"] in call["purpose"]
 
 
@@ -265,6 +270,15 @@ def test_pytest_benchmark_ranks_above_the_test_suite_and_runs_from_the_root(
     assert bench["command"] == "pytest --benchmark-only --benchmark-json=.repowise/pytest-bench.json"
     assert bench["cwd"] == str(tmp_path)
     assert '--class benchmark' in bench["ingest"]
+
+
+def test_pytest_benchmark_counts_only_when_a_manifest_declares_it(tmp_path: Path) -> None:
+    # A comment, or another package whose name holds it, declares nothing.
+    _python(tmp_path, extra='# pytest-benchmark once lived here\ndependencies = ["pytest-benchmark-hooks"]\n')
+
+    assert "benchmark" not in [t["class"] for t in _targets(tmp_path)]
+    (tmp_path / "requirements-dev.txt").write_text("pytest-benchmark[histogram]>=4\n")
+    assert "benchmark" in [t["class"] for t in _targets(tmp_path)]
 
 
 def test_pytest_benchmark_runs_in_the_units_environment(tmp_path: Path) -> None:
@@ -463,6 +477,28 @@ def test_units_never_share_a_workload_or_a_profile(tmp_path: Path) -> None:
     profiles = [t["profile"] for t in targets]
     assert len(set(workloads)) == len(workloads) == len(set(profiles))
     assert "a: app" in workloads and "b: app" in workloads
+
+
+def test_the_build_units_say_which_unit_a_file_is(tmp_path: Path) -> None:
+    from repowise.core.build_units.model import BuildUnit, BuildUnitIndex
+
+    _python(tmp_path, scripts="")
+    (stack,) = detect_repo_stacks(tmp_path)
+    inputs = RuntimeInputs(entry_files=("native/tool/__main__.py", "web/cli/__main__.py"))
+    units = BuildUnitIndex(units={u.id: u for u in (
+        BuildUnit("python:app", "pypi", "app", "", "pyproject.toml", "python"),
+        # A CMake unit builds C and C++ only: a Python file under it stays the Python unit's.
+        BuildUnit("cmake:native", "cmake", "native", "native", "native/CMakeLists.txt", "cmake"),
+        BuildUnit("npm:web", "npm", "web", "web", "web/package.json", "npm"),
+    )})
+
+    def entries(units: BuildUnitIndex | None) -> list[str]:
+        targets = runtime_targets(stack, tmp_path, inputs, SHA, (), {"", "native", "web"}, units)
+        return [t["workload"] for t in targets if t["class"] == "entry_point"]
+
+    # By stack root alone, both files sit under a deeper unit.
+    assert entries(None) == []
+    assert entries(units) == ["python -m native.tool"]
 
 
 def test_paths_a_shell_would_misread_never_reach_a_command(tmp_path: Path) -> None:

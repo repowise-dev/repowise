@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,7 @@ from repowise.cli.commands import perf_profile_cmd
 from repowise.cli.commands.perf_cmd import perf_group
 from repowise.core.evidence.profile_command import ProfilePlan, ProfileRefusal
 from repowise.core.persistence.models import FunctionFact, Repository
-from tests.unit.cli.test_evidence_cmd import _db, _indexed_copy
+from tests.unit.cli.test_evidence_cmd import _db, _indexed_copy, _stored
 
 #: Writes a repowise-evidence-v1 profile of ``src/app.py::build`` to the path it is given.
 _WRITE_PROFILE = (
@@ -112,6 +114,16 @@ def test_no_baseline_profiles_and_stores_only(repo, monkeypatch) -> None:
     assert doc["status"] == "profiled" and doc["baseline"] is None and doc["next_call"] is None
 
 
+def test_the_stored_run_is_dated_by_when_the_profiled_run_started(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    _profile("--no-baseline", "--format", "json", "--", "app", "build")
+
+    (run,), _ = _stored(repo)
+    assert before <= run.measured_at <= run.ingested_at
+
+
 def test_a_refusal_says_what_to_install_and_runs_nothing(repo, monkeypatch) -> None:
     refusal = ProfileRefusal(
         "profiler_missing", "py-spy is not on PATH", install=("python -m pip install py-spy",)
@@ -148,6 +160,40 @@ def test_without_an_index_nothing_runs(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 2
     doc = json.loads(result.stdout)
     assert doc["status"] == "no_index" and "repowise init" in doc["message"]
+
+
+def test_profiling_another_command_never_replaces_the_first_ones_baseline(
+    repo, monkeypatch
+) -> None:
+    _stand_in(monkeypatch, repo)
+    first = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "build").stdout)
+    assert first["baseline"]["name"] == "before"
+    stored = (repo / ".repowise" / "perf" / "before.json").read_bytes()
+
+    plan = perf_profile_cmd._plan(("app", "test"), repo, None, None, None)
+    other = (sys.executable, "-c", "pass  # another command")
+    monkeypatch.setattr(
+        perf_profile_cmd,
+        "_plan",
+        lambda *_a, **_k: replace(plan, workload="app test", timed=other),
+    )
+    second = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "test").stdout)
+
+    name = second["baseline"]["name"]
+    assert re.fullmatch(r"before-.+-[0-9a-f]{8}", name) and second["baseline"]["kept"] is False
+    assert not any("Replaced baseline" in n for n in second.get("notes") or ())
+    assert (repo / ".repowise" / "perf" / "before.json").read_bytes() == stored
+    (step,) = second["next_call"]["steps"]
+    assert step["run"].startswith(f"repowise perf measure --against {name} -- ")
+    # Profiled again, under another workload label too, the second command finds
+    # and keeps its own baseline: the name comes from the command alone.
+    monkeypatch.setattr(
+        perf_profile_cmd,
+        "_plan",
+        lambda *_a, **_k: replace(plan, workload="renamed", timed=other),
+    )
+    again = json.loads(_profile("--runs", "4", "--format", "json", "--", "app", "test").stdout)
+    assert again["baseline"]["name"] == name and again["baseline"]["kept"] is True
 
 
 def test_a_baseline_saved_without_the_check_asked_for_is_replaced(repo, monkeypatch) -> None:

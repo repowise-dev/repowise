@@ -1378,6 +1378,27 @@ async def test_a_relationships_own_loads_list_as_its_row_with_who_reads_it(
     )
 
 
+def test_a_relationships_readers_a_run_measured_come_first() -> None:
+    """r6 anitya (F-L54-1): the index stores readers by name, so admin views
+    came first and the reader the measured route goes through sat in "3 more".
+    Readers a leading run measured lead, largest first; the rest keep order."""
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.action_row import relationship_facts
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    key = "m.py::Project::versions_obj"
+    readers = ("admin.py::a", "admin.py::b", "m.py::Project::get_last", "m.py::Project::get_sorted")
+    site = SimpleNamespace(
+        file_path="m.py", line=9, relationship=SiteRelationship(key, read_from=readers)
+    )
+    shares = {"m.py::Project::get_sorted": 0.18, "m.py::Project::get_last": 0.02, "x.py::f": 0.3}
+    assert relationship_facts(key, site, shares)["read_from"] == [
+        "m.py::Project::get_sorted", "m.py::Project::get_last", "admin.py::a", "admin.py::b"
+    ]
+    assert relationship_facts(key, site)["read_from"] == list(readers)
+
+
 async def _statement_led_cause(session, *, per_item: bool = True):
     """``serve`` loops over items and sends one update per item at line 10:
     an open database ``io_in_loop`` it owns, plus (when *per_item*) the
@@ -1971,3 +1992,49 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     # plugins: 0.6 * 0.99 * 0.85 = 0.50 of its time under the handler.
     assert driven == {("r1", f"{APP}::plugins")}
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
+
+
+async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
+    async_session,
+) -> None:
+    """``driven by`` does not stop at a caller whose time is all in the row (a
+    wrapper, a loader that only parses): the stored driver chain is read past
+    it, and past any caller above that passes its time on too. A caller doing
+    other work as well ends it."""
+    repo = await insert_repo(async_session)
+    load, wrap, mid, outer = (f"{APP}::{n}" for n in ("load", "wrap", "mid", "outer"))
+    async_session.add_all(
+        [
+            GraphNode(repository_id=repo.id, node_id=load, node_type="symbol"),
+            GraphEdge(repository_id=repo.id, source_node_id=wrap, target_node_id=load,
+                      edge_type="calls"),
+        ]
+    )
+    async_session.add(_run(repo.id, "r1"))
+    await async_session.flush()
+
+    def cost(sid: str, total: float, *drivers: tuple[str, float]) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id="r1", symbol_id=sid, repository_id=repo.id, self_value=total / 2,
+            total_value=total,
+            drivers_json=json.dumps([{"symbol": d, "share": s} for d, s in drivers]),
+        )
+
+    async_session.add_all(
+        [
+            cost(load, 300.0, (wrap, 1.0)),
+            cost(wrap, 310.0, (mid, 1.0)),
+            cost(mid, 320.0, (outer, 0.7), ("src/b.py::cli", 0.3)),
+            cost(outer, 600.0, ("src/main.py::main", 1.0)),
+        ]
+    )
+    await async_session.flush()
+    await replace_workload_hotness(async_session, repo.id, [_hot("load")])
+
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+
+    assert row["caller_shares"] == {wrap: 1.0}
+    # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
+    assert row["driven_through"] == {
+        wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }

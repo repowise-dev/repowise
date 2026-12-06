@@ -64,6 +64,14 @@ A few shapes are deliberately quiet:
 - An awaited call on a line that an ESLint `no-await-in-loop` suppression covers
   is not reported: the comment states that the sequential await is intended.
 
+`lazy_load_in_loop` reads SQLAlchemy models the way the statement sites do: a
+loop's model is the class its own file defines or imports, so two classes of
+one name in different files each keep their relationships. A model has the
+relationships of its mixins, its mapped base classes and its `declared_attr`
+methods. A class without `__tablename__` is not read as a model, and a backref
+whose owner the declaring file does not import, onto a name two classes share,
+is not reported.
+
 #### Across functions
 
 The loop and the I/O call do not have to be in the same function. Repowise
@@ -217,9 +225,13 @@ with the largest self share leads, and the others follow it by self share: each
 goes ahead of every static item, and ahead of a measured item with no step only
 when its run measured it larger. None goes below a static item, or a measured
 item with no step, that it was ahead of. Without a next step (no rule names
-what the time is, an `investigate` verdict) the item keeps the generic "find the repeated work" step, is listed by
-value, and is never lifted: on the labelled corpus half of those rows had no fix
-to make. The agent surfaces
+what the time is, an `investigate` verdict) the item's one step is what its run
+says the time is, as the measured table prints it (`96% of its time is its own
+code, and no callee names the cost`), or "Profile it to find the repeated work"
+when the run says nothing more; the web list shows it as "Look first". It is listed by value and never lifted: on the labelled corpus half of those rows had no fix
+to make. `repowise health`, the web UI and the REST queue label it `investigate`
+instead of a `now` tier, at the place its value puts it; it is not counted as
+due and does not become a Do next action. The agent surfaces
 (`get_health`'s Fix first, performance list and counts, and `get_overview`'s Do
 next) carry only the measured hotspots that have a next step; the generated
 CLAUDE.md and AGENTS.md list none. With no such hotspot, a database loop cause
@@ -281,7 +293,18 @@ tab: `now` (the default queue, worth fixing now), `production` (every open
 production cause) and `all`, plus `per_10k_loc` (every cause per 10K lines a
 detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 `repowise health`, `repowise status`, the Overview card and the Code Health page
-lead with `now`. The map's performance lens colours a file by its causes in the
+lead with `now`. A measured hotspot with no next step, which Fix first labels
+`investigate`, is not in `now`: `repowise health`, the Overview card and the
+Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
+and the summary's `investigate` field holds that count when it is not 0.
+The Performance tab lists it in its `now` scope marked "Needs investigation",
+with no fix offered (its generic plan is no rule's fix), and the `now`
+sentence counts it apart (`0 worth doing now. 3 to investigate before
+acting`); the REST queue's `scopes.investigate` and the row's `investigate`
+say so when true. Fix first offers no "Open the performance fix" link on such
+an item.
+`production` and `all` still count it. The agent surfaces leave it out, so their
+counts carry no `investigate`. The map's performance lens colours a file by its causes in the
 default queue.
 
 ## Tuning

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -50,6 +51,30 @@ from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES, run_class
 from repowise.core.evidence.profile_formats import profile_formats
+from repowise.core.evidence.profile_formats.model import wall_time
+
+
+def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | None:
+    """``--measured-at``: an ISO 8601 time with its UTC offset, or ``now``
+    (kept as the word: the file's own time, when it records one, is closer)."""
+    if value is None:
+        return None
+    if value.strip().lower() == "now":
+        return "now"
+    at = wall_time(value)
+    if at is None:
+        raise click.BadParameter(
+            f"{value!r} is not an ISO 8601 time with its UTC offset: write it like "
+            "2026-12-05T09:00:00Z, or now for a run that just finished"
+        )
+    return at
+
+
+def _said_or_ran(value: datetime | str | None) -> tuple[datetime | None, datetime | None]:
+    """``--measured-at`` as ``add_run``'s *measured_at* (a time given) or *ran_at* (``now``)."""
+    if isinstance(value, datetime) or value is None:
+        return value, None
+    return None, datetime.now(UTC)
 
 
 def _resolve_repo(path: str | None, notices: Any, command: str = "evidence") -> Path:
@@ -81,7 +106,8 @@ def evidence_group() -> None:
     "workload_class",
     default=None,
     help="Workload class: " + ", ".join(FLAG_WORKLOAD_CLASSES) + ". Required, except for "
-    "a route_latency or statement_stats file, which is production by its kind.",
+    "a route_latency or statement_stats file, which is production by its kind, and a test "
+    "report (JUnit XML, go test -json), which is unit_test unless named.",
 )
 @click.option(
     "--commit",
@@ -127,6 +153,16 @@ def evidence_group() -> None:
     help="Store the run even when more than half its entries did not map (flagged partial).",
 )
 @click.option(
+    "--measured-at",
+    default=None,
+    callback=_measured_at,
+    help="When the run was measured: an ISO 8601 time with its UTC offset, which wins over the "
+    "file's, or now for a run that just finished, used when the file records no time. "
+    "Defaults to the time the file records (pprof, go test -json, JUnit with an offset, "
+    "pytest-benchmark, Google Benchmark, a v1 window's end); without one the run's age "
+    "reads as unknown.",
+)
+@click.option(
     "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
 )
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show debug logs.")
@@ -143,6 +179,7 @@ def evidence_add(
     input_format: str | None,
     value_kind: str | None,
     allow_partial: bool,
+    measured_at: datetime | str | None,
     repo: str | None,
     verbose: bool,
     fmt: str,
@@ -199,6 +236,7 @@ def evidence_add(
         _refuse(exc, fmt)
 
     repo_path = _resolve_repo(repo, notices)
+    said, ran_at = _said_or_ran(measured_at)
     try:
         payload = add_run(
             files,
@@ -214,6 +252,8 @@ def evidence_add(
             value_kind=value_kind,
             allow_partial=allow_partial,
             notices=notices,
+            measured_at=said,
+            ran_at=ran_at,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
@@ -240,12 +280,16 @@ def add_run(
     value_kind: str | None,
     allow_partial: bool,
     notices: Any,
+    measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
     :class:`EvidenceRefusedError` for a file it will not take, and
     ``click.BadParameter`` for an unreadable file or a class the kind refuses.
-    *environment* is the one named, None for the detected one."""
+    *environment* is the one named, None for the detected one. *measured_at*
+    is the run's time as said; else the time the file records, else *ran_at*
+    (:func:`~repowise.core.evidence.add.store_evidence`)."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -281,6 +325,8 @@ def add_run(
             allow_partial=allow_partial,
             caps=caps,
             notices=notices,
+            measured_at=measured_at,
+            ran_at=ran_at,
         )
     )
 
@@ -388,9 +434,12 @@ async def _store(
     allow_partial: bool,
     caps: Any,
     notices: Any,
+    measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Store the run (:func:`~repowise.core.evidence.add.store_evidence`) and say what happened."""
     from repowise.core.evidence.add import store_evidence
+    from repowise.core.evidence.hotness import rank_floor
 
     target = await open_ingest_target(session, repo_path, what="evidence", out=notices)
     if target is None:
@@ -406,6 +455,8 @@ async def _store(
         allow_partial=allow_partial,
         caps=caps,
         command=command,
+        measured_at=measured_at,
+        ran_at=ran_at,
     )
     payload = stored.payload
     conversion = payload.get("conversion")
@@ -416,6 +467,11 @@ async def _store(
             workload_class,
             prepared.value_kind or prepared.run.value_kind,
             conversion,
+            min_samples=rank_floor(repo_path),
+            # A partly mapped run never ranks, and says so by its mark, not a note.
+            ranks=payload["stored"]
+            and not payload.get("mapping_partial")
+            and not payload.get("unranked"),
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
@@ -431,6 +487,8 @@ async def _store(
         )
         if payload.get("unranked"):
             notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
+        if payload["kind"] == "test_timing" and not payload["restamped"]:
+            notices.print("Where the suite's time goes: [cyan]repowise evidence tests[/cyan]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:
             payload["compare"] = compared
@@ -523,26 +581,54 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
 
 #: Seconds in one unit of a timed profile; a ``samples`` unit says nothing of time.
 _SECONDS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}
-#: An entry point measured for less than this most likely did no real work.
+#: An entry point measured for less than this most likely did no real work,
+#: when its profile counted no samples to say so.
 _SHORT_RUN_S = 3.0
 
 
 def _warn_short_run(
-    notices: Any, workload_class: str | None, value_kind: str | None, summary: dict[str, Any]
+    notices: Any,
+    workload_class: str | None,
+    value_kind: str | None,
+    summary: dict[str, Any],
+    *,
+    min_samples: int,
+    ranks: bool = False,
 ) -> None:
-    """Warn (never refuse) when an entry point's wall-clock profile covers only a few seconds.
+    """Warn (never refuse) when an entry point's profile is too short to rank anything.
 
     A program that deferred to another process or printed its usage exits 0
-    having measured nothing representative, and its run would still rank.
+    having measured nothing representative. A run that counted its samples is
+    too short when the whole run holds fewer than one function needs to rank
+    (*min_samples*, ``evidence.rank_min_samples``) and it ranks none (*ranks*:
+    a timed sampler puts a long wait in a few samples, and the function owning
+    it still ranks, ``evidence.hotness``). A run of a second or two that holds
+    more is a real workload (a CLI's cold start), and when its functions fall
+    under the floor the stored run says so itself (``Ranks no function: N
+    samples, too few ...``). A wall-clock profile that counted none falls back
+    to its length.
     """
-    per = _SECONDS.get(summary["unit"])
-    if workload_class != "entry_point" or value_kind != "wall" or per is None:
+    if workload_class != "entry_point":
         return
-    seconds = summary["total"] * per if summary.get("total") is not None else None
-    if seconds is None or seconds >= _SHORT_RUN_S:
-        return
+    samples = summary.get("samples")
+    if samples is not None:
+        if samples >= min_samples or ranks:
+            return
+        plural = "s" if samples != 1 else ""
+        held = (
+            f"holds {samples:,} sample{plural}, fewer than one function needs to rank "
+            f"({min_samples})"
+        )
+    else:
+        per = _SECONDS.get(summary["unit"])
+        if value_kind != "wall" or per is None or summary.get("total") is None:
+            return
+        seconds = summary["total"] * per
+        if seconds >= _SHORT_RUN_S:
+            return
+        held = f"covers {seconds:.1f} s"
     notices.print(
-        f"[yellow]This entry point's profile covers {seconds:.1f} s: a run "
+        f"[yellow]This entry point's profile {held}: a run "
         "that deferred its work or printed its usage measures little. Check its output, and "
         "if it did no real work, run it again with arguments that do.[/yellow]"
     )

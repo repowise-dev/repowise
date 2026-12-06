@@ -12,7 +12,10 @@ other kind (benchmark results, test reports, a pg_stat_statements export) has ``
 document directly: its entries name their functions, and ingest joins
 them. A format whose tool names a package rather than a file (Go) sets
 ``needs_checkout`` and gets the checkout the run used as a second argument;
-every other ``to_v1`` takes the bytes alone. A new format is one module plus one
+every other ``to_v1`` takes the bytes alone. When the run was measured is
+read from the file only where the tool records an instant: a profile's
+``read`` puts it on the run (pprof ``time_nanos``), any other format's
+``run_time`` returns it (a JUnit suite's ``timestamp`` with its offset). A new format is one module plus one
 ``register`` call below. A plugin adds one the same way from its
 ``register()``::
 
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -72,12 +76,17 @@ class ProfileFormat:
     needs_checkout: bool = False
     #: Optional v1 reader with a local path, for formats with sibling metadata.
     to_v1_from_path: Callable[[bytes, Path], dict[str, Any]] | None = None
+    #: A ``to_v1`` format's run time, in UTC, when the file records it as an
+    #: instant (never a time without its zone, never the file's mtime); None otherwise.
+    run_time: Callable[[bytes], datetime | None] | None = None
 
     def __post_init__(self) -> None:
         if (self.read is None) == (self.to_v1 is None):
             raise ValueError("a format has exactly one of read and to_v1")
         if self.to_v1_from_path is not None and self.to_v1 is None:
             raise ValueError("a format with to_v1_from_path also needs to_v1")
+        if self.run_time is not None and self.to_v1 is None:
+            raise ValueError("a profile's time rides on its run (ProfileRun.measured_at)")
 
     def convert_to_v1(
         self, data: bytes, name: str | Path, checkout_root: Path | None = None
@@ -99,22 +108,31 @@ profile_formats.register("pprof", ProfileFormat(pprof.sniff, pprof.read))
 profile_formats.register("cpuprofile", ProfileFormat(cpuprofile.sniff, cpuprofile.read))
 profile_formats.register(
     "pytest-benchmark",
-    ProfileFormat(pytest_benchmark.sniff, to_v1=pytest_benchmark.to_v1),
+    ProfileFormat(
+        pytest_benchmark.sniff, to_v1=pytest_benchmark.to_v1, run_time=pytest_benchmark.run_time
+    ),
 )
 # Before go-bench, which claims every test2json head: go-test-json declines a head that
 # shows a benchmark run, and hands go-bench a file whose results come later.
 profile_formats.register(
     "go-test-json",
-    ProfileFormat(go_test_json.sniff, to_v1=go_test_json.to_v1, needs_checkout=True),
+    ProfileFormat(
+        go_test_json.sniff, to_v1=go_test_json.to_v1, needs_checkout=True, run_time=go_bench.run_time
+    ),
 )
 profile_formats.register(
-    "go-bench", ProfileFormat(go_bench.sniff, to_v1=go_bench.to_v1, needs_checkout=True)
+    "go-bench",
+    ProfileFormat(
+        go_bench.sniff, to_v1=go_bench.to_v1, needs_checkout=True, run_time=go_bench.run_time
+    ),
 )
 profile_formats.register("hyperfine", ProfileFormat(hyperfine.sniff, to_v1=hyperfine.to_v1))
 profile_formats.register(
     "vitest-bench", ProfileFormat(vitest_bench.sniff, to_v1=vitest_bench.to_v1),
 )
-profile_formats.register("junit", ProfileFormat(junit.sniff, to_v1=junit.to_v1))
+profile_formats.register(
+    "junit", ProfileFormat(junit.sniff, to_v1=junit.to_v1, run_time=junit.run_time)
+)
 profile_formats.register(
     "pg-stat-statements",
     ProfileFormat(pg_stat_statements.sniff, to_v1=pg_stat_statements.to_v1),
@@ -123,7 +141,9 @@ profile_formats.register("jfr", ProfileFormat(jfr.sniff, jfr.read))
 profile_formats.register("collapsed", ProfileFormat(collapsed.sniff, collapsed.read))
 profile_formats.register(
     "google-benchmark",
-    ProfileFormat(google_benchmark.sniff, to_v1=google_benchmark.to_v1),
+    ProfileFormat(
+        google_benchmark.sniff, to_v1=google_benchmark.to_v1, run_time=google_benchmark.run_time
+    ),
 )
 profile_formats.register(
     "criterion",

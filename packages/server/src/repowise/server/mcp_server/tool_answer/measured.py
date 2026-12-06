@@ -22,6 +22,7 @@ answered from that workload's runs alone, ``unit_test`` runs included.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Collection, Iterator, Mapping
 from typing import Any
@@ -38,6 +39,11 @@ MEASURED_ANSWER_ROWS = 3
 #: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
 #: row ranked below what it read is not seen here, and ``more`` reaches it.
 _READ_PER_RUN = 10
+
+#: Leading characters of a run id shown beside another run's rows: the stored
+#: id is 32 hex, and a reply holds at most three runs. Ids of one reply that
+#: share these show more (:func:`_short_run_ids`), so no short id names two runs.
+_RUN_ID_CHARS = 8
 
 #: Words of a question that may name a function or file.
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -67,7 +73,7 @@ _GUESSED_VERIFY = re.compile(r"Verify by reading [^;]*; if that falls short, sea
 _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?#,;'\"`)]*)")
 
 #: Clear speed intent only. Words that also name code or unrelated settings
-#: stay out: ``hotspot`` (churn), ``profile`` (user profiles), ``fast``
+#: stay out: ``hotspot`` (churn), ``fast``
 #: (fast-forward, ``--fast``), ``performance`` alone (the health pillar) and
 #: ``optimizer`` (compiler passes). ``\b`` keeps identifiers such as
 #: ``slow_query_log`` out, since ``_`` is a word character. A hyphenated
@@ -76,6 +82,11 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 #: hyphenated name (``faster-whisper``, ``slow-start``) is not a speed word.
 #: ``slow query log`` is a setting, and ``latency`` or ``throughput`` naming a
 #: metric, a config or a chart is not a question about this code's speed.
+#: ``profile`` also names user, config and tool profiles, and ``profiling``
+#: the profiler's own wiring (``enable profiling``, ``profiling middleware``),
+#: so each counts only where it profiles code: the verb with its object (``how
+#: do I profile the indexer``, ``when profiling the export``, ``code paths
+#: for profiling.``), ``the profiled run``, or a profiler's output (``CPU profile``).
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -93,6 +104,14 @@ _SPEED_INTENT = re.compile(
       | (?:improve|boost|better|poor|bad)\s+(?:the\s+)?performance
       | performance\s+(?:problem|issue|bottleneck|regression|hit|cost)s?
       | optimi[sz](?:e|es|ing)
+      | (?:when|while|after|before|for)\s+profiling(?=\s*(?:[.?!,;:]|$))
+      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b
+          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+      | (?:the|a|this|that|my|our|its)\s+profiled\s+(?:run|workload|command|build|request|job)s?
+      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?
+          (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
+      | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
+          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
     )\b""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -231,6 +250,7 @@ async def attach_measured(
         return
     block = measured_block(view, prefixes, question, driven, workloads)
     if block is not None:
+        _short_run_ids(block, _listed_run_ids(view))
         _lead_with(payload, block)
     elif hint is not None:
         _place_hint(payload, hint, lead=in_scope)
@@ -537,6 +557,35 @@ def measured_block(
     }
 
 
+def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:
+    """Name each run of *block* by its id's first :data:`_RUN_ID_CHARS`
+    characters, on the run and on its rows: the start of the ``run_id``
+    ``get_health(include=["performance"])`` lists. When a shown id shares
+    those with another id the reply shows or *listed* holds (every run the
+    reader lists), every shown id gets one character past the longest such
+    share, so a short id starts exactly one listed run's id."""
+    shown = [run["run_id"] for run in block["runs"] if "run_id" in run]
+    others = {*shown, *listed}
+    width = max(
+        [_RUN_ID_CHARS]
+        + [len(os.path.commonprefix([i, o])) + 1 for i in shown for o in others if o != i]
+    )
+    for item in (*block["runs"], *block["rows"]):
+        if "run_id" in item:
+            item["run_id"] = item["run_id"][:width]
+
+
+def _listed_run_ids(view: dict[str, Any] | None) -> set[str]:
+    """Every run id *view* lists, in any group."""
+    return {
+        run["run_id"]
+        for found in (view or {}).values()
+        if isinstance(found, dict)
+        for run in found.get("runs") or ()
+        if isinstance(run, dict) and run.get("run_id")
+    }
+
+
 def _named_rank(symbol_id: str, words: set[str]) -> int:
     """0 when *words* name the function (its last name part), 1 its file (the stem), else 2."""
     if _names_function(symbol_id, words):
@@ -612,15 +661,17 @@ def _lead_sentence(block: dict[str, Any]) -> str:
     (a relationship's row: ``relationship `Owner.attr` 3%``)."""
     runs = block["runs"]
     workload = {run.get("run_id"): run["workload"] for run in runs}
+    # One workload is named once, last, even across runs (a route window and a
+    # profile of the same load); rows of different workloads each name theirs.
+    names = {run["workload"] for run in runs}
+    one = next(iter(names)) if len(names) == 1 else None
     parts = []
     for row in block["rows"]:
         share = row.get("share")
         cost = f" {share:.0%}" if isinstance(share, int | float) else ""
-        # Beside other runs each row names its own workload; one run is named last.
-        name = workload.get(row["run_id"]) if "run_id" in row else None
+        name = None if one else workload.get(row.get("run_id"))
         where = f" of `{name}`" if name else ""
         parts.append(f"{_row_name(row)}{cost}{where}")
-    one = runs[0]["workload"] if len(runs) == 1 else None
     tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 

@@ -36,6 +36,10 @@ OTHER = "How does login check the password?"
         "Why does status take so long on a large index?",
         "Where does the time go in the export?",
         "Where is latency added on the search endpoint?",
+        "Which code paths in tests/agent/test_x.py are relevant for profiling?",
+        "What did the profiled run of the importer spend its time on?",
+        "How do I profile the indexer?",
+        "What does the CPU profile say about the parser?",
     ],
 )
 def test_speed_questions_route(question):
@@ -57,6 +61,19 @@ def test_speed_questions_route(question):
         "Where is the slow query log configured?",
         "How does the throughput metric get reported?",
         "Where is the latency histogram recorded?",
+        "Where is the profile picture uploaded?",
+        "How does the user profile get saved?",
+        "How does user profiling for ads work?",
+        "How does the profiling module parse speedscope files?",
+        "How is the AWS profile selected?",
+        "How do I edit my profile?",
+        "Where do we redirect to profile after login?",
+        "How should I profile users for fraud detection?",
+        "How do I enable profiling for the worker?",
+        "How does the profiling middleware get registered?",
+        "Which runtime profiles does the Docker build use?",
+        "How do I profile the customer for fraud detection?",
+        "Where is the CPU profile parser registered?",
         "",
     ],
 )
@@ -152,36 +169,24 @@ async def test_the_hint_reads_what_is_stored(monkeypatch):
         return stored["note"]
 
     for name, fn in (
-        ("stores_lead_run", lead),
-        ("newest_evidence_run", newest),
-        ("unranked_reason", reason),
+        ("stores_lead_run", lead), ("newest_evidence_run", newest), ("unranked_reason", reason),
         ("newest_unranked_note", note),
     ):
         monkeypatch.setattr(crud, name, fn)
     setup = "repowise evidence setup --format json"
-    assert await measured._no_lead_hint(None, "r") == {
-        "status": "no_runtime_data",
-        "command": setup,
-    }
+    assert await measured._no_lead_hint(None, "r") == {"status": "no_runtime_data", "command": setup}
     # Test or benchmark runs alone, ranking or not: a run of the program is what is missing.
     stored["runs"] = 2
     assert await measured._no_lead_hint(None, "r") == {"status": "no_program_run", "command": setup}
     # A run of the program is stored but leads nothing: the stored reason, as get_health gives it.
     stored["lead"] = True
-    for token, command in (
-        ("not_ranked", None),
-        ("needs_update", "repowise update"),
-        ("stale", setup),
-    ):
+    for token, command in (("not_ranked", None), ("needs_update", "repowise update"), ("stale", setup)):
         stored["reason"] = token
         expected = {"status": token, **({"command": command} if command else {})}
         assert await measured._no_lead_hint(None, "r") == expected
     # Nothing ranked and the newest run says why: the hint carries it.
     stored["reason"], stored["note"] = "not_ranked", "w: 38 samples, too few to rank any function"
-    assert await measured._no_lead_hint(None, "r") == {
-        "status": "not_ranked",
-        "note": stored["note"],
-    }
+    assert await measured._no_lead_hint(None, "r") == {"status": "not_ranked", "note": stored["note"]}
     stored["reason"] = "measured"
     assert await measured._no_lead_hint(None, "r") is None
 
@@ -234,15 +239,9 @@ async def test_a_program_run_outside_repo_code_leads_the_answer_with_why(
     from repowise.core.persistence.models import EvidenceSymbolCost
 
     run.repo_self_value, run.library_value = 470.0, 120.0
-    session.add(
-        EvidenceSymbolCost(
-            run_id="r2",
-            symbol_id=LOGIN,
-            repository_id=materialized,
-            self_value=29.0,
-            self_samples=29,
-        )
-    )
+    session.add(EvidenceSymbolCost(
+        run_id="r2", symbol_id=LOGIN, repository_id=materialized, self_value=29.0, self_samples=29,
+    ))
     await session.commit()
     short = await _ask(SPEED)
     assert short["answer"].startswith(
@@ -313,6 +312,72 @@ async def test_rows_from_two_runs_keep_their_run(setup_mcp, session, materialize
     assert f"`{LOGIN}` 10% of `w-r2`, `{SHARED}` 10% of `w-r1` (rows" in reply["answer"]
 
 
+def test_two_runs_of_one_workload_name_it_once():
+    from repowise.server.mcp_server.tool_answer.measured import _lead_sentence
+
+    # A route window and a profile of the same load: the rows keep their run
+    # ids, the sentence names the workload once.
+    block = {
+        "rows": [
+            {"symbol_id": "a.py::route", "share": 0.65, "run_id": "r1"},
+            {"symbol_id": "b.py::hot", "share": 0.3, "run_id": "r2"},
+        ],
+        "runs": [
+            {"workload": "production api", "run_id": "r1"},
+            {"workload": "production api", "run_id": "r2"},
+        ],
+    }
+    assert _lead_sentence(block) == (
+        "Measured by stored runtime evidence: `a.py::route` 65%, `b.py::hot` 30% "
+        "of `production api` (rows in `measured`)."
+    )
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_runs_name_them_by_a_short_id(
+    setup_mcp, session, materialized, monkeypatch
+):
+    # Stored ids are 32 hex; these two share their first 10 characters.
+    one, two = "0123456789" + "a" * 22, "0123456789" + "b" * 22
+    monkeypatch.setattr(_costs, "RUNS", {one: "entry_point", two: "load_test"})
+    await _seed(session, materialized, [_hot(LOGIN, run=two), _hot(SHARED, run=one, rank=2)])
+
+    block = (await _ask(SPEED))["measured"]
+    # Past what the two share, both by the same number of characters.
+    assert [r["run_id"] for r in block["rows"]] == [two[:11], one[:11]]
+    assert [run["run_id"] for run in block["runs"]] == [two[:11], one[:11]]
+    # Each starts exactly one run_id get_health lists, where the full id is.
+    listed = [run["run_id"] for run in (await _costs._measured())["runs"]]
+    for full in (two, one):
+        assert [i for i in listed if i.startswith(full[:11])] == [full]
+
+
+def test_a_short_run_id_is_eight_characters_unless_two_share_them():
+    from repowise.server.mcp_server.tool_answer.measured import _short_run_ids
+
+    def shorten(*ids, listed=()):
+        block = {
+            "rows": [{"symbol_id": "a.py::f", "run_id": i} for i in ids],
+            "runs": [{"workload": "w", "run_id": i} for i in ids],
+        }
+        _short_run_ids(block, listed)
+        assert [r["run_id"] for r in block["rows"]] == [r["run_id"] for r in block["runs"]]
+        return [r["run_id"] for r in block["runs"]]
+
+    assert shorten("a" * 32, "b" * 32) == ["a" * 8, "b" * 8]
+    assert shorten("ab", "cd") == ["ab", "cd"]
+    # A third id sharing 12 characters with one lengthens every id in the reply.
+    a, b, c = "f" * 32, "0" * 32, "f" * 12 + "e" * 20
+    assert shorten(a, b, c) == [a[:13], b[:13], c[:13]]
+    # A run the reader lists but the reply does not show counts too: on
+    # get_health the short id must still start one run's id.
+    assert shorten(a, b, listed=[a, b, "f" * 9 + "1" * 23]) == [a[:10], b[:10]]
+    # One run names no id.
+    block = {"rows": [{"symbol_id": "a.py::f"}], "runs": [{"workload": "w"}]}
+    _short_run_ids(block)
+    assert block == {"rows": [{"symbol_id": "a.py::f"}], "runs": [{"workload": "w"}]}
+
+
 @pytest.mark.asyncio
 async def test_rows_of_two_runs_are_never_sorted_by_share_across_them(
     setup_mcp, session, materialized
@@ -381,28 +446,19 @@ def test_rows_of_an_older_run_name_the_newer_run_that_ranks_nothing():
 
     note = "most time is outside repo code (repo code itself 0%), so no function ranks"
     run = {
-        "run_id": "r1",
-        "workload_class": "entry_point",
-        "workload_name": "python run.py",
-        "age_days": 3,
-        "newer_run": None,
+        "run_id": "r1", "workload_class": "entry_point", "workload_name": "python run.py",
+        "age_days": 3, "newer_run": None,
     }
     row = {"symbol_id": LOGIN, "run_id": "r1", "share": 0.6}
     plain = measured_block({"measured": {"runs": [run], "rows": [row]}})
     assert "newer_run" not in plain["runs"][0]
     newer = {
-        "run_id": "r2",
-        "commit": "d" * 40,
-        "measured_at": "2026-11-16T09:30:00+00:00",
-        "reason": "not_ranked",
-        "note": note,
+        "run_id": "r2", "commit": "d" * 40, "measured_at": "2026-11-16T09:30:00+00:00",
+        "reason": "not_ranked", "note": note,
     }
     named = measured_block({"measured": {"runs": [{**run, "newer_run": newer}], "rows": [row]}})
     assert named["runs"][0]["newer_run"] == {
-        "commit": "d" * 12,
-        "measured_on": "2026-11-16",
-        "reason": "not_ranked",
-        "note": note,
+        "commit": "d" * 12, "measured_on": "2026-11-16", "reason": "not_ranked", "note": note,
     }
     assert named["rows"] == plain["rows"]
 
@@ -584,15 +640,12 @@ def test_the_path_of_an_asked_route_names_no_function():
     def ids(question):
         return [r["symbol_id"] for r in measured_block(view, (), question)["rows"]]
 
-    assert (
-        ids("What is slow in GET /api/projects?")
-        == ["app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"][:3]
-    )
+    assert ids("What is slow in GET /api/projects?") == [
+        "app/render.py::render", "app/jobs.py::projects", "app/api.py::Resource::get"
+    ][:3]
     assert ids("What is slow in GET /api/x?")[0] == "app/render.py::render"
     # A ``get`` written on its own still names the method.
-    assert (
-        ids("What is slow in GET /api/x, and in the get method?")[0] == "app/api.py::Resource::get"
-    )
+    assert ids("What is slow in GET /api/x, and in the get method?")[0] == "app/api.py::Resource::get"
 
 
 def test_a_verb_also_written_on_its_own_stays_an_identifier():
@@ -629,22 +682,12 @@ async def test_the_handlers_own_profile_row_is_not_read_as_under_its_route(monke
 
     monkeypatch.setattr(crud, "rows_driven_by", fake, raising=False)
     view = {
-        "measured": {
-            "rows": [
-                {"symbol_id": "app/api.py::api_projects", "run_id": "p", "share": 0.4},
-                {"symbol_id": "app/plugins.py::get_plugins", "run_id": "p", "share": 0.3},
-            ]
-        },
-        "routes": {
-            "rows": [
-                {
-                    "symbol_id": "app/api.py::api_projects",
-                    "run_id": "w",
-                    "share": 0.6,
-                    "routes": {"routes": ["GET /api/projects"]},
-                }
-            ]
-        },
+        "measured": {"rows": [
+            {"symbol_id": "app/api.py::api_projects", "run_id": "p", "share": 0.4},
+            {"symbol_id": "app/plugins.py::get_plugins", "run_id": "p", "share": 0.3},
+        ]},
+        "routes": {"rows": [{"symbol_id": "app/api.py::api_projects", "run_id": "w", "share": 0.6,
+                             "routes": {"routes": ["GET /api/projects"]}}]},
     }
 
     assert await _driven_rows(None, view, "Why is GET /api/projects slow?") == set()

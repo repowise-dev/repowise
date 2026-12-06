@@ -416,6 +416,11 @@ def _assemble(
 _TOP_PLACE_POINTS = 3
 
 
+#: What a measured hotspot with no next step asks for when its run says
+#: nothing more about it (no verdict on its row).
+PROFILE_IT = "profile it to find the repeated work"
+
+
 def _measured_hotspot(
     symbol_id: str, workload: str, rank: int | None, row: Mapping[str, Any] | None = None
 ) -> PerformanceOpportunity:
@@ -483,7 +488,7 @@ def _measured_hotspot(
         f"The {workload} run measured this function above the lead bar: {step['why']}."
         if step
         else f"The {workload} run measured this function above the lead bar and no "
-        "static check names the cause: profile it to find the repeated work.",
+        f"static check names the cause: {PROFILE_IT}.",
     )
     return PerformanceOpportunity(
         opportunity_id=stable_id(key),

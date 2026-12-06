@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from repowise.core.analysis.health.perf.actionability import to_investigate
+from repowise.core.analysis.health.perf.opportunities import PROFILE_IT
 from repowise.core.analysis.health.queue.eligibility import perf_low_priority
 from repowise.core.analysis.health.queue.value import (
     perf_confidence,
@@ -18,12 +20,14 @@ from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.worth import execution_role
 from repowise.core.evidence.format_v1 import is_import_row
 from repowise.core.evidence.function_tests import PER_TEST_MAP
+from repowise.core.evidence.verdict import ACT
 
 from . import text
 from ._files import _action, _Files, _finish, _opportunity_call
 from ._parts import MAX_FACTS, MAX_TESTS, _one_of, _risk, _step_command, _Unit, _verify
 from .model import (
     FIX_EFFORTS,
+    FixAction,
     FixConfidence,
     FixEffortEstimate,
     FixFact,
@@ -64,7 +68,7 @@ def _perf_unit(
 ) -> _Unit:
     cause = _PerfCause.read(rows, files, symbol_lines)
     lead, path = cause.lead, cause.path
-    may_lead = cause.details.get("may_lead") is not False
+    may_lead = cause.may_lead
     row = cause.details.get("measured_row") or {}
     share = float(row["share"]) if row.get("share") is not None else None
     window = _window_row(row)
@@ -77,6 +81,7 @@ def _perf_unit(
         # (``opportunities._statement_led``).
         measured_share=None if window else share,
         window_share=share if window and may_lead else None,
+        investigate=cause.investigate,
         source_id=f"{path}::{cause.symbol or path}",
         value=perf_value(lead, cause.facets),
         ready=perf_ready(lead, cause.plan),
@@ -131,6 +136,15 @@ class _PerfCause:
     def plan_steps(self) -> list[Mapping[str, Any]]:
         return self.plan.get("steps") or []
 
+    @property
+    def may_lead(self) -> bool:
+        return self.details.get("may_lead") is not False
+
+    @property
+    def investigate(self) -> bool:
+        """A measured hotspot with no step to lead with (``perf.actionability.to_investigate``)."""
+        return to_investigate(field(self.lead, "biomarker_type"), self.details)
+
 
 def _window_row(row: Mapping[str, Any]) -> bool:
     """Whether a measured row is a production statement row (its numbers are
@@ -182,7 +196,9 @@ def _perf_fields(cause: _PerfCause) -> dict[str, Any]:
         "target": _perf_target(cause, symbol, steps),
         "why": f"{what}; {_perf_reach(cause, files_n)}.",
         "facts": _perf_facts(cause, files_n),
-        "action": _action(
+        "action": _investigate_action(cause, row, steps)
+        if cause.investigate
+        else _action(
             text.FIX_STRATEGY.get(strategy, text.humanize(strategy).capitalize()),
             steps,
             _all_mechanical(cause.plan_steps),
@@ -238,6 +254,21 @@ def _verify_and_steps(
         moved = (replace(steps[at], text=said), *steps[:at], *steps[at + 1 :])
         steps = tuple(replace(s, order=o.order) for s, o in zip(moved, steps, strict=True))
     return verify, steps
+
+
+def _investigate_action(
+    cause: _PerfCause, row: Mapping[str, Any] | None, steps: tuple[FixStep, ...]
+) -> FixAction:
+    """An ``investigate`` item's one step: what its run says the time is
+    (the reason of the row's verdict, as the measured table prints it), else
+    to profile it. No rule names a fix, so the plan's generic step is not
+    offered as one."""
+    verdict = (row or {}).get("verdict") or {}
+    said = (verdict.get("kind") != ACT and verdict.get("reason")) or PROFILE_IT
+    said = said[:1].upper() + said[1:]
+    # Where the plan's first step points, and the command that checks it.
+    at = steps[0] if steps else FixStep(1, said, cause.path)
+    return _action(said, (FixStep(1, said, at.file_path, at.line, command=at.command),), False)
 
 
 def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
