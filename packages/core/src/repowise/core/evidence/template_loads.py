@@ -41,6 +41,8 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
+from repowise.core.pyparse import parse_python
+
 from .next_step import DOMINANT, Silence
 
 #: The frame Jinja's attribute access runs under, as profiles name it.
@@ -176,7 +178,7 @@ def binds(source: str, qualname: str, template: str, receiver: str, owner: str) 
     path's tail) passing ``receiver=`` a name every assignment in the
     function sets from a query on *owner*, in each render call of it."""
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except (SyntaxError, ValueError):
         return False
     fn = _function(tree, qualname.split("."))
