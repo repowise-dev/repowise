@@ -162,8 +162,11 @@ profile of pytest's own process holds none of the workers' tests (crewAI's suite
 from the controller); a `-n` typed in the command is refused with the line to
 run instead.
 A Python command too short to rank at pyinstrument's 10 ms (a CLI's start, a
-`--version`) runs again sampled every 1 ms, and the runs are stored as one
-average run with every sample behind its shares; the notes say how many ran.
+`--version`: under 600 samples) runs again sampled every 1 ms, and the runs are
+stored as one average run with every sample behind its shares; the notes say
+how many ran. A longer run keeps its 10 ms profile, since the 1 ms hook weighs
+on functions that make many calls and reorders near-tied rows. When the run
+ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
 From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
@@ -1418,8 +1421,11 @@ is counted there as `unplaced`.
   no files), Node's `node:` modules;
   the frames `inside` calls `library`), `repo_self` (neither, and that frame is
   a production function by `code_origin`: time in production repo code itself,
-  the built-ins and runtime it called included), or none of them (test or
-  tooling code, module bodies, unjoined frames, stacks with no repo frame that
+  the built-ins and runtime it called included; an import a production
+  function's call started counts here too, the libraries it loads included,
+  since that import is the function's own time on its row and moving it is a
+  change to repo code), or none of them (test or
+  tooling code, module bodies no function's import owns, unjoined frames, stacks with no repo frame that
   run only the runtime). A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame

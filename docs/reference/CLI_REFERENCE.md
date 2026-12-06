@@ -1686,8 +1686,11 @@ repowise perf measure --against before -- mytool build
   run, where the `evidence setup` suite recipe keeps them.
 - A short pyinstrument run is sampled again. pyinstrument samples every 10 ms, so a CLI's 0.5 s start holds
   about 50 samples, fewer than one function needs to rank (`evidence.rank_min_samples`, 30). A run of 10 s or
-  less whose profile holds under 3,000 samples runs again, sampled every 1 ms, until those runs hold 3,000
-  samples, at most 20 runs while they fit in about 30 s. The stored profile merges those runs as one average
+  less whose profile holds under 600 samples (where a function with 5% of the run, about what the fifth row
+  holds, falls under 30) runs again, sampled every 1 ms, until those runs hold 3,000 samples, at most 20 runs
+  while they fit in about 30 s. A run that already holds 600 samples keeps its 10 ms profile: pyinstrument's
+  1 ms hook weighs on functions that make many calls, so a re-sample reorders near-tied rows. The stored
+  profile merges those runs as one average
   run: every sample counts toward each share and its interval, and times read as one run's. The notes say how
   many runs were merged. When any repeat fails (or runs past 30 s, where it is stopped), the 10 ms profile is
   stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
@@ -1702,7 +1705,8 @@ repowise perf measure --against before -- mytool build
 - The profile is stored as `evidence add` stores it, at HEAD, under the workload and class, with the command
   without the profiler (`--command`) when a verify line can print it as one program. The run's rows are then
   printed as `repowise health` prints them: the run's basis and notes, where to start, and up to 5 rows with
-  their next step, why, verdict and verify line.
+  their next step, why, verdict and verify line. When the run ranks more, one line says how many and where they
+  are (`repowise health`, or `get_health(include=["performance"], limit=10)`).
 - The baseline times the command without the profiler, as `perf measure --save` does. For `go test` it adds
   `-count=1` (the test cache would time a cached result) and, for a benchmark, `-benchtime=10x`, so the
   after-fix line prints that command. A baseline the profiled run says would take over 15 minutes is not
