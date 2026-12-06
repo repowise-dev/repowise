@@ -455,19 +455,24 @@ class _Repo:
         """
         paths = self.by_dotted.get(dotted) or []
         if len(paths) > 1:
-            above = [p for p in paths if importer and _import_root_above(p, dotted, importer)]
-            if name is None or len(above) != 1 or _import_root(above[0], dotted) == "":
-                return None
-            word = re.escape(name)
-            # Another candidate that defines, assigns or imports *name* could serve it.
-            serves = re.compile(
-                rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)",
-                re.M,
-            )
-            if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
-                return None
-            paths = above
+            paths = self._one_above(paths, dotted, importer, name)
         return self.module(paths[0]) if len(paths) == 1 else None
+
+    def _one_above(
+        self, paths: list[str], dotted: str, importer: str | None, name: str | None
+    ) -> list[str]:
+        """The one of *paths* :meth:`module_named` reads (see there), else none."""
+        above = [p for p in paths if importer and _import_root_above(p, dotted, importer)]
+        if name is None or len(above) != 1 or _import_root(above[0], dotted) == "":
+            return []
+        word = re.escape(name)
+        # Another candidate that defines, assigns or imports *name* could serve it.
+        serves = re.compile(
+            rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)", re.M
+        )
+        if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
+            return []
+        return above
 
     def graph_target(self, mod: _Module, call: ast.Call) -> _Function | None:
         """The one module-level repo function the stored code graph resolves
@@ -1311,13 +1316,8 @@ def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSi
         v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else _HOLE
         for v in node.values
     )
-    whole = _whole_statement(repo, mod, node)
-    # A hole after the table may add conditions (``WHERE a = 1 {more}``).
-    after = _FROM_TABLE_RE.search(text)
-    tail = text[after.end() :] if after is not None else text
-    if after is not None and after.group(1) != _HOLE and _HOLE in after.group(1):
-        tail += _HOLE  # ``FROM users{where}``: the hole is part of what follows
-    site = _sql_site(mod, text, node.lineno, partial=True, whole=whole and _HOLE not in tail)
+    whole = _whole_statement(repo, mod, node) and not _hole_after_table(text)
+    site = _sql_site(mod, text, node.lineno, partial=True, whole=whole)
     if site is None:
         return None
 
@@ -1334,6 +1334,16 @@ def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSi
         # A table only known at run time may carry a WHERE of its own: nothing else holds.
         return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
     return replace(site, columns=known(site.columns), filters=known(site.filters))
+
+
+def _hole_after_table(text: str) -> bool:
+    """Whether an f-string hole follows the statement's first table, where it
+    may add conditions (``WHERE a = 1 {more}``, ``FROM users{where}``)."""
+    after = _FROM_TABLE_RE.search(text)
+    if after is None:
+        return _HOLE in text
+    glued = after.group(1) != _HOLE and _HOLE in after.group(1)
+    return glued or _HOLE in text[after.end() :]
 
 
 #: The table a statement names first (what follows it is the statement's own text).
@@ -1357,27 +1367,23 @@ def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
     ``text("...")`` counts only when it is itself sent where it is built
     (``conn.execute(text("..."))``): a ``TextClause`` held in a name may be
     changed before it is sent."""
-    call = mod.parents.get(node)
-    if not _first_argument(mod, node):
-        return False
-    name = _callee_name(call)  # type: ignore[arg-type]
-    if name not in _WHOLE_TEXT_CALLS or name in repo.defined_sends():
+    call = _first_argument_of(mod, node)
+    name = _callee_name(call) if call is not None else None
+    if call is None or name not in _WHOLE_TEXT_CALLS or name in repo.defined_sends():
         return False
     if name != "text":
         return True
-    send = mod.parents.get(call)  # type: ignore[arg-type]
-    sender = _callee_name(send) if isinstance(send, ast.Call) else None
-    return (
-        _first_argument(mod, call)  # type: ignore[arg-type]
-        and sender in _TEXT_SENDS
-        and sender not in repo.defined_sends()
-    )
+    send = _first_argument_of(mod, call)
+    sender = _callee_name(send) if send is not None else None
+    return sender in _TEXT_SENDS and sender not in repo.defined_sends()
 
 
-def _first_argument(mod: _Module, node: ast.AST) -> bool:
-    """Whether *node* is the first positional argument of the call holding it."""
+def _first_argument_of(mod: _Module, node: ast.AST) -> ast.Call | None:
+    """The call *node* is the first positional argument of, else None."""
     call = mod.parents.get(node)
-    return isinstance(call, ast.Call) and bool(call.args) and call.args[0] is node
+    if isinstance(call, ast.Call) and call.args and call.args[0] is node:
+        return call
+    return None
 
 
 def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | None:

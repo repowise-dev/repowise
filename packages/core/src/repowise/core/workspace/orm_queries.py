@@ -1303,25 +1303,33 @@ def _forwards(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     ``session.get(App, app_id)`` passes only a key on: no wrapper. Ceiling: a
     wrapper that hands the statement to a helper of another name first is not
     seen; upgrade path: follow the parameter through the repo's calls."""
+    if _stub(node):
+        return True
     args = node.args
     params = {
         a.arg
         for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
         if a is not None and a.arg not in ("self", "cls")
     }
-    if all(
+    return any(
+        isinstance(n, ast.Name) and n.id in params
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and _last(call.func) in _FORWARD_CALLS
+        for first in [
+            *call.args[:1],
+            *(k.value for k in call.keywords if k.arg in (None, "statement")),
+        ]
+        for n in ast.walk(first)
+    )
+
+
+def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only a docstring, ``pass``, ``...`` or a ``raise``."""
+    return all(
         isinstance(stmt, ast.Pass | ast.Raise)
         or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
         for stmt in node.body
-    ):
-        return True
-    for call in ast.walk(node):
-        if not isinstance(call, ast.Call) or _last(call.func) not in _FORWARD_CALLS:
-            continue
-        first = [*call.args[:1], *(k.value for k in call.keywords if k.arg in (None, "statement"))]
-        if any(isinstance(n, ast.Name) and n.id in params for a in first for n in ast.walk(a)):
-            return True
-    return False
+    )
 
 
 def _session_named(node: ast.expr) -> bool:
