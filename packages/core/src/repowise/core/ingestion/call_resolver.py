@@ -2908,11 +2908,15 @@ class CallResolver(
             return True, ResolvedCall(caller_id, method, 0.88, call.line, "receiver_import")
         if not self._imports_a_module_value(file_path, receiver_name or ""):
             return False, None
-        # A value's method is its class's, or none: never a same-named symbol
-        # of its file, and none when its type is not read.
+        # A value's method is its class's, or none: never another class's.
         if self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line):
             return True, self._resolve_typed_receiver(file_path, call, caller_id)
-        return True, None
+        # Its type unread, the flat lookup answers as it always did only when
+        # its file declares the method once: of two, last-wins is a guess.
+        source = self._import_names.get(file_path, {}).get(receiver_name or "")
+        parsed = self._parsed_files.get(source or "")
+        declared = sum(s.name == call.target_name for s in parsed.symbols) if parsed else 0
+        return declared > 1, None
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?

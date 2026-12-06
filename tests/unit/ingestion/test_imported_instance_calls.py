@@ -197,3 +197,24 @@ def test_an_instance_read_twice_or_rebound_or_lacking_the_method_binds_nothing(t
     )
 
     assert calls == set()
+
+
+def test_an_unread_instance_keeps_a_method_its_file_declares_once(tmp_path: Path) -> None:
+    # ansible ``_error_factory``: ``_display`` is imported in a ``try`` and set to
+    # None in its ``except``, so its type is not read; ``display.py`` declares
+    # one ``warning``, which is the call's as it was before.
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/display.py": "class Display:\n    def warning(self, msg):\n        pass\n_display = Display()\n",
+            "pkg/clean.py": (
+                "def cause():\n"
+                "    try:\n        from pkg.display import _display\n"
+                "    except ImportError:\n        _display = None\n"
+                "    if _display:\n        _display.warning(msg='x')\n"
+            ),
+        },
+    )
+
+    assert calls == {("pkg/clean.py::cause", "pkg/display.py::Display::warning")}
