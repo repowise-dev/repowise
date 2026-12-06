@@ -72,7 +72,7 @@ export interface RiskCoverageScatterProps {
  */
 const CAPTION_HALO = {
   stroke: "var(--color-bg-root)",
-  strokeWidth: 3,
+  strokeWidth: 5,
   strokeLinejoin: "round",
   paintOrder: "stroke",
   pointerEvents: "none",

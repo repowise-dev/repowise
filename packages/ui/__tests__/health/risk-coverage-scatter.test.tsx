@@ -79,7 +79,7 @@ describe("RiskCoverageScatter quadrant captions", () => {
       const node = textNode(container, label);
       expect(node.getAttribute("paint-order"), label).toBe("stroke");
       expect(node.getAttribute("stroke"), label).toBe("var(--color-bg-root)");
-      expect(node.getAttribute("stroke-width"), label).toBe("3");
+      expect(node.getAttribute("stroke-width"), label).toBe("5");
       expect(node.getAttribute("stroke-linejoin"), label).toBe("round");
       expect(node.getAttribute("pointer-events"), label).toBe("none");
     }
