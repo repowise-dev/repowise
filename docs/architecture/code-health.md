@@ -508,7 +508,9 @@ decided with the performance queue's in `analysis/health/queue/`:
   product's `app/docs/` route is production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
-  say how many they left out and why.
+  say how many they left out and why. So is a file that opens with the comment terser
+  leaves when it moves the licenses out (`/*! For license information please see
+  x.js.LICENSE.txt */`), even when it was reformatted onto short lines afterwards.
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.

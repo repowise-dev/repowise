@@ -35,11 +35,12 @@ import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.git_sha import is_full_sha
+from repowise.core.utc import as_utc
 
 from .format_v1 import EVIDENCE_FORMAT, EvidenceDocument, EvidenceFormatError, parse_evidence
 from .ingest import PRODUCTION_FLAG_REFUSAL, EvidenceCaps, RunProvenance
@@ -704,11 +705,6 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
-def _utc(at: datetime | None) -> datetime | None:
-    """Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC."""
-    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else at
-
-
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -859,13 +855,13 @@ async def store_evidence(
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
     if measured_at is not None:
-        fields["measured_at"] = _utc(measured_at)
+        fields["measured_at"] = as_utc(measured_at)
     write = await save_evidence_run(
         session,
         repo.id,
         fields,
         rows,
-        inferred_measured_at=_utc(prepared.measured_at or ran_at),
+        inferred_measured_at=as_utc(prepared.measured_at or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )

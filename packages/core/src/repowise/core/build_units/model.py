@@ -12,7 +12,7 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 _NON_CODE_LANGUAGES = REGISTRY.config_languages()
 
 
-def _language_of(path: str) -> str:
+def path_language(path: str) -> str:
     """The registry's language tag for *path*, by special file name, else by extension."""
     name = path.rpartition("/")[2]
     ext = name[name.rfind(".") :].lower() if "." in name else ""
@@ -136,14 +136,29 @@ class BuildUnitIndex:
             ids = self._root_owners(path)
         return tuple(self.units[uid] for uid in ids if uid in self.units)
 
+    def units_owning_dir(self, directory: str, language: str) -> tuple[BuildUnit, ...]:
+        """The units owning *directory*'s *language* code, sorted by id.
+
+        Those at the deepest root holding it (*directory* itself included),
+        by the rule an unlisted file goes by: a unit declared in a build file
+        owns only the languages its build compiles. A Go ``main`` package, or
+        every file of one language in one directory, has one answer here.
+        """
+        parts = directory.split("/") if directory else []
+        ids = self._deepest_owners(parts, directory, language)
+        return tuple(self.units[uid] for uid in ids)
+
     def dependents(self, unit_id: str) -> tuple[BuildUnit, ...]:
         """The units that list *unit_id* in their ``deps``, sorted by id."""
         return tuple(self.units[uid] for uid in self._dependents.get(unit_id, ()))
 
     def _root_owners(self, path: str) -> tuple[str, ...]:
         """Ids of the units that may own *path* at the deepest root above it holding any."""
-        parts = path.split("/")[:-1]
-        language = _language_of(path) if self._scoped else ""
+        language = path_language(path) if self._scoped else ""
+        return self._deepest_owners(path.split("/")[:-1], path, language)
+
+    def _deepest_owners(self, parts: list[str], path: str, language: str) -> tuple[str, ...]:
+        """Ids of the units at the deepest root among *parts*' prefixes that may own *path*."""
         for depth in range(len(parts), -1, -1):
             ids = self._by_root.get("/".join(parts[:depth]), ())
             ids = tuple(uid for uid in ids if self._may_own(uid, path, language))

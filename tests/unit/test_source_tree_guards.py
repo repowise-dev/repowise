@@ -1876,3 +1876,122 @@ class TestNoNewModelReader:
     )
     def test_the_guard_passes_what_is_not_a_reader(self, snippet: str) -> None:
         assert not _reads_models(ast.parse(snippet))
+
+
+# ============================================================================
+# Stored times, file-to-unit placement and runtime setup's manifests.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Stored time as UTC" owns reading a
+# stored time (``core.utc.as_utc``), "Build units and file ownership" owns
+# which unit holds a file or directory, and "Declared dependency in runtime
+# setup" finds manifests through the package layer. The lists only shrink.
+
+_UTC_HOME = _CORE + "utc.py"
+# A function named for the question ("as_utc", "_utc", "utc") is a copy of it.
+_UTC_HELPER_NAME = re.compile(r"^_?(?:as_)?utc$")
+_KNOWN_UTC_HELPERS: dict[str, str] = {
+    "packages/cli/src/repowise/cli/decision_stop_hook.py": (
+        "_as_utc: ISO text in, ISO text out for the hook's own record, never a stored time"
+    ),
+}
+# Where a stored time is read: evidence and its stores. A naive-UTC fix-up by
+# hand there is a second copy of as_utc.
+_UTC_FIXUP_SCOPE = (_CORE + "evidence/", _CORE + "persistence/crud/analysis/")
+_UTC_FIXUP = re.compile(r"\.replace\(\s*tzinfo\s*=\s*(?:\w+\.)?(?:tzinfo\s+or\s+)?(?:UTC|timezone\.utc)")
+_KNOWN_UTC_FIXUPS: dict[str, str] = {
+    _CORE + "evidence/profile_formats/model.py": (
+        "wall_time: an input parser's rule for a report's own clock, not a stored time"
+    ),
+}
+
+
+def _utc_helpers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel != _UTC_HOME
+        and any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _UTC_HELPER_NAME.match(node.name)
+            for node in ast.walk(src.tree)
+        )
+    }
+
+
+def _utc_fixups() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel.startswith(_UTC_FIXUP_SCOPE) and src.text and _UTC_FIXUP.search(src.text)
+    }
+
+
+class TestOneUtcOwner:
+    def test_no_second_utc_helper(self) -> None:
+        new = sorted(_utc_helpers() - _KNOWN_UTC_HELPERS.keys())
+        assert not new, (
+            "A stored-time helper outside core/utc.py (docs/architecture/single-sources.md,"
+            " 'Stored time as UTC'): " + ", ".join(new) + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_no_naive_utc_fixup_in_evidence(self) -> None:
+        new = sorted(_utc_fixups() - _KNOWN_UTC_FIXUPS.keys())
+        assert not new, (
+            "A hand-written naive-UTC fix-up where evidence reads stored times: "
+            + ", ".join(new)
+            + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_known_copies_still_exist(self) -> None:
+        stale = sorted(
+            (_KNOWN_UTC_HELPERS.keys() - _utc_helpers()) | (_KNOWN_UTC_FIXUPS.keys() - _utc_fixups())
+        )
+        assert not stale, "No longer a copy; remove from the known lists: " + ", ".join(stale)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "at = at.replace(tzinfo=UTC)",
+            "return at.replace(tzinfo=at.tzinfo or UTC)",
+            "x = moment.replace(tzinfo=timezone.utc)",
+            "x = moment.replace(tzinfo=datetime.UTC)",
+        ],
+    )
+    def test_the_guard_sees_a_fixup(self, line: str) -> None:
+        assert _UTC_FIXUP.search(line)
+
+
+_RUNTIME_SETUP = _CORE + "evidence/runtime_setup.py"
+# Runtime setup reads the stored build units for which unit holds a path, and
+# stored declarations for its manifests; walking the unit's directory, or
+# taking the deepest root by length, is a second copy of either.
+_UNIT_COPY = re.compile(r"\.(?:r?glob|iterdir)\(|max\([^)]*len\([^)]*\.root\)")
+
+
+class TestRuntimeSetupAsksTheOwners:
+    def test_no_directory_walk_or_deepest_root_of_its_own(self) -> None:
+        (src,) = [s for s in python_sources() if s.rel == _RUNTIME_SETUP]
+        found = sorted(
+            f"{n}: {line.strip()}"
+            for n, line in enumerate(src.text.splitlines(), 1)
+            if _UNIT_COPY.search(line)
+        )
+        assert not found, (
+            "runtime_setup finds manifests or picks a unit itself (docs/architecture/"
+            "single-sources.md, 'Build units and file ownership'):\n  "
+            + "\n  ".join(found)
+            + "\n\nAsk BuildUnitIndex.units_owning / units_owning_dir through _owned,"
+            " and find manifests through external_systems.manifests_in."
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'manifests = sorted(base.glob("requirements*.txt"))',
+            "files = list(root.iterdir())",
+            "root = max(len(s.root) for s in candidates)",
+        ],
+    )
+    def test_the_guard_sees_a_copy(self, line: str) -> None:
+        assert _UNIT_COPY.search(line)

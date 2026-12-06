@@ -365,13 +365,19 @@ def _is_generated_name(name: str) -> bool:
 # code averages well under 100), or webpack's chunk and runtime shapes, which
 # only webpack writes: ``(self.webpackChunkapp = ...).push(`` and a file
 # opening with the ``/******/`` runtime banner that defines
-# ``__webpack_require__``.
+# ``__webpack_require__``. A file opening with the comment terser's
+# extractComments writes in place of the licenses it moved out
+# (``/*! For license information please see x.js.LICENSE.txt */``) is a
+# bundle too, even reformatted onto short lines (open-webui's swagger-ui).
 _MINIFIED_MIN_HEAD = 2048
 _MINIFIED_MEAN_LINE = 1000
 _WEBPACK_CHUNK_RE = re.compile(
     r"\(\s*(?:self|window|this|globalThis)(?:\.|\[\s*[\"'])webpack(?:Chunk|Jsonp)[\w$]*"
 )
 _WEBPACK_RUNTIME_RE = re.compile(r"\A\s*/\*{6}/.*?__webpack_require__", re.DOTALL)
+_EXTRACTED_LICENSE_RE = re.compile(
+    r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
+)
 # The license comment a minified library keeps at its top (Ace's 25-line BSD
 # text, Highlight.js's banner) is short lines that would pull the mean under
 # the bar, so the mean is taken over the code after it.
@@ -384,6 +390,13 @@ def _is_bundler_output(header: str) -> bool:
     if len(code) >= _MINIFIED_MIN_HEAD and len(code) > _MINIFIED_MEAN_LINE * lines:
         return True
     return bool(_WEBPACK_CHUNK_RE.search(header) or _WEBPACK_RUNTIME_RE.search(header))
+
+
+def _licenses_extracted(name: str, header: str) -> bool:
+    """A script or stylesheet opening with terser's extracted-license comment."""
+    return name.lower().endswith((*_SCRIPT_SUFFIXES, ".css")) and bool(
+        _EXTRACTED_LICENSE_RE.match(header)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1410,6 +1423,7 @@ def _is_generated_content(name: str, dirs: list[str], header: str) -> bool:
         _declares_generated(name, header)
         or _is_reference_stub(name, dirs, header)
         or _is_bundler_output(header)
+        or _licenses_extracted(name, header)
         or _from_grammar(name, header)
         or _from_llparse(name, header)
         or _from_native_codegen(name, header)

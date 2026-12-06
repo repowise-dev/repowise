@@ -18,13 +18,14 @@ import json
 import logging
 from bisect import bisect_left
 from collections.abc import Collection, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ....utc import as_utc
 from ...batches import chunked
 from ...models import (
     HealthFileMetric,
@@ -1621,10 +1622,7 @@ def _run_age(run: Any, at: datetime) -> dict[str, Any]:
     """``measured_at`` and ``age_days`` of *run* at *at*: both null when the run
     stored no measurement time, since its ingest time is not when it ran (a
     profile can be added weeks after it was recorded)."""
-    measured_at = run.measured_at
-    if measured_at is not None and measured_at.tzinfo is None:
-        # SQLite hands back the stored UTC time without its zone.
-        measured_at = measured_at.replace(tzinfo=UTC)
+    measured_at = as_utc(run.measured_at)
     return {
         "measured_at": measured_at.isoformat() if measured_at else None,
         "age_days": max((at - measured_at).days, 0) if measured_at else None,
@@ -2806,8 +2804,8 @@ def _window_runs(
 
 
 def _iso(at: datetime | None) -> str | None:
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).isoformat() if at is not None else None
+    at = as_utc(at)
+    return at.isoformat() if at is not None else None
 
 
 def _window_row(

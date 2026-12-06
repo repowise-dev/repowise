@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
-from repowise.core.persistence.crud.repository import as_utc
+from repowise.core.utc import as_utc
 
 
 def run_share(total: float | None, value: float | None) -> float | None:
@@ -259,8 +259,6 @@ def production_window(run: Any) -> dict[str, Any] | None:
     if run.workload_class != "production":
         return None
     start, end = as_utc(run.window_start), as_utc(run.window_end)
-    start = start.astimezone(UTC) if start else None
-    end = end.astimezone(UTC) if end else None
     return {
         "start": start.isoformat() if start else None,
         "end": end.isoformat() if end else None,

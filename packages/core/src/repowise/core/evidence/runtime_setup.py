@@ -38,7 +38,7 @@ from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
 
 if TYPE_CHECKING:
-    from ..build_units.model import BuildUnitIndex
+    from ..build_units.model import BuildUnit, BuildUnitIndex
 
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
@@ -301,23 +301,33 @@ def _owners(roots: Collection[str], units: BuildUnitIndex | None) -> _Owners:
     return _Owners(frozenset(roots), units if units is not None and units.units else None)
 
 
-def _elsewhere(root: str, owners: _Owners, path: str, directory: bool) -> bool:
+def _elsewhere(root: str, owners: _Owners, path: str, dir_language: str | None) -> bool:
     """Whether *path*, under *root*, belongs to another unit (see :func:`_owned`)."""
-    held = owners.units.units_owning(path) if owners.units is not None and not directory else ()
+    held: tuple[BuildUnit, ...] = ()
+    if owners.units is not None:
+        held = (
+            owners.units.units_owning(path)
+            if dir_language is None
+            else owners.units.units_owning_dir(path, dir_language)
+        )
     if held:
         return not any(unit.root == root for unit in held)
     return any(r != root and _within(root, r) and _within(r, path) for r in owners.roots)
 
 
-def _owned(root: str, owners: _Owners, path: str, *, directory: bool = False) -> str | None:
+def _owned(
+    root: str, owners: _Owners, path: str, *, dir_language: str | None = None
+) -> str | None:
     """*path* relative to the unit *root*; None outside it, in a deeper unit, or unsafe to print.
 
-    A file's unit is the build units' answer (:meth:`BuildUnitIndex.units_owning`)
-    when they name one: the file is the stack's when a unit owning it has the
-    stack's root. Without stored units, for a file they do not place, and for
-    a *directory* (a Go ``main`` package), the deepest stack root holding it.
+    *path* is a file, or with *dir_language* a directory of that language's
+    code (a Go ``main`` package). Its unit is the build units' answer
+    (:meth:`BuildUnitIndex.units_owning`, :meth:`BuildUnitIndex.units_owning_dir`)
+    when they name one: *path* is the stack's when a unit owning it has the
+    stack's root. Without stored units, or for a path they do not place, the
+    deepest stack root holding it.
     """
-    if not _within(root, path) or _elsewhere(root, owners, path, directory):
+    if not _within(root, path) or _elsewhere(root, owners, path, dir_language):
         return None
     if not _SAFE_PATH.fullmatch(path) or ".." in path.split("/"):
         return None
@@ -736,22 +746,26 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
 
 
 def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
-    """Whether the unit's ``pyproject.toml`` or ``requirements*.txt`` declares
-    pytest-benchmark, as the package layer's Python manifest reader reads them.
+    """Whether a Python manifest at the unit's root declares pytest-benchmark,
+    as the package layer finds and reads them
+    (:func:`~repowise.core.ingestion.external_systems.manifests_in`, the
+    pypi reader with PEP 735 groups).
+
+    Read from the checkout, not the stored declarations: those stop four
+    directories down, leave out ``[dependency-groups]`` (F-L61-4, an owner
+    decision for the registry, unit deps and advisories) and lag a manifest
+    edited since the last index.
 
     Ceiling: a benchmark file alone is not enough, since asv and plain scripts
     use the same names and ``--benchmark-only`` needs the plugin. A declaration
     the reader does not parse (a tool's own environment table) is not seen.
     """
     from ..analysis.external_systems.pypi_imports import pypi_dist_key
-    from ..ingestion.external_systems import pypi
+    from ..ingestion.external_systems import manifests_in, pypi
 
-    base = repo_root / root
-    manifests = [base / "pyproject.toml", *sorted(base.glob("requirements*.txt"))]
     return any(
         pypi_dist_key(record.name) == "pytest-benchmark"
-        for manifest in manifests
-        if manifest.is_file()
+        for manifest in manifests_in(repo_root / root, "pypi")
         for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
 
@@ -828,7 +842,7 @@ def _go_targets(
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
     for main in mains:
-        rel = "" if main == root else _owned(root, owners, main, directory=True)
+        rel = "" if main == root else _owned(root, owners, main, dir_language="go")
         if rel is None:
             continue
         workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
@@ -1196,23 +1210,26 @@ def timed_target(
 ) -> dict[str, Any] | None:
     """The workload ``perf measure`` times for a change to *path*, or None.
 
-    The first benchmark :func:`runtime_targets` lists for the deepest unit of
-    *path*'s language that holds it, without the profiler:
+    The first benchmark :func:`runtime_targets` lists for the unit of *path*'s
+    language that owns its directory, without the profiler:
     ``{workload, class, command, cwd}``, *cwd* repo-relative (``""`` the root).
-    Which unit holds *path* is read by directory (``timed_targets`` caches by
-    it); *units* place the files the targets name (:func:`runtime_targets`).
+    The owner is read by directory and language
+    (:meth:`BuildUnitIndex.units_owning_dir`, through :func:`_owned`), since
+    ``timed_targets`` caches by both; without stored units, or where they place
+    nothing, the deepest stack of that language holding it. *units* also place
+    the files the targets name (:func:`runtime_targets`).
     """
     from ..analysis.health.refactoring.language_family import language_family
+    from ..build_units.model import path_language
 
     family = language_family(path)
     candidates = [
         s for s in stacks if _STACK_FAMILY.get(s.language) == family and _within(s.root, path)
     ]
-    if not candidates:
-        return None
-    root = max(len(s.root) for s in candidates)
+    directory, language = posixpath.dirname(path), path_language(path)
+    held = _owners({s.root for s in candidates}, units)
     owners = _owners({s.root for s in stacks}, units)
-    for stack in (s for s in candidates if len(s.root) == root):
+    for stack in (s for s in candidates if not _elsewhere(s.root, held, directory, language)):
         for target in _unit_targets(stack, repo_root, inputs, None, go_mains, owners):
             if target["class"] in TIMED_CLASSES and target.get("timed"):
                 cwd = Path(target["cwd"]).relative_to(repo_root).as_posix()

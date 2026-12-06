@@ -91,8 +91,8 @@ from typing import Any
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud.repository import as_utc
 from repowise.core.stats import Interval, wilson_interval
+from repowise.core.utc import as_utc
 
 from .status import HOLDS, run_share, time_split
 
