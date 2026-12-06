@@ -298,6 +298,8 @@ def _pprof(
     functions: dict[int, tuple[str, str, int]],
     sample_types: tuple[tuple[str, str], ...] = (("samples", "count"), ("cpu", "nanoseconds")),
     packed: bool = True,
+    mappings: dict[int, str] | None = None,
+    location_mappings: dict[int, int] | None = None,
 ) -> bytes:
     """A Profile message; each sample is (location ids leaf first, values)."""
     strings = [""]
@@ -317,9 +319,12 @@ def _pprof(
         else:
             body = b"".join(_pb(1, i) for i in ids) + b"".join(_pb(2, v) for v in values)
         out += _pb(2, body)
+    for map_id, filename in (mappings or {}).items():
+        out += _pb(3, _pb(1, map_id) + _pb(5, s(filename)))
     for loc_id, lines in locations.items():
         line_msgs = b"".join(_pb(4, _pb(1, f) + _pb(2, ln)) for f, ln in lines)
-        out += _pb(4, _pb(1, loc_id) + line_msgs)
+        mapped = (location_mappings or {}).get(loc_id)
+        out += _pb(4, _pb(1, loc_id) + (_pb(2, mapped) if mapped else b"") + line_msgs)
     for fn_id, (name, path, start) in functions.items():
         out += _pb(5, _pb(1, fn_id) + _pb(2, s(name)) + _pb(4, s(path)) + _pb(5, start))
     return out + b"".join(_pb(6, text.encode()) for text in strings)
@@ -345,6 +350,42 @@ def test_comments_packed_or_not_still_sniff_and_read() -> None:
         assert detect_profile_format(data) == "pprof"
         run = profile_formats.get("pprof").read(gzip.compress(data))
         assert sum(s.samples or 0 for s in run.stacks) == 2
+
+
+def test_an_unsymbolized_address_in_a_shared_library_is_that_library_file() -> None:
+    # gperftools + ``pprof -symbolize=local`` on a C binary: libz has no symbols,
+    # so its addresses carry no name or file; the executable's own unsymbolized
+    # address (the first mapping) and a vdso one keep no file.
+    data = _pprof(
+        samples=[([1, 4], [1, 10]), ([2, 4], [1, 10]), ([3, 4], [1, 10])],
+        locations={1: [], 2: [], 3: [], 4: [(1, 7)]},
+        functions={1: ("main", "/work/app/main.c", 3)},
+        mappings={1: "/work/app/app", 2: "/usr/lib/libz.so.1", 3: "[vdso]"},
+        location_mappings={1: 2, 2: 1, 3: 3, 4: 1},
+    )
+    run = profile_formats.get("pprof").read(data)
+    leaves = {run.frames[s.frames[-1]]: s.weight for s in run.stacks}
+    assert sorted(f.path for f in leaves) == ["", "/usr/lib/libz.so.1"]
+    # The split then counts libz's time as a library's, not as main's own.
+    from repowise.core.evidence.profile_convert import is_library_frame
+
+    assert [is_library_frame(f, "outside_root") for f in sorted(leaves, key=lambda f: f.path)] == [
+        False,
+        True,
+    ]
+
+
+def test_an_executable_listed_after_a_library_never_reads_as_a_library() -> None:
+    # A converter that lists the vdso first: the executable's own address keeps no file.
+    data = _pprof(
+        samples=[([1, 2], [1, 10])],
+        locations={1: [], 2: [(1, 7)]},
+        functions={1: ("main", "/work/app/main.c", 3)},
+        mappings={1: "[vdso]", 2: "/work/app/app"},
+        location_mappings={1: 2, 2: 2},
+    )
+    run = profile_formats.get("pprof").read(data)
+    assert [run.frames[s.frames[-1]].path for s in run.stacks] == [""]
 
 
 def test_a_real_go_profile_reads_cpu_time_with_inlined_frames_innermost_last() -> None:

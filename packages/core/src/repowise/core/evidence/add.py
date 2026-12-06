@@ -1983,6 +1983,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
+    from repowise.core.analysis.security.masking import source_lines
     from repowise.core.frame_resolver import checkout_reader
 
     on_disk = checkout_reader(root)
@@ -1997,7 +1998,7 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
             if text is None:
                 from_disk.add(rel)
-            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+            cache[rel] = source_lines(text) if text is not None else on_disk(rel)
         return cache[rel]
 
     return read_lines
