@@ -851,7 +851,7 @@ class ReceiverTypingMixin(
 
     def _imported_instance_type(
         self, file_path: str, caller_id: str, name: str, line: int | None
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str, str] | None:
         """The type of the module-level instance ``from pkg.loader import name``
         binds, and the file declaring it: ``connection_loader =
         PluginLoader(...)`` read in ``pkg/loader.py``, so
@@ -876,7 +876,7 @@ class ReceiverTypingMixin(
             type_name = self._assigned_class(source, exported)
         if type_name is None or _rebinds_global(self._text_of(source), exported):
             return None
-        return type_name, source
+        return type_name, source, exported
 
     def _assigned_class(self, source: str, name: str) -> str | None:
         """The class *source* assigns to *name* once, at column 0: an instance of
@@ -895,12 +895,16 @@ class ReceiverTypingMixin(
         return found[0][0] if symbol is not None and symbol.kind == "class" else None
 
     def _imported_class_member(
-        self, imported: tuple[str, str], call: CallSite, caller_id: str
+        self, imported: tuple[str, str, str], call: CallSite, caller_id: str
     ) -> ResolvedCall | None:
         """The method *call* names on the class *imported* reads, declared or the
         one its ancestors declare. Reached where the typed tier declines a
-        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``)."""
-        type_name, source = imported
+        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``),
+        and only for a value its file builds from that class, never one an
+        annotation alone types (``current_app: FlaskProxy = LocalProxy(...)``)."""
+        type_name, source, exported = imported
+        if self._assigned_class(source, exported) != type_name:
+            return None
         found = self._class_named(source, type_name, caller_id)
         if found is None:
             return None
