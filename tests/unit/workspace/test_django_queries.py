@@ -449,3 +449,62 @@ def test_odd_shapes_do_not_stop_the_read() -> None:
         "class C(B):\n    pass\n"
     )
     assert read_django_models({"x/models.py": one, "y/models.py": two}).models
+
+
+def test_an_iterator_wrapped_but_not_advanced_names_nothing() -> None:
+    view = (
+        "from api.models import Check\n\n\n"
+        "def rows():\n    return iter(Check.objects.filter(status='up').iterator())\n"
+    )
+    assert _issuer(view, BY_STATUS)[0] != "function"
+
+
+def test_a_method_on_an_or_is_not_followed() -> None:
+    view = (
+        "from api.models import Check\n\n\ndef f(flag, p):\n"
+        "    return list((flag or Check.objects.filter(status='up')).filter(project=p))\n\n\n"
+        "def g(p):\n    return list(Check.objects.filter(status='up', project=p))\n"
+    )
+    assert _issuer(view, ITERATE_TWO)[0] == "ambiguous"
+
+
+def test_a_known_instance_reads_only_its_own_relations() -> None:
+    models = MODELS + "\n\nclass Other(models.Model):\n    label = models.CharField(max_length=9)\n"
+    view = (
+        "from api.models import Other\n\n\ndef f(pk, n):\n"
+        "    return list(Other.objects.get(pk=pk).ping_set.filter(n=n))\n"
+    )
+    sites = _sites(view, **{"api/models.py": models})
+    assert not [s for s in sites if s.file_path == "api/views.py" and s.name == "api_ping"]
+
+
+def test_the_default_manager_name_picks_the_default() -> None:
+    models = MODELS.replace(
+        "    status = models.CharField(max_length=6)\n",
+        "    status = models.CharField(max_length=6)\n    preview = models.Manager()\n"
+        "    objects = UpManager()\n\n    class Meta:\n        default_manager_name = 'objects'\n",
+    )
+    found = read_django_models({"api/models.py": models}).models["api/models.py::Check"]
+    assert next(iter(found.managers)) == "objects" and found.managers["objects"]
+
+
+def test_in_bulk_filters_its_field() -> None:
+    view = (
+        "from api.models import Check\n\n\n"
+        "def f(codes):\n    return Check.objects.in_bulk(codes, field_name='code')\n"
+    )
+    site = next(s for s in _sites(view) if s.file_path == "api/views.py")
+    assert site.filters is not None and site.filters.required == frozenset({"code"})
+
+
+def test_more_odd_shapes_do_not_stop_the_read(tmp_path) -> None:
+    from repowise.core.workspace.statement_sites import _touches
+
+    assert _sites(
+        "from api.models import Check\n\n\ndef f(o):\n    () = size = o.t()\n    return size\n"
+    )
+    aliased = MODELS.replace(
+        "from django.db import models", "import os, django.db.models as models"
+    )
+    assert read_django_models({"api/models.py": aliased}).models
+    assert _touches(tmp_path, ["shop/apps.py"], {})

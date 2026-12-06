@@ -593,7 +593,9 @@ def _django_class(node: Node, name: str, path: str, django_file: bool) -> Django
 
 
 #: A file that imports Django (a comment or a string naming it is not one).
-_IMPORTS_DJANGO_RE = re.compile(rb"^[ \t]*(?:from|import)[ \t]+django\b", re.MULTILINE)
+_IMPORTS_DJANGO_RE = re.compile(
+    rb"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 
 
 def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
@@ -815,7 +817,7 @@ class DjangoModels:
             cls.key, cls.name, cls.path, cls.line, self._table(cls, label),
             columns, complete, pk or "id",
             {f.attr: f.column for f in fields if f.column}, ordering,
-            self._managers(chain), unique,
+            _default_first(self._managers(chain), cls.meta), unique,
             keys=frozenset(f.attr for f in fields if f.ctor in _DJANGO_KEY_FIELDS),
         )  # fmt: skip
 
@@ -827,7 +829,7 @@ class DjangoModels:
         own = self._managers(self._lineage(cls)[0], default=False)
         # Its own managers come first (the first is its default), then its base's.
         inherited = {k: v for k, v in base.managers.items() if k not in own}
-        managers = {**own, **inherited} if own else base.managers
+        managers = _default_first({**own, **inherited} if own else base.managers, cls.meta)
         return replace_model(
             base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True,
             managers=managers,
@@ -977,6 +979,18 @@ def _unique_sets(cls: DjangoClass, fields: list[DjangoField]) -> tuple[frozenset
     if together not in (None, ()) or "constraints" in cls.meta:
         unique += (frozenset(),)  # a constraint the reader does not read
     return unique
+
+
+def _default_first(managers: dict[str, bool], meta: dict[str, Any]) -> dict[str, bool]:
+    """*managers* with ``Meta.default_manager_name``'s first (the one Django's
+    own loads use); the first one custom when that name is not read."""
+    if "default_manager_name" not in meta:
+        return managers
+    name = meta["default_manager_name"]
+    if not isinstance(name, str) or name not in managers:
+        first = next(iter(managers), None)
+        return {**managers, first: True} if first is not None else managers
+    return {name: managers[name], **{k: v for k, v in managers.items() if k != name}}
 
 
 def replace_model(model: DjangoModel, **changes: Any) -> DjangoModel:

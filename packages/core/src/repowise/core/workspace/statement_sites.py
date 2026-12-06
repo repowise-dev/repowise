@@ -82,7 +82,9 @@ _PREFILTER_RE = re.compile(
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
-_IMPORTS_DJANGO_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+django\b", re.MULTILINE)
+_IMPORTS_DJANGO_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 _CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
@@ -2146,6 +2148,8 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
         try:
             text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
+            if path.rsplit("/", 1)[-1] == "apps.py":
+                return True  # a Django app's label went: its tables' names move
             continue  # gone, and the read never used it
         if "cron.schedule" in text.lower():
             return True

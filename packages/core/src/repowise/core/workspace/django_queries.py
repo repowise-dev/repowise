@@ -95,6 +95,8 @@ _EVALUATING = frozenset(
      "max", "min", "enumerate", "zip", "dict", "reversed", "iter", "next", "map", "filter"}
 )  # fmt: skip
 _SHORTCUTS = {"get_object_or_404": "get", "get_list_or_404": "rows"}
+#: Builtins that take an iterator without advancing it (``iter(it)``, ``bool(it)``).
+_LAZY_WRAPPERS = frozenset({"iter", "bool", "enumerate", "zip", "reversed", "map", "filter"})
 #: QuerySet methods no common collection or other ORM spells: one called on an
 #: ``x.<accessor>`` of unknown ``x`` shows it is a related manager.
 _DJANGO_ONLY = frozenset(
@@ -356,6 +358,15 @@ class _Reader:
             if isinstance(n, ast.Return)
         ]  # fmt: skip
         return _merge(values)
+
+    def ancestry(self, key: str) -> list[str]:
+        """*key* and the concrete models it inherits from (a proxy's, a child's)."""
+        out: list[str] = []
+        cls = self.models.classes.get(key)
+        while cls is not None and cls.key not in out:
+            out.append(cls.key)
+            cls = self.models._lineage(cls)[1]
+        return out
 
     def _chain(self, model: DjangoModel) -> list:
         cls = self.models.classes.get(model.key)
@@ -796,6 +807,22 @@ def _unread_method(owner: tuple[_QS, ...], method: str) -> tuple[_QS, ...]:
     )
 
 
+def _in_bulk_filters(qs: _QS, call: ast.Call) -> _QS:
+    """``in_bulk(ids)``: an ``IN`` on ``field_name`` (the primary key by default)."""
+    if not call.args and not any(k.arg == "id_list" for k in call.keywords):
+        return qs  # every row
+    field = next((k.value for k in call.keywords if k.arg == "field_name"), None)
+    if field is None:
+        column = qs.model.pk
+    elif isinstance(field, ast.Constant) and isinstance(field.value, str):
+        column = _attr_column(qs.model, field.value)
+    else:
+        column = None
+    if column is None:
+        return replace(qs, closed=False)
+    return replace(qs, required=qs.required | {column})
+
+
 def _unsure_value(owner: tuple[_QS, ...], method: str) -> _Value:
     """A method on a QuerySet that may be no QuerySet: nothing it returns is
     followed, and any other method's result stays as unsure."""
@@ -982,6 +1009,8 @@ class _Scope:
     def _bind_tuple(self, target: ast.Tuple, node: ast.Assign) -> None:
         """``a, b = ...``: only ``obj`` of ``obj, created = M.objects.get_or_create(...)``
         is followed (an instance), every other name is unknown."""
+        if not target.elts:
+            return
         first = target.elts[0]
         self.unknown.update(
             n.id for n in ast.walk(target) if isinstance(n, ast.Name) and n is not first
@@ -1011,6 +1040,7 @@ class _Scope:
         first = node.targets[0] if isinstance(node, ast.Assign) else None
         if (
             isinstance(first, ast.Tuple)
+            and first.elts
             and isinstance(first.elts[0], ast.Name)
             and first.elts[0].id == name
             and isinstance(value, ast.Call)
@@ -1203,9 +1233,9 @@ class _Scope:
         if not found or isinstance(owner, (_ModelRef, tuple)):
             return None, False
         if isinstance(owner, _Inst):
-            own = [a for a in found if a.owner == owner.model.key]
-            if own:
-                return own, True
+            line = self.r.ancestry(owner.model.key)
+            own = [a for a in found if a.owner in line]
+            return (own, True) if own else (None, False)
         if not self._continued(node) or self._module_name(node.value):
             return None, False
         return found, False
@@ -1475,8 +1505,10 @@ class _Scope:
         if isinstance(parent, ast.Subscript) and parent.value is node:
             return "chain" if isinstance(parent.slice, ast.Slice) else "rows"
         if isinstance(parent, ast.BoolOp) and parent.values[-1] is node:
-            # ``a or qs`` may be the QuerySet itself: used as the whole expression is.
-            return self._context(parent, self._parent(parent))
+            # ``a or qs`` may be the QuerySet itself: used as the whole expression
+            # is; a method on the whole (``(a or qs).filter``) is not followed.
+            kind = self._context(parent, self._parent(parent))
+            return kind if kind in ("rows", "ignore") else "open"
         if _iterated(node, parent) or self._bool_context(node, parent):
             return "rows"
         if isinstance(parent, ast.Compare):
@@ -1501,7 +1533,7 @@ class _Scope:
             return "iterator"
         if isinstance(parent, ast.Call) and call in parent.args:
             name = parent.func.id if isinstance(parent.func, ast.Name) else None
-            if self._consumes(parent, name):
+            if name not in _LAZY_WRAPPERS and self._consumes(parent, name):
                 return "iterator"
         return "ignore" if isinstance(parent, ast.Expr) else "open"
 
@@ -1636,8 +1668,8 @@ class _Scope:
         ``in_bulk(ids)``, ``get_object_or_404(M, pk=1)``)."""
         if isinstance(call, ast.Call) and kind in ("get", "get_or_create", "update_or_create"):
             return self._filtered(qs, _lookup_call(call))
-        if kind == "in_bulk" and isinstance(call, ast.Call) and call.args:
-            return replace(qs, required=qs.required | {qs.model.pk})
+        if kind == "in_bulk" and isinstance(call, ast.Call):
+            return _in_bulk_filters(qs, call)
         if kind in ("get", "rows") and _shortcut_call(parent):
             assert isinstance(parent, ast.Call)
             return self._filtered(
