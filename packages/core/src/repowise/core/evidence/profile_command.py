@@ -35,10 +35,13 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   -symbolize=local`` into a pprof profile whose frames carry file, line and
   inlined functions. It needs no ``perf_event_open``, so it samples in a
   container or sandbox that blocks perf.
+- .NET: ``dotnet <app>.dll`` (or ``dotnet exec``) launched by ``dotnet-trace
+  collect``, which writes a speedscope export beside its trace.
 
 Anything else is refused with the reason: a build tool's JVM (``mvn``,
-``gradle``) or a .NET program has a recipe in ``evidence setup`` that the
-agent finishes, and a launcher (``npm``, ``npx``) would profile itself too.
+``gradle``) has a recipe in ``evidence setup`` that the agent finishes,
+``dotnet run`` and ``dotnet test`` start the program in a child process the
+trace misses, and a launcher (``npm``, ``npx``) would profile itself too.
 """
 
 from __future__ import annotations
@@ -55,10 +58,12 @@ from typing import Any
 from .runtime_setup import (
     _LAUNCHERS,
     _MODULE,
+    DOTNET_TRACE_INSTALL,
     FINE_INTERVAL_S,
     PROFILE_DIR,
     _slug,
     console_script_run,
+    dotnet_trace_output,
     module_run,
     pyinstrument_code,
 )
@@ -141,8 +146,9 @@ _LAUNCHER_VALUES = frozenset(
 #: Interpreter options whose value is the next word (``python -X importtime``).
 _PYTHON_VALUES = frozenset({"-X", "-W", "--check-hash-based-pycs"})
 _JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "deno", "tsx", "ts-node"})
-#: Programs that start a JVM (or .NET) of their own before the program's: refused.
-_JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
+#: Programs that start a JVM of their own before the program's: refused.
+_JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt"})
+DOTNET_TRACE = "dotnet-trace"
 ASPROF = "asprof"
 JFR = "jfr"
 PERF = "perf"
@@ -321,6 +327,8 @@ def plan_profile(
         plan = _rust_plan(rest, name, repo_root, which, platform)
     elif language == "native":
         plan = _native_plan(rest, name, repo_root, which, platform)
+    elif language == "dotnet":
+        plan = _dotnet_plan(rest, repo_root, which)
     elif language == "python":
         plan = _python_plan(
             prefix,
@@ -351,8 +359,8 @@ def _language(
     which: Callable[[str], str | None],
     repo_root: Path,
 ) -> str | None:
-    """``python``, ``go``, ``node``, ``bun``, ``jvm``, ``rust`` or ``native`` (C or C++) for
-    the program *rest* starts, or None when unknown."""
+    """``python``, ``go``, ``node``, ``bun``, ``jvm``, ``rust``, ``native`` (C or C++) or
+    ``dotnet`` for the program *rest* starts, or None when unknown."""
     if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
         return "python"
     if name in ("go", "node", "bun"):
@@ -361,6 +369,8 @@ def _language(
         return "jvm"
     if name == "cargo":
         return "rust"
+    if name == "dotnet":
+        return "dotnet"
     if name.endswith(".py"):
         return "python"
     return _resolved_language(rest[0], which, repo_root)
@@ -436,13 +446,6 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
             "too: profile the node command it runs (repowise perf profile -- node <script> ...); "
             "node 22.18 or later and bun run a TypeScript script as it is",
             language="node",
-        )
-    if name == "dotnet":
-        return ProfileRefusal(
-            "unsupported",
-            "a .NET program is not profiled by this command yet: `repowise evidence setup` "
-            "prints its recipe (dotnet-trace), then `repowise evidence add` stores the profile",
-            language="dotnet",
         )
     if name in _JVM_LAUNCHERS:
         return ProfileRefusal(
@@ -911,7 +914,8 @@ def _go_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRef
             "unsupported",
             f"`go {sub}` takes no profiler flag. Profile the program through a test or benchmark "
             "that runs its real work (repowise perf profile --class entry_point -- go test -run "
-            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile",
+            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile. A server: "
+            "repowise evidence setup gives the line that records it under load through net/http/pprof",
             language="go",
         )
     args = rest[2:]
@@ -1563,6 +1567,69 @@ def _native_plan(
 
 
 # ---------------------------------------------------------------------------
+# .NET
+# ---------------------------------------------------------------------------
+
+
+def _dotnet_plan(
+    rest: tuple[str, ...], repo_root: Path, which: Callable[[str], str | None]
+) -> ProfilePlan | ProfileRefusal:
+    """``dotnet <app>.dll`` launched under ``dotnet-trace collect``.
+
+    The trace's thread-time samples are exported as speedscope beside the
+    trace (:func:`~.runtime_setup.dotnet_trace_output`); ``--show-child-io``
+    keeps the program's own output on the console.
+    """
+    args = rest[1:]
+    words = args[1:] if args[:1] == ("exec",) else args
+    if not words or not words[0].lower().endswith(".dll"):
+        sub = args[0] if args else ""
+        return ProfileRefusal(
+            "unsupported",
+            f"`dotnet {sub}` is not a program dotnet-trace can launch here: dotnet run, dotnet "
+            "test and dotnet build start your code in a child process (or not at all), which the "
+            "trace would miss. Build it, then profile the dll it built: repowise perf profile -- "
+            "dotnet bin/Release/<tfm>/<app>.dll <args>. For a server, `repowise evidence setup` "
+            "prints the dotnet-trace line that attaches to it while it serves",
+            language="dotnet",
+        )
+    trace = which(DOTNET_TRACE)
+    if not trace:
+        return ProfileRefusal(
+            "profiler_missing",
+            "dotnet-trace is not on PATH; install it (a .NET global tool: put ~/.dotnet/tools "
+            "on PATH), then run this again",
+            install=(DOTNET_TRACE_INSTALL,),
+            language="dotnet",
+        )
+    head = " ".join(["dotnet", _posix(words[0]), *_name_words(words[1:])])
+    profile = f"{PROFILE_DIR}/{_slug(head)}.speedscope.json"
+    output = dotnet_trace_output(profile)
+    return ProfilePlan(
+        language="dotnet",
+        profiler="dotnet-trace",
+        run=(
+            trace,
+            "collect",
+            "--format",
+            "Speedscope",
+            "--show-child-io",
+            "-o",
+            str(repo_root / output),
+            "--",
+            *rest,
+        ),
+        profile=profile,
+        input_format="speedscope",
+        value_kind=None,
+        workload=head,
+        workload_class="entry_point",
+        timed=rest,
+        scratch=(output,),
+    )
+
+
+# ---------------------------------------------------------------------------
 
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
@@ -1651,6 +1718,23 @@ def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], 
     return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
 
 
+def sampled_finely(plan: ProfilePlan) -> ProfilePlan:
+    """*plan* (py-spy's) sampling every 1 ms (:data:`~.runtime_setup.FINE_INTERVAL_S`)
+    instead of every 10 ms: a run too short to rank at the default rate holds ten
+    times the samples, as the pyinstrument recipe's 1 ms re-sample does.
+
+    Without pausing the program for each sample (``--nonblocking``): paused 1,000
+    times a second, a langgraph benchmark ran 4.7 times slower and its imports
+    took 17 times their share; unpaused it ran at its own speed, its rows as at
+    10 ms. Ceiling: a sample read while the program runs can tear a stack."""
+    run = list(plan.run)
+    if "--rate" not in run:
+        return plan
+    at = run.index("--rate") + 1
+    run[at : at + 1] = [str(round(1 / FINE_INTERVAL_S)), "--nonblocking"]
+    return replace(plan, run=tuple(run))
+
+
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Speedscope documents of one command run several times, as one document of
     its average run.
@@ -1706,5 +1790,6 @@ __all__ = [
     "plan_profile",
     "profile_samples",
     "program_name",
+    "sampled_finely",
     "stored_command",
 ]

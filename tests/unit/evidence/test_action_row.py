@@ -177,7 +177,7 @@ def test_the_text_form_leads_with_the_step_and_ends_with_verify() -> None:
     assert lines[1].startswith("why: ") and "directory walk" in lines[1]
     assert lines[2] == "driven by: status_cmd.py::_workspace_rows 100%"
     assert lines[3] == (
-        "self 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
+        "self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · "
         "test that ran it tests/unit/cli/test_status_storage.py::test_sums"
     )
@@ -345,10 +345,13 @@ def test_a_measured_items_why_puts_its_database_time_before_the_missing_rule() -
     row = {"share": 0.05, "database": {"workload_name": "db", "share": 0.004}}
     out = _row_fields(row, "api")
     assert out["why"] == (
-        '5% of the "api" run is self time here; its statements took under 1% of the "db" '
+        '5% of the "api" run is self time here, with the libraries it calls; its statements took under 1% of the "db" '
         "window's statement time; no rule names what it repeats."
     )
     # A window that stored no statement time says nothing.
     none = _row_fields({"share": 0.05, "database": {"workload_name": "db", "share": None}}, "api")
-    assert none["why"] == '5% of the "api" run is self time here; no rule names what it repeats.'
-    assert [f.label for f in none["facts"]] == ["self time"]
+    assert none["why"] == (
+        '5% of the "api" run is self time here, with the libraries it calls; '
+        "no rule names what it repeats."
+    )
+    assert [f.label for f in none["facts"]] == ["self time with libraries"]

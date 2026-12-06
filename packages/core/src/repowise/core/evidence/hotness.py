@@ -577,7 +577,10 @@ def _owned_waits(row: _Row, n: int | None, rules: HotnessRules) -> float:
     run = row.run
     if row.rank is not None or row.ordering_only or row.freshness == "stale":
         return 0.0
-    waits = _own_waits(row.cost)
+    # Never more than the run's waits: a wait on work the run sampled on another
+    # thread or process is in no bucket (``profile_convert``), but its caller's
+    # ``inside`` still names it a wait.
+    waits = min(_own_waits(row.cost), run.wait_value or 0.0)
     share = waits / run.total_value if run.total_value else 0.0
     held = share >= HOLDS and waits >= WAIT_OWNER_OWN * (row.cost.total_value or 0.0)
     return waits if held and _wait_floor(run, share, n, rules.min_samples) else 0.0

@@ -423,6 +423,11 @@ _WRITE_LOOP = (
     "'shared':{'frames':[{'name':'main','file':f,'line':1},{'name':'epoll.poll','file':'<built-in>',"
     "'line':0},{'name':'build','file':f,'line':1}]}},open(o,'w'))"
 )
+#: The same, its main thread forking a worker process instead of in the loop.
+_WRITE_FORK = _WRITE_LOOP.replace(
+    "{'name':'epoll.poll','file':'<built-in>','line':0}",
+    "{'name':'Popen._launch','file':'/usr/lib/python3.12/multiprocessing/popen_fork.py','line':66}",
+)
 #: A py-spy-shaped profile of py-spy's wrapper (process 9, waiting on its child) and
 #: the program's two threads: the main one in the loop's select under ``main``, a
 #: worker in ``build`` for *busy* of its samples, parked in its pool for the rest; then
@@ -450,6 +455,7 @@ _WRITE_THREADS = (
 def _handed_off(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, busy: int = 100, code: str = "0",
     threads: ProfilePlan | ProfileRefusal | None = None, worker: int = 900,
+    writer: str = _WRITE_LOOP,
 ) -> Path:
     """Plan a pyinstrument run busy for *busy* of 1,000 samples whose py-spy plan
     of every thread exits *code*; return the profile's path."""
@@ -471,7 +477,7 @@ def _handed_off(
     plan = ProfilePlan(
         language="python",
         profiler="pyinstrument",
-        run=(sys.executable, "-c", _WRITE_LOOP, out, str(busy), app),
+        run=(sys.executable, "-c", writer, out, str(busy), app),
         profile=profile,
         input_format="speedscope",
         value_kind=None,
@@ -506,8 +512,20 @@ def test_a_run_waiting_on_other_threads_is_profiled_again_on_every_thread(repo, 
     assert not (repo / ".repowise" / "app-build.exit").exists()
 
 
+def test_a_run_that_forks_workers_is_profiled_again_with_them(repo, monkeypatch) -> None:
+    # A fifth of the run forks workers: their work is in no row of the main thread's profile.
+    path = _handed_off(monkeypatch, repo, busy=800, writer=_WRITE_FORK)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["profiler"] == "py-spy"
+    assert json.loads(path.read_text())["exporter"] == "py-spy@0.4.4"
+    assert any("20% of its run waited" in n and "other processes" in n for n in doc["notes"])
+
+
 def test_a_run_mostly_busy_on_its_own_thread_runs_once(repo, monkeypatch) -> None:
-    path = _handed_off(monkeypatch, repo, busy=600)
+    # Under a tenth of the run handed off.
+    path = _handed_off(monkeypatch, repo, busy=950)
 
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
@@ -548,3 +566,16 @@ def test_a_loop_awaiting_its_own_io_keeps_the_main_threads_profile(repo, monkeyp
     assert doc["profiler"] == "pyinstrument"
     assert json.loads(path.read_text())["exporter"] == "pyinstrument@5.0.0"
     assert any("no thread but the main one running work" in n for n in doc["notes"]), doc["notes"]
+
+
+def test_the_thread_run_of_a_short_run_samples_every_millisecond() -> None:
+    spy = ProfilePlan("python", "py-spy", ("py-spy", "record", "--rate", "100", "--", "app"), "p",
+                      "speedscope", "wall", "app", "entry_point", ("app",))
+
+    def first(samples: int) -> bytes:
+        profile = {"type": "sampled", "samples": [[0]] * samples, "weights": [0.01] * samples}
+        return json.dumps({"profiles": [profile], "shared": {"frames": []}}).encode()
+
+    # Under 600 samples at 10 ms: too few to rank short functions, so 1 ms.
+    assert perf_profile_cmd._rate_for(spy, first(400)).run[3] == "1000"
+    assert perf_profile_cmd._rate_for(spy, first(600)) is spy

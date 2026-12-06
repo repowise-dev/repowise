@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..analysis.published_packages import go_imports_pprof, go_serves
 from ..code_origin import is_benchmark_function
 from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
@@ -828,6 +829,78 @@ def _go_bench_results(root: str, rel_dir: str, cwd: str, commit: str | None) -> 
     )
 
 
+#: Where the recipe asks a Go program to serve net/http/pprof: the port its docs use.
+GO_PPROF_ADDR = "localhost:6060"
+#: A pprof CPU profile one recipe run records, in seconds.
+GO_PPROF_SECONDS = 120
+
+
+def _go_run_target(root: str, rel: str, cwd: str, commit: str | None) -> dict[str, Any]:
+    """A Go ``main`` package of a unit that serves nothing: no profiler flag, so no command."""
+    workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
+    return _target(
+        "entry_point",
+        workload,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason="go run takes no profiler flag; profile this program through a benchmark or test.",
+    )
+
+
+def _go_server_target(
+    root: str, main_dir: Path, rel: str, cwd: str, commit: str | None
+) -> dict[str, Any]:
+    """A Go ``main`` package run as it serves, profiled through net/http/pprof: never a step.
+
+    ``go run`` and a built binary take no profiler flag, so the program serves
+    pprof (one it lacks is added for the run, behind a build tag so a normal
+    build leaves it out) and ``go tool pprof`` records it under load. Like the
+    JVM target, the ingest line is in the reason, so the target is shown but
+    not offered (no ``ingest``) until the run exists. A program that runs and
+    exits is still best profiled through a benchmark or test.
+    """
+    package = _go_package_arg(rel)
+    name, profile = _named(root, f"go run {package}", ".pprof")
+    command = (
+        f"go tool pprof -proto -seconds {GO_PPROF_SECONDS} -output {_from(root, profile)} "
+        f"http://{GO_PPROF_ADDR}/debug/pprof/profile"
+    )
+    if go_imports_pprof(main_dir):
+        serve = (
+            f"It imports net/http/pprof: start it with pprof served on {GO_PPROF_ADDR} (or put "
+            "the address it uses in the command; on a mux of its own, pprof answers where the "
+            "program mounts it)"
+        )
+    else:
+        serve = (
+            f"Add a file to {package} for the run, with `//go:build pprof` first so a normal "
+            'build leaves it out: `package main`, `import ("net/http"; _ "net/http/pprof")` and '
+            f'`func init() {{ go http.ListenAndServe("{GO_PPROF_ADDR}", nil) }}`. Start it with '
+            f"`go run -tags pprof {package}`"
+        )
+    ingest = evidence_ingest_line(profile, name, "load_test", commit) if commit else None
+    reason = (
+        f"{serve}, drive it with its real requests, and run this command while they run; it "
+        f"records {GO_PPROF_SECONDS} s. Then run"
+        + (f": {ingest}." if ingest else " evidence add; evidence needs a git checkout for the commit.")
+    )
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="pprof",
+        # A build that cannot read pprof says so instead.
+        reason=reason if _readable("pprof") else None,
+    )
+    # Takes no arguments: the run it records is the one the agent started.
+    return {**target, "serves": True}
+
+
 def _go_targets(
     stack: Stack,
     repo_root: Path,
@@ -841,21 +914,21 @@ def _go_targets(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
-    for main in mains:
-        rel = "" if main == root else _owned(root, owners, main, dir_language="go")
-        if rel is None:
-            continue
-        workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
+    owned = [
+        (main, rel)
+        for main in mains
+        if (rel := "" if main == root else _owned(root, owners, main, dir_language="go")) is not None
+    ]
+    # A main package serves when its own files start a server; the one main
+    # package of a unit also when the unit's code does (miniflux starts it in
+    # internal/). Of several, one serving tells nothing about its siblings.
+    sole_serves = len(owned) == 1 and go_serves(repo_root / root, recursive=True)
+    for main, rel in owned:
+        serves = sole_serves or go_serves(repo_root / main, recursive=False)
         out.append(
-            _target(
-                "entry_point",
-                workload,
-                cwd=cwd,
-                command=None,
-                profile=None,
-                commit=commit,
-                reason="go run takes no profiler flag; profile this program through a benchmark or test.",
-            )
+            _go_server_target(root, repo_root / main, rel, cwd, commit)
+            if serves
+            else _go_run_target(root, rel, cwd, commit)
         )
     out = out[:PER_CLASS]
     bench_dirs = sorted(
@@ -1078,6 +1151,63 @@ def _jvm_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, 
     return {**target, "serves": True}
 
 
+# ---------------------------------------------------------------------------
+# .NET
+# ---------------------------------------------------------------------------
+
+#: What installs ``dotnet-trace``: a .NET global tool, under ``~/.dotnet/tools``.
+DOTNET_TRACE_INSTALL = "dotnet tool install --global dotnet-trace"
+
+
+def dotnet_trace_output(profile: str) -> str:
+    """The ``-o`` path ``dotnet-trace collect`` takes for *profile*: it writes the
+    trace there and the speedscope export beside it as ``<name>.speedscope.json``."""
+    return profile.removesuffix(".speedscope.json") + ".nettrace"
+
+
+def _dotnet_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
+    """A .NET run under ``dotnet-trace``, for the agent to start: never a step.
+
+    The command attaches to a running process for two minutes, the shape a
+    server under load takes; a program that runs and exits is profiled with
+    ``perf profile -- dotnet <app>.dll``, which launches it under the same
+    tool. ``dotnet run`` and ``dotnet test`` start the program in a child
+    process, so the reason says to build and name the dll. Like the JVM
+    target, the ingest line is in the reason, so the target is shown but not
+    offered (no ``ingest``) until the run exists.
+    """
+    root = stack.root
+    cwd = str(repo_root / root) if root else str(repo_root)
+    name, profile = _named(root, "dotnet run", ".speedscope.json")
+    command = (
+        "dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope "
+        f"-o {_from(root, dotnet_trace_output(profile))}"
+    )
+    ingest = evidence_ingest_line(profile, name, "load_test", commit) if commit else None
+    reason = (
+        "Start the program to measure (a server: drive it with its real requests while the "
+        "trace runs), then run this command with its process id in place of <pid>; it "
+        f"writes {_from(root, profile)} when the two minutes end. Then run"
+        + (f": {ingest}." if ingest else " evidence add; evidence needs a git checkout for the commit.")
+        + " For a program that runs and exits, build it and run `repowise perf profile -- dotnet "
+        "<bin>/<app>.dll <args>` instead, which stores the run itself: dotnet run and dotnet test "
+        "start it in a child process the trace would miss."
+    )
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="speedscope",
+        prerequisites=(DOTNET_TRACE_INSTALL,),
+        reason=reason,
+    )
+    # Takes no arguments: the run it records is the one the agent started.
+    return {**target, "serves": True}
+
+
 def runtime_targets(
     stack: Stack,
     repo_root: Path,
@@ -1151,6 +1281,8 @@ def _unit_targets(
         found = _node_targets(stack, repo_root, inputs, commit, owners)
     elif stack.language == "java":
         found = [_jvm_target(stack, repo_root, commit)]
+    elif stack.language == "dotnet":
+        found = [_dotnet_target(stack, repo_root, commit)]
     else:
         found = []
     return sorted(found, key=lambda t: CLASS_ORDER.index(t["class"]))

@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    sampled_finely,
     stored_command,
 )
 
@@ -330,6 +331,15 @@ def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
     )
     assert stored_command(("node", "x.js", "*.json")) == "node x.js '*.json'"
     assert stored_command(("app", r"C:\work\in.csv", "--n=3")) == r"app C:\work\in.csv --n=3"
+
+
+def test_a_quoted_shell_character_keeps_the_command_stored() -> None:
+    from repowise.core.evidence.add import check_options
+
+    # ansible (F-HO-AN-4): an inventory pattern holds ``&``; quoted, it is one argument.
+    line = stored_command(("ansible-playbook", "-i", "inv", "--limit", "region_0:&prod", "play.yml"))
+    assert line == "ansible-playbook -i inv --limit 'region_0:&prod' play.yml"
+    check_options("ansible-playbook local", "entry_point", "local", None, command=line)
 
 
 def test_one_quoted_command_keeps_windows_paths() -> None:
@@ -755,6 +765,21 @@ def test_pyinstrument_carries_a_py_spy_plan_of_every_thread_for_handed_off_work(
     assert "--idle" not in _plan("pytest", "-q").run
 
 
+def test_a_short_runs_thread_plan_samples_every_millisecond() -> None:
+    threads = _plan("python", "-m", "app.tool", "sync").threads
+    assert isinstance(threads, ProfilePlan)
+    fine = sampled_finely(threads)
+
+    rate = threads.run.index("--rate")
+    assert (threads.run[rate + 1], fine.run[rate + 1]) == ("100", "1000")
+    # Unpaused: paused every 1 ms the program runs several times slower.
+    assert "--nonblocking" not in threads.run and fine.run[rate + 2] == "--nonblocking"
+    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 3 :] == threads.run[rate + 2 :]
+    # A plan with no rate to set is left as it is.
+    bare = ProfilePlan("python", "py-spy", ("x",), "p", "speedscope", None, "w", "entry_point", ())
+    assert sampled_finely(bare) is bare
+
+
 def test_no_thread_plan_when_the_profiler_was_named_and_a_refusal_without_py_spy() -> None:
     assert _plan("app", "build", profiler="pyinstrument").threads is None
     missing = _plan("app", "build", on_path=()).threads
@@ -791,3 +816,46 @@ def test_the_thread_plan_takes_the_typed_workload_and_class() -> None:
     plan = _plan("app", "build", workload="nightly build", workload_class="load_test")
 
     assert (plan.threads.workload, plan.threads.workload_class) == ("nightly build", "load_test")
+
+
+def test_a_dotnet_dll_is_launched_under_dotnet_trace() -> None:
+    plan = _plan(
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast", on_path=("dotnet-trace",)
+    )
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format) == (
+        "dotnet",
+        "dotnet-trace",
+        "speedscope",
+    )
+    assert plan.workload == "dotnet bin/Release/net10.0/Calc.dll report"
+    # dotnet-trace writes the speedscope export beside the trace it names.
+    assert plan.profile == ".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.speedscope.json"
+    assert plan.scratch == (".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.nettrace",)
+    assert plan.run == (
+        "/usr/bin/dotnet-trace", "collect", "--format", "Speedscope", "--show-child-io",
+        "-o", str(ROOT / plan.scratch[0]), "--",
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast",
+    )  # fmt: skip
+    # The export says its clock (wall); the baseline times the program alone.
+    assert plan.value_kind is None
+    assert plan.timed == ("dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast")
+    assert isinstance(_plan("dotnet", "exec", "app.dll", on_path=("dotnet-trace",)), ProfilePlan)
+
+
+@pytest.mark.parametrize("tokens", [("dotnet", "run"), ("dotnet", "test"), ("dotnet",)])
+def test_a_dotnet_command_that_starts_a_child_names_the_dll_to_profile(
+    tokens: tuple[str, ...],
+) -> None:
+    refused = _plan(*tokens, on_path=("dotnet-trace",))
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "unsupported"
+    assert "repowise perf profile -- dotnet bin/Release/<tfm>/<app>.dll" in refused.message
+
+
+def test_a_missing_dotnet_trace_prints_its_install_line() -> None:
+    refused = _plan("dotnet", "app.dll", on_path=())
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "profiler_missing"
+    assert refused.install == ("dotnet tool install --global dotnet-trace",)

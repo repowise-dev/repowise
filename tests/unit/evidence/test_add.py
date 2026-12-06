@@ -497,6 +497,8 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     assert payload["stored"] is True
     assert (payload["profiles"], payload["conversion"]["total"]) == (3, 12.0)
     assert "warnings" not in payload
+    # The parent's wait on its pool is the workers' work, which the run holds: no wait.
+    assert payload["conversion"]["wait_share"] == 0.0
     (run,), (cost,) = _stored(root)
     assert run.total_value == 12.0
     # The pool wait is the parent's; build's own time is every process's.
@@ -506,6 +508,26 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     again = _ingest(root, files[::-1], workload="app", workload_class="entry_point", commit=head)
     assert again["restamped"] is True
     assert len(_stored(root)[0]) == 1
+
+
+def test_one_file_of_several_processes_holds_its_workers(indexed) -> None:
+    root, head = indexed
+    # py-spy --subprocesses: the parent waiting on its pool and a worker, named by process.
+    doc = json.loads(_sampled(root, [["build", _POOL], ["build"]], [3.0, 6.0]))
+    doc["exporter"] = "py-spy@0.4.4"
+    main, worker = ({**doc["profiles"][0], "samples": [s], "weights": [w], "name": name}
+                    for s, w, name in zip(doc["profiles"][0]["samples"], doc["profiles"][0]["weights"],
+                                          ('Process 10 Thread 10 "a"', 'Process 11 Thread 11 "b"'),
+                                          strict=True))
+    doc["profiles"] = [main, worker]
+
+    payload = _ingest(root, json.dumps(doc).encode(), workload="app", workload_class="entry_point",
+                      commit=head, value_kind="wall")
+
+    assert payload["stored"] is True and payload["profiles"] == 1
+    assert payload["conversion"]["child_process_share"] > 0
+    assert "warnings" not in payload
+    assert payload["conversion"]["wait_share"] == 0.0
 
 
 def test_re_adding_a_run_after_a_join_change_rebuilds_its_rows(indexed, monkeypatch) -> None:

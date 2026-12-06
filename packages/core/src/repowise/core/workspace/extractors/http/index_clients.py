@@ -154,9 +154,7 @@ def _declaration_sites(symbols: Sequence[IndexedSymbol]) -> set[tuple[int, str]]
     one phantom per wrapper.
     """
     return {
-        (s.start_line, s.name)
-        for s in symbols
-        if s.kind in {"function", "method", "constructor"}
+        (s.start_line, s.name) for s in symbols if s.kind in {"function", "method", "constructor"}
     }
 
 
