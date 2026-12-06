@@ -488,3 +488,16 @@ def test_a_model_rebound_where_it_is_defined_is_not_read() -> None:
     sites = attach_functions(read_python_sites(texts), _spans(texts))
     match = match_statement(statement_shape(SHOPS), sites)
     assert (match.issuer, match.symbol_id) != ("function", "app/repos.py::page")
+
+
+def test_type_checking_declarations_on_a_mixin_bind_nothing() -> None:
+    mixin = (
+        "\n\nfrom typing import TYPE_CHECKING\n\n\nclass Typed:\n"
+        "    if TYPE_CHECKING:\n        model: type\n\n"
+        "    def cheap(self):\n        return self.session.execute(self._base()).scalars().all()\n"
+        "\n\nclass TypedRepo(Typed, Repo):\n    pass\n"
+        "\n\ndef typed(session):\n    return TypedRepo(session, Offer)\n"
+    )
+    texts = {"app/repos.py": REPOS + mixin}
+    # ``page`` is still read once per model: the mixin's declarations are no attribute.
+    assert {s.name for s in _sites(texts) if s.line == 12} == {"shops", "offers"}

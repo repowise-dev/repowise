@@ -725,13 +725,34 @@ def _one_def(cls: _Class, name: str) -> bool:
 
 
 def _defines_by_assignment(node: ast.ClassDef, name: str) -> bool:
-    """Any store of *name* in the class body (``_base, spare = other, None`` too)."""
-    return any(
-        isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
-        for stmt in node.body
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        for n in ast.walk(stmt)
-    )
+    """Any other binding of *name* in the class body: a store (``_base, spare =
+    other, None`` too) or a ``def`` / ``class`` under an ``if`` or ``try``. An
+    ``if TYPE_CHECKING:`` block and an annotation with no value bind nothing at
+    run time."""
+    for stmt in node.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If) and _last_name_of(stmt.test) == "TYPE_CHECKING":
+            stmt = ast.Module(body=stmt.orelse, type_ignores=[])
+        bare = {
+            id(a.target) for a in ast.walk(stmt) if isinstance(a, ast.AnnAssign) and a.value is None
+        }
+        for n in ast.walk(stmt):
+            if isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load):
+                if id(n) not in bare:
+                    return True
+            elif (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and n.name == name
+            ):
+                return True
+    return False
+
+
+def _last_name_of(expr: ast.expr) -> str | None:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    return expr.attr if isinstance(expr, ast.Attribute) else None
 
 
 def _defines(cls: _Class, names: tuple[str, ...]) -> bool:
