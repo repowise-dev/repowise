@@ -929,6 +929,20 @@ def convert_profile(
     )
 
 
+def _library_marks(
+    frames: Sequence[ProfileFrame], library: Sequence[bool], unmaintained: Sequence[bool]
+) -> tuple[list[str | None], list[bool]]:
+    """Per frame, the installed package a library frame names (any language), for
+    the library time no repo frame holds; and whether an unmaintained frame is a
+    deep copy (``next_step.LIBRARY_COPIES``), which names a callee's leaf."""
+    packages = [library_package(f) if lib else None for f, lib in zip(frames, library, strict=True)]
+    copies = [
+        un and f.function.rsplit(".", 1)[-1] in LIBRARY_COPIES
+        for f, un in zip(frames, unmaintained, strict=True)
+    ]
+    return packages, copies
+
+
 class _Tally:
     """Per-symbol inclusive and self weight, the run's split and frame time over the stacks."""
 
@@ -994,17 +1008,10 @@ class _Tally:
             )
         ]
         self._installed = {p for p in self._package if p is not None}
-        # Per library frame, the installed package it names (any language), for
-        # the library time no repo frame holds.
-        self._library_package = [
-            library_package(f) if lib else None
-            for f, lib in zip(frames, self._library, strict=True)
-        ]
+        self._library_package, self._copies = _library_marks(
+            frames, self._library, self._unmaintained
+        )
         self.unowned_libraries: Counter[str] = Counter()
-        self._copies = [
-            un and f.function.rsplit(".", 1)[-1] in LIBRARY_COPIES
-            for f, un in zip(frames, self._unmaintained, strict=True)
-        ]
         self._module_body = [f.function == MODULE_FUNCTION for f in frames]
         #: Packages some stack entered from code, not from the import loading them.
         self._called: set[str] = set()
