@@ -2992,8 +2992,9 @@ class CallResolver(
         if symbol is None or span is None:
             return False
         word = re.escape(name)
-        params = symbol.signature.partition("(")[2]
-        if re.search(rf"(?<![\w.]){word}\b(?!\s*\.)", params):
+        # A parameter: the name inside the signature's parentheses, not as a
+        # dotted annotation (``x: Ref.Kind``).
+        if re.search(rf"\([^)]*(?<![\w.]){word}\b(?!\s*\.)", symbol.signature):
             return True
         lines = self._text_of(file_path).splitlines()[span[0] : span[1]]
         bound = re.compile(rf"^\s*{word}\s*(?::[^=]+)?=(?!=)|\bfor\s+{word}\b|\bas\s+{word}\b")
