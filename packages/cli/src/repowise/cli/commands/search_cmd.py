@@ -22,6 +22,7 @@ switch the other adapter commands carry.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import click
@@ -375,8 +376,17 @@ def _fan_out(
 
     for rp in repo_paths:
         # Per repo: a workspace holds several, each with its own .repowise/.env.
-        load_dotenv(rp)
-        payload = _run_search(rp, query, limit, tool_mode)
+        # load_dotenv never overwrites a variable that is already set, so the
+        # environment is restored after each repo. Without it the first repo's
+        # keys and endpoint would be reused for every repo after it, and for a
+        # repo that ships no .env at all.
+        before = dict(os.environ)
+        try:
+            load_dotenv(rp)
+            payload = _run_search(rp, query, limit, tool_mode)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
         raw[rp.name] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others

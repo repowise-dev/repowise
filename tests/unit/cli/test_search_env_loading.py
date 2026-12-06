@@ -9,6 +9,7 @@ workspace fan-out.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,3 +100,46 @@ def test_every_fanned_out_repo_loads_its_own_env(tmp_path, monkeypatch) -> None:
     # it must happen for that repo, before its search is issued.
     assert loaded == [first]
     assert searched == [first]
+
+
+def _repo_with_env(tmp_path: Path, name: str, base_url: str) -> Path:
+    repo = _repo(tmp_path, name)
+    (repo / ".repowise" / ".env").write_text(
+        f"OPENAI_BASE_URL={base_url}\nOPENAI_API_KEY=key-{name}\n", encoding="utf-8"
+    )
+    return repo
+
+
+def test_fan_out_does_not_leak_one_repo_env_into_the_next(tmp_path, monkeypatch) -> None:
+    """load_dotenv never overwrites, so each repo has to start from the same process env."""
+    first = _repo_with_env(tmp_path, "one", "http://one.invalid")
+    second = _repo_with_env(tmp_path, "two", "http://two.invalid")
+    third = _repo(tmp_path, "three")  # ships no .env at all
+    for key in ("OPENAI_BASE_URL", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    seen: dict[str, tuple[str | None, str | None]] = {}
+    target = _target(repos=[first.name, second.name, third.name])
+    target.ws_root = tmp_path
+    monkeypatch.setattr("repowise.cli.helpers.resolve_command_target", lambda **_kw: target)
+    monkeypatch.setattr("repowise.cli.helpers.ensure_repowise_dir", lambda _path: None)
+
+    def _run(repo_path, *_args, **_kwargs):
+        seen[Path(repo_path).name] = (
+            os.environ.get("OPENAI_BASE_URL"),
+            os.environ.get("OPENAI_API_KEY"),
+        )
+        return {"results": []}
+
+    monkeypatch.setattr(search_cmd, "_run_search", _run)
+
+    _search(search_all=True)
+
+    assert seen == {
+        "one": ("http://one.invalid", "key-one"),
+        "two": ("http://two.invalid", "key-two"),
+        "three": (None, None),
+    }
+    # And the command leaves the process environment as it found it.
+    assert os.environ.get("OPENAI_BASE_URL") is None
+    assert os.environ.get("OPENAI_API_KEY") is None
