@@ -105,7 +105,10 @@ Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in
 ## HTTP routes and calls
 
 HTTP routes are matched on their **full** path: a router mount prefix
-(`APIRouter(prefix=...)`, `include_router(prefix=...)`, Express `app.use('/x', router)`,
+(`APIRouter(prefix=...)` or a repo subclass passing `prefix` on, `include_router(prefix=...)`
+with a literal or a module constant, Flask blueprints imported from the module that builds
+them, flask-restful / flask-restx `Api(prefix=...)` and restx `add_namespace(ns, path)`
+wherever each is bound, Express `app.use('/x', router)`,
 Go route groups, Laravel `Route::prefix(...)->group(...)` and `Route::group(['prefix' => ...])`,
 Fastify `register(plugin, {prefix})`, Koa `new Router({prefix})` and nested `router.use()`,
 hapi `register({plugin, routes: {prefix}})`) is stitched onto each handler path before matching.

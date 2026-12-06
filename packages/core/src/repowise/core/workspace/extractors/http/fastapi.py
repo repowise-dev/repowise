@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from ....pyparse import parse_python
 from ..base import line_at
-from ..calls import code_matches
+from ..calls import code_matches, file_strings
 from ..langs import PYTHON
 from .dialect import METHODS, build_provider_contract
 from .flask import flask_file
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from ..base import ScanContext
+    from ..calls import FileStrings
 
 # @<var>.get('/path') / @<var>.post('/path'). The variable is captured so its
 # router prefix can be resolved; only known routers (those bound to APIRouter /
@@ -54,6 +55,26 @@ _FIRST_ARG_RE = re.compile(r"""\s*([\w.]+)""")
 _PREFIX_KW_RE = re.compile(r"""prefix\s*=\s*['"]([^'"]+)['"]""")
 
 _DEFAULT_ROUTER_NAMES = frozenset({"app", "router"})
+
+# `prefix=NAME`: a constant the file binds.
+_PREFIX_NAME_RE = re.compile(r"""\bprefix\s*=\s*([A-Za-z_]\w*)\s*(?:[,)]|$)""")
+# `var = Ctor(`, for a router built from a repo subclass. Only a constructor
+# named like a router is followed (ceiling: `Routes(APIRouter)` is not).
+_ROUTER_CTOR_RE = re.compile(
+    r"""^[ \t]*(\w+)\s*(?::[^=\n]+)?=\s*([A-Za-z_][\w.]*Router)\s*\(""", re.MULTILINE
+)
+_ROUTER_CTORS = frozenset({"APIRouter", "FastAPI", "InferringRouter"})
+_ROUTER_BASES = frozenset(
+    {
+        "fastapi.APIRouter",
+        "fastapi.routing.APIRouter",
+        "fastapi_utils.inferring_router.InferringRouter",
+    }
+)
+# A subclass overriding one of these places routes where this cannot read.
+_ROUTE_PLACING = frozenset(
+    {"add_api_route", "api_route", "include_router", "get", "post", "put", "patch", "delete"}
+)
 
 # Mount keys are ``fastapi:<file>:<router variable>``.
 _NAMESPACE = "fastapi"
@@ -78,9 +99,10 @@ class FastApiDialect:
         """
         if flask_file(ctx.content):
             return {}
-        own = router_prefixes(ctx.content, "APIRouter")
         imports: dict[str, tuple[str, str | None]] | None = None
+        own: dict[str, str] = {}
         out: dict[str, str] = {}
+        strings: FileStrings | None = None
         for m in code_matches(ctx, _INCLUDE_ROUTER_RE):
             args = balanced_args(ctx.content, m.end() - 1)  # m.end()-1 is the '('
             var_m = _FIRST_ARG_RE.match(args)
@@ -88,11 +110,12 @@ class FastApiDialect:
                 continue
             if imports is None:
                 imports = _python_imports(ctx.content)
+                own = router_bindings(ctx, imports, "APIRouter")
+                strings = file_strings(ctx)
             target = _router_identity(ctx, var_m.group(1), imports)
             if target is None:
                 continue
-            pm = _PREFIX_KW_RE.search(args)
-            prefix = pm.group(1) if pm else ""
+            prefix = _mount_prefix(args, strings)
             receiver = m.group(1)
             parent = ""
             if receiver in own:
@@ -113,7 +136,7 @@ class FastApiDialect:
         # every one of its routes a second time, labelled FastAPI.
         if flask_file(ctx.content):
             return []
-        prefixes = router_prefixes(ctx.content, "APIRouter|FastAPI")
+        prefixes = router_bindings(ctx, None, "APIRouter|FastAPI")
         known = set(prefixes) | _DEFAULT_ROUTER_NAMES
 
         out: list[Contract] = []
@@ -138,6 +161,109 @@ class FastApiDialect:
 
 def _router_key(rel_path: str, var: str) -> str:
     return f"{rel_path}:{var}"
+
+
+def _mount_prefix(args: str, strings: FileStrings | None) -> str:
+    """An ``include_router`` call's ``prefix=``: a literal, or a module constant
+    (``prefix=PREFIX``); "" when it names none or one this cannot read."""
+    pm = _PREFIX_KW_RE.search(args)
+    if pm:
+        return pm.group(1)
+    nm = _PREFIX_NAME_RE.search(args)
+    text = strings.text(nm.group(1)) if nm and strings is not None else None
+    return text if text and "${" not in text else ""
+
+
+def router_bindings(
+    ctx: ScanContext,
+    imports: dict[str, tuple[str, str | None]] | None,
+    ctors: str,
+) -> dict[str, str]:
+    """``var -> prefix`` for the file's router bindings.
+
+    The *ctors* themselves and fastapi-utils' ``InferringRouter``, plus a
+    router built from a repo class that derives from ``APIRouter``
+    (``router = UserAPIRouter(prefix="/recipes")``) and hands ``prefix`` on to
+    it unchanged (see :func:`_router_subclass`).
+    """
+    out = router_prefixes(ctx.content, f"{ctors}|InferringRouter")
+    for m in _ROUTER_CTOR_RE.finditer(ctx.content):
+        var, ctor = m.group(1), m.group(2)
+        if var in out or ctor.rsplit(".", 1)[-1] in _ROUTER_CTORS:
+            continue
+        if imports is None:
+            imports = _python_imports(ctx.content)
+        if not _router_subclass(ctx, ctor, imports):
+            continue
+        pm = _PREFIX_KW_RE.search(balanced_args(ctx.content, m.end() - 1))
+        out[var] = pm.group(1) if pm else ""
+    return out
+
+
+def _router_subclass(
+    ctx: ScanContext, expr: str, imports: dict[str, tuple[str, str | None]]
+) -> bool:
+    """Whether *expr* names a repo class whose one base is FastAPI's
+    ``APIRouter``, that places no route itself and, when it defines
+    ``__init__``, passes its ``prefix`` parameter to ``super().__init__`` as is.
+
+    Ceiling: one level of subclassing; a subclass of such a class reads as none.
+    """
+    ident = _router_identity(ctx, expr, imports)
+    if ident is None or ctx.repo_root is None:
+        return False
+    rel, name = ident.rsplit(":", 1)
+    if rel == ctx.rel_path:
+        content: str | None = ctx.content
+    else:
+        try:
+            content = (ctx.repo_root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            content = None
+    try:
+        tree = parse_python(content) if content is not None else None
+    except (SyntaxError, ValueError):
+        tree = None
+    cls = next(
+        (n for n in (tree.body if tree else ()) if isinstance(n, ast.ClassDef) and n.name == name),
+        None,
+    )
+    if cls is None or len(cls.bases) != 1 or cls.keywords:
+        return False
+    base = ast.unparse(cls.bases[0])
+    head, _, rest = base.partition(".")
+    module, imported = _python_imports(content or "").get(head, ("", None))
+    dotted = ".".join(p for p in (module, imported, rest) if p)
+    if dotted not in _ROUTER_BASES:
+        return False
+    methods = {
+        n.name: n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    if _ROUTE_PLACING & methods.keys():
+        return False
+    init = methods.get("__init__")
+    return init is None or _passes_prefix(init)
+
+
+def _passes_prefix(init: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether *init* takes ``prefix`` and hands it to ``super().__init__`` unchanged."""
+    names = {a.arg for a in (*init.args.posonlyargs, *init.args.args, *init.args.kwonlyargs)}
+    if "prefix" not in names:
+        return False
+    for node in ast.walk(init):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__init__"
+            and isinstance(node.func.value, ast.Call)
+            and isinstance(node.func.value.func, ast.Name)
+            and node.func.value.func.id == "super"
+        ):
+            return any(
+                k.arg == "prefix" and isinstance(k.value, ast.Name) and k.value.id == "prefix"
+                for k in node.keywords
+            )
+    return False
 
 
 def mount_prefix(ctx: ScanContext, var: str) -> str:

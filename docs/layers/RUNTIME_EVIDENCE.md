@@ -748,11 +748,38 @@ or flask-restx `api.add_resource(View, "/path")`, or a flask-smorest
 `@blp.route` on a `MethodView` binds `View.get`, `View.post` and so on,
 inherited from a base class in another file when the view does not define it,
 or the `dispatch_request` a class in the repo overrides, which then serves every
-verb. Without `methods=`, the verbs are the ones the class defines. A view whose
+verb. An override that only hands the request on to `super().dispatch_request(...)`
+(to drop a URL argument, to translate errors) still leaves the verb's method in
+charge. Without `methods=`, the verbs are the ones the class defines. A view whose
 bases include a class the repo does not define (a third-party mixin), or that
 the registration wraps in a call, stores no route, and so does a verb the class
 binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
 reads like `methods=["GET"]`.
+
+The object a route hangs off is often bound in another module, and its routes
+are served where that object is:
+
+- a blueprint imported from the module that builds it (`from app.admin import
+  admin`, then `@admin.route(...)`), under its own `url_prefix` or the
+  `register_blueprint(url_prefix=...)` that replaces it;
+- a flask-restx `Namespace`: `@ns.route(...)` on a `Resource`, or
+  `ns.add_resource(...)`, is served at the blueprint prefix, the `Api`'s
+  `prefix=`, then the `api.add_namespace(ns, path)` path (else the namespace's
+  own, `"/" + name` by default), wherever each is bound;
+- a flask-restful or flask-restx `Api` imported from another module, built from a
+  repo subclass of `Api`, or handed to a registering helper
+  (`initialize_routes(api)`); a method of that subclass that hands its URLs on to
+  `add_resource` registers them too, rewritten as its rule rewrites them (a rule
+  that adds `/<org_slug>` by configuration stores both paths);
+- `add_url_rule` in a `for` loop over literal strings (`'/{}/<x>'.format(d)`)
+  registers one route per string;
+- a FastAPI router built from a repo subclass of `APIRouter` that passes `prefix`
+  on, or fastapi-utils' `InferringRouter`, keeps its prefix, and an
+  `include_router(..., prefix=PREFIX)` reads a module constant.
+
+A namespace no `add_namespace` mounts, a namespace or helper given two
+different `Api` objects, an `Api` subclass that places routes itself, and a
+`prefix=` this cannot read store no route.
 
 A statement row names the function that issues it. Every index stores the
 repo's statement sites (`statement_sites`): each PostgREST client call
