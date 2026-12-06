@@ -238,6 +238,11 @@ MAX_CHAINED_MAPS = 8
 _Link = tuple[list[int], list[list[_Position]]]
 
 
+def _inside(widths: list[int], position: _Position) -> bool:
+    """Whether *position* lies within a file whose lines are *widths* long."""
+    return 1 <= position.line <= len(widths) and position.original_column <= widths[position.line - 1] + 1
+
+
 def _follow(position: _Position, load: Callable[[str], _Link | None]) -> _Position | None:
     """*position* carried through the maps its source names in turn, or None.
 
@@ -264,7 +269,7 @@ def _follow(position: _Position, load: Callable[[str], _Link | None]) -> _Positi
             return None
         seen.add(position.source)
         widths, lines = mapping
-        if not 1 <= position.line <= len(widths) or position.original_column > widths[position.line - 1] + 1:
+        if not _inside(widths, position):
             return None  # The outer map was not built from this inner bundle.
         try:
             inner = _position(position.line, position.original_column, lines)
