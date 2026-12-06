@@ -678,3 +678,80 @@ def test_a_hibernate_validator_import_is_not_jpa() -> None:
     )
     statement = "INSERT INTO audit_log (what, at) VALUES ($1, now())"
     assert _issuer(validated, statement) == ("function", _method("audit"))
+
+
+def test_a_native_query_sharing_a_line_with_another_method_is_open() -> None:
+    shared = NATIVE.replace(
+        '\n    @Query(value = "SELECT r.id, r.total FROM daily_report r WHERE r.day = :day"',
+        '\n    List<Object[]> earlier(); @Query(value = "SELECT r.id, r.total FROM daily_report r WHERE r.day = :day"',
+    )
+    assert shared != NATIVE
+    texts = {**REPORT, NATIVE_PATH: shared}
+    statement = "SELECT r.id, r.total FROM daily_report r WHERE r.day = $1"
+    assert _issuer(texts, statement)[0] != "function"
+
+
+def test_a_native_flag_held_in_a_constant_keeps_the_text_open() -> None:
+    flagged = NATIVE.replace(
+        'WHERE r.day = :day", nativeQuery = true)', 'WHERE r.day = :day", nativeQuery = NATIVE)'
+    )
+    sender = _one_method(
+        'return jdbc.queryForList("SELECT r.id, r.total FROM daily_report r WHERE r.day = ?", id);'
+    )
+    assert flagged != NATIVE
+    texts = {**REPORT, NATIVE_PATH: flagged, REPO: sender}
+    statement = "SELECT r.id, r.total FROM daily_report r WHERE r.day = $1"
+    assert _issuer(texts, statement)[0] == "ambiguous"
+
+
+def test_a_repo_class_named_like_a_send_shadows_the_import() -> None:
+    code = _one_method(f"return jdbc.queryForList({TEXT}, id);").replace(
+        "import org.springframework.jdbc.core.JdbcTemplate;\n",
+        "import org.springframework.jdbc.core.*;\n",
+    )
+    assert _issuer(code, STATEMENT) == ("function", _method("run"))
+    shadow = code.replace(
+        "public class OwnerRepo {",
+        "public class OwnerRepo {\n    static class JdbcTemplate { Object queryForList(String q, int i) { return q; } }",
+    )
+    assert shadow != code
+    assert _issuer(shadow, STATEMENT)[0] != "function"
+
+
+def test_a_batch_with_nothing_added_is_not_sent() -> None:
+    head = "import java.sql.Connection;\nimport java.sql.PreparedStatement;\n"
+    empty = _one_method(
+        f"""try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement({TEXT})) {{
+            ps.setInt(1, id);
+            return ps.executeBatch();
+        }}""",
+        head,
+    )
+    assert _issuer(empty, STATEMENT)[0] != "function"
+    added = empty.replace("ps.setInt(1, id);", "ps.setInt(1, id);\n            ps.addBatch();")
+    assert _issuer(added, STATEMENT) == ("function", _method("run"))
+
+
+def test_a_new_class_named_like_a_resolved_superclass_refreshes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    base = (
+        HEAD + "\npublic abstract class BaseRepo {\n    protected JdbcTemplate jdbcTemplate;\n}\n"
+    )
+    child = f"""package app.web;
+
+import app.*;
+
+public class OwnerRepo extends BaseRepo {{
+    public Object run(int id) {{ return jdbcTemplate.queryForList({TEXT}, id); }}
+}}
+"""
+    inputs: dict[str, list[str]] = {}
+    read_sites(
+        _texts(
+            {"src/main/java/app/BaseRepo.java": base, "src/main/java/app/web/OwnerRepo.java": child}
+        ),
+        inputs,
+    )
+    (tmp_path / "Shadow.java").write_text(
+        "package app.web;\nclass BaseRepo { Object jdbcTemplate; }\n"
+    )
+    assert _touches(tmp_path, ["Shadow.java"], inputs)

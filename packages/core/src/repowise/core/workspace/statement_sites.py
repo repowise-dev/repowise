@@ -79,6 +79,7 @@ from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
 from .go_queries import SUFFIX as _GO_SUFFIX
 from .go_queries import read_go_sites
+from .java_queries import CLASS_RE as _JAVA_CLASS_RE
 from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
 from .java_queries import MANIFESTS as _JAVA_MANIFESTS
 from .java_queries import MAPS_RE as _JAVA_MAPS_RE
@@ -2826,6 +2827,9 @@ def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
         return False
     opens, jpa = _imports(text)
     names = set(inputs.get("java_names") or ())
+    classes = set(inputs.get("java_classes") or ())
+    if classes & set(_JAVA_CLASS_RE.findall(text)):
+        return True  # a class that may shadow a superclass or a send
     return bool(
         _JAVA_PREFILTER_RE.search(text)
         or opens

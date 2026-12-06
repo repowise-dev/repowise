@@ -277,6 +277,8 @@ class _Reader:
         self.texts = texts
         self.files = [_File(p, t) for p, t in sorted(texts.items()) if PREFILTER_RE.search(t)]
         self.by_path = {f.path: f for f in self.files}
+        #: Superclass names resolved: a new class of one of them may shadow it.
+        self.looked_up: set[str] = set()
         #: Class name -> the Java files declaring a class of that name.
         self.classes: dict[str, set[str]] = {}
         for path, text in texts.items():
@@ -444,7 +446,12 @@ class _Reader:
                 out.extend(self._native_sites(file, *found))
         return out
 
-    def _native_sites(self, file: _File, pairs: dict[str, Any], method: Any) -> list[StatementSite]:
+    def _native_sites(
+        self, file: _File, pairs: dict[str, Any], method: Any, native: str
+    ) -> list[StatementSite]:
+        """The query and count texts of a ``@Query``: placed on *method* when
+        ``nativeQuery`` is ``true``; open when it is not a literal (the text
+        may be SQL)."""
         out = []
         for key in ("value", "countQuery"):
             value = pairs.get(key)
@@ -452,7 +459,8 @@ class _Reader:
             site = _site(file.path, _SPEL_RE.sub(_hole(), text), _line(value)) if text else None
             if site is None:
                 continue
-            out.append(site)
+            placed = native == "true" and not _shares_line(file, method, site.line)
+            out.append(site if placed else replace(site, via="open"))
             if key == "value" and "countQuery" not in pairs and _pageable(file, method):
                 out.append(_count_site(site))
         return out
@@ -615,6 +623,8 @@ class _Reader:
     def _superclass(self, file: _File, cls: Any) -> tuple[_File, Any] | None:
         """The repo's one class *cls* extends, else None."""
         name = _superclass_name(file, cls)
+        if name:
+            self.looked_up.add(name.rsplit(".", 1)[-1])
         paths = self.classes.get(name.rsplit(".", 1)[-1], ()) if name else ()
         if len(paths) != 1:
             return None
@@ -638,9 +648,10 @@ class _Reader:
         name_node = call.child_by_field_name("name")
         if obj is None or name_node is None:
             return False  # a method of the repo's own: it may send it from anywhere
-        spec = _SENDS.get(self._receiver_type(file, obj, fn) or "")
-        if spec is None or file.text(name_node) not in spec[1]:
-            return False
+        typ = self._receiver_type(file, obj, fn) or ""
+        spec = _SENDS.get(typ)
+        if spec is None or file.text(name_node) not in spec[1] or typ in self.classes:
+            return False  # a repo class of that name may shadow the import
         if spec[2] == "now":
             return True
         if spec[2] == "chain":
@@ -942,8 +953,9 @@ def _pairs(file: _File, annotation: Any) -> dict[str, Any]:
     return out
 
 
-def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any] | None:
-    """A ``@Query(..., nativeQuery = true)`` on a method: its arguments and the method."""
+def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str] | None:
+    """A ``@Query`` on a method whose ``nativeQuery`` is not ``false``: its
+    arguments, the method and the flag as written."""
     if node.type != "annotation" or _annotation_name(file, node) != "Query":
         return None
     pairs = _pairs(file, node)
@@ -951,7 +963,8 @@ def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any] | None:
     native = pairs.get("nativeQuery")
     if method is None or method.type != "method_declaration" or native is None:
         return None
-    return (pairs, method) if file.text(native) == "true" else None
+    flag = file.text(native)
+    return (pairs, method, flag) if flag != "false" else None
 
 
 def _pageable(file: _File, method: Any) -> bool:
@@ -1057,8 +1070,11 @@ def _executed_here(file: _File, call: Any, fn: Any) -> bool:
         n for n in file.walk(fn)
         if n.type == "identifier" and file.text(n) == name and n.id != name_node.id
     ]  # fmt: skip
-    called = [_called_on(file, n, fn) for n in uses]
-    return None not in called and bool(set(called) & (_EXECUTES | {"executeBatch"}))
+    called = {_called_on(file, n, fn) for n in uses}
+    if None in called:
+        return False
+    # ``executeBatch`` sends the statement only once ``addBatch`` added a row.
+    return bool(called & _EXECUTES) or {"addBatch", "executeBatch"} <= called
 
 
 def _called_on(file: _File, node: Any, fn: Any) -> str | None:
@@ -1290,14 +1306,16 @@ def read_java_sites(
     out.extend(site for path in sql for site in sql_file_sites(path, texts[path]))
     if inputs is not None:
         manifests = [p for p in texts if posixpath.basename(p) in MANIFESTS]
-        _note_inputs(inputs, {*read, *reader.by_path, *sql, *manifests}, reader.names)
+        _note_inputs(inputs, {*read, *reader.by_path, *sql, *manifests}, reader)
     return out
 
 
-def _note_inputs(inputs: dict[str, list[str]], files: set[str], names: set[str]) -> None:
+def _note_inputs(inputs: dict[str, list[str]], files: set[str], reader: _Reader) -> None:
     inputs["files"] = sorted({*inputs.get("files", ()), *files})
-    # A file that comes to read a SQL constant is a new place it is sent from.
-    inputs["java_names"] = sorted(names)
+    # A file that comes to read a SQL constant is a new place it is sent from,
+    # and a new class named like a superclass or a send may shadow it.
+    inputs["java_names"] = sorted(reader.names)
+    inputs["java_classes"] = sorted(reader.looked_up | _SENDS.keys())
     inputs["java"] = ["repo"]
 
 
@@ -1309,6 +1327,8 @@ def _roots(texts: Mapping[str, str]) -> list[str]:
 def _under(path: str, roots: list[str]) -> bool:
     return any(root == "" or path.startswith(root + "/") for root in roots)
 
+
+CLASS_RE = _CLASS_RE
 
 __all__ = [
     "CONFIG_RE",
