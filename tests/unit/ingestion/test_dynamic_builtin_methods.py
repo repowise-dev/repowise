@@ -11,6 +11,7 @@ docs-example code on this tier.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -105,7 +106,6 @@ class TestABuiltinMethodNameIsNotAnswered:
         )
         assert ("pkg/main.py::run", "pkg/utils.py::update", "import_merged") in edges
 
-
     def test_two_star_imports_keep_the_merged_choice(self, tmp_path: Path) -> None:
         """The star-import exception keeps the edge the merged tier chose, not a re-pick."""
         parsed = _parse_all(
@@ -131,8 +131,9 @@ class TestABuiltinMethodNameIsNotAnswered:
             ("pkg/main.py::run", "pkg/aaa.py::update", "import_merged")
         ]
 
+
 class TestProductionCodeDoesNotGuessIntoTests:
-    _FILES = {
+    _FILES: ClassVar[dict[str, tuple[str, str]]] = {
         "client/cypress/integration/choropleth.spec.ts": (
             "typescript",
             "export function renderChoropleth(x: any) { return x; }\n",
@@ -189,9 +190,7 @@ class TestProductionCodeDoesNotGuessIntoTests:
 
 
 class TestAnUnimportedJsNameIsNotAnswered:
-    def test_a_bare_get_does_not_reach_a_method_of_an_imported_file(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_bare_get_does_not_reach_a_method_of_an_imported_file(self, tmp_path: Path) -> None:
         """``get(error, "status")`` is lodash's, not the ``get`` of a file imported for another name.
 
         An ES module only sees what it imports by name, so the merged-import

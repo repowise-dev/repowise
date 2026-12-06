@@ -2466,13 +2466,14 @@ class CallResolver(
         # A std-library name is in scope everywhere without an import, so a
         # repo symbol that merely shares it is not what the call site named.
         language = self._language_of(file_path) or ""
-        if target_name in get_builtin_methods(language):
-            # Except a name a Python ``from m import *`` binds, which is m's
-            # own function. Python is asked here alone because its parser drops
-            # a literal receiver (``"".join(x).encode()`` reads as a bare
-            # ``encode()``), so only the star import tells the two apart.
-            if language != "python" or not self._star_imported(file_path, sym_id):
-                return None
+        # Except a name a Python ``from m import *`` binds, which is m's own
+        # function. Python is asked here alone because its parser drops a
+        # literal receiver (``"".join(x).encode()`` reads as a bare
+        # ``encode()``), so only the star import tells the two apart.
+        if target_name in get_builtin_methods(language) and (
+            language != "python" or not self._star_imported(file_path, sym_id)
+        ):
+            return None
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
 
     def _star_imported(self, file_path: str, sym_id: str) -> bool:
