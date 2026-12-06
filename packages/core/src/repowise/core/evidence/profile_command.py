@@ -1720,11 +1720,17 @@ def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], 
 def sampled_finely(plan: ProfilePlan) -> ProfilePlan:
     """*plan* (py-spy's) sampling every 1 ms (:data:`~.runtime_setup.FINE_INTERVAL_S`)
     instead of every 10 ms: a run too short to rank at the default rate holds ten
-    times the samples, as the pyinstrument recipe's 1 ms re-sample does."""
+    times the samples, as the pyinstrument recipe's 1 ms re-sample does.
+
+    Without pausing the program for each sample (``--nonblocking``): paused 1,000
+    times a second, a langgraph benchmark ran 4.7 times slower and its imports
+    took 17 times their share; unpaused it ran at its own speed, its rows as at
+    10 ms. Ceiling: a sample read while the program runs can tear a stack."""
     run = list(plan.run)
     if "--rate" not in run:
         return plan
-    run[run.index("--rate") + 1] = str(round(1 / FINE_INTERVAL_S))
+    at = run.index("--rate") + 1
+    run[at : at + 1] = [str(round(1 / FINE_INTERVAL_S)), "--nonblocking"]
     return replace(plan, run=tuple(run))
 
 

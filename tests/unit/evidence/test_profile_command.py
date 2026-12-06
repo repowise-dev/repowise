@@ -763,7 +763,9 @@ def test_a_short_runs_thread_plan_samples_every_millisecond() -> None:
 
     rate = threads.run.index("--rate")
     assert (threads.run[rate + 1], fine.run[rate + 1]) == ("100", "1000")
-    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 2 :] == threads.run[rate + 2 :]
+    # Unpaused: paused every 1 ms the program runs several times slower.
+    assert "--nonblocking" not in threads.run and fine.run[rate + 2] == "--nonblocking"
+    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 3 :] == threads.run[rate + 2 :]
     # A plan with no rate to set is left as it is.
     bare = ProfilePlan("python", "py-spy", ("x",), "p", "speedscope", None, "w", "entry_point", ())
     assert sampled_finely(bare) is bare

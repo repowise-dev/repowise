@@ -188,13 +188,16 @@ is stored with a note: py-spy's own wrapper process is left out, the threads
 and processes fold into one run, a thread parked waiting for work counts as
 idle, and a wait on work the run sampled on another thread or process counts
 in no bucket (it is that work, seen twice); its times add up every thread's,
-as any py-spy profile's do. When no thread but the
+as any py-spy profile's do. A run too short to rank at 10 ms (its first profile
+under 600 samples) is sampled every 1 ms without pausing the program
+(`--nonblocking`): paused that often, a benchmark ran 4.7 times slower and its
+imports took 17 times their share. When no thread but the
 main one ran work (a loop awaiting its own I/O), py-spy is missing, or its run
 fails, the main thread's profile is stored and the note says why. On crewAI's
 `test_project.py` the main thread showed only `Flow::kickoff` waiting in the
 event loop; the worker threads hold the provider token-count retries. On
-ansible-playbook the main process showed the forks (19%); its workers hold
-`iter_stack`'s `inspect.stack()` (21% of the run), now the first row.
+ansible-playbook the main process showed only its forks (18% of its run); its
+workers hold `iter_stack`'s `inspect.stack()`, now the first row (11% to 16% of all threads' time).
 When the run ranks more than the 5 rows printed, a last line says how many more and where.
 Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
 
