@@ -28,6 +28,20 @@ def _line_ending(text: str) -> str:
     return "\r\n" if crlf > text.count("\n") - crlf else "\n"
 
 
+def _separation(existing: str, eol: str) -> str:
+    """Return the newlines needed between the user's text and the appended section.
+
+    The user's text is never trimmed: it is followed by exactly one blank line, so
+    a file that already ends with one gets nothing extra, a file that ends with a
+    single line ending gets one more, and a file with no ending gets both.
+    """
+    if existing.endswith(eol * 2):
+        return ""
+    if existing.endswith(eol):
+        return eol
+    return eol + eol
+
+
 class BaseEditorFileGenerator(ABC):
     """Base class for generating and maintaining editor configuration files."""
 
@@ -115,8 +129,11 @@ class BaseEditorFileGenerator(ABC):
                 pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
                 content = re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
             else:
-                # Append managed section; preserve all existing content
-                content = existing.rstrip() + eol + eol + wrapped + eol
+                # Append the managed section; the user's text stays byte for byte.
+                # rstrip() used to eat a Markdown hard break (two trailing spaces)
+                # and the user's trailing blank lines on first install, which showed
+                # up as an unexplained diff inside their own text.
+                content = existing + _separation(existing, eol) + wrapped + eol
 
         atomic_write_text(target, content, newline="")
         return target
@@ -134,4 +151,4 @@ class BaseEditorFileGenerator(ABC):
         if marker_start in existing:
             pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
             return re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
-        return existing.rstrip() + "\n\n" + wrapped + "\n"
+        return existing + _separation(existing, "\n") + wrapped + "\n"
