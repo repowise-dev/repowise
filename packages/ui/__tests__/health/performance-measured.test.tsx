@@ -362,6 +362,27 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[1]!).queryByText(/construct/)).toBeNull();
   });
 
+  it("titles a closure row by its closure and says where its time runs", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              label: "setState, a closure defined in createStoreImpl (line 66)",
+              closure: { share: 0.99, line: 66, name: "setState" },
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("setState, a closure defined in createStoreImpl (line 66)")).toBeTruthy();
+    expect(within(rows[0]!).getByText(/^Closure: 99% of its time runs in the closure while/)).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/^Closure:/)).toBeNull();
+  });
+
   it("shows a profile row's database time under it", async () => {
     const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
       const res = await measured(opts);
@@ -722,6 +743,29 @@ describe("buildMeasuredFunctionsPrompt", () => {
     });
     expect(unshared).toContain(`its statements ran in the "db" window, which stored no statement time (1 statement, 1 call)`);
     expect(buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow()] })).not.toContain("Database");
+  });
+
+  it("names a closure row by its closure and says where its time runs", () => {
+    const row = measuredRow({
+      symbol_id: "src/vanilla.ts::createStoreImpl",
+      label: "setState, a closure defined in createStoreImpl (line 66)",
+      closure: { share: 0.99, line: 66, name: "setState" },
+    });
+    const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [row] });
+    expect(prompt).toContain("1. `setState, a closure defined in createStoreImpl (line 66)` in ");
+    expect(prompt).toContain(
+      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). Read and change that closure's body, not the rest of the function.",
+    );
+    const several = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [{ ...row, label: "closures defined in createStoreImpl", closure: { share: 0.7, several: true } }],
+    });
+    expect(several).toContain("70% of its time runs in closures while");
+    expect(several).toContain("Read and change those closures' bodies");
+    // A label without a closure (a template line) keeps the symbol's name, as before.
+    const plain = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ label: "template line 27" })] });
+    expect(plain).not.toContain("template line 27");
+    expect(plain).not.toContain("Closure:");
   });
 
   it("passes on the run's note and the functions that changed since", () => {

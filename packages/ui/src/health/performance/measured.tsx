@@ -26,12 +26,14 @@ import { PromptForRowsButton, RowPromptAction } from "../row-prompt-action";
 import { MICRO } from "../tokens";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
+  closureText,
   constructedClass,
   databaseText,
   intervalText,
   perOpText,
   plural,
   rowLocation,
+  rowSubject,
   shareText,
   testsText,
   verdictText,
@@ -284,7 +286,8 @@ function MeasuredRowItem({
   onPrompt: (row: MeasuredRow) => void;
 }) {
   const time = timeText(row, seconds);
-  const name = symbolSubject(row.symbol_id);
+  const name = rowSubject(row);
+  const closure = closureText(row);
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
   const verdict = verdictText(row);
@@ -302,6 +305,9 @@ function MeasuredRowItem({
         </a>
         {verdict ? (
           <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+        ) : null}
+        {closure ? (
+          <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
         ) : null}
         {row.database ? (
           <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">

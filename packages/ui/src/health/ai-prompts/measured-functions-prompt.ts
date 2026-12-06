@@ -1,14 +1,15 @@
 import type { MeasuredRow, MeasuredRun } from "@repowise-dev/types/runtime-evidence";
 
 import {
+  closureText,
   constructedClass,
   databaseText,
   intervalText,
   rowLocation,
+  rowSubject,
   shareText,
   workloadClassLabel,
 } from "../performance/measured-format";
-import { symbolSubject } from "../performance/presentation";
 import { formatNumber } from "../../lib/format";
 import {
   bulletList,
@@ -75,7 +76,7 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
       ? `rank ${row.rank}`
       : `${shareText(row.share)} of the run${interval ? ` (${interval})` : ""}, rank ${row.rank}`;
   const lines = [
-    `${index + 1}. \`${symbolSubject(row.symbol_id)}\` in \`${rowLocation(row)}\`: ${cost}`,
+    `${index + 1}. \`${rowSubject(row)}\` in \`${rowLocation(row)}\`: ${cost}`,
     `   - Symbol id: \`${row.symbol_id}\``,
   ];
   if (row.next_step) {
@@ -87,6 +88,12 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (!orderingOnly && row.inclusive != null) {
     lines.push(`   - Total time, with what it calls: ${shareText(row.inclusive)} of the run`);
+  }
+  const closure = closureText(row);
+  if (closure) {
+    // The symbol id names the defining function; the time is in the closure's body.
+    const body = row.closure?.several ? "those closures' bodies" : "that closure's body";
+    lines.push(`   - Closure: ${closure}. Read and change ${body}, not the rest of the function.`);
   }
   if (row.database) {
     // Beside the share, never in it: the profile does not see the wait.
