@@ -505,6 +505,60 @@ async def test_failed_symbol_analysis_reconciliation_keeps_analysis_retryable(sf
     ]
 
 
+async def test_analysis_checkpoint_writes_what_the_final_persist_would(sf, monkeypatch):
+    """The checkpoint reads the working tree the final persist reads, and says it landed.
+
+    The final persist skips the analysis rows on that word, so the rows the
+    checkpoint wrote must be the ones it would have written: same reports and
+    the same ``repo_path``, which decides plan liveness and decision staleness.
+    """
+    seen: dict[str, object] = {}
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _analysis(view: object, *_a: object, **_k: object) -> None:
+        seen["repo_path"] = view.repo_path
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_analysis", _analysis)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+    assert ctrl.analysis_persisted is False
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+        repo_path="/work/r",
+    )
+
+    assert seen["repo_path"] == "/work/r"
+    assert ctrl.analysis_persisted is True
+
+
+async def test_a_failed_analysis_checkpoint_leaves_the_final_persist_to_write(sf, monkeypatch):
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("analysis write failed")
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_symbol_analysis", _boom)
+    repo_id = await _make_repo(sf)
+    ctrl = ResumeController(sf, repo_id, resume=False)
+
+    await ctrl.checkpoint_analysis(
+        parsed_files=[],
+        dead_code_report=None,
+        health_report=None,
+        decision_report=None,
+        git_metadata_list=[],
+        progress=_RecordingProgress(),
+    )
+
+    assert ctrl.analysis_persisted is False
+
+
 async def test_decision_extraction_completion_tracking(sf, monkeypatch):
     """Test that ResumeController correctly records and checks decision extraction status."""
     from types import SimpleNamespace

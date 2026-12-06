@@ -289,13 +289,17 @@ async def persist_result(
             # symbol complexities. Reconcile them again in this final required
             # transaction: it heals a best-effort checkpoint failure, and if
             # this write also fails the ledger below cannot claim ANALYSIS is
-            # complete with parser-default complexity still on disk.
-            with timed(timings, "persist.analysis"):
-                if getattr(result, "health_report", None) is not None:
-                    await persist_symbol_analysis(
-                        session, repo.id, getattr(result, "parsed_files", None)
-                    )
-                await persist_analysis(result, session, repo.id)
+            # complete with parser-default complexity still on disk. When the
+            # ANALYSIS checkpoint landed, it already wrote these rows from the
+            # same reports, and nothing since has changed them: writing them
+            # again cost as long as the checkpoint itself on a large repo.
+            if not getattr(result, "analysis_persisted_incrementally", False):
+                with timed(timings, "persist.analysis"):
+                    if getattr(result, "health_report", None) is not None:
+                        await persist_symbol_analysis(
+                            session, repo.id, getattr(result, "parsed_files", None)
+                        )
+                    await persist_analysis(result, session, repo.id)
             with timed(timings, "persist.routes"):
                 await persist_routes(result, session, repo.id)
             with timed(timings, "persist.statement_sites"):
