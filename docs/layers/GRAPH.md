@@ -219,12 +219,19 @@ Per-language figures, the five-tool table and sample sizes:
 [BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
 and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compiler-five-tools).
 
-- Statically typed languages with explicit declarations resolve best;
-  dynamically typed and reflective code falls back to the low-confidence origins.
+- Statically typed languages with explicit declarations resolve best. Python,
+  JavaScript and TypeScript code rarely gets a guessed edge. On eight measured
+  repositories, 95% or more of the production call edges in each repository
+  and language sat at 0.85 or above. The gap there is missing edges. Most calls on a receiver nothing
+  declares a type for get no edge, so an empty caller or callee list means
+  none were found.
 - Receiver typing reads declarations with per-language patterns, not a full
   type checker, so a declaration the patterns cannot see leaves a weaker origin.
 - `dispatches_to` compares no signature: a possible target, not a proven override.
-- `global_unique` at 0.50 is a labelled guess, kept for reachability.
+- `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
+  the method names of a language's built-in types where its spec lists them
+  (Python's `str.encode`, JavaScript's `Array.prototype.map`), and never lands
+  a production caller in test, tooling or docs-example code.
 - Unused methods are not reported for any language, because method-level
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.
