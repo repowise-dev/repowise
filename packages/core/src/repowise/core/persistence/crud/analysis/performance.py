@@ -1426,11 +1426,16 @@ async def measured_costs(
     cause sits on it and that cause's evidence runs in production code,
     ``on_static_findings`` with the cause ids. *comparisons*
     (``evidence.compare``), when the host read them, add ``slower`` to a row
-    they name. Each row is ``evidence.action_row.action_row``'s JSON form.
-    Stale evidence and code outside production are never rows.
+    they name. A profile row whose function issues statements the join put on
+    it carries ``database`` (``evidence.measured_fold.database_time``): their
+    share of the newest production window's statement time, beside its self
+    share, never ranked with it. Each row is
+    ``evidence.action_row.action_row``'s JSON form. Stale evidence and code
+    outside production are never rows.
     """
     from ....evidence.action_row import route_facts
     from ....evidence.hotness import LEAD_CLASSES
+    from ....evidence.measured_fold import database_time
     from ....ingestion.symbol_identity import file_of_symbol
     from .evidence import (
         newer_unranked,
@@ -1460,6 +1465,9 @@ async def measured_costs(
     # Whether production windows name the calls, read before any filter so a
     # run's note does not move with one.
     windows = bool(all_statements or all_routes)
+    # Each function's database time, from the newest window naming it, before
+    # any filter: a profile row carries it beside its self share.
+    database = database_time(all_statements)
     statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
     routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
@@ -1551,6 +1559,8 @@ async def measured_costs(
                         verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
                         through.get((r.run_id, r.symbol_id)),
+                        # Production work only: a unit-test run's row stays apart.
+                        database.get(r.symbol_id) if key == "measured" else None,
                     )
                     for run, rows in runs
                     for r in rows
@@ -2249,12 +2259,14 @@ def _measured_row(
     verdict: Any,
     comparisons: list[Any],
     through: dict[str, dict[str, Any]] | None = None,
+    database: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
     are what its run measured inside the function and calling it, *found*
     its next step or why it has none (:func:`_explain`), *verdict* its
-    run's verdict on it (:func:`_run_verdicts`) and *through* the callers
-    driving its caller on one path with it (:func:`driven_through`)."""
+    run's verdict on it (:func:`_run_verdicts`), *through* the callers
+    driving its caller on one path with it (:func:`driven_through`) and
+    *database* its statements' time (``evidence.measured_fold.database_time``)."""
     from ....evidence.action_row import action_row
     from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
@@ -2282,6 +2294,7 @@ def _measured_row(
         static_causes=covered.get(symbol_id, ()),
         verdict=verdict,
         driven_through=through,
+        database=database,
     ).as_dict()
 
 

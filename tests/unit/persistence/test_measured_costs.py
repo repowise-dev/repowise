@@ -1149,6 +1149,71 @@ async def test_a_failed_row_read_keeps_the_health_write_and_the_item_never_leads
     assert all("measured_row" not in json.loads(r.details_json) for r in items)
 
 
+async def test_a_profile_row_carries_its_statements_database_time_beside_its_share(
+    async_session,
+) -> None:
+    """F-HO-6: a CPU profile does not see a wait, so a function whose queries
+    hold most of the database's time can show a small self share. Its profile
+    row and its Fix first item carry the statement join's database time beside
+    that share; the share, the rank and the order stay the profile's."""
+    from sqlalchemy import select
+
+    from repowise.core.evidence.action_row import row_text
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+    from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+
+    repo_id, _ = await _measured_items(async_session)
+    before = await load_fix_first(async_session, repo_id, limit=None)
+    await _seed_statements(async_session, repo_id)
+    await finalize_performance_opportunities(async_session, repo_id)
+
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    load, serve = view["measured"]["rows"]
+    assert (load["symbol_id"], load["share"], serve["share"]) == (f"{APP}::load", 0.2, 0.1)
+    assert serve["database"] == {
+        "run_id": "s1", "workload_name": "orders-db", "share": 0.5, "calls": 50,
+        "total_ms": 500.0, "mean_ms": 10.0, "statements": 2,
+    }
+    assert serve["sources"]["database"] == "statement_stats"
+    assert serve["sources"]["share"] == "workload_hotness"
+    assert load["database"]["share"] == 0.1
+    assert (
+        "database: its statements took 50% of the \"orders-db\" window's statement time "
+        "(2 statements, 50 calls, 10 ms mean)"
+    ) in row_text(serve)
+
+    after = await load_fix_first(async_session, repo_id, limit=None)
+    assert [i.id for i in after.items] == [i.id for i in before.items]
+    rows = (await async_session.execute(select(PerformanceOpportunity))).scalars().all()
+    serve_id = next(r.opportunity_id for r in rows if r.intervention_symbol == f"{APP}::serve")
+    item = next(i for i in after.items if i.source.opportunity_id == serve_id)
+    assert item.gain.text == 'up to 10% of the "w-r1" run'
+    assert ("database time", "50% of the \"orders-db\" window's statement time") in [
+        (f.label, f.value) for f in item.facts
+    ]
+    assert item.why.endswith(
+        "its statements took 50% of the \"orders-db\" window's statement time."
+    )
+
+
+async def test_a_unit_test_rows_function_gets_no_production_database_time(async_session) -> None:
+    """A unit-test run's rows stay apart from production: no database time."""
+    repo_id, _ = await _measured_items(async_session, "unit_test")
+    await _seed_statements(async_session, repo_id)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert view["measured_in_tests"]["rows"]
+    assert all("database" not in r for r in view["measured_in_tests"]["rows"])
+
+
+async def test_a_profile_row_with_no_joined_statement_has_no_database_time(async_session) -> None:
+    """Statements the join put on no single function never attach to a row."""
+    repo_id, _ = await _measured_items(async_session)
+    await _seed_statements(async_session, repo_id, joined=False)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert all("database" not in r for r in view["measured"]["rows"])
+    assert all("database" not in r["sources"] for r in view["measured"]["rows"])
+
+
 def _statement_run(repo_id: str, run_id: str, *, day: int = 16) -> EvidenceRun:
     return EvidenceRun(
         id=run_id, repository_id=repo_id, run_key=run_id, kind="statement_stats",
