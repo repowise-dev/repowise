@@ -1717,6 +1717,17 @@ def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], 
     return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
 
 
+def sampled_finely(plan: ProfilePlan) -> ProfilePlan:
+    """*plan* (py-spy's) sampling every 1 ms (:data:`~.runtime_setup.FINE_INTERVAL_S`)
+    instead of every 10 ms: a run too short to rank at the default rate holds ten
+    times the samples, as the pyinstrument recipe's 1 ms re-sample does."""
+    run = list(plan.run)
+    if "--rate" not in run:
+        return plan
+    run[run.index("--rate") + 1] = str(round(1 / FINE_INTERVAL_S))
+    return replace(plan, run=tuple(run))
+
+
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Speedscope documents of one command run several times, as one document of
     its average run.
@@ -1772,5 +1783,6 @@ __all__ = [
     "plan_profile",
     "profile_samples",
     "program_name",
+    "sampled_finely",
     "stored_command",
 ]

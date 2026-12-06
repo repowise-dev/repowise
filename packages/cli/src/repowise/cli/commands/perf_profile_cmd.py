@@ -260,6 +260,43 @@ def _indexed(root: Path) -> bool:
         return False
 
 
+def _handed_off(profile: bytes) -> str | None:
+    """Why a pyinstrument *profile* (the main thread alone) left work out: it
+    waited on an event loop, on work in flight on other threads, or on other
+    processes for :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` of
+    its run or more. None otherwise, and for a file ingest will refuse (it names
+    what is wrong)."""
+    from repowise.core.evidence.format_v1 import EvidenceFormatError
+    from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
+    from repowise.core.evidence.profile_formats import speedscope
+
+    try:
+        share = handed_off_share(speedscope.read(profile))
+    except (EvidenceFormatError, ValueError):
+        return None
+    if share < HANDED_OFF:
+        return None
+    return (
+        f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited on "
+        "an event loop, on work in flight on other threads, or on other processes"
+    )
+
+
+def _rate_for(threads: ProfilePlan, first: bytes) -> ProfilePlan:
+    """*threads* (py-spy's plan) sampling every 1 ms when the first run held under
+    :data:`_FINE_BELOW` samples, too few to rank short functions at 10 ms (the
+    re-sample :meth:`_Profile._sample_finely` would have run); as it is otherwise."""
+    import json
+
+    from repowise.core.evidence.profile_command import profile_samples, sampled_finely
+
+    try:
+        held = profile_samples(json.loads(first))
+    except (ValueError, TypeError, AttributeError):
+        return threads
+    return sampled_finely(threads) if held < _FINE_BELOW else threads
+
+
 def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
     """Say why nothing ran and what to do, then exit 2."""
     if fmt == "json":
@@ -463,25 +500,21 @@ class _Profile:
         )
 
     def _sample_threads(self) -> bool:
-        """Profile the command again under py-spy across every thread when the
-        pyinstrument run mostly waited on work other threads ran; True when that
-        profile replaced the first.
+        """Profile the command again under py-spy across every thread and process
+        when the pyinstrument run handed work to other threads or processes;
+        True when that profile replaced the first.
 
         pyinstrument samples the main thread alone, so a run that hands its work
-        to ``asyncio.to_thread`` or an executor shows only the loop or the wait
-        (:func:`~repowise.core.evidence.profile_convert.handed_off_share` at
-        :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` or more). py-spy
-        ``--idle`` samples every thread on the same wall clock; the speedscope
-        reader folds its threads into one run, and a thread parked waiting for
-        work with no repo frame counts as idle, never as a wait. py-spy's own
+        to ``asyncio.to_thread``, an executor or worker processes shows only the
+        loop, the wait or the fork (:func:`_handed_off`). py-spy ``--idle --subprocesses`` samples every thread of every process on
+        the same wall clock; the speedscope reader folds them into one run, a
+        thread parked waiting for work with no repo frame counts as idle, and a
+        wait on work the run sampled elsewhere counts in no bucket. py-spy's own
         wrapper process is left out (:func:`~repowise.core.evidence.profile_command.fold_threads`).
         When py-spy cannot run, its run fails, or no thread but the main one ran
         work (an event loop awaiting its own I/O), the first profile is stored,
         with a note.
         """
-        from repowise.core.evidence.format_v1 import EvidenceFormatError
-        from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
-        from repowise.core.evidence.profile_formats import speedscope
         from repowise.core.git_head import read_head_commit
 
         threads = self.plan.threads
@@ -489,33 +522,29 @@ class _Profile:
         if threads is None or not path.is_file():
             return False
         first = path.read_bytes()
-        try:
-            share = handed_off_share(speedscope.read(first))
-        except (EvidenceFormatError, ValueError):
-            return False  # ingest names what is wrong with it
-        if share < HANDED_OFF:
+        said = _handed_off(first)
+        if said is None:
             return False
-        said = (
-            f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited "
-            "on an event loop or on work in flight elsewhere"
-        )
         if isinstance(threads, ProfileRefusal):
             self.notes.append(
                 f"{said}; work other threads ran is not in this profile. {threads.message}"
             )
             return False
-        count, why = self._threads_run(threads)
+        spy = _rate_for(threads, first)
+        count, why = self._threads_run(spy)
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         if why is not None:
             path.write_bytes(first)
             self.notes.append(f"{said}; {why}, so the main thread's profile is stored.")
             return False
-        self.plan = replace(threads, notes=self.plan.notes)
+        self.plan = replace(spy, notes=self.plan.notes)
         self.notes.append(
-            f"{said}, so it ran again under py-spy sampling every thread, idle ones included: "
-            f"the stored profile folds its {count} thread{'s' if count != 1 else ''} into one "
-            "run, and threads parked waiting for work count as idle."
+            f"{said}, so it ran again under py-spy sampling every thread of it and of the "
+            f"processes it started{'' if spy is threads else ' every 1 ms'}, idle ones included: "
+            f"the stored profile folds its {count} "
+            f"thread{'s' if count != 1 else ''} into one run, threads parked waiting for work "
+            "count as idle, and a wait on work they ran is not counted as a wait."
         )
         return True
 

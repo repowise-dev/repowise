@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    sampled_finely,
     stored_command,
 )
 
@@ -753,6 +754,19 @@ def test_pyinstrument_carries_a_py_spy_plan_of_every_thread_for_handed_off_work(
     )
     # A plain py-spy plan samples busy threads only: on-CPU time.
     assert "--idle" not in _plan("pytest", "-q").run
+
+
+def test_a_short_runs_thread_plan_samples_every_millisecond() -> None:
+    threads = _plan("python", "-m", "app.tool", "sync").threads
+    assert isinstance(threads, ProfilePlan)
+    fine = sampled_finely(threads)
+
+    rate = threads.run.index("--rate")
+    assert (threads.run[rate + 1], fine.run[rate + 1]) == ("100", "1000")
+    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 2 :] == threads.run[rate + 2 :]
+    # A plan with no rate to set is left as it is.
+    bare = ProfilePlan("python", "py-spy", ("x",), "p", "speedscope", None, "w", "entry_point", ())
+    assert sampled_finely(bare) is bare
 
 
 def test_no_thread_plan_when_the_profiler_was_named_and_a_refusal_without_py_spy() -> None:

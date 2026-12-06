@@ -12,7 +12,7 @@ import pytest
 
 from repowise.core.evidence import parse_evidence
 from repowise.core.evidence.format_v1 import EvidenceFormatError
-from repowise.core.evidence.profile_convert import convert_profile
+from repowise.core.evidence.profile_convert import convert_profile, merge_runs
 from repowise.core.evidence.profile_formats import (
     ProfileFormat,
     ProfileRun,
@@ -701,12 +701,14 @@ def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
     # The master's sleep, the worker parked in its queue and the thread in
     # Condition.wait are idle; the worker running a library call is library
     # time, a launcher waiting on its child still waits, and so does the event
-    # loop's select, where a request may be awaiting its query, and a thread
-    # waiting on a future's result (work in flight, not a thread parked for work),
-    # and pytest-xdist's controller waiting on its test workers.
-    assert (conv.idle, conv.waits, conv.libraries) == (7, 5, 2)
+    # loop's select, where a request may be awaiting its query, and
+    # pytest-xdist's controller waiting on its test workers (one process
+    # sampled). A thread waiting on a future's result is not idle (work in
+    # flight, not a thread parked for work), and py-spy sampled the thread
+    # running that work, so it is no wait either.
+    assert (conv.idle, conv.waits, conv.libraries) == (7, 4, 2)
     summary = conv.summary()
-    assert (summary["idle_share"], summary["wait_share"]) == (0.5, 0.7143)
+    assert (summary["idle_share"], summary["wait_share"]) == (0.5, 0.5714)
     # Idle time is out of the run's total, so it dilutes no row's share; the
     # idle share is of all the time recorded.
     assert conv.total == 7
@@ -769,10 +771,12 @@ def test_a_threads_own_loop_parked_waiting_for_work_is_idle() -> None:
     got = _entries(conv)
     # The queue get and the sleep line under a thread start (``_bootstrap_inner``
     # or ``Thread.run`` with a target) are idle and on no row; work under the
-    # loop and its own CPU line count as before. A wait on a result, the same
-    # sleep line outside a thread start, a put on a full queue, a wait reached
-    # through a library, and a wait under work the loop runs are waits.
-    assert (conv.idle, conv.waits) == (6, 5)
+    # loop and its own CPU line count as before. The same sleep line outside a
+    # thread start, a put on a full queue, a wait reached through a library, and
+    # a wait under work the loop runs are waits. A wait on a future's result is
+    # not idle, and in a py-spy run the thread computing it is sampled, so it is
+    # no wait either.
+    assert (conv.idle, conv.waits) == (6, 4)
     assert got["pkg.app.App.run"]["self"] == pytest.approx(1)
     assert got["pkg.app.App.run"]["total"] == pytest.approx(7)
     assert got["pkg.app.App.load"]["self"] == pytest.approx(1)
@@ -983,10 +987,11 @@ def test_a_wait_through_library_frames_is_the_repo_callers_wait_with_a_wait_leaf
 def test_an_event_loop_or_a_result_in_flight_is_a_handed_off_share() -> None:
     from repowise.core.evidence.profile_convert import handed_off_share
 
-    # The loop's select (2 of 14) and the future's result and xdist's wait on its
-    # workers (1 each); idle threads and a child-process wait are not handed off.
+    # The loop's select (2 of 14), and the future's result, xdist's wait on its
+    # workers and a launcher's wait on its child (1 each); idle threads are not
+    # handed off.
     run = profile_formats.get("speedscope").read(_bytes(IDLE))
-    assert handed_off_share(run) == pytest.approx(4 / 14)
+    assert handed_off_share(run) == pytest.approx(5 / 14)
     # pyinstrument shows the loop's select as the built-in it calls.
     loop = ProfileRun(
         frames=(
@@ -999,6 +1004,107 @@ def test_an_event_loop_or_a_result_in_flight_is_a_handed_off_share() -> None:
     )
     assert handed_off_share(loop) == pytest.approx(0.75)
     assert handed_off_share(replace(loop, stacks=())) == 0.0
+    # Thread.start waits for the new thread, which runs its task meanwhile (a
+    # pool started per call); the C call that starts it is handed off too.
+    threading_py = "/usr/lib/python3.12/threading.py"
+    start = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=3, language="python", function="App.run"),
+            ProfileFrame(path=threading_py, line=1, language="python", function="start"),
+            ProfileFrame(path=threading_py, line=2, language="python", function="wait"),
+            ProfileFrame(path="<built-in>", line=0, language="python", function="lock.acquire"),
+        ),
+        stacks=(Stack((0, 1, 2, 3), 2.0, 2), Stack((0,), 8.0, 8)),
+        unit="s",
+        value_kind="wall",
+    )
+    assert handed_off_share(start) == pytest.approx(0.2)
+
+
+# A pool per call: the main thread in ``App.run`` waits in ``Thread.start``
+# and on a future's result while a worker runs ``App.load`` (json below it),
+# then blocks on a lock and on a queue of its own; a worker parks in its pool.
+HANDED = {
+    **PYSPY,
+    "shared": {
+        "frames": [
+            {"name": "App.run", "file": _f("pkg\\app.py"), "line": 10},  # 0
+            {"name": "Thread.start", "file": "/usr/lib/python3.12/threading.py", "line": 1},
+            {"name": "Event.wait", "file": "/usr/lib/python3.12/threading.py", "line": 2},
+            {"name": "Future.result", "file": "/usr/lib/python3.12/concurrent/futures/_base.py",
+             "line": 3},  # 3
+            {"name": "Thread._bootstrap", "file": "/usr/lib/python3.12/threading.py", "line": 4},
+            {"name": "_worker", "file": "/usr/lib/python3.12/concurrent/futures/thread.py",
+             "line": 5},  # 5
+            {"name": "App.load", "file": _f("pkg\\app.py"), "line": 25},  # 6
+            {"name": "read", "file": "/usr/lib/python3.12/json/decoder.py", "line": 6},  # 7
+            {"name": "Lock.acquire", "file": "/usr/lib/python3.12/threading.py", "line": 7},
+            {"name": "Queue.get", "file": "/usr/lib/python3.12/queue.py", "line": 8},  # 9
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [[0, 1, 2], [0, 3, 2], [4, 5, 6], [4, 5, 6, 7], [0, 8], [0, 9, 2], [4, 5]],
+            "weights": [3, 2, 3, 2, 1, 1, 4],
+        }
+    ],
+}
+
+
+def test_a_wait_on_work_a_sampled_thread_ran_is_no_wait() -> None:
+    run = profile_formats.get("speedscope").read(_bytes(HANDED))
+    conv = _convert(run)
+    # The worker's work is App.load's and json's; the parked worker is idle. The
+    # main thread's waits for the new thread and for its result are that work
+    # seen twice, so they count in no bucket; the lock and the queue stay waits.
+    assert (conv.repo_self, conv.libraries, conv.waits, conv.idle) == (3, 2, 2, 4)
+    assert conv.total == 12  # idle is out of the total
+    got = _entries(conv)
+    assert (got["pkg.app.App.load"]["self"], got["pkg.app.App.run"]["self"]) == (5, 0)
+    # A profile of the main thread alone (pyinstrument) did not sample that work:
+    # there the same waits stay waits.
+    alone = replace(run, tool_name="pyinstrument", tool_version=None)
+    assert _convert(alone).waits == 7
+
+
+def test_py_spy_names_the_processes_a_profile_sampled() -> None:
+    read = profile_formats.get("speedscope").read
+    named = {
+        **HANDED,
+        "profiles": [
+            {**HANDED["profiles"][0], "name": f'Process {pid} Thread {tid} "MainThread"'}
+            for pid, tid in ((10, 10), (10, 11), (12, 12))
+        ],
+    }
+    assert read(_bytes(named)).processes == 2
+    # A file whose profiles do not name their process says nothing.
+    assert read(_bytes(HANDED)).processes is None
+    # Several files of one run hold a process each, or as many as each names.
+    merged = merge_runs([read(_bytes(named)), read(_bytes(HANDED))])
+    assert merged.processes == 3
+
+
+def test_a_wait_on_a_child_process_is_no_wait_when_the_run_sampled_it() -> None:
+    pool = "/usr/lib/python3.12/multiprocessing/pool.py"
+    run = ProfileRun(
+        frames=(
+            ProfileFrame(path=_f("pkg\\app.py"), line=10, language="python", function="App.run"),
+            ProfileFrame(path=pool, line=1, language="python", function="ApplyResult.get"),
+            ProfileFrame(path="<built-in>", line=0, language="python", function="lock.acquire"),
+            ProfileFrame(path=_f("pkg\\app.py"), line=25, language="python", function="App.load"),
+        ),
+        stacks=(Stack((0, 1, 2), 6.0, 6), Stack((3,), 4.0, 4)),
+        unit="s",
+        value_kind="wall",
+        tool_name="py-spy",
+    )
+    # One process sampled: the pool's work is not in it, so the parent waits.
+    assert _convert(run).waits == 6
+    # Its workers sampled too (py-spy --subprocesses): their work is App.load's.
+    both = _convert(replace(run, processes=2))
+    assert (both.waits, both.repo_self, both.child_processes) == (0, 4, 6)
 
 
 def _sleeping(tool: str | None, line_text: str):
