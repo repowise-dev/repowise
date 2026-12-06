@@ -1336,7 +1336,9 @@ is counted there as `unplaced`.
   templates around it (a base layout, an include) to the code that rendered
   it, which surfaces then list as its caller (`driven by: views.py::list_officer
   100%`). A repo function a template line calls is driven by that line
-  (`list.html:303`). A line whose time is mostly in Jinja's attribute access
+  (`list.html:303`); two or more lines of one template that call it are one
+  driver at their summed share (`list.html:30,41,57`, at its heaviest line), so
+  the template is not cut from the 3 drivers by a lighter function. A line whose time is mostly in Jinja's attribute access
   (`Environment.getattr`) reads through to the relationship it loads when a
   production statement window holds that relationship's lazy loads and the
   line, as it was at the run's commit, reads one attribute, `receiver.attr`

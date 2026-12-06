@@ -89,7 +89,10 @@ template line, ``<path>::<template>:<line>``, ranked by self time like a
 function: a template line that lazy-loads a relationship holds that load's
 time. Its ``drivers`` skip the templates around it (a base layout, an
 include) to the code that rendered it; a repo function a template line calls
-is driven by that line (``<path>:<line>``).
+is driven by that line (``<path>:<line>``). Two or more lines of one template
+driving the same function are one driver, ``<path>:<line>,<line>`` at the
+template's summed share, so a template that calls it from several lines is
+not cut from the list by a lighter function.
 
 ``explained`` (weight on stacks with a production frame anywhere) is still
 written for older readers; it says nothing about cost, since a CLI's entry
@@ -1144,13 +1147,46 @@ class _Tally:
     def drivers(self, sid: str) -> list[dict[str, Any]]:
         """*sid*'s ``drivers``: ``function`` (with ``path`` and ``line`` in the repo) and ``share``."""
         out = []
-        for key, share in self._top(self._drivers.get(sid), sid):
+        for key, share in self._top(self._by_template(self._drivers.get(sid)), sid):
             named = self._named[key]
             driver: dict[str, Any] = {"function": named["name"], "share": share}
             for name in ("path", "line"):
                 if named.get(name) is not None:
                     driver[name] = named[name]
             out.append(driver)
+        return out
+
+    def _by_template(
+        self, weights: Counter[tuple[Any, ...]] | None
+    ) -> Counter[tuple[Any, ...]] | None:
+        """*weights* (a row's callers) with the lines of each template that holds
+        two or more of them merged into one caller, so the template competes for
+        :data:`TOP_SPLIT` with its summed weight. Each stack drives a row through
+        one caller, so the sum is the share of the row's time that template drove.
+
+        The merged caller is named ``<path>:<line>,<line>`` by its heaviest
+        :data:`TOP_SPLIT` lines (ascending, ``(+N lines)`` past them) and placed at
+        its heaviest line. A template that drives through one line keeps that
+        line's own caller, and *weights* with no such template come back as given.
+        """
+        lines: defaultdict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        for key in weights or ():
+            if key[0] == "template":
+                lines[key[1]].append(key)
+        merged = {path: keys for path, keys in lines.items() if len(keys) > 1}
+        if weights is None or not merged:
+            return weights
+        out = Counter(
+            {k: w for k, w in weights.items() if k[0] != "template" or k[1] not in merged}
+        )
+        for path, keys in merged.items():
+            ranked = sorted(keys, key=lambda k: (-weights[k], k[2]))
+            shown = ",".join(str(k[2]) for k in sorted(ranked[:TOP_SPLIT], key=lambda k: k[2]))
+            rest = len(ranked) - TOP_SPLIT
+            name = f"{path}:{shown}" + (f" (+{rest} lines)" if rest > 0 else "")
+            key = ("templates", path, name, ranked[0][2])
+            self._named.setdefault(key, {"name": name, "path": path, "line": ranked[0][2]})
+            out[key] = sum(weights[k] for k in keys)
         return out
 
     def _charge(
