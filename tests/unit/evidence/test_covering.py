@@ -508,3 +508,14 @@ def test_a_middleware_whose_callee_list_is_cut_still_drives() -> None:
     assert "middleware.py::ApiVersionMiddleware::__call__" in (
         held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
     )
+
+
+def test_a_driver_whose_time_is_a_repo_function_named_like_the_chain_still_drives() -> None:
+    from repowise.core.evidence.covering import pass_through_drivers
+
+    # ``jobs.Worker.dispatch`` is repo code, never the framework's request chain.
+    by_id = _paperless_chain(({"name": "jobs.Worker.dispatch", "kind": "repo", "share": 1.0},))
+    held = pass_through_drivers("permissions.py::annotate_document_count_by_ids", by_id)
+    assert "middleware.py::ApiVersionMiddleware::__call__" in (
+        held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
+    )

@@ -1575,8 +1575,9 @@ writes nothing.
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
   no `command`, no `ingest`, or something left to fill says why in `reason` (a Go `package main`
-  is recorded as a server under load through net/http/pprof, with the file that serves it for the
-  run when it does not import it, and its ingest line; TypeScript a compiler ran has positions in its output, with the recipe that works:
+  of a module that starts a server is recorded under load through net/http/pprof, with the file
+  that serves it for the run when it does not import it, and its ingest line; one that serves
+  nothing takes no profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
   `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
   format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage

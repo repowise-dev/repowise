@@ -834,17 +834,56 @@ GO_PPROF_ADDR = "localhost:6060"
 GO_PPROF_SECONDS = 120
 
 
+#: A blank import of net/http/pprof, which registers its handlers on the default mux.
+_PPROF_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?_\s+"net/http/pprof"')
+#: A Go program serving requests: an HTTP listener or a server's accept loop.
+_GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve\(")
+
+
+def _go_sources(directory: Path, recursive: bool) -> Iterable[tuple[Path, str]]:
+    """Each non-test ``.go`` file under *directory* (outside ``vendor``) with its text."""
+    for path in directory.rglob("*.go") if recursive else directory.glob("*.go"):
+        if path.name.endswith("_test.go") or "vendor" in path.relative_to(directory).parts:
+            continue
+        try:
+            yield path, path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+
 def _serves_pprof(main_dir: Path) -> bool:
-    """Whether a non-test file of the ``main`` package at *main_dir* imports net/http/pprof.
+    """Whether a file of the ``main`` package at *main_dir* that every build
+    compiles (no ``//go:build`` line) blank-imports net/http/pprof.
 
     Ceiling: an import in another package the program links is not seen, so
     such a program is told to add the listener it already has.
     """
-    try:
-        files = [p for p in main_dir.glob("*.go") if not p.name.endswith("_test.go")]
-        return any('"net/http/pprof"' in p.read_text(encoding="utf-8", errors="ignore") for p in files)
-    except OSError:
-        return False
+    return any(
+        _PPROF_IMPORT.search(text) and "//go:build" not in text
+        for _, text in _go_sources(main_dir, recursive=False)
+    )
+
+
+def _go_unit_serves(unit_dir: Path) -> bool:
+    """Whether the unit's code starts a server (:data:`_GO_SERVES`), so its
+    ``main`` packages get the recipe for a server under load. Ceiling: a
+    server started only through a framework's own method name (``r.Run()``)
+    is read as a program that exits."""
+    return any(_GO_SERVES.search(text) for _, text in _go_sources(unit_dir, recursive=True))
+
+
+def _go_run_target(root: str, rel: str, cwd: str, commit: str | None) -> dict[str, Any]:
+    """A Go ``main`` package of a unit that serves nothing: no profiler flag, so no command."""
+    workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
+    return _target(
+        "entry_point",
+        workload,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason="go run takes no profiler flag; profile this program through a benchmark or test.",
+    )
 
 
 def _go_server_target(
@@ -868,7 +907,8 @@ def _go_server_target(
     if _serves_pprof(main_dir):
         serve = (
             f"It imports net/http/pprof: start it with pprof served on {GO_PPROF_ADDR} (or put "
-            "the address it uses in the command)"
+            "the address it uses in the command; on a mux of its own, pprof answers where the "
+            "program mounts it)"
         )
     else:
         serve = (
@@ -912,11 +952,19 @@ def _go_targets(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
+    serves: bool | None = None
     for main in mains:
         rel = "" if main == root else _owned(root, owners, main, dir_language="go")
         if rel is None:
             continue
-        out.append(_go_server_target(root, repo_root / main, rel, cwd, commit))
+        if serves is None:
+            serves = _go_unit_serves(repo_root / root)
+        target = (
+            _go_server_target(root, repo_root / main, rel, cwd, commit)
+            if serves
+            else _go_run_target(root, rel, cwd, commit)
+        )
+        out.append(target)
     out = out[:PER_CLASS]
     bench_dirs = sorted(
         {

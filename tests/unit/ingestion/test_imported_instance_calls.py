@@ -148,3 +148,52 @@ def test_a_parameter_named_like_an_import_is_not_the_imported_module(tmp_path: P
     )
 
     assert calls == {("pkg/clean.py::direct", "pkg/tools.py::run")}
+
+
+def test_a_class_a_package_re_exports_owns_its_method(tmp_path: Path) -> None:
+    # redash: ``from redash.models import User`` where ``models/__init__.py``
+    # re-exports ``User`` and declares other classes with an ``all``.
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/models/users.py": "class User:\n    @classmethod\n    def all(cls, org):\n        return []\n",
+            "pkg/models/__init__.py": (
+                "from pkg.models.users import User\n"
+                "class Snippet:\n    @classmethod\n    def all(cls, org):\n        return []\n"
+            ),
+            "pkg/clean.py": "from pkg.models import User\ndef search(org):\n    return User.all(org)\n",
+        },
+    )
+
+    assert calls == {("pkg/clean.py::search", "pkg/models/users.py::User::all")}
+
+
+def test_an_instance_read_twice_or_rebound_or_lacking_the_method_binds_nothing(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/loader.py": LOADER + "plain = Other.__new__(Other)\nbare = PluginLoader()\n",
+            # Two imports of one local name: which one runs is not read.
+            "pkg/clean.py": (
+                "from pkg.loader import connection_loader as loader\n"
+                "if False:\n    from pkg.loader import filter_loader as loader\n"
+                "def twice():\n    loader.all()\n"
+            ),
+            # A function may rebind the module's name through ``global``.
+            "pkg/clean_global.py": (
+                "from pkg.loader import connection_loader\n"
+                "def swap():\n    global connection_loader\n    connection_loader = None\n"
+                "def use():\n    connection_loader.all()\n"
+            ),
+            # ``PluginLoader`` declares no ``find``: another class's ``find`` is not it.
+            "pkg/clean_missing.py": (
+                "from pkg.loader import bare\n"
+                "def use():\n    bare.find()\n"
+            ),
+            "pkg/other.py": "class Finder:\n    def find(self):\n        return 1\n",
+        },
+    )
+
+    assert calls == set()

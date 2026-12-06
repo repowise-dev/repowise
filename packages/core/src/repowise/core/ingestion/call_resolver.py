@@ -2892,19 +2892,27 @@ class CallResolver(
         A parameter of the import's name holds what its caller passes, so it
         is refused. An imported module-level instance is no module: its
         method is its class's, read through the type, ahead of the file's
-        flat last-declared one of that name. Ceiling: when the type does not
-        declare it, the flat lookup still answers, as it always did.
+        flat last-declared one of that name; a type that does not declare it
+        (an inherited library method) leaves the call with no edge. An
+        imported class (``from redash.models import User``, re-exported by the
+        package) is its own method's owner, read through the re-export: the
+        package file's flat last-declared ``all`` is another class's.
         """
         receiver_name = call.receiver_name
         if self._language_of(file_path) != "python":
             return False, None
         if self._python_parameter_at(file_path, call.line, receiver_name):
             return True, None
+        method = self._python_imported_class_method(file_path, call, caller_id)
+        if method is not None:
+            return True, ResolvedCall(caller_id, method, 0.88, call.line, "receiver_import")
+        if not self._imports_a_module_value(file_path, receiver_name or ""):
+            return False, None
+        # A value's method is its class's, or none: never a same-named symbol
+        # of its file, and none when its type is not read.
         if self._imported_instance_type(file_path, caller_id, receiver_name or "", call.line):
-            typed = self._resolve_typed_receiver(file_path, call, caller_id)
-            if typed is not None:
-                return True, typed
-        return False, None
+            return True, self._resolve_typed_receiver(file_path, call, caller_id)
+        return True, None
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?

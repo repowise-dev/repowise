@@ -331,6 +331,12 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
+def _rebinds_global(text: str, name: str) -> bool:
+    """Whether a ``global`` statement in Python *text* names *name*: a function
+    may rebind the module's name to anything."""
+    return re.search(rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(name)}\b", text, re.M) is not None
+
+
 class ReceiverTypingMixin(
     JavaTypeVisibility,
     PythonReturnTypes,
@@ -866,11 +872,20 @@ class ReceiverTypingMixin(
         if source is None:
             return None
         type_name = self._module_types_in(source, "python").get(exported)
-        if type_name is None or re.search(
-            rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(exported)}\b", self._text_of(source), re.M
-        ):
+        if type_name is None or _rebinds_global(self._text_of(source), exported):
             return None
         return type_name, source
+
+    def _imports_a_module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path*'s ``from x import name`` binds a value its repository
+        file assigns at module scope (an instance, a constant), not a module,
+        class or function: no symbol of that file is its attribute."""
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return False
+        exported = binding.exported_name or name
+        source = self._instance_file(binding.source_file, exported, file_path)
+        return source is not None and exported in self._module_types_in(source, "python")
 
     def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
         """The repository file declaring *exported* at module scope, as an import
@@ -892,11 +907,17 @@ class ReceiverTypingMixin(
     def _imported_name_binding(
         self, file_path: str, caller_id: str, name: str, line: int | None
     ) -> NamedBinding | None:
-        """The ``from x import name`` binding *name* reads at *line*: one file-wide
-        import of a name (not a module), that neither the caller nor this file's
-        module scope rebinds."""
+        """The ``from x import name`` binding *name* reads at *line*: the file's
+        only import of the name, of a name (not a module), that neither the
+        caller, this file's module scope nor a ``global`` in this file rebinds."""
         binding = self._import_bindings.get(file_path, {}).get(name)
         if binding is None or binding.is_module_alias or binding.source_file is None:
+            return None
+        parsed = self._parsed_files.get(file_path)
+        imports = parsed.imports if parsed else ()
+        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
+            return None
+        if _rebinds_global(self._text_of(file_path), name):
             return None
         if self._import_maps.source_at(file_path, name, line) != binding.source_file:
             return None

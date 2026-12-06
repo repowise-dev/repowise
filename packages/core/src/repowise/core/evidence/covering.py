@@ -437,9 +437,11 @@ def _through(
     off_path = max(held.inclusive - amount, 0.0)
     for driver in held.drivers:
         above = str(driver.get("symbol") or "")
-        if not above or above in seen or _passes_requests_on(by_id.get(above), caller):
-            continue
         drives = _num(driver.get("share"))
+        if not above or above in seen:
+            continue
+        if _passes_requests_on(by_id.get(above), caller, drives * held.inclusive):
+            continue
         least = max(drives * held.inclusive - off_path, 0.0)
         if least <= 0:
             continue
@@ -450,23 +452,23 @@ def _through(
             paths.setdefault(above, path)
 
 
-#: Share of a function's time its stored callees must hold for the list to be read as whole.
-_LISTED_IN_FULL = 0.95
-
-
-def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
+def _passes_requests_on(row: CostRow | None, callee: str, driven: float) -> bool:
     """Whether *row* is a middleware that passes each request on: its time is
-    the framework's request chain (:func:`.next_step.is_spine` on a callee
-    holding :data:`DRIVES` of it) and it never calls *callee* itself. Such a
-    frame is above every request's code, so like a framework frame it ends a
-    path and is no driver; one that calls *callee* directly still is. A repo
-    callee is stored by its qualified name, so a direct call is read by the
-    function's own name: a same-named callee keeps the driver. Only a stored
-    callee list that holds nearly all of its time (:data:`_LISTED_IN_FULL`)
-    can say *callee* is not among them; a cut list keeps the driver."""
+    the framework's request chain (:func:`.next_step.is_spine` on a library
+    callee holding :data:`DRIVES` of it) and it never calls *callee*, which it
+    drove *driven* of, itself. Such a frame is above every request's code, so
+    like a framework frame it ends a path and is no driver; one that calls
+    *callee* directly still is. A repo callee is stored by its qualified name,
+    so a direct call is read by the function's own name: a same-named callee
+    keeps the driver. The stored callee list is cut at its heaviest few, so it
+    proves *callee* absent only when the time it leaves out is less than
+    *driven*."""
     from .next_step import is_spine
 
-    if row is None or sum(_num(c.get("share")) for c in row.inside) < _LISTED_IN_FULL:
+    if row is None:
+        return False
+    listed = sum(_num(c.get("share")) for c in row.inside)
+    if (1.0 - listed) * row.inclusive >= driven:
         return False
     own = callee.rsplit("::", 1)[-1]
     if any(
@@ -475,7 +477,12 @@ def _passes_requests_on(row: CostRow | None, callee: str) -> bool:
     ):
         return False
     top = max(row.inside, key=lambda c: _num(c.get("share")), default=None)
-    return top is not None and _num(top.get("share")) >= DRIVES and is_spine(str(top.get("name") or ""))
+    return (
+        top is not None
+        and top.get("kind") != "repo"
+        and _num(top.get("share")) >= DRIVES
+        and is_spine(str(top.get("name") or ""))
+    )
 
 
 def _top_driver(row: CostRow) -> tuple[str, float] | None:
