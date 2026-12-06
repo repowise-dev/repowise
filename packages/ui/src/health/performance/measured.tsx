@@ -26,6 +26,7 @@ import { PromptForRowsButton, RowPromptAction } from "../row-prompt-action";
 import { MICRO } from "../tokens";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
+  constructedClass,
   intervalText,
   perOpText,
   plural,
@@ -215,6 +216,12 @@ function ShareMeter({
 function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   const parts: string[] = [];
   if (row.callers_total != null) parts.push(plural(row.callers_total, "caller"));
+  const built = constructedClass(row);
+  if (built) {
+    // The callers that reach a constructor through `Foo(...)`, as CLI and MCP mark them.
+    const by = (row.constructed_by ?? []).map(symbolSubject);
+    parts.push(`${by.join(", ")} ${by.length > 1 ? "construct" : "constructs"} ${built}`);
+  }
   if (row.owner) {
     parts.push(
       row.owner.line_pct != null
@@ -238,14 +245,14 @@ function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   );
 }
 
-/** "self 22.0 s · total 76.9 s" when the run's total is a time, else "total 6.8%". */
+/** "self with libraries 22.0 s · total 76.9 s" when the run's total is a time, else "total 6.8%". */
 function timeText(row: MeasuredRow, seconds: number | null): string | null {
   if (row.share == null) return null;
   const total =
     row.inclusive != null
       ? `total ${seconds != null ? secondsText(row.inclusive * seconds) : shareText(row.inclusive)}`
       : null;
-  const self = seconds != null ? `self ${secondsText(row.share * seconds)}` : null;
+  const self = seconds != null ? `self with libraries ${secondsText(row.share * seconds)}` : null;
   return [self, total].filter(Boolean).join(" · ") || null;
 }
 
@@ -1049,7 +1056,7 @@ function LeadRun({
         run={run}
         seconds={secondsOf(view, run.run_id)}
         heading={`Measured cost in ${run.workload_name}`}
-        description="Production functions ranked by self time, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
+        description="Production functions ranked by self time with the libraries they call, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
         onOpenCause={onOpenCause}
         onPrompt={onPrompt}
       />

@@ -24,6 +24,19 @@ export function intervalText(low: number | null, high: number | null): string | 
   return `${(low * 100).toFixed(1)} to ${shareText(high)}`;
 }
 
+/**
+ * `Foo` on a Python `Foo.__init__` row whose listed callers reach it through
+ * `Foo(...)`: the class they construct, marked "constructs Foo" as the CLI and
+ * MCP mark it (core `constructs_label`). Null when no caller constructs it.
+ */
+export function constructedClass(row: Pick<MeasuredRow, "symbol_id" | "constructed_by">): string | null {
+  if (!row.constructed_by?.length) return null;
+  const segments = row.symbol_id.split("::");
+  // Core sends `constructed_by` only on `path::Foo::__init__`; `Foo#2` is an id payload.
+  const owner = segments.length >= 3 ? segments[segments.length - 2]!.replace(/#\d+$/, "") : null;
+  return owner || null;
+}
+
 /** What a verdict's kind says first: "Covered", "Waits", ... */
 const VERDICT_LEAD: Record<string, string> = {
   act: "Act",

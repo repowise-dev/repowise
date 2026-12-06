@@ -341,6 +341,26 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[2]!).queryByText(/^(Act|Waits|Covered|Expected|Investigate):/)).toBeNull();
   });
 
+  it("names the callers that construct a constructor row's class", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              symbol_id: "src/io/streams.py::OutputStreamFactory::__init__",
+              constructed_by: ["src/cli.py::build", "src/cli.py::Cli::serve"],
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("build, serve construct OutputStreamFactory")).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/construct/)).toBeNull();
+  });
+
   it("opens the static cause a measured function carries", async () => {
     const getPerformanceOpportunity = vi.fn(async () => resolvedDetail());
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getPerformanceOpportunity })} />);
@@ -630,6 +650,23 @@ describe("buildMeasuredFunctionsPrompt", () => {
     });
     expect(prompt).toContain(
       "Production callers: `src/cli.py::build` (drove 82.0% of its time), `src/render/page.py::render_page`",
+    );
+  });
+
+  it("marks a caller that constructs the row's class, beside the share it drove", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [
+        measuredRow({
+          symbol_id: "src/io/streams.py::OutputStreamFactory::__init__",
+          callers: ["src/cli.py::build", "src/render/page.py::render_page"],
+          caller_shares: { "src/cli.py::build": 0.82 },
+          constructed_by: ["src/cli.py::build"],
+        }),
+      ],
+    });
+    expect(prompt).toContain(
+      "Production callers: `src/cli.py::build` (drove 82.0% of its time, constructs `OutputStreamFactory`), `src/render/page.py::render_page`",
     );
   });
 

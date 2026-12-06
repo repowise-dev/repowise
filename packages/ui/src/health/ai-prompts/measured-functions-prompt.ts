@@ -1,6 +1,7 @@
 import type { MeasuredRow, MeasuredRun } from "@repowise-dev/types/runtime-evidence";
 
 import {
+  constructedClass,
   intervalText,
   rowLocation,
   shareText,
@@ -45,6 +46,27 @@ const EXPECTED = [
   "3. How you will re-measure the workload, and what is left.",
 ];
 
+/**
+ * Each caller with the share it drove; a caller that reaches a constructor
+ * through `Foo(...)` says "constructs Foo", so the agent reads the call site
+ * as building the object, not calling a function.
+ */
+function callersText(row: MeasuredRow): string {
+  const shares = row.caller_shares ?? {};
+  const built = constructedClass(row);
+  const builders = new Set(row.constructed_by ?? []);
+  return row.callers
+    .map((c) => {
+      const share = shares[c];
+      const notes = [
+        share != null ? `drove ${shareText(share)} of its time` : null,
+        built && builders.has(c) ? `constructs \`${built}\`` : null,
+      ].filter(Boolean);
+      return notes.length > 0 ? `\`${c}\` (${notes.join(", ")})` : `\`${c}\``;
+    })
+    .join(", ");
+}
+
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   const interval = intervalText(row.share_low, row.share_high);
   const cost =
@@ -65,14 +87,7 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   if (!orderingOnly && row.inclusive != null) {
     lines.push(`   - Total time, with what it calls: ${shareText(row.inclusive)} of the run`);
   }
-  if (row.callers.length > 0) {
-    const shares = row.caller_shares ?? {};
-    const callers = row.callers.map((c) => {
-      const share = shares[c];
-      return share != null ? `\`${c}\` (drove ${shareText(share)} of its time)` : `\`${c}\``;
-    });
-    lines.push(`   - Production callers: ${callers.join(", ")}`);
-  }
+  if (row.callers.length > 0) lines.push(`   - Production callers: ${callersText(row)}`);
   if (row.tests && row.tests.length > 0) {
     const label = row.tests_basis === "per_test_map" ? "Tests that ran it" : "Nearest tests by call graph";
     lines.push(`   - ${label}: ${row.tests.map((t) => `\`${t}\``).join(", ")}`);
