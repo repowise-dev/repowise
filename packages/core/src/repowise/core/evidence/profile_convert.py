@@ -633,7 +633,9 @@ class ProfileConversion:
         on their stacks, costliest first, at most :data:`UNOWNED_NAMES`."""
         ranked = sorted(self.unowned_libraries.items(), key=lambda kv: (-kv[1], kv[0]))
         shares = ((name, self.share(value)) for name, value in ranked[:UNOWNED_NAMES])
-        return {name: share for name, share in shares if share is not None and share >= UNOWNED_NAMED}
+        return {
+            name: share for name, share in shares if share is not None and share >= UNOWNED_NAMED
+        }
 
     def summary(self) -> dict[str, Any]:
         repo = self.repo_frame_time
@@ -1061,7 +1063,8 @@ class _Tally:
                 i
                 for i in segment[1:]
                 if self._copies[i]
-                and (self._frames[i].function, self._frames[i].path) != (callee.function, callee.path)
+                and (self._frames[i].function, self._frames[i].path)
+                != (callee.function, callee.path)
             ),
             None,
         )

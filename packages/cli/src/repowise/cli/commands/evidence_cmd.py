@@ -635,7 +635,9 @@ def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
     if own <= 0:
         return f"no repo frames, only {files} (charged to their callers)"
     reasons = ", ".join(
-        f"{reason} {part / own:.0%}" for reason, part in by_reason.items() if reason not in _LEFT_OUT
+        f"{reason} {part / own:.0%}"
+        for reason, part in by_reason.items()
+        if reason not in _LEFT_OUT
     )
     skipped = max(rate - (1.0 - own), 0.0) / own
     return (

@@ -405,7 +405,9 @@ _DEEP_COPY = frozenset(
 #: a bare ``clone`` or a library's private helper (arktype's ``_clone``) may copy
 #: one level. ``profile_convert`` names a callee's leaf by the outermost of these
 #: on its stacks, so a recursive copy reads as the copy, not its last recursion.
-LIBRARY_COPIES = frozenset({"deepcopy", "deepClone", "cloneDeep", "cloneDeepWith", "structuredClone"})
+LIBRARY_COPIES = frozenset(
+    {"deepcopy", "deepClone", "cloneDeep", "cloneDeepWith", "structuredClone"}
+)
 _PATH_PARSE = frozenset(
     {
         "suffix",
