@@ -1010,7 +1010,7 @@ class _Tally:
             # imports by path; the frame an import ended in says nothing about
             # what to do.
             if kind != "own" and not module and key[0] != "imports":
-                leaf = self._leaf_key(self._copy_below(frames, k, below[k]) or frames[-1])
+                leaf = self._leaf_key(self._leaf_at(frames, k, below[k]))
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
             prev = self._driver_at(frames, sid, above, above[k])
@@ -1048,6 +1048,12 @@ class _Tally:
             self._named.setdefault(key, {"name": path})
             return key, "import"
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
+
+    def _leaf_at(self, frames: tuple[int, ...], k: int, nxt: int) -> int:
+        """The frame the stack ends in for the callee of position *k*, or the deep
+        copy it runs (:meth:`_copy_below`)."""
+        copy = self._copy_below(frames, k, nxt)
+        return frames[-1] if copy is None else copy
 
     def _copy_below(self, frames: tuple[int, ...], k: int, nxt: int) -> int | None:
         """The outermost deep copy (``next_step.LIBRARY_COPIES``) the callee of position
