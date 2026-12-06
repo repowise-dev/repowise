@@ -741,19 +741,25 @@ class DjangoModels:
             return True
         return False if base in _PLAIN_BASES else None
 
-    def _lineage(self, cls: DjangoClass) -> tuple[list[DjangoClass], DjangoClass | None, bool]:
+    def _lineage(
+        self, cls: DjangoClass, seen: frozenset[str] = frozenset()
+    ) -> tuple[list[DjangoClass], DjangoClass | None, bool]:
         """*cls*'s abstract repo ancestors (nearest first, *cls* first), the
         concrete repo model it inherits from (multi-table or proxy), and
         whether a base the reader cannot read adds to it."""
         chain, concrete, unread = [cls], None, False
+        seen = seen | {cls.key}
         for base in cls.bases:
             parent = self.named(base)
+            if parent is not None and parent.key in seen and parent is not cls:
+                unread = True  # a cycle of bases: what it adds is not read
+                continue
             if parent is None or parent is cls:
                 unread |= self._unread_base(cls, base)
                 continue
             kind = self.kind(parent)
             if kind == "abstract":
-                more, up, deeper = self._lineage(parent)
+                more, up, deeper = self._lineage(parent, seen)
                 chain.extend(more)
                 concrete = concrete or up
                 unread |= deeper
@@ -818,9 +824,14 @@ class DjangoModels:
         base = self._model(concrete) if concrete is not None else None
         if base is None:
             return None
+        own = self._managers(self._lineage(cls)[0], default=False)
+        # Its own managers come first (the first is its default), then its base's.
+        inherited = {k: v for k, v in base.managers.items() if k not in own}
+        managers = {**own, **inherited} if own else base.managers
         return replace_model(
-            base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True
-        )
+            base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True,
+            managers=managers,
+        )  # fmt: skip
 
     def _app_label(self, cls: DjangoClass) -> str | None:
         """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
@@ -837,15 +848,16 @@ class DjangoModels:
                 return value if isinstance(value, tuple) else None
         return () if concrete is None else None
 
-    def _managers(self, chain: list[DjangoClass]) -> dict[str, bool]:
+    def _managers(self, chain: list[DjangoClass], *, default: bool = True) -> dict[str, bool]:
         """Each manager attribute: custom when its class (or its queryset's) is
-        not Django's own ``Manager``, or the repo's and defines ``get_queryset``."""
+        not Django's own ``Manager``, or the repo's and defines ``get_queryset``;
+        with *default*, Django's ``objects`` when none is declared."""
         out: dict[str, bool] = {}
         for c in reversed(chain):
             for attr, names in c.managers.items():
                 if self._is_manager(names):
                     out[attr] = self._custom_manager(names)
-        if not out:
+        if not out and default:
             out["objects"] = False
         return out
 

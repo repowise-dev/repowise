@@ -98,9 +98,9 @@ _SHORTCUTS = {"get_object_or_404": "get", "get_list_or_404": "rows"}
 #: QuerySet methods no common collection or other ORM spells: one called on an
 #: ``x.<accessor>`` of unknown ``x`` shows it is a related manager.
 _DJANGO_ONLY = frozenset(
-    {"exclude", "select_related", "prefetch_related", "only", "defer", "values", "values_list",
-     "annotate", "alias", "extra", "complex_filter", "select_for_update", "in_bulk",
-     "get_or_create", "update_or_create", "aggregate", "earliest", "latest"}
+    {"exclude", "select_related", "prefetch_related", "only", "defer", "values_list",
+     "annotate", "extra", "complex_filter", "select_for_update", "in_bulk",
+     "get_or_create", "update_or_create", "earliest", "latest"}
 )  # fmt: skip
 #: Methods of a list or set that iterate the QuerySet passed to them.
 #: How many calls deep a QuerySet passed to a module's own function is followed.
@@ -116,6 +116,8 @@ _LOOKUPS = _PLAIN_LOOKUPS | frozenset(
      "time", "hour", "minute", "second", "regex", "iregex", "search", "unaccent", "trigram_similar",
      "has_key", "has_keys", "has_any_keys", "contained_by", "overlap", "len"}
 )  # fmt: skip
+#: QuerySet methods that run a QuerySet passed to them as its own statement.
+_EVALUATES_ARGUMENT = frozenset({"in_bulk", "bulk_create", "bulk_update"})
 #: Calls a QuerySet goes into as a subquery of the statement around it.
 _SUBQUERY = frozenset({"Subquery", "Exists"})
 #: Calls a model class goes into without leaving the code it is read in.
@@ -186,6 +188,7 @@ def _merge_qs(a: _QS, b: _QS) -> _QS:
         a.computed if a.computed == b.computed else None,
         tuple(dict.fromkeys(a.prefetch + b.prefetch)),
         a.none and b.none,
+        a.unsure or b.unsure,
     )
 
 
@@ -782,10 +785,23 @@ def _unread_method(owner: tuple[_QS, ...], method: str) -> tuple[_QS, ...]:
     if method in _SET_OPERATIONS:
         # ``(SELECT ...) UNION (SELECT ...)``: the first select's filters, and an unread one.
         return tuple(
-            _QS(qs.model, qs.required | {UNREAD_FILTER}, closed=False, columns=None, computed=None)
+            _QS(
+                qs.model, qs.required | {UNREAD_FILTER}, closed=False, columns=None,
+                computed=None, unsure=qs.unsure,
+            )
             for qs in owner
-        )
-    return tuple(_QS(qs.model, closed=False, columns=None, computed=None) for qs in owner)
+        )  # fmt: skip
+    return tuple(
+        _QS(qs.model, closed=False, columns=None, computed=None, unsure=qs.unsure) for qs in owner
+    )
+
+
+def _unsure_value(owner: tuple[_QS, ...], method: str) -> _Value:
+    """A method on a QuerySet that may be no QuerySet: nothing it returns is
+    followed, and any other method's result stays as unsure."""
+    if method in _INSTANCE | _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES:
+        return None
+    return _unread_method(owner, method)
 
 
 def _shortcut_call(node: ast.AST | None) -> bool:
@@ -992,9 +1008,15 @@ class _Scope:
             isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
         )
         value = node.value
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
+        first = node.targets[0] if isinstance(node, ast.Assign) else None
+        if (
+            isinstance(first, ast.Tuple)
+            and isinstance(first.elts[0], ast.Name)
+            and first.elts[0].id == name
+            and isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+        ):
             # get_or_create's receiver (:meth:`_bind_tuple` binds no other tuple).
-            assert isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
             return _one_instance(self.value(value.func.value))
         if isinstance(value, ast.Constant) and value.value is None:
             return _NEUTRAL
@@ -1153,7 +1175,7 @@ class _Scope:
         """``instance.<accessor>``: typed by the instance, else every relation
         of that name, and then only when a QuerySet method follows (``x.checks``
         alone may be anything: a module's function, another object's field)."""
-        found = self._accessors_read(owner, node)
+        found, typed = self._accessors_read(owner, node)
         if not found:
             return None
         many = [a for a in found if a.many]
@@ -1163,7 +1185,7 @@ class _Scope:
                 _Inst(self.r.models.models[one[0]]) if len(one) == 1 and len(found) == 1 else None
             )
         managers = self._related_managers(many)
-        if isinstance(owner, _Inst) or not isinstance(managers, tuple):
+        if typed or not isinstance(managers, tuple):
             return managers
         if all(node.attr == f"{qs.model.name.lower()}_set" for qs in managers):
             return managers  # Django's own reverse name (``check.ping_set``)
@@ -1171,17 +1193,22 @@ class _Scope:
         # ``checks``; it stays open until a Django-only method proves it.
         return tuple(replace(qs, unsure=True) for qs in managers)
 
-    def _accessors_read(self, owner: _Value, node: ast.Attribute) -> list[_Accessor] | None:
-        """The relations ``owner.<name>`` may read: the instance's, else every
-        one of that name when a QuerySet method follows."""
+    def _accessors_read(
+        self, owner: _Value, node: ast.Attribute
+    ) -> tuple[list[_Accessor] | None, bool]:
+        """The relations ``owner.<name>`` may read, and whether the instance's
+        own: else every one of that name when a QuerySet method follows (an
+        instance of a proxy or child model reads its parent's too)."""
         found = self.r.accessors.get(node.attr)
         if not found or isinstance(owner, (_ModelRef, tuple)):
-            return None
+            return None, False
         if isinstance(owner, _Inst):
-            return [a for a in found if a.owner == owner.model.key]
+            own = [a for a in found if a.owner == owner.model.key]
+            if own:
+                return own, True
         if not self._continued(node) or self._module_name(node.value):
-            return None
-        return found
+            return None, False
+        return found, False
 
     def _related_managers(self, many: list[_Accessor]) -> _Value:
         """The QuerySets of related managers: each target's rows by the relation's key."""
@@ -1221,6 +1248,8 @@ class _Scope:
 
     def _method_value(self, node: ast.Call, method: str, owner: tuple[_QS, ...]) -> _Value:
         """What a QuerySet method called on *owner* returns."""
+        if method not in _CHAIN and any(qs.unsure for qs in owner):
+            return _unsure_value(owner, method)
         if method in _INSTANCE or method in ("get_or_create", "update_or_create"):
             return _Inst(owner[0].model) if len(owner) == 1 and method in _INSTANCE else None
         if method in _ROWS | _COUNT | _EXISTS | _AGGREGATE | _WRITES:
@@ -1552,6 +1581,7 @@ class _Scope:
         if (
             isinstance(call.func, ast.Attribute)
             and call.func.attr in _CHAIN | _ROWS | _COUNT | _EXISTS | _WRITES
+            and call.func.attr not in _EVALUATES_ARGUMENT
         ):
             return isinstance(self.value(call.func.value), tuple)
         return False
@@ -1570,8 +1600,19 @@ class _Scope:
             return "open"
         if not isinstance(target, ast.Name):
             return "open"
+        if self._closure_reads(target.id):
+            return "open"  # a nested function sends it, whenever it runs
         merged = self.name_value(target.id, target, merged=True)
         return "ignore" if isinstance(merged, tuple) else "open"
+
+    def _closure_reads(self, name: str) -> bool:
+        """Whether a function or class nested in this one reads *name*."""
+        return any(
+            isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+            for nested in self.nodes
+            if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for n in ast.walk(nested)
+        )
 
     def _evaluate(self, qs: _QS, kind: str, node: ast.expr, parent: ast.AST | None) -> None:
         if qs.none or qs.model.table is None:
@@ -1922,6 +1963,9 @@ def _lookup_column(
         other = hop(model, parts[0])
         if other is not None:
             column = other.pk if parts[1] in ("pk", other.pk) else other.attrs.get(parts[1])
+            # Ceiling: a statement's filter columns carry no table, so this
+            # column also agrees with a select of this model's own column of
+            # that name; upgrade path: read the joined table into the shape.
             return column, parts[1:]
     return column, parts
 

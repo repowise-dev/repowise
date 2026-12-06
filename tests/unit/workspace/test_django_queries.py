@@ -381,3 +381,71 @@ def test_a_file_importing_django_can_move_the_sites(tmp_path) -> None:
     (tmp_path / "shop/notes.py").write_text("# django is not imported here\n")
     assert _touches(tmp_path, ["shop/apps.py"], {})
     assert not _touches(tmp_path, ["shop/notes.py"], {})
+
+
+NAMED = f'SELECT {_CHECK_COLS} FROM "api_check" WHERE "api_check"."name" = $1'
+
+
+def test_a_method_on_a_relation_name_of_an_unknown_value_names_nothing() -> None:
+    split = "class Thing:\n    def f(self, obj):\n        for x in obj.checks.split(','):\n            print(x)\n"
+    assert _issuer(split, NAMED)[0] != "function"
+    held = "class Registry:\n    def run(self):\n        for c in self.checks.values():\n            c()\n"
+    assert {s.via for s in _sites(held) if s.file_path == "api/views.py"} <= {"open"}
+
+
+def test_a_queryset_a_nested_function_reads_stays_open() -> None:
+    view = (
+        "from api.models import Ping\n\n\ndef f(c, n):\n"
+        "    qs = Ping.objects.filter(owner=c, n=n)\n\n"
+        "    def inner():\n        return list(qs)\n\n    return inner\n\n\n"
+        "def g(c, n):\n    return list(Ping.objects.filter(owner=c, n=n))\n"
+    )
+    assert _issuer(view, PINGS_OF_N)[0] == "ambiguous"
+
+
+def test_a_child_model_instance_reads_its_parents_relations() -> None:
+    models = MODELS + "\n\nclass SubCheck(Check):\n    extra = models.IntegerField()\n"
+    view = (
+        "from api.models import SubCheck, Ping\n\n\ndef f(pk, n):\n"
+        "    c = SubCheck.objects.get(pk=pk)\n    return list(c.ping_set.filter(n=n))\n\n\n"
+        "def g(c, n):\n    return list(Ping.objects.filter(owner=c, n=n))\n"
+    )
+    assert _issuer(view, PINGS_OF_N, **{"api/models.py": models})[0] == "ambiguous"
+
+
+def test_a_proxy_with_its_own_manager_leaves_filters_open() -> None:
+    models = MODELS + (
+        "\n\nclass UpCheck(Check):\n    objects = UpManager()\n\n"
+        "    class Meta:\n        proxy = True\n"
+    )
+    view = (
+        "from api.models import Check, UpCheck\n\n\ndef f(p):\n"
+        "    return list(UpCheck.objects.filter(project=p))\n\n\n"
+        "def h(p):\n    return list(Check.objects.filter(project=p, status='up'))\n"
+    )
+    assert _issuer(view, ITERATE_TWO, **{"api/models.py": models})[0] == "ambiguous"
+
+
+def test_in_bulk_sends_the_queryset_it_is_given() -> None:
+    view = (
+        "from api.models import Check, Ping\n\n\ndef f(c, n):\n"
+        "    return Check.objects.in_bulk(Ping.objects.filter(owner=c, n=n).values_list('owner_id', flat=True))\n\n\n"
+        "def g(c, n):\n    return list(Ping.objects.filter(owner=c, n=n).values_list('owner_id', flat=True))\n"
+    )
+    shape = statement_shape(PINGS_OF_N.replace(_PING_COLS, '"api_ping"."owner_id"'))
+    assert match_statement(shape, _sites(view)).issuer != "function"
+
+
+def test_odd_shapes_do_not_stop_the_read() -> None:
+    chained = "from api.models import Check\n\n\ndef f(img):\n    w, h = size = img.size\n    return size\n"
+    assert _sites(chained)
+    one = (
+        "from django.db import models\nfrom lib import B\n\n\nclass A(B, models.Model):\n"
+        "    x = models.IntegerField()\n\n    class Meta:\n        abstract = True\n"
+    )
+    two = (
+        "from django.db import models\nfrom lib import A\n\n\nclass B(A, models.Model):\n"
+        "    y = models.IntegerField()\n\n    class Meta:\n        abstract = True\n\n\n"
+        "class C(B):\n    pass\n"
+    )
+    assert read_django_models({"x/models.py": one, "y/models.py": two}).models
