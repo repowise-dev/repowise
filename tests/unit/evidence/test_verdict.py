@@ -89,8 +89,8 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     got = run_verdicts([read], "load_test")[f"{APP}::page"]
     assert got.kind == "investigate"
     assert got.reason == (
-        "96% of its time is database work (QuerySet.__iter__ leads), and nothing in the run "
-        "shows that it repeats"
+        "96% of its time is database work (QuerySet.__iter__ leads), and no rule reads "
+        "whether it repeats per item or per request"
     )
     # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
     cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
