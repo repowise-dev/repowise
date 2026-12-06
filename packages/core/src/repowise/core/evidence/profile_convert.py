@@ -1051,15 +1051,17 @@ class _Tally:
         tail = frames if at is None else frames[at + 1 :]
         if any(self._library[i] for i in tail):
             return "libraries"
-        hit = None if at is None else self._resolved.get(frames[at])
-        if (
+        return "repo_self" if at is not None and self._production_code(frames[at]) else None
+
+    def _production_code(self, index: int) -> bool:
+        """Whether the frame at *index* is a production function or template line (a
+        template line is repo code too; a module body is not)."""
+        hit = self._resolved.get(index)
+        return (
             hit is not None
             and (hit.symbol is not None or hit.template_line is not None)
             and self._production(hit.path)
-        ):
-            # A template line is repo code too; a module body is the rest.
-            return "repo_self"
-        return None
+        )
 
     def _imports_from(self, frames: tuple[int, ...], at: int) -> bool:
         """Whether the frame at *at* is a production function whose stack goes on
