@@ -403,29 +403,28 @@ def test_a_run_of_the_repos_own_code_from_an_installed_copy_says_to_install_it_e
     indexed,
 ) -> None:
     root, head = indexed
-    # The package installed non-editable: its frames are site-packages copies of src/app.py.
+    # The package installed non-editable: its frames are site-packages copies of src/*.py.
     copy = "/venv/lib/python3.12/site-packages/src/app.py"
+    other = "/venv/lib/python3.12/site-packages/src/edited.py"
     lone = "/venv/lib/python3.12/site-packages/app.py"  # a lone module names no package
     payload = _ingest(
-        root,
-        _sampled(root, [[copy], [lone]], [3.0, 1.0]),
-        workload="app",
-        workload_class="entry_point",
-        commit=head,
+        root, _sampled(root, [[copy], [other], [lone]], [2.0, 1.0, 1.0]), workload="app",
+        workload_class="entry_point", commit=head,
     )
+    # One remedy: the copy, not the server-master reading of a run with no repo frame.
     (warning,) = payload["warnings"]
     assert (warning["code"], warning["installed_copy_share"]) == ("installed_copy", 0.75)
     assert "site-packages/src" in warning["message"] and "editable" in warning["remedy"]
-    # Under a quarter of the run, or a run whose time is in the checkout's own code: no warning.
-    for stacks, weights in (([[copy], [lone]], [1.0, 4.0]), ([["build"], [copy]], [3.0, 1.0])):
-        quiet = _ingest(
-            root,
-            _sampled(root, stacks, weights),
-            workload="app",
-            workload_class="entry_point",
-            commit=head,
-        )
-        assert "warnings" not in quiet
+    # Under a quarter of the run, one module alone (a name collision as often as a
+    # copy), or a run whose time is in the checkout's own code: no warning.
+    for stacks, weights in (
+        ([[copy], [other], [lone]], [0.5, 0.5, 4.0]),
+        ([[copy], [lone]], [3.0, 1.0]),
+        ([["build"], [copy], [other]], [3.0, 0.5, 0.5]),
+    ):
+        quiet = _ingest(root, _sampled(root, stacks, weights), workload="app",
+                        workload_class="entry_point", commit=head)
+        assert not any(w["code"] == "installed_copy" for w in quiet.get("warnings", ()))
 
 
 def test_an_installed_library_the_repo_vendors_is_no_copy_of_the_repo(indexed) -> None:
@@ -436,13 +435,15 @@ def test_an_installed_library_the_repo_vendors_is_no_copy_of_the_repo(indexed) -
         row = db.execute("select * from wiki_symbols limit 1").fetchone()
         cols = [c[1] for c in db.execute("pragma table_info(wiki_symbols)")]
         values = dict(zip(cols, row, strict=True))
-        values.update(id="vendored-1", file_path="third_party/qs/parse.py",
-                      symbol_id="third_party/qs/parse.py::parse")
-        db.execute(f"insert into wiki_symbols ({','.join(values)}) values "
-                   f"({','.join('?' * len(values))})", list(values.values()))
+        for name in ("parse", "app"):
+            values.update(id=f"vendored-{name}", file_path=f"third_party/qs/{name}.py",
+                          symbol_id=f"third_party/qs/{name}.py::{name}")
+            db.execute(f"insert into wiki_symbols ({','.join(values)}) values "
+                       f"({','.join('?' * len(values))})", list(values.values()))
     db.close()
     copy = "/venv/lib/python3.12/site-packages/qs/parse.py"
-    payload = _ingest(root, _sampled(root, [[copy]], [4.0]), workload="app",
+    payload = _ingest(root, _sampled(root, [[copy], [copy.replace("parse", "app")]], [4.0, 1.0]),
+                      workload="app",
                       workload_class="entry_point", commit=head)
     assert not any(w["code"] == "installed_copy" for w in payload.get("warnings", ()))
 

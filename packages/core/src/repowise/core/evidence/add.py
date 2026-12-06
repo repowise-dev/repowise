@@ -823,12 +823,13 @@ async def store_evidence(
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
-        warning = _unprofiled_children(summary, prepared.profiles, stored_outside=outside)
-        if warning is not None:
-            warnings.append(warning)
         copy = await _installed_copy(session, repo.id, prepared.run, summary["conversion"])
-        if copy is not None:
-            warnings.append(copy)
+        # An installed copy explains a run with no repo frame; the server-master
+        # reading of it would be a second, wrong remedy.
+        warning = _unprofiled_children(
+            summary, prepared.profiles, stored_outside=outside and copy is None
+        )
+        warnings += [w for w in (warning, copy) if w is not None]
     if stored_class == "production":
         summary["window"] = _window(doc)
         if prepared.commit is None:
@@ -1063,9 +1064,10 @@ async def _installed_copy(
     :data:`~.status.REPO_BOUND` in the checkout's code: those frames are not
     the checkout's files, so none of them joined. A frame is a copy when the
     path below ``site-packages`` is a package module (``pkg/mod.py``, not a
-    lone ``mod.py``) that ends an indexed path of the repository's own code: a
-    vendored or generated file (``code_origin``) is someone else's, so an
-    installed ``requests`` is no copy of ``src/pip/_vendor/requests``. Ceiling:
+    lone ``mod.py``) that ends an indexed path of the repository's production
+    code (``code_origin``: a vendored copy is someone else's, so an installed
+    ``requests`` is no copy of ``src/pip/_vendor/requests``), and the run holds
+    two such modules or more. Ceiling:
     an installed library that shares a package and module name with one this
     repository maintains reads as a copy."""
     from .status import HOLDS, outside_repo_code
@@ -1077,6 +1079,9 @@ async def _installed_copy(
         return None
     own = await _own_tails(session, repository_id, set(below.values()))
     copies = {i for i, tail in below.items() if tail in own}
+    if len({below[i] for i in copies}) < 2:
+        # One module is a name collision as often as a copy: a copy runs several.
+        return None
     by_package: Counter[str] = Counter()
     for stack in run.stacks:
         if hit := copies.intersection(stack.frames):
@@ -1114,8 +1119,9 @@ def _installed_modules(run: Any) -> dict[int, str]:
 
 
 async def _own_tails(session: Any, repository_id: str, wanted: set[str]) -> set[str]:
-    """Those of *wanted* that end an indexed path of the repository's own code,
-    not a vendored or generated copy (``code_origin``, stored or by path)."""
+    """Those of *wanted* that end an indexed path of the repository's production
+    code (``code_origin``, stored or by path): not a vendored or generated copy,
+    nor an example or test module that shares a library's name."""
     from .ingest import load_origins
 
     owners: dict[str, list[str]] = {}
@@ -1129,7 +1135,7 @@ async def _own_tails(session: Any, repository_id: str, wanted: set[str]) -> set[
     return {
         tail
         for tail, paths in owners.items()
-        if any(origins.get(p) not in ("vendored", "generated") for p in paths)
+        if any(origins.get(p) == "production" for p in paths)
     }
 
 

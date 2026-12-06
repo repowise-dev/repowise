@@ -597,14 +597,16 @@ IDLE = {
             {"name": "Condition.wait", "file": "/usr/lib/python3.12/threading.py", "line": 7},  # 7
             {"name": "Server.serve", "file": "/venv/site-packages/uvicorn/server.py", "line": 8},  # 8
             {"name": "EpollSelector.select", "file": "/usr/lib/python3.12/selectors.py", "line": 9},
+            {"name": "Future.result", "file": "/usr/lib/python3.12/concurrent/futures/_base.py",
+             "line": 10},  # 10
         ]
     },
     "profiles": [
         {
             "type": "sampled",
             "unit": "seconds",
-            "samples": [[0, 1], [2, 3], [2, 3, 4], [5, 4], [6], [2, 7], [8, 9]],
-            "weights": [4, 2, 1, 1, 1, 1, 2],
+            "samples": [[0, 1], [2, 3], [2, 3, 4], [5, 4], [6], [2, 7], [8, 9], [2, 10, 7]],
+            "weights": [4, 2, 1, 1, 1, 1, 2, 1],
         }
     ],
 }
@@ -615,12 +617,17 @@ def test_a_thread_parked_waiting_for_work_with_no_repo_frame_is_idle() -> None:
     # The master's sleep, the worker parked in its queue and the thread in
     # Condition.wait are idle; the worker running a library call is library
     # time, a launcher waiting on its child still waits, and so does the event
-    # loop's select, where a request may be awaiting its query.
-    assert (conv.idle, conv.waits, conv.libraries) == (7, 3, 2)
+    # loop's select, where a request may be awaiting its query, and a thread
+    # waiting on a future's result (work in flight, not a thread parked for work).
+    assert (conv.idle, conv.waits, conv.libraries) == (7, 4, 2)
     summary = conv.summary()
-    assert (summary["idle_share"], summary["wait_share"]) == (0.5833, 0.25)
+    assert (summary["idle_share"], summary["wait_share"]) == (0.5385, 0.3077)
     # Idle time is in the run's total, so no row's share grows.
-    assert conv.total == 12
+    assert conv.total == 13
+    # A run with no idle stack carries no idle_share: its summary is unchanged.
+    assert "idle_share" not in _convert(
+        profile_formats.get("speedscope").read(_bytes(PYSPY))
+    ).summary()
 
 
 def test_a_wait_is_a_runtime_or_standard_library_frame_only() -> None:

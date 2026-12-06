@@ -203,6 +203,14 @@ IDLE_LEAVES: dict[str, frozenset[str]] = {
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
 #: ``poll`` built-in) while a coroutine awaits a query. Never idle.
 _LOOP_WAITS = frozenset({"select", "run_forever", "_run_once", "poll", "control"})
+#: Waits for a result another thread or process is computing (a future's
+#: result, a thread or process join, a pool's ``get``): a caller awaiting work
+#: in flight, never a thread parked for work, wherever they sit on the stack.
+_RESULT_WAITS: dict[str, frozenset[str]] = {
+    "concurrent/futures/_base.py": frozenset({"result", "exception", "wait", "as_completed"}),
+    "threading.py": frozenset({"join", "_wait_for_tstate_lock"}),
+    "multiprocessing/pool.py": frozenset({"get", "wait", "join"}),
+}
 
 
 #: Frames that start or wait on another process, whose own work a profile of
@@ -410,6 +418,13 @@ def is_wait_frame(frame: ProfileFrame) -> bool:
     ) and not is_vendored_or_generated_path(path)
 
 
+def awaits_result(frame: ProfileFrame) -> bool:
+    """Whether *frame* waits for a result in flight elsewhere (:data:`_RESULT_WAITS`)."""
+    path = _rooted(frame.path)
+    name = frame.function.rsplit(".", 1)[-1]
+    return any(name in names and path.endswith("/" + s) for s, names in _RESULT_WAITS.items())
+
+
 def is_idle_leaf(frame: ProfileFrame) -> bool:
     """Whether *frame*, as a stack's innermost frame, is a thread parked waiting
     for work: a wait frame (:func:`is_wait_frame`) other than an event loop's
@@ -494,7 +509,8 @@ class ProfileConversion:
             "wait_share": self.share(self.waits),
             "library_share": self.share(self.libraries),
             "child_process_share": self.share(self.child_processes),
-            "idle_share": self.share(self.idle),
+            # Only when some thread idled, so every other summary is unchanged.
+            **({"idle_share": self.share(self.idle)} if self.idle else {}),
             "explained_share": None if share is None else round(share, 4),
             "skip_rate": None if rate is None else round(rate, 4),
             "skipped_share_by_reason": skipped,
@@ -619,6 +635,7 @@ class _Tally:
         self._library = [is_library_frame(f, r) for f, r in zip(frames, self._reasons, strict=True)]
         self._wait = [is_wait_frame(f) for f in frames]
         self._idle_leaf = [is_idle_leaf(f) for f in frames]
+        self._awaits = [awaits_result(f) for f in frames]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
@@ -1060,11 +1077,12 @@ class _Tally:
             and frames
             and self._idle_leaf[frames[-1]]
             and any(self._python[i] for i in frames)
-            and not any(self._child[i] for i in frames)
+            and not any(self._child[i] or self._awaits[i] for i in frames)
         ):
             # A Python thread parked waiting for work, no repo frame on it (a
             # server's master, an idle pool worker): no request waited on it. One
-            # waiting on another process stays a wait, and so does V8's ``(idle)``
+            # waiting on another process or for a result in flight (a future, a
+            # join) stays a wait, and so does V8's ``(idle)``
             # or a parked goroutine, which can be the program awaiting its own I/O.
             self.idle += weight
             return
