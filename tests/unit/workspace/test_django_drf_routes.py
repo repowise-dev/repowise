@@ -765,7 +765,7 @@ def test_list_and_decorator_shapes_that_mislead_are_read_or_refused(tmp_path: Pa
     assert not [p for p in paths if "ghost" in p or p == "/ping"]
     assert _verbs(rows, "/s1/sp") == {"POST": f"{F}::post_only"}
     # A named list included inside another list: its outer prefix is not in
-    # its own span, so it publishes nothing rather than `/n1/deep`.
+    # its own span, so it publishes nothing, not `/n1/deep`.
     assert not [p for p in paths if "deep" in p]
     # `method_decorator` by keyword or through a variable list may refuse
     # verbs: the `*` row stays. So does one on a verb's own method: Django's
@@ -891,3 +891,35 @@ def test_a_router_in_a_list_included_twice_serves_under_each(tmp_path: Path) -> 
     assert rows[("GET", "/api/v1/read")] == f"{V}::ReadOnly"
     assert rows[("GET", "/api/v2/read/{param}")] == f"{V}::ReadOnly"
     assert not [p for _, p in rows if p.startswith("/read")]
+
+
+SHARED_MODULE_URLS_PY = """
+from django.urls import include, path
+
+api = [path("sub/", include("app.sub_urls"))]
+
+urlpatterns = [
+    path("v1/", include(api)),
+    path("v2/", include(api)),
+]
+"""
+
+SUB_URLS_PY = """
+from django.urls import path
+
+from app import fviews
+
+urlpatterns = [path("ping/", fviews.post_only)]
+"""
+
+
+def test_a_module_under_a_list_included_twice_stores_no_route(tmp_path: Path) -> None:
+    # The mount map holds one prefix per module, so the module stores nothing
+    # instead of `/sub/ping`, a path Django never serves.
+    files = {
+        "proj/urls.py": SHARED_MODULE_URLS_PY,
+        "app/sub_urls.py": SUB_URLS_PY,
+        "app/fviews.py": FVIEWS_PY,
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert not [p for _, p in rows if p.endswith("/ping")]
