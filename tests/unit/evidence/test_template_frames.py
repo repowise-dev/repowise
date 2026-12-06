@@ -18,6 +18,7 @@ from repowise.core.evidence.verdict import _fn
 from repowise.core.frame_resolver import (
     FrameLanguage,
     ProfileFrame,
+    checkout_reader,
     jinja_template_line,
     resolve_frames,
 )
@@ -361,3 +362,24 @@ def test_the_parent_render_maps_to_the_extends_line() -> None:
     render = next(i for i, t in enumerate(code, 1) if "parent_template.root_render_func(" in t)
     # Jinja's own table gives the import's line 2; the work is the parent template's render.
     assert jinja_template_line(source, "root", render) == 1
+
+
+def test_a_line_separator_in_a_template_keeps_jinjas_line_numbers(tmp_path) -> None:
+    # Jinja counts only CR and LF, so U+2028 inside line 1 is text, not a line end (#6976).
+    source = (
+        "<p>Terms\u2028of use</p>\n{% block content %}\n<h1>{{ title }}</h1>\n"
+        "<p>{{ body }}</p>\n{% endblock %}\n"
+    )
+    path = "t/page.html"
+    (tmp_path / "t").mkdir()
+    (tmp_path / path).write_text(source, encoding="utf-8", newline="")
+    root = tmp_path.as_posix()
+    frame = ProfileFrame(
+        f"{root}/{path}", _compiled_line(source, 4), HTML, function="block_content"
+    )
+
+    res = resolve_frames(
+        [SYNC_RENDER, frame], root=root, symbols_by_file={}, read_lines=checkout_reader(tmp_path)
+    )
+
+    assert [r.template_line for r in res.resolved] == [4]

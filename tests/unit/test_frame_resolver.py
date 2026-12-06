@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+
 import pytest
 
 from repowise.core.frame_resolver import (
@@ -9,8 +11,10 @@ from repowise.core.frame_resolver import (
     ProfileFrame,
     WorkingTreeFile,
     anchor_relative_frames,
+    checkout_reader,
     relative_frame_paths,
     resolve_frames,
+    split_source_lines,
 )
 from repowise.core.workspace.repo_index import IndexedSymbol
 
@@ -731,3 +735,84 @@ def test_cpp_line_zero_is_placed_by_the_declaration_line() -> None:
 
 def test_cpp_frame_without_a_name_has_no_second_signal() -> None:
     assert _cpp_resolve(_cpp(20, "")).skipped == {"no_second_signal": 1}
+
+
+# -- line splitting (#6976) ------------------------------------------------------
+# Lines are numbered the way the compiler numbers them: CPython, Jinja, Pascal and
+# C/C++ count only CR, LF and CRLF; JavaScript (V8, TypeScript) also counts U+2028
+# and U+2029. ``str.splitlines`` breaks on more, which put later lines one off.
+
+
+@pytest.mark.parametrize(
+    "text", ["", "\n", "a", "a\n", "a\nb", "a\n\n", "a\r\nb\r\n", "a\rb", "a\r\n\r\n"]
+)
+@pytest.mark.parametrize("path", ["pkg/app.py", "lib/app.js", "t/page.html"])
+def test_split_matches_splitlines_on_ordinary_text(text: str, path: str) -> None:
+    assert split_source_lines(text, path) == text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "char", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+)
+@pytest.mark.parametrize("path", ["pkg/app.py", "t/page.html", "src/unit.pas", "src/a.cpp"])
+def test_only_cr_and_lf_end_a_line_outside_javascript(char: str, path: str) -> None:
+    assert split_source_lines(f"a{char}b\nc\n", path) == [f"a{char}b", "c"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "lib/a.js",
+        "lib/a.mjs",
+        "lib/a.cjs",
+        "lib/a.jsx",
+        "src/a.ts",
+        "src/a.tsx",
+        "src/a.mts",
+        "src/a.cts",
+        "LIB/A.JS",
+    ],
+)
+def test_javascript_also_ends_a_line_at_line_and_paragraph_separators(path: str) -> None:
+    # A form feed or U+0085 is whitespace to V8, not a line end.
+    assert split_source_lines("a\u2028b\u2029c\x0cd\x85e\n", path) == ["a", "b", "c\x0cd\x85e"]
+
+
+def test_a_form_feed_before_a_decorator_keeps_cpythons_line_numbers(tmp_path) -> None:
+    source = "import functools\n\x0c\n@functools.cache\ndef load():\n    return 1\n"
+    fn = ast.parse(source).body[1]
+    assert isinstance(fn, ast.FunctionDef)
+    # CPython reads the form feed as whitespace: decorator on line 3, def on line 4.
+    assert (fn.decorator_list[0].lineno, fn.lineno) == (3, 4)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "util.py").write_text(source, encoding="utf-8", newline="")
+    load = _sym("pkg/util.py", "pkg.util.load", 4, 5)
+    root = tmp_path.as_posix()
+    frame = ProfileFrame(f"{root}/pkg/util.py", 3, "python", function="load")
+
+    res = resolve_frames(
+        [frame],
+        root=root,
+        symbols_by_file={"pkg/util.py": [load]},
+        read_lines=checkout_reader(tmp_path),
+    )
+
+    assert _one(res) is load
+
+
+def test_a_line_separator_in_javascript_counts_as_a_line_like_v8(tmp_path) -> None:
+    # V8 puts "function send(" on line 3: U+2028 ends line 1 inside the comment.
+    source = "/* terms\u2028of use */\nfunction send(body) { return body; }\n"
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "send.js").write_text(source, encoding="utf-8", newline="")
+    send = _sym("lib/send.js", "send.send", 3, 3)
+    root = tmp_path.as_posix()
+
+    res = resolve_frames(
+        [ProfileFrame(f"{root}/lib/send.js", 3, "javascript", column=14)],
+        root=root,
+        symbols_by_file={"lib/send.js": [send]},
+        read_lines=checkout_reader(tmp_path),
+    )
+
+    assert _one(res) is send
