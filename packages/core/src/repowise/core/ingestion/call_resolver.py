@@ -2471,10 +2471,18 @@ class CallResolver(
             # own function. Python is asked here alone because its parser drops
             # a literal receiver (``"".join(x).encode()`` reads as a bare
             # ``encode()``), so only the star import tells the two apart.
-            if language == "python":
-                return self._module_star_import_call(file_path, call, caller_id)
-            return None
+            if language != "python" or not self._star_imported(file_path, sym_id):
+                return None
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
+
+    def _star_imported(self, file_path: str, sym_id: str) -> bool:
+        """Does a module-level ``from m import *`` of *file_path* bring in *sym_id*'s file?"""
+        source = self._symbol_paths_by_id.get(sym_id)
+        parsed = self._parsed_files.get(file_path)
+        return any(
+            imp.scopes is None and "*" in imp.imported_names and imp.resolved_file == source
+            for imp in (parsed.imports if parsed else ())
+        )
 
     def _library_imported_names(self, file_path: str) -> frozenset[str]:
         """The names a Kotlin file binds by importing a JVM library namespace.
@@ -2614,7 +2622,12 @@ class CallResolver(
             return None
         if target_name in get_builtin_methods(language):
             return None
-        if candidate in self._non_callable_ids or self._ships_into_unshipped(file_path, candidate):
+        # C and C++ reach this tier through a translation unit's includes, which
+        # may be a header under ``tools/``, so the origin gate is not theirs.
+        if candidate in self._non_callable_ids or (
+            language not in C_LINKAGE_LANGUAGES
+            and self._ships_into_unshipped(file_path, candidate)
+        ):
             # Refused rather than falling through, so this tier can lose an
             # edge but never gain one.
             return None

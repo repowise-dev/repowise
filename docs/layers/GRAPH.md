@@ -222,8 +222,8 @@ and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compil
 - Statically typed languages with explicit declarations resolve best. Python,
   JavaScript and TypeScript code rarely gets a guessed edge. On eight measured
   repositories, 95% or more of the production call edges in each repository
-  and language sat at 0.85 or above. The gap there is missing edges. A call on a receiver nothing
-  declares a type for gets no edge, so an empty caller or callee list means
+  and language sat at 0.85 or above. The gap there is missing edges. Most calls on a receiver nothing
+  declares a type for get no edge, so an empty caller or callee list means
   none were found.
 - Receiver typing reads declarations with per-language patterns, not a full
   type checker, so a declaration the patterns cannot see leaves a weaker origin.

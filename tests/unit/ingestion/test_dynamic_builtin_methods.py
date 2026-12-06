@@ -106,6 +106,31 @@ class TestABuiltinMethodNameIsNotAnswered:
         assert ("pkg/main.py::run", "pkg/utils.py::update", "import_merged") in edges
 
 
+    def test_two_star_imports_keep_the_merged_choice(self, tmp_path: Path) -> None:
+        """The star-import exception keeps the edge the merged tier chose, not a re-pick."""
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "pkg/aaa.py": ("python", "def update(x):\n    return x\n"),
+                "pkg/zzz.py": ("python", "def update(x):\n    return x\n"),
+                "pkg/main.py": (
+                    "python",
+                    "from pkg.zzz import *\nfrom pkg.aaa import *\n\n"
+                    "def run(x):\n    return update(x)\n",
+                ),
+            },
+        )
+        parsed["pkg/main.py"].imports[0].resolved_file = "pkg/zzz.py"
+        parsed["pkg/main.py"].imports[1].resolved_file = "pkg/aaa.py"
+        edges = _edges_with_imports(
+            parsed,
+            tmp_path,
+            {"pkg/main.py": {"pkg/aaa.py", "pkg/zzz.py"}, "pkg/aaa.py": set(), "pkg/zzz.py": set()},
+        )
+        assert [e for e in edges if e[0] == "pkg/main.py::run"] == [
+            ("pkg/main.py::run", "pkg/aaa.py::update", "import_merged")
+        ]
+
 class TestProductionCodeDoesNotGuessIntoTests:
     _FILES = {
         "client/cypress/integration/choropleth.spec.ts": (
@@ -148,3 +173,47 @@ class TestProductionCodeDoesNotGuessIntoTests:
         assert ("src/renderer.ts::draw", "src/geo.ts::project", "global_unique") in (
             _edges(parsed, tmp_path)
         )
+
+    def test_a_production_caller_gets_no_edge_into_tooling(self, tmp_path: Path) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "scripts/release_notes.py": ("python", "def render_notes(x):\n    return x\n"),
+                "pkg/report.py": (
+                    "python",
+                    "def build(x):\n    return render_notes(x)\n",
+                ),
+            },
+        )
+        assert not [e for e in _edges(parsed, tmp_path) if e[0] == "pkg/report.py::build"]
+
+
+class TestAnUnimportedJsNameIsNotAnswered:
+    def test_a_bare_get_does_not_reach_a_method_of_an_imported_file(
+        self, tmp_path: Path
+    ) -> None:
+        """``get(error, "status")`` is lodash's, not the ``get`` of a file imported for another name.
+
+        An ES module only sees what it imports by name, so the merged-import
+        tier's match on a built-in method name is a namesake.
+        """
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "src/query.js": (
+                    "javascript",
+                    "export class Parameters { get(k) { return k; } }\n"
+                    "export function runQuery(q) { return q; }\n",
+                ),
+                "src/hooks.js": (
+                    "javascript",
+                    'import { runQuery } from "./query";\n'
+                    'export function status(error) { return get(error, "status") || runQuery(1); }\n',
+                ),
+            },
+        )
+        edges = _edges_with_imports(
+            parsed, tmp_path, {"src/hooks.js": {"src/query.js"}, "src/query.js": set()}
+        )
+        assert not [e for e in edges if e[1].endswith("::get")]
+        assert [e for e in edges if e[1] == "src/query.js::runQuery"]
