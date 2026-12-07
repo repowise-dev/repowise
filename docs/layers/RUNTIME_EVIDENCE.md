@@ -285,16 +285,18 @@ read, a program with no profiler flag).
 - A Python entry file that builds a FastAPI or Starlette app at module level
   (`app = FastAPI()`) is served under uvicorn and the profiler (`serve
   app.main:app`). Its `reason` asks for representative requests while it runs,
-  then Ctrl-C; it is named under `next_call.optional`, never a step.
+  then Ctrl-C. While no run of the program is stored, `next_call` leads with
+  the first such server (named once, not again under `next_call.optional`).
 - A WSGI app, a Flask app built at module level (`app = Flask(__name__)`) or
-  the `app` or `application` a `wsgi.py` builds (Django's
+  the `app` or `application` a `wsgi.py` builds with a call (Django's
   `get_wsgi_application()`, a factory's `create_app()`), is served by gunicorn
-  under `repowise perf profile --duration 60 --workload
+  under `repowise perf profile --duration 60 --profiler py-spy --workload
   "serve wsgi:app" -- gunicorn wsgi:app` (with `uv run`, and `--with gunicorn`
   when the unit does not declare it). py-spy samples the server and its
-  workers. The command stores the run itself, so the target has no `ingest`
-  line; as a load test, its rows are checked by sending the load again. Its `reason` asks for representative requests while it runs. gunicorn
-  serves on Linux and macOS only.
+  workers. The command stores the run itself, as a load test whose rows are
+  checked by sending the load again, so the target has no `ingest` line and
+  no `profile`. Its `reason` asks for representative requests while it runs.
+  gunicorn serves on Linux and macOS only, so Windows gets no WSGI target.
 - A Python coverage command adds `-n auto` when the printed install brings
   pytest-xdist and the config sets no worker count. When two requirements
   files pin a package to different versions, each installs on its own, the
