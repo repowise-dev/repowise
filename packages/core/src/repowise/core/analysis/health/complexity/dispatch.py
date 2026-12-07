@@ -878,12 +878,14 @@ def _is_copy_guard(node: Node, lmap: LanguageNodeMap) -> bool:
 
 
 def _child_points(child: Node, lmap: LanguageNodeMap, points: dict[int, int]) -> int:
-    """``_points([child])``, walked once per body however many guard passes ask.
+    """``_points([child])`` for a run break, walked once per body for both guard passes.
 
     Each pass asks for every statement of every nested list, and each answer
     walks that statement's whole subtree, so the exit and copy passes over one
     body would otherwise walk it all twice. ``_points`` is a pure function of
-    the node, so the kept answer is the one a second walk would give.
+    the node, so the kept answer is the one a second walk would give. The
+    guard predicates still walk their own candidate ``if`` once each; that is
+    a small share of the time.
     """
     found = points.get(child.id)
     if found is None:
