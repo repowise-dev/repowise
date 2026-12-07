@@ -33,7 +33,7 @@ from repowise.core.ingestion.framework_routes import (
     js_router_bindings,
 )
 from repowise.core.ingestion.framework_routes_js import (
-    chain_receiver,
+    chain_head,
     js_imports,
     module_key,
     resolve_module,
@@ -76,6 +76,21 @@ _APP_USE_RE = re.compile(
     r"""(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$.]+?)"""
     r"""(?:\.routes\s*\(\s*\)|(?![\w$.]|\s*\())"""
 )
+# app.use(router): a router mounted with no path, serving at its parent's prefix.
+# One bare name or inline `require('./x')`, nothing else: `app.use(cors())` and
+# `app.use(express.static(...))` are calls, never a router.
+_PATHLESS_USE_RE = re.compile(
+    r"""\.use\s*\(\s*(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$]+)\s*\)"""
+)
+# What binds a router built and mounted in one chain, right before its
+# constructor: `const api = Router().use(...)`, `export default Router().use(...)`.
+_CHAIN_BINDING_RE = re.compile(
+    r"(?:(?<![\w$.])(?:const|let|var)\s+(?P<var>[\w$]+)\s*(?::[^=;\n]+)?=\s*"
+    r"|(?P<default>(?<![\w$.])export\s+default\s+|(?<![\w$.])module\.exports\s*=\s*))$"
+)
+_CHAIN_CTOR_RE = re.compile(r"(?:[\w$]+\s*\.\s*)*Router\s*\(")
+# The name a router gets when the module exports it without one.
+_ANONYMOUS_DEFAULT = "<default>"
 _REQUIRE_SPEC_RE = re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]""")
 _BARE_NAME_RE = re.compile(r"[\w$]+")
 _NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
@@ -135,12 +150,40 @@ class _File:
         return self._imports
 
     def _read_mounts(self, ctx: ScanContext) -> None:
+        self.anonymous_default = False
         for m in code_matches(ctx, _APP_USE_RE):
-            receiver = chain_receiver(ctx.content, m.start()) or ""
+            receiver = self._receiver(ctx.content, m.start())
             self._mount(ctx, receiver, m.group(1), m.group(2), m.start())
+        for m in code_matches(ctx, _PATHLESS_USE_RE):
+            target = m.group(1)
+            local = _BARE_NAME_RE.fullmatch(target) and target not in self.bindings
+            if local and _imported_router(target, self.imports) is None:
+                continue  # a local function (middleware), not a router
+            self._mount(ctx, self._receiver(ctx.content, m.start()), "", target, m.start())
         # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.
         for receiver, path, target, offset in route_list_mounts(ctx):
             self._mount(ctx, receiver, path, target, offset)
+
+    def _receiver(self, content: str, dot: int) -> str:
+        """The router a ``.use`` at *dot* is called on.
+
+        A chain that starts at a router constructor (``Router().use(a)``) is
+        called on the router it builds: the name it is bound to, or the
+        module's default export.
+        """
+        head = chain_head(content, dot)
+        if head is None:
+            return ""
+        name, start = head
+        if not _CHAIN_CTOR_RE.match(content, start):
+            return name
+        bound = _CHAIN_BINDING_RE.search(content, max(0, start - 200), start)
+        if bound is None:
+            return name
+        if bound.group("var"):
+            return bound.group("var")
+        self.anonymous_default = True
+        return _ANONYMOUS_DEFAULT
 
     def _mount(self, ctx: ScanContext, receiver: str, path: str, target: str, offset: int) -> None:
         """Record ``receiver.use(path, target)``: in-file or imported."""
@@ -154,6 +197,8 @@ class _File:
             self.imported.append((module, source[1], receiver, path, offset))
 
     def _default_export(self, content: str) -> str | None:
+        if self.anonymous_default:
+            return _ANONYMOUS_DEFAULT
         found = _DEFAULT_EXPORT_RE.search(content)
         if found:
             return found.group(1) or found.group(2)
