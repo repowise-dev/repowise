@@ -577,9 +577,11 @@ def test_turbopack_sources_name_no_checkout_file():
     lines = _decode(json.dumps({"version": 3, "sections": [
         _section(0, 0, ["turbopack:///[turbopack]/nodejs/runtime/runtime-base.ts"], "AAAA"),
         _section(1, 0, ["../../src/lib/a.ts"], "AAAA"),
+        _section(2, 0, ["../../public/x.json.%5Bjson%5D.cjs/turbopack%3A///public/x.json"], "AAAA"),
     ]}), ".next/server/chunks/x.js.map")
     assert _position(1, 1, lines).source == ".next/server/chunks/<turbopack module>"
     assert _position(2, 1, lines).source == ".next/src/lib/a.ts"
+    assert _position(3, 1, lines).source == ".next/server/chunks/<turbopack module>"
 
 
 def test_a_columnless_frame_on_a_sections_first_line_reads_its_one_mapping():
@@ -607,3 +609,37 @@ def test_a_section_offset_outside_the_bundle_is_refused(offset):
     text = json.dumps({"version": 3, "sections": [_section(*offset, ["a.ts"], "AAAA")]})
     with pytest.raises(EvidenceFormatError, match="outside the bundle"):
         _decode(text, "chunk.js.map", widths=[10, 10, 10])
+
+
+@pytest.mark.parametrize(("line", "column", "starts"), [
+    ("export async function GET(", 23, True),  # a function's parameter list
+    ("export function withDateRange<T>(shape?: T) {", 8, True),  # at ``function``
+    ("export function original() {}", 17, True),  # a function's own name
+    ("  static async *handler(a) {", 17, True),  # a method's name after modifiers
+    ("  const f = async (a) => a;", 13, True),
+    ("  items.map(x => x.id);", 13, True),  # one bare arrow parameter
+    ("  return hash(getAppSecret());", 15, False),  # a call: an inlined function's call site
+    ("      : differenceInDays(endDate, startDate) <= 30", 9, False),
+    ("  if (arr === undefined || arr === null) return [];", 42, False),
+    ("short", 99, False),
+])
+def test_an_original_position_must_be_one_a_function_starts_at(line, column, starts):
+    from repowise.core.evidence.source_maps import _starts_function_at
+
+    assert _starts_function_at([line], 1, column) is starts
+
+
+def test_a_frame_mapped_where_no_function_starts_stays_unjoined(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function original() {\n  return hash(inner());\n}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text("function a() {}\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8")
+    # The bundle's function maps onto the call ``hash(...)``, as a minifier's inlining can.
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [], "mappings": "AACY"}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    result = convert_profile(
+        _run(tmp_path, "cpuprofile"), root=str(tmp_path), value_kind="cpu",
+        symbols_by_file={"src/app.ts": [_sym("src/app.ts", "original", 1, 3, "function")]},
+        read_lines=checkout_reader(tmp_path),
+    )
+    assert result.document["symbols"] == []
+    assert result.document["skipped"].get("not_indexed") == 1

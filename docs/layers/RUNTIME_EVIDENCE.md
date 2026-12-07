@@ -673,7 +673,11 @@ migration.
   read as one map, each section at its offset and running until the next
   begins (the last to the bundle's end); a line two sections share is left
   unmapped, and sections out of order, overlapping or starting outside the
-  bundle refuse the map. Generated bundles
+  bundle refuse the map. A frame whose original position in a script is one
+  no function can start at (a minifier can put an inlined function or a
+  module wrapper on a call or the statement before it: `return
+  hash(getAppSecret())`) stays unjoined, since the profile names where its
+  function starts. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
   libraries. A map whose source is itself JavaScript naming its own map (a
   facade package that re-bundles another package's `dist/*.mjs`) is followed

@@ -69,11 +69,13 @@ def _webpack_source(
         parsed = urlsplit(reference)
     except ValueError:
         raise _refuse("invalid map or source URL") from None
-    if parsed.scheme == "turbopack":
+    if parsed.scheme == "turbopack" or "/turbopack:///" in unquote(parsed.path):
         # Turbopack names its own runtime (``[turbopack]``), Next's internals
         # (``[next]``) and CSS modules (``[project]/x.module.css [app-ssr]``)
-        # this way; the project's own code it names by relative path. None is
-        # a checkout file, so a frame there stays unjoined.
+        # this way, and a JSON module by a relative path that runs into one
+        # (``../x.json.[json].cjs/turbopack:///x.json``); the project's own
+        # code it names by a plain relative path. None is a checkout file, so
+        # a frame there stays unjoined.
         return posixpath.join(posixpath.dirname(map_path), "<turbopack module>")
     if parsed.scheme != "webpack":
         return None
@@ -305,6 +307,45 @@ def _position(line: int, column: int | None, lines: list[list[_Position]]) -> _P
     return position if position is not None and position.source is not None else None
 
 
+#: Script files whose original positions are checked as a function's start.
+_SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+#: What a function's start can read as from its column on: a parameter list,
+#: generic parameters, ``async``, ``function``, a generator's ``*``, or one
+#: bare arrow parameter.
+_FUNCTION_TAIL_RE = re.compile(r"[(<*]|async\b|function\b|[A-Za-z_$][\w$]*\s*=>")
+#: A function's or method's own name at its column: after ``function``, or
+#: after nothing but modifiers (a method), then its parameter list.
+_NAMED_HEAD_RE = re.compile(
+    r".*\bfunction\s*\*?\s*|\s*(?:(?:export|default|async|static|public|private|protected"
+    r"|override|readonly|abstract|declare|get|set|accessor)\s+)*\*?\s*#?"
+)
+_NAMED_TAIL_RE = re.compile(r"[\w$]+\s*(?:<[^()]*>\s*)?\(")
+
+
+def _starts_function_at(lines: Sequence[str] | None, line: int, column: int) -> bool:
+    """Whether a function can start at 1-based *line* and *column* of a script.
+
+    A profile names where each function starts; a minifier's map can put an
+    inlined function or a bundler's module wrapper on the original position of
+    a call or of the statement before it (``return hash(getAppSecret())``), so
+    an original position that no function can start at is not that function.
+    """
+    if lines is None:
+        return True  # A source not in the checkout (a dependency) is not read here.
+    if not 1 <= line <= len(lines):
+        return False
+    text = lines[line - 1]
+    # Map columns count UTF-16 code units, as V8's do.
+    units = text.encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return False
+    head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    if _FUNCTION_TAIL_RE.match(tail):
+        return True
+    return bool(_NAMED_TAIL_RE.match(tail) and _NAMED_HEAD_RE.fullmatch(head))
+
+
 #: Maps one frame is followed through after its bundle's own: a facade package
 #: that re-bundles another package's ``dist`` needs one, a deeper build a few
 #: more. Past this the chain is treated as a loop.
@@ -427,6 +468,15 @@ def remap_profile(
             raise found
         return found
 
+    sources: dict[str, Sequence[str] | None] = {}
+
+    def original(source: str) -> Sequence[str] | None:
+        # A dependency's own source is not checked: its frames stay libraries.
+        if source not in sources:
+            vendored = ((origins or {}).get(source) or path_origin(source)) == "vendored"
+            sources[source] = None if vendored else read_lines(source)
+        return sources[source]
+
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -450,6 +500,14 @@ def remap_profile(
             raise _named(exc, rel) from None
         if position is not None:
             position = _follow(position, load_chained)
+        if (
+            position is not None
+            and position.source is not None
+            and position.source.lower().endswith(_SCRIPT_SUFFIXES)
+            and frame.column is not None
+            and not _starts_function_at(original(position.source), position.line, position.original_column)
+        ):
+            position = None  # No function starts there: not this frame's function.
         base = root.replace("\\", "/").rstrip("/") + "/"
         if position is None or position.source is None:
             # A path that is never a checkout file: the frame counts as
