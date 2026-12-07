@@ -2874,30 +2874,18 @@ def _java_input(path: str) -> bool:
     )
 
 
-def _java_texts(repo_path: Path, exclude: Any) -> dict[str, str]:
-    """With a Java build file: the Java files, every build file, JPA mapping
-    files, and the other JVM files that map a table."""
-    from .extractors.base import iter_source_files
+#: What :func:`_java_texts` reads: Java and the other JVM sources, build files,
+#: JPA mappings and Spring Boot or JPA configuration.
+_JAVA_READ = frozenset(
+    {_JAVA_SUFFIX, ".xml", ".gradle", ".kts", ".toml", ".properties", ".yml", ".yaml", *_OTHER_JVM}
+)
 
-    found = {
-        p: c
-        for p, _suffix, c in iter_source_files(
-            repo_path,
-            {
-                _JAVA_SUFFIX,
-                ".xml",
-                ".gradle",
-                ".kts",
-                ".toml",
-                ".properties",
-                ".yml",
-                ".yaml",
-                *_OTHER_JVM,
-            },
-            exclude,
-        )
-        if _java_input(p)
-    }
+
+def _java_texts(read: Any) -> dict[str, str]:
+    """With a Java build file: the Java files, every build file, JPA mapping
+    files, and the other JVM files that map a table. *read* is
+    :func:`_repo_texts`'s reader of one walk."""
+    found = {p: c for p, _suffix, c in read(_JAVA_READ) if _java_input(p)}
     if not any(posixpath.basename(p) in _JAVA_MANIFESTS for p in found):
         return {}
     return {
@@ -2912,24 +2900,33 @@ def _java_texts(repo_path: Path, exclude: Any) -> dict[str, str]:
 def _repo_texts(repo_path: Path) -> dict[str, str]:
     """The files sites are read from: Python and SQL, with a Prisma schema
     (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too,
-    and with a ``go.mod`` the Go files and every ``go.mod``."""
-    from .extractors.base import iter_source_files, make_exclude_predicate
+    and with a ``go.mod`` the Go files and every ``go.mod``.
+
+    One walk of the repo serves every read (each read once walked it again).
+    """
+    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
-    suffixes = {*_SUFFIXES, ".prisma"}
-    texts = {p: c for p, _suffix, c in iter_source_files(repo_path, suffixes, exclude)}
+    suffixes = frozenset({*_SUFFIXES, ".prisma"})
+    walked = list(
+        walk_source_files(
+            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
+        )
+    )
+
+    def read(extensions: Any) -> Any:
+        return read_source_files(walked, frozenset(extensions), exclude)
+
+    texts = {p: c for p, _suffix, c in read(suffixes)}
     if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
-        more = iter_source_files(repo_path, set(_PRISMA_SUFFIXES), exclude)
-        texts.update({p: c for p, _suffix, c in more})
-    mods = {p: c for p, _suffix, c in iter_source_files(repo_path, {".mod"}, exclude)}
+        texts.update({p: c for p, _suffix, c in read(_PRISMA_SUFFIXES)})
+    mods = {p: c for p, _suffix, c in read({".mod"})}
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
     if mods:
         texts.update(mods)
-        texts.update(
-            {p: c for p, _suffix, c in iter_source_files(repo_path, {_GO_SUFFIX}, exclude)}
-        )
-    texts.update(_java_texts(repo_path, exclude))
+        texts.update({p: c for p, _suffix, c in read({_GO_SUFFIX})})
+    texts.update(_java_texts(read))
     return texts
 
 
